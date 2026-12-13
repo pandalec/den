@@ -208,6 +208,57 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
                 print!("{capture}");
             }
         }
+        Command::Open { .. } => {
+            let session = value.get("session").and_then(|s| s.as_str());
+            let existing = value.get("existing").and_then(|e| e.as_bool());
+            match (session, existing) {
+                (Some(session), Some(true)) => println!("{session} already open"),
+                (Some(session), Some(false)) => println!("opened {session}"),
+                _ => print_reply(reply, json),
+            }
+        }
+        Command::Focus { .. } | Command::Attach { .. } => {
+            let session = value.get("session").and_then(|s| s.as_str());
+            match session {
+                Some(session) => println!("focused {session}"),
+                None => print_reply(reply, json),
+            }
+        }
+        Command::Restore { .. } => {
+            let restored = value
+                .get("restored")
+                .and_then(|r| r.as_array())
+                .map(|names| {
+                    names
+                        .iter()
+                        .filter_map(|n| n.as_str())
+                        .collect::<Vec<_>>()
+                });
+            let errors = value
+                .get("errors")
+                .and_then(|e| e.as_array())
+                .map(|errs| errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>());
+            match (restored, errors) {
+                (Some(restored), Some(errors)) => {
+                    for name in &restored {
+                        println!("restored {name}");
+                    }
+                    for error in &errors {
+                        eprintln!("den: {error}");
+                    }
+                }
+                _ => print_reply(reply, json),
+            }
+        }
+        Command::Tool { .. } => {
+            let session = value.get("session").and_then(|s| s.as_str());
+            let existing = value.get("existing").and_then(|e| e.as_bool());
+            match (session, existing) {
+                (Some(session), Some(true)) => println!("{session} already open"),
+                (Some(session), Some(false)) => println!("opened {session}"),
+                _ => print_reply(reply, json),
+            }
+        }
         Command::Status { session, .. } => {
             if session.is_none()
                 && let Some(statuses) = value.as_object()
