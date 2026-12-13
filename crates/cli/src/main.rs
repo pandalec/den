@@ -535,6 +535,16 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }
     }
+    if let Ok(title) = std::env::var("DEN_TITLE")
+        && !title.is_empty()
+    {
+        use std::io::Write;
+        for _ in 0..5 {
+            print!("\x1b]0;{title}\x07");
+            let _ = std::io::stdout().flush();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
     eprintln!("den: gate: could not exec {}: {err}", cmd[0]);
     std::process::ExitCode::FAILURE

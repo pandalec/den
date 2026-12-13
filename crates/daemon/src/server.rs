@@ -89,6 +89,7 @@ pub struct Daemon<S: Sessions> {
     pub status: StatusTracker,
     tab_launch: tokio::sync::Mutex<()>,
     tool_creating: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
 
 #[derive(Default)]
@@ -122,6 +123,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
             tab_launch: tokio::sync::Mutex::new(()),
             tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -403,7 +405,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => zmx_attach_argv(session, &[], &[], false),
             Some(host) => ssh_attach_argv(host, session, &[], &[]),
         };
-        let argv = ghostty_argv(&title, None, &attach);
+        let argv = ghostty_argv(Some(&title), None, &attach);
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
@@ -427,7 +429,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => ssh_attach_argv(host, session, labels, cmd),
             Some(dir) => ssh_open_argv(host, dir, session, labels, cmd),
         };
-        let argv = ghostty_argv(&title, None, &attach);
+        let argv = ghostty_argv(Some(&title), None, &attach);
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
@@ -502,6 +504,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         project: &str,
         session: &str,
         tool_name: Option<&str>,
+        icon: Option<&str>,
         dir: Option<&Path>,
         argv: &[String],
         extra: &TabExtras,
@@ -511,15 +514,15 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| project.to_string());
         let token = self.registry.launch(project, &display).await;
-        let title = match tool_name {
-            Some(tool) => self
+        let tab = match icon {
+            Some(icon) => self
                 .config
                 .tab_title
-                .title_with_icon(tool, &display)
+                .title_with_icon(icon, &display)
                 .unwrap_or_else(|| display.clone()),
             None => display.clone(),
         };
-        let title = format!("{}{token} {title}", crate::token::TITLE_PREFIX);
+        let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
         let mut labels = Vec::new();
         if let Some(tool) = tool_name {
             labels.push(("kind".to_string(), "tool".to_string()));
@@ -528,7 +531,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         labels.extend(extra.labels.iter().cloned());
         let attach = zmx_attach_argv(session, &labels, argv, true);
-        let argv = ghostty_argv(&title, dir, &attach);
+        let exists = {
+            let table = self.table.read().await;
+            table.local.iter().any(|s| s.name == session)
+        };
+        let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
+        if exists {
+            wrapped.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
+        }
+        wrapped.extend(attach);
+        let argv = ghostty_argv(None, dir, &wrapped);
         let env = env_for(session, Some(project), SessionKind::Tool);
         self.sessions
             .launch(&title, dir, &env, &argv)
@@ -553,11 +565,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         members
     }
 
+    pub async fn recently_spawned(&self, project: &str) -> bool {
+        let map = self.spawned_at.lock().await;
+        map.get(project)
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5))
+    }
+
     async fn restore_project(
         &self,
         project: &str,
         dir: Option<&Path>,
     ) -> Result<(Vec<String>, Vec<String>), ApiError> {
+        self.spawned_at
+            .lock()
+            .await
+            .insert(project.to_string(), std::time::Instant::now());
         let members = {
             let table = self.table.read().await;
             self.project_members(&table, project)
@@ -572,6 +594,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(first) => {
                 let first_name = first.name.clone();
                 let tool = first.labels.get("tool").cloned();
+                let icon = tool
+                    .clone()
+                    .or_else(|| naming::program_of(&first.cmd));
                 let argv = match &tool {
                     Some(t) => Self::tool_command(t),
                     None => Vec::new(),
@@ -585,6 +610,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         project,
                         &first_name,
                         tool.as_deref(),
+                        icon.as_deref(),
                         cwd,
                         &argv,
                         &TabExtras::default(),
@@ -628,6 +654,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         self.spawn_project_window(
                             project,
                             &session,
+                            Some(&first.name),
                             Some(&first.name),
                             dir,
                             &argv,
@@ -1014,7 +1041,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .unwrap_or_else(|| display.to_string());
         let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
         let attach = zmx_attach_argv(session, labels, argv, true);
-        let ghostty = ghostty_argv(&title, dir, &attach);
+        let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
+        wrapped.extend(attach);
+        let ghostty = ghostty_argv(None, dir, &wrapped);
         self.sessions
             .launch(&title, dir, &env, &ghostty)
             .await
@@ -1245,7 +1274,28 @@ impl<S: Sessions + 'static> Daemon<S> {
                         },
                     };
                     let token = self.registry.launch(&name, &display).await;
-                    let title = format!("{}{token} {display}", crate::token::TITLE_PREFIX);
+                    let icon = match members.first() {
+                        Some(first) => first
+                            .labels
+                            .get("tool")
+                            .cloned()
+                            .or_else(|| naming::program_of(&first.cmd)),
+                        None => self
+                            .config
+                            .project
+                            .autostart
+                            .first()
+                            .map(|t| t.name.clone()),
+                    };
+                    let tab = match icon {
+                        Some(icon) => self
+                            .config
+                            .tab_title
+                            .title_with_icon(&icon, &display)
+                            .unwrap_or_else(|| display.clone()),
+                        None => display.clone(),
+                    };
+                    let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
                     return Ok(Reply::ok(serde_json::json!({
                         "session": session,
                         "existing": !members.is_empty(),
@@ -1742,6 +1792,9 @@ pub async fn serve<S: Sessions + 'static>(
                     continue;
                 };
                 if session.contains('/') || session.contains(':') {
+                    continue;
+                }
+                if daemon.recently_spawned(&session).await {
                     continue;
                 }
                 let (_, errors) = daemon.restore_members(None, &session).await;
@@ -2960,9 +3013,14 @@ mod tests {
         assert_eq!(launches.len(), 1);
         assert_eq!(launches[0][0], "ghostty");
         assert_eq!(launches[0][1], "+new-window");
-        assert!(launches[0][2].starts_with("--title=den:"));
-        assert_eq!(launches[0][4], "zmx");
-        assert_eq!(launches[0][6], "abcd1234-den");
+        assert!(!launches[0].iter().any(|a| a.starts_with("--title")));
+        assert_eq!(launches[0][2], "-e");
+        assert_eq!(launches[0][3], "env");
+        assert!(launches[0][4].starts_with("DEN_TITLE=den:"));
+        assert_eq!(launches[0][5], "den");
+        assert_eq!(launches[0][6], "gate");
+        assert_eq!(launches[0][8], "zmx");
+        assert_eq!(launches[0][10], "abcd1234-den");
     }
 
     #[tokio::test]

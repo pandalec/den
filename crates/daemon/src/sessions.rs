@@ -165,12 +165,11 @@ pub fn ghostty_tab_argv(surface_id: &str, title: Option<&str>, command: &[String
     out
 }
 
-pub fn ghostty_argv(title: &str, dir: Option<&std::path::Path>, command: &[String]) -> Vec<String> {
-    let mut out = vec![
-        "ghostty".to_string(),
-        "+new-window".to_string(),
-        format!("--title={title}"),
-    ];
+pub fn ghostty_argv(title: Option<&str>, dir: Option<&std::path::Path>, command: &[String]) -> Vec<String> {
+    let mut out = vec!["ghostty".to_string(), "+new-window".to_string()];
+    if let Some(title) = title {
+        out.push(format!("--title={title}"));
+    }
     if let Some(dir) = dir {
         out.push(format!("--working-directory={}", dir.display()));
     }
@@ -447,7 +446,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
     fn ghostty_argv_carries_title_and_command() {
         let title = "den:0123456789abcdef0123456789abcdef proj";
         let argv = ghostty_argv(
-            title,
+            Some(title),
             Some(std::path::Path::new("/home/panda/Git/github.com/den")),
             &["zmx".to_string(), "attach".to_string(), "n".to_string()],
         );
@@ -460,6 +459,12 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         );
         assert_eq!(argv[4], "-e");
         assert_eq!(argv[5], "zmx");
+    }
+
+    #[test]
+    fn ghostty_argv_without_title_skips_the_flag() {
+        let argv = ghostty_argv(None, None, &["x".to_string()]);
+        assert!(!argv.iter().any(|a| a.starts_with("--title")));
     }
 
     #[test]

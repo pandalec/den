@@ -74,6 +74,17 @@ pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> Ses
     }
 }
 
+pub fn program_of(cmd: &str) -> Option<String> {
+    let rest = cmd.strip_prefix("den gate -- ")?;
+    let program = rest.split_whitespace().next()?;
+    Some(
+        std::path::Path::new(program)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| program.to_string()),
+    )
+}
+
 pub fn session_info(
     session: &crate::sessions::ZmxSession,
     window_alive: Option<bool>,
