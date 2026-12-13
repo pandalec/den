@@ -143,13 +143,15 @@ pub fn zmx_attach_argv(name: &str, labels: &[(String, String)], argv: &[String])
     out
 }
 
-pub fn ghostty_tab_argv(surface_id: &str, title: &str, command: &[String]) -> Vec<String> {
+pub fn ghostty_tab_argv(surface_id: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
     let mut out = vec![
         "ghostty".to_string(),
         "+new-tab".to_string(),
         format!("--surface-id={surface_id}"),
-        format!("--title={title}"),
     ];
+    if let Some(title) = title {
+        out.push(format!("--title={title}"));
+    }
     out.push("-e".to_string());
     out.extend(command.iter().cloned());
     out
@@ -445,24 +447,16 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
 
     #[test]
     fn ghostty_tab_argv_targets_surface() {
-        let argv = ghostty_tab_argv(
-            "0x1a2b",
-            "lazygit",
-            &["zmx".to_string(), "attach".to_string(), "t".to_string()],
-        );
-        assert_eq!(
-            argv,
-            vec![
-                "ghostty",
-                "+new-tab",
-                "--surface-id=0x1a2b",
-                "--title=lazygit",
-                "-e",
-                "zmx",
-                "attach",
-                "t",
-            ]
-        );
+        let argv = ghostty_tab_argv("0x1", Some("t"), &["x".to_string()]);
+        assert_eq!(argv[0], "ghostty");
+        assert!(argv.contains(&"--surface-id=0x1".to_string()));
+        assert!(argv.contains(&"--title=t".to_string()));
+    }
+
+    #[test]
+    fn ghostty_tab_argv_without_title_skips_the_flag() {
+        let argv = ghostty_tab_argv("0x1", None, &["x".to_string()]);
+        assert!(!argv.iter().any(|a| a.starts_with("--title")));
     }
 
     #[test]

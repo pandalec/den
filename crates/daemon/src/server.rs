@@ -532,7 +532,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(host) => ssh_attach_argv(host, tool_session, &labels, command),
         });
         let attach = wrapped;
-        let argv = ghostty_tab_argv(&surface, display, &attach);
+        let title = self.config.tab_title.title_for(display);
+        let argv = ghostty_tab_argv(&surface, title.as_deref(), &attach);
         let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
         self.sessions
             .launch("", dir, &env, &argv)
@@ -2407,6 +2408,14 @@ mod tests {
     }
 
     async fn tool_daemon(table: Vec<ZmxSession>, surface_of: &str) -> Arc<Daemon<FakeSessions>> {
+        tool_daemon_with_config(table, surface_of, Config::default()).await
+    }
+
+    async fn tool_daemon_with_config(
+        table: Vec<ZmxSession>,
+        surface_of: &str,
+        config: Config,
+    ) -> Arc<Daemon<FakeSessions>> {
         let dir = std::env::temp_dir().join(format!("den-tool-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
@@ -2441,7 +2450,7 @@ mod tests {
             coupler,
             sessions,
             registry,
-            Config::default(),
+            config,
             table,
             EventBus::default(),
             HostState {
@@ -2843,6 +2852,62 @@ mod tests {
         assert!(
             env_idx < zmx_idx,
             "env vars travel inside the tab command line, not the spawning process"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_tab_title_respects_the_keep_mode() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let mut config = Config::default();
+        config.tab_title.mode = crate::config::TabTitleMode::Keep;
+        let daemon = tool_daemon_with_config(vec![session(&project, 1)], &project, config).await;
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            !launches[0].iter().any(|a| a.starts_with("--title")),
+            "keep mode must not pin a tab title"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_tab_title_uses_the_icon_map() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let mut config = Config::default();
+        config.tab_title.mode = crate::config::TabTitleMode::Icon;
+        config
+            .tab_title
+            .icons
+            .insert("lazygit".to_string(), "\u{e70b}".to_string());
+        let daemon = tool_daemon_with_config(vec![session(&project, 1)], &project, config).await;
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches[0]
+                .iter()
+                .any(|a| *a == "--title=\u{e70b}  lazygit"),
+            "icon mode prefixes the mapped glyph"
         );
     }
 

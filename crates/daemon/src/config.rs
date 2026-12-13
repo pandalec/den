@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8,6 +9,8 @@ pub struct Config {
     pub wm: WmConfig,
     #[serde(default)]
     pub launcher: LauncherConfig,
+    #[serde(default)]
+    pub tab_title: TabTitleConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -36,6 +39,38 @@ impl Backend {
 
 fn default_backend() -> Backend {
     Backend::Auto
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct TabTitleConfig {
+    #[serde(default)]
+    pub mode: TabTitleMode,
+    #[serde(default)]
+    pub icons: BTreeMap<String, String>,
+}
+
+impl TabTitleConfig {
+    pub fn title_for(&self, tool: &str) -> Option<String> {
+        match self.mode {
+            TabTitleMode::Keep => None,
+            TabTitleMode::Tool => Some(tool.to_string()),
+            TabTitleMode::Icon => self
+                .icons
+                .get(tool)
+                .map(|icon| format!("{icon}  {tool}"))
+                .or_else(|| Some(tool.to_string())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TabTitleMode {
+    Keep,
+    #[default]
+    Tool,
+    Icon,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,7 +111,7 @@ impl Config {
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
         let value: toml::Value =
             toml::from_str::<toml::Value>(raw).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        let known = ["wm", "launcher"];
+        let known = ["wm", "launcher", "tab_title"];
         if let Some(table) = value.as_table() {
             for key in table.keys() {
                 if !known.contains(&key.as_str()) {
@@ -122,6 +157,39 @@ mod tests {
             Config::parse("[wm]\nbackend = \"niri\"\n\n[launcher]\ncommand = \"helix\"\n").unwrap();
         assert_eq!(config.wm.backend, Backend::Niri);
         assert_eq!(config.launcher.command, "helix");
+    }
+
+    #[test]
+    fn tab_title_modes_and_icons_parse() {
+        let config = Config::parse(
+            "[tab_title]\nmode = \"icon\"\n\n[tab_title.icons]\nlazygit = \"\u{e70b}\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.tab_title.mode, TabTitleMode::Icon);
+        assert_eq!(
+            config.tab_title.title_for("lazygit").as_deref(),
+            Some("\u{e70b}  lazygit")
+        );
+        assert_eq!(
+            config.tab_title.title_for("unknown"),
+            Some("unknown".to_string())
+        );
+    }
+
+    #[test]
+    fn tab_title_keep_mode_omits_the_title() {
+        let config = Config::parse("[tab_title]\nmode = \"keep\"\n").unwrap();
+        assert_eq!(config.tab_title.mode, TabTitleMode::Keep);
+        assert_eq!(config.tab_title.title_for("lazygit"), None);
+    }
+
+    #[test]
+    fn tab_title_defaults_to_plain_tool_name() {
+        let config = Config::default();
+        assert_eq!(
+            config.tab_title.title_for("lazygit").as_deref(),
+            Some("lazygit")
+        );
     }
 
     #[test]
