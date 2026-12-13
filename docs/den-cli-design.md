@@ -1,0 +1,129 @@
+# den — the CLI client
+
+Human-facing client of dend. Companion docs: `den-design.md` (system
+overview) and `dend-design.md` (the daemon). The CLI **owns nothing**: no
+registry, no polling, no WM or zmx access, no cache. Every command is one
+socket round-trip; if dend is down, den says so and does nothing else.
+
+## 1. Position
+
+den is the first client among equals:
+
+```
+den CLI ──┐
+noctalia ──┼── den.sock ──▶ dend ──▶ niri / ghostty / zmx / ssh
+nvim ─────┤
+agents ───┘
+```
+
+The other clients speak the protocol directly; they never shell out to the
+CLI. The CLI is special only in being interactive and human-optimized.
+
+## 2. Command reference
+
+All commands map 1:1 to socket ops (§5 of dend-design.md).
+
+| Command | Op | Behavior |
+| --- | --- | --- |
+| `den open [dir] [-- cmd…]` | `open` | focus existing project session or create it (launcher from config, nvim default); remote path `host:~/dir` per §13 |
+| `den tool <name> [dir]` | `tool` | focus or create a tool session as a tab in the project window |
+| `den ssh <host> [args…]` | `ssh` | remote zmx session; attach creates window if needed |
+| `den focus <session>` | `focus` | focus-or-reattach; session addresses: full name, `host/name`, unique suffix |
+| `den attach <session>` | `attach` | force a new window/tab reattaching the session |
+| `den list [-j] [--kind …] [--host …]` | `list` | merged local+remote session table |
+| `den restore [project]` | `restore` | reattach all sessions of a project |
+| `den kill <session…> [--project]` | `kill` | end sessions (asks only in TTY mode; `--force` skips) |
+| `den status [session]` | `status` | OSC 7501 states (M4) |
+| `den send <session> [text…]` | `send` | text from argv or stdin; bracketed-paste safe |
+| `den capture <session> [--screen] [--vt\|--html]` | `capture` | scrollback/screen dump (explicit, as §14.1.6 requires) |
+| `den dirs` | `dirs` | folder scan (for pickers/launchers) |
+| `den host add <user@host>` | `host-add` | see §4 — the only interactive op |
+| `den pick` | `list` + local fzf | picker UI (see §4) |
+| `den events [-j]` | `events` | stream NDJSON until Ctrl-C |
+| `den daemon [status]` | — / `daemon-status` | `den daemon` execs dend (for niri `spawn-at-startup`); `status` queries health |
+| `den config (check\|reload)` | `config-*` | validate / hot-reload |
+
+Ambiguity is exit 3 with the match list printed (Rex contract); unknown
+session = exit 1 `not-found`; unreachable host = exit 2 `unreachable-host`.
+Exit codes and `--json` output shapes are the script contract — stable
+across versions, covered by fixture tests in `protocol`.
+
+## 3. Design rules
+
+- **Stateless and side-effect-free locally.** No file writes, no mounts, no
+  spawns except fzf (pick) and dend (`den daemon`). Everything else happens
+  in the daemon, where it's logged and observable.
+- **No auto-spawn of the daemon.** Missing-socket error prints the fix
+  (`den daemon` or the niri `spawn-at-startup` line). Auto-spawning hides
+  lifecycle bugs and races; a daemon must be started, watched, and dumped.
+- **Config belongs to the daemon.** The CLI reads no config; per-host policy
+  etc. live in one place. (`den config check` asks the daemon.)
+- **Human output is decoration.** Every command accepts `--json`; human
+  formatting (columns, age strings, glyphs) never carries information that
+  `--json` lacks.
+
+## 4. Interactive flows (the only two)
+
+- `den host add`: connects (showing host key fingerprint for explicit
+  confirm), provisions zmx if missing, registers. Interactive confirmation
+  lives in the CLI; the daemon `host-add` op receives the *confirmed*
+  fingerprint and refuses a mismatch — the daemon itself never asks.
+- `den pick`: pipes `den list` rows into fzf; Enter = `den focus`; keys for
+  kill/kill-project (absorbing today's `ns` bindings). Without fzf installed:
+  plain numbered list prompt. Never a Lua callback anywhere near it (the
+  noctalia lesson applies to pickers too).
+
+## 5. Degraded UX
+
+| Condition | Message |
+| --- | --- |
+| socket missing | "dend not running — start with `den daemon`" |
+| socket busy starting | retry with backoff up to 2 s, then same hint |
+| zmx down | "zmx not answering — sessions unavailable" |
+| host unreachable | host name + last error, local rows unaffected |
+
+Errors are one line, actionable, and typed — never a stack trace in TTY
+mode. `--json` errors carry the typed code instead.
+
+## 6. Wrappers (migration, from overview §9)
+
+| Wrapper | Becomes |
+| --- | --- |
+| `s host` | `den ssh host` |
+| `n [dir]` | `den open dir` (picker path → `den pick`) |
+| `ns` | `den pick` |
+| `__zmx_focus` / `__zmx_resume` | deleted |
+| noctalia `focusOrOpenCmd` | `den focus <name>` (direct op, no fish) |
+| noctalia `launchSessionCmd` | `den open <dir>` |
+
+Wrappers keep their names and argv shapes; only the implementation swaps, so
+muscle memory and the panel survive the migration untouched.
+
+## 7. Agent/script contract
+
+- Context env in every den-managed terminal: `DEN_SESSION`, `DEN_PROJECT`,
+  `DEN_KIND` (injected at launch by dend).
+- Session resolution accepts the same addresses everywhere: full name,
+  `host/name`, unique suffix (≥4 chars).
+- Composition examples:
+
+```
+den run -s proj:build -- make          # planned op (M4 review): run, capture on exit
+den send proj:vibe "run the tests"
+den capture proj:build --screen | tail -20
+den events -j | jq 'select(.type=="status-changed")'
+```
+
+Agents get the same ops as humans — no parallel API (§14.1.5's fixed op set
+is the agent surface too). A `den skill` sketch (vibe/claude integration)
+arrives with M5 and is documentation over these primitives, not new
+machinery.
+
+## 8. Non-goals
+
+- No local state or cache of any kind.
+- No direct niri/ghostty/zmx/ssh access, even where a shortcut is tempting —
+  side effects outside the daemon would be invisible to the event stream,
+  the logs, and other clients.
+- No daemon management beyond exec (`den daemon`) and health query; systemd
+  integration, if ever, is a packaging concern.

@@ -1,0 +1,502 @@
+# den — a niri-native session multiplexer over zmx + Ghostty
+
+**den** — where the panda's sessions live while it's away. The daemon is
+`dend`. Design doc, v1 — reviewed; implementation not yet started.
+
+Document set: this file is the **system overview** (architecture, session
+model, coupler, remotes, security). It is specialized by two companions:
+
+- `dend-design.md` — the daemon: state ownership, modules, protocol server,
+  lifecycle, degradation, testing
+- `den-cli-design.md` — the CLI client: command surface, exit codes,
+  interactive flows, wrappers, agent contract
+
+den and dend are a real client-server pair: dend owns all state and all
+side effects (niri, Ghostty, zmx, ssh); den is a stateless socket client and
+merely the first among equals — noctalia, nvim, and agents speak the same
+protocol directly. One repo, one package, two binaries
+(`crates/protocol` + `crates/daemon` + `crates/cli`).
+
+## 1. Problem
+
+Today's sessions stack is correct in its data plane (zmx owns PTYs, the noctalia
+service owns state, panels are thin renderers) but the **control plane lives in
+Neovim**:
+
+| Coupling                                     | Where                                                          |
+| -------------------------------------------- | -------------------------------------------------------------- |
+| "project session" == nvim by definition      | `n.fish` (`nvim --listen …`)                                   |
+| reattach requires a live nvim socket         | `__zmx_resume` calls `workspace.restore()`                     |
+| naming scheme encodes nvim ownership         | `hash-name` (nvim project), `hash-name:tool` (nvim-owned tool) |
+| tool TUIs are tabs on nvim's Ghostty surface | `workspace/tabs.lua` (`+new-tab --surface-id`)                 |
+| grouping/kill keyed on nvim server id        | `owner=` / `nvim=` labels, `quit_all`                          |
+| classification defaults to nvim              | `ns` `__ns_rows`, noctalia `classify`                          |
+| panel/picker launch nvim only                | `shared.launchSessionCmd` → `n <dir>`                          |
+
+Two verified reliability findings (tested this session):
+
+1. **`present-surface` never fails.** `gdbus … Activate present-surface` with a
+   bogus surface ID returns `rc=0, ()`. After the window that hosted a session
+   is closed, `__zmx_focus` "succeeds", focuses nothing, and its fallback
+   (`could not focus, attaching here`) is dead code. `s host` silently does
+   nothing. Surface IDs are also heap pointers, so a stale one can in principle
+   present a _different_ window.
+2. **zmx itself is fine.** A session created in a PTY survives its client being
+   killed; reattach works. The multiplexer layer, not zmx, is the weak part.
+
+## 2. Goals
+
+- Decouple session orchestration from Neovim; nvim becomes one configurable
+  launcher among many.
+- Focus that never silently misses (niri window IDs, not Ghostty surface pointers).
+- Project windows: one Ghostty window per project — master session plus tool
+  sessions as its tabs — owned by den, placed by the compositor.
+- One Rust binary: `den` CLI + `dend` service. Shareable: anyone on a
+  supported compositor + terminal + zmx can use it. Compositor and terminal
+  are pluggable behind the coupler (§4.1); switching niri → Hyprland is
+  config, not code.
+- Rex-inspired where it pays: server-owned state, addressable sessions, event
+  stream, OSC 7501 status, agent-friendly surface.
+
+## 3. Non-goals
+
+- Not a replacement for zmx (it stays the PTY/scrollback server).
+- Not a terminal emulator.
+- v1 implements exactly one coupler backend (niri) and one terminal backend
+  (Ghostty). The contracts are small and defined up front (§4.1), so
+  Hyprland/Sway/WezTerm are drop-ins later; do not build them now.
+- No tmux emulation, no port forwarding, no Tailscale — plain ssh covers
+  remotes (§13).
+
+## 4. Architecture
+
+```
+            ┌────────────────────────── dend (Rust) ──────────────────────────┐
+            │                                                                    │
+ coupler event-stream ─▶ window registry    zmx list/poll ─▶ session table     │
+ (niri today; WindowOpened/ session ⇄ compositor-window   (from zmx labels)  │
+  Closed/TitleChanged)      persisted to ~/.local/state/den/registry.json    │
+            │                                                                    │
+            │  JSON API on $XDG_RUNTIME_DIR/den.sock (request/reply)           │
+            │  NDJSON event stream (`den events`)                               │
+            └───────┬─────────────────┬──────────────────┬──────────────────────┘
+                    ▼                 ▼                  ▼
+             den CLI          noctalia sessions    nvim workspace plugin
+          (human + scripts;      service (panel,     (demoted: float mode,
+           fish wrappers          picker, launcher    send-to-TUI; no longer
+           s / n / ns)            consume events)    owns tool placement)
+```
+
+- **dend owns all live state** and is the only component that talks to niri
+  IPC and Ghostty actions. Panels, pickers, nvim, and scripts are clients.
+- **zmx stays the PTY server.** dend spawns everything through
+  `zmx attach` (labels at creation, never a separate `zmx set` step).
+- **Ghostty is only a renderer**: dend creates windows and tabs
+  (`+new-window` / `+new-tab`); `present-surface` is a _refinement only_ —
+  Ghostty can never confirm it worked (verified: it returns success for any
+  surface ID), so it is never the source of truth for focus or liveness.
+
+### 4.1 The coupler — pluggable window managers (and terminals)
+
+dend needs exactly three window-manager powers: **enumerate windows, know
+when one closes, focus one**. Placement and hints are optional extras. So the
+compositor sits behind one trait, and the terminal behind a sibling one:
+
+```rust
+enum WmEvent {
+    Opened(Window),                       // id, title, app_id, workspace
+    Closed(WindowId),
+    TitleChanged { id: WindowId, title: String },
+    FocusChanged { id: Option<WindowId> },
+}
+
+trait Coupler: Send {
+    fn detect() -> bool where Self: Sized;      // NIRI_SOCKET / HYPRLAND_INSTANCE_SIGNATURE / SWAYSOCK
+    async fn spawn_events(&self, tx: mpsc::Sender<WmEvent>);
+    async fn snapshot(&self) -> Result<Vec<Window>>;
+    async fn focus(&self, id: &WindowId) -> Result<()>;
+    // optional capabilities; `supports()` gates config features
+    async fn move_to_workspace(&self, id: &WindowId, ws: &str) -> Result<()>;
+}
+
+trait Term {                                  // ghostty today; wezterm/kitty later
+    fn new_window(&self, title_token: &str, cmd: &[String]) -> Result<()>;
+    fn present_tab(&self, surface_id: &str) -> Result<()>;   // best-effort only
+}
+```
+
+**Identity is the title token, not the WM id.** The `den:<token>` launch title
+is the one thing every compositor exposes; WM ids differ in stability and are
+treated as a _cache_. The registry stores `(session → token, backend, wm id)`;
+on startup, backend switch, or an id the backend no longer recognizes, it
+reconciles against `snapshot()` by token. This is what makes switching niri →
+Hyprland zero-code: same daemon, same registry, one config line.
+
+```toml
+[wm]
+backend = "auto"        # auto | niri | hyprland | sway; auto = env detection
+```
+
+Backend notes (verify exact dispatch spellings when implementing):
+
+|              | niri                                     | Hyprland                                                                                                              | Sway                            |
+| ------------ | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| events       | `niri msg event-stream -j`               | socket2 (`$XDG_RUNTIME_DIR/hypr/$SIG/.socket2.sock`): `openwindow`, `closewindow`, `windowtitle`, `activewindowv2`    | i3 IPC `subscribe ["window"]`   |
+| snapshot     | `niri msg windows -j`                    | `hyprctl clients -j`                                                                                                  | `swaymsg -t get_tree` (flatten) |
+| focus        | `action focus-window --id N`             | `dispatch focuswindow address:0x…` / `id:`                                                                            | `[con_id=N] focus`              |
+| id stability | numeric `id`, stable                     | `address` changes on some ops (floating, split, output moves) → prefer `mapped_id`, fall back to token re-correlation | `id` / `con_id`, stable         |
+| placement    | `move-window-to-workspace`, column width | `movetoworkspacesilent`, windowrules                                                                                  | `move container to workspace`   |
+
+Hyprland's shifting addresses are the reason the design never trusts WM ids:
+a `movewindow`-style event or an unrecognized id triggers token
+re-correlation, not a lost session.
+
+A Wayland-native alternative — `wlr-foreign-toplevel-management` — could give
+one backend for _all_ compositors (niri and Hyprland implement it), but it
+lacks workspace/placement info and needs a wayland-client dependency; CLI/IPC
+backends stay simpler and debuggable. Revisit only if we ever exceed three
+backends.
+
+### Focus resolution (the core fix)
+
+The registry maps `zmx session → compositor window id` (via the coupler),
+established at launch:
+
+1. `dend` launches `ghostty +new-window --title="den:<token> <display>" -e …`
+   with a unique token. Correlation may arrive via the coupler's `Opened`
+   event **or** a `TitleChanged` within a grace window: Ghostty may apply
+   `--title` only after niri first sees the window, so pending launches are
+   kept in a table and matched against both events. (Day-one M1 test — this
+   race decides the queue's shape.)
+2. `TitleChanged` afterwards does not break the mapping (id is already
+   recorded); the daemon keeps each window's current title for display only.
+3. `Closed` evicts the entry — this is the liveness signal Ghostty cannot
+   give us.
+4. `den focus <session>`:
+   - registry hit and window alive → coupler `focus(id)`
+     (niri: `focus-window --id`), **verified via the focus event** — success
+     is a fact, not an assumption; Ghostty's silent no-op cannot recur here,
+   - then `present-surface` as a refinement (see window model below),
+   - miss → reattach: new Ghostty window via `den attach <session>` (which
+     re-correlates), same as today's fallback — but now it actually triggers.
+5. Registry persisted to disk; reconciled against `coupler.snapshot()` and
+   `zmx list` on daemon start **and whenever the event stream dies**: the
+   coupler auto-reconnects and re-runs the full reconcile, so a niri restart
+   (or a crashed stream child) costs one snapshot, not lost mappings.
+
+### Window model — master session + tool tabs
+
+One Ghostty window per project: the master session (launcher output) is the
+first tab, tool sessions are further tabs, created by dend with
+`ghostty +new-tab --surface-id=<master surface>`.
+
+Tab liveness is not observable through Ghostty — so it is never asked for:
+
+- A tool session with `clients=0` has no live tab: focus **reattaches it with
+  `+new-tab`** (a fresh tab is active, which shows up in the event stream —
+  verifiable).
+- `clients>0` → focus the project window (exact, via the registry), then
+  best-effort `present-surface` to bring its tab forward.
+
+This reduces surface IDs to pure refinement: they are never used for
+liveness or window focus, which is what makes the current `__zmx_focus`
+bug unrepeatable. nvim's `tabs.lua` becomes redundant — den owns all tab
+creation.
+
+### Session launching
+
+- All programs start through `zmx attach --labels … <name> <argv>`; dend wraps
+  argv in the gate (today's `zmx-gate` logic moves into dend as a `--gate`
+  flag on attach: hold the command until the first client appears).
+- New windows get a title via `--title`; additionally the wrapper OSC-sets the
+  title once the program starts (what `__zmx_resume`/`__ns_open` do today).
+- Context env injected at creation: `ZMX_SESSION` (zmx, existing),
+  `DEN_SESSION`, `DEN_PROJECT`, `DEN_KIND` — the Rex `REX_BLOCK` pattern.
+
+## 5. Session model
+
+Naming stays zmx-compatible (existing sessions must keep working):
+
+| Kind    | Name                      | Labels                                                                                             |
+| ------- | ------------------------- | -------------------------------------------------------------------------------------------------- |
+| project | `<dirhash>-<slug>`        | `kind=project dir=<path> launcher=<used launcher>`                                                 |
+| tool    | `<dirhash>-<slug>:<tool>` | `kind=tool tool=<name> dir=<path> project=<dirhash>-<slug>` — lives as a tab in the project window |
+| ssh     | `ssh-<hostslug>`          | `kind=ssh host=<host>`                                                                             |
+
+- `owner`/`nvim` labels remain _hints_ for nvim's own restore; the canonical
+  grouping becomes `project=<dirhash>-<slug>`.
+- Classification (panel groups Projects / SSH / Other) is derived from
+  `kind=`, falling back to name-shape sniffing for pre-existing unlabeled
+  sessions — same rules as noctalia `classify` today, so nothing regresses.
+
+**Launchers** make nvim optional: `den open <dir>` uses the configured
+launcher for the directory (default nvim, overridable per-path or via
+`-- <cmd>`; `den open ~/Git/foo -- helix` just works).
+
+## 6. CLI (v1)
+
+```
+den open [dir] [-- cmd…]      project session: focus or create (+ new window)
+den tool <name> [dir]         tool session in its own window
+den ssh <host> [args…]        ssh session (s.fish becomes a wrapper)
+den attach <session>          reattach in a new Ghostty window (correlates)
+den focus <session>           focus-or-reattach
+den list [-j] [--kind …]     sessions with window/liveness/status
+den restore [project]         reattach all of a project's sessions
+den kill <session…> [--project]
+den status [session]         OSC 7501 state (see §8)
+den events [-j]               NDJSON stream from the daemon
+den host add <user@host>      register + self-provision a remote (absorbs zmx-push)
+den pick                      fzf picker (absorbs ns; fzf stays external, like fd/jq today)
+den send <session> [text…]     pass-through to zmx send (stdin or argv)
+den capture <session> [--screen] [--vt|--html]   pass-through to zmx history
+den dirs                      folder scan for the picker (absorbs the fd+jq scan)
+```
+
+Exit codes follow Rex's contract: ambiguity is a hard error that lists the
+matches; suffix/label/position resolution for humans.
+
+## 7. Daemon protocol
+
+- Unix socket `$XDG_RUNTIME_DIR/den.sock`. Requests: JSON
+  `{"op": "list|focus|open|tool|ssh|kill|restore|status", …}` → JSON reply
+  or typed error. The CLI is a thin client of this socket — the CLI _is_ the
+  API documentation (and later the noctalia service consumes the same ops).
+- `den events`: NDJSON, at minimum
+  `session-updated`, `session-ended`, `window-opened`, `window-closed`,
+  `focus-changed`, `status-changed`. The noctalia service consumes this
+  stream (decision) — with the runAsync lesson built in: the service
+  restarts the stream child if it dies and runs a single `den list -j`
+  poll as fallback whenever no event arrives within a timeout. No
+  component may assume a long-running child in the panel VM stays alive.
+- Daemon lifecycle: started by niri `spawn-at-startup` — a bare systemd user
+  unit lacks the compositor session environment (`WAYLAND_DISPLAY`, session
+  bus) that spawning Ghostty windows requires. (Equivalent alternative:
+  systemd user service + `systemctl --user import-environment` from niri's
+  startup.) niri config spawns nothing else.
+
+## 8. Rex-inspired features
+
+| Rex idea                              | den take                                                                                                                                                                                                                                                                                      |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| server owns state, clients disposable | zmx owns PTYs, dend owns window/session state                                                                                                                                                                                                                                                 |
+| addressable targets + context env     | `DEN_SESSION/PROJECT/KIND` env; suffix resolution                                                                                                                                                                                                                                             |
+| `capture`                             | `zmx history --vt/--html --screen` already covers it                                                                                                                                                                                                                                           |
+| `run/send/wait`                       | `zmx run/send/wait` already covers it                                                                                                                                                                                                                                                          |
+| OSC 7501 status badges                | dend tails `kind=tool` sessions only (`zmx tail`), parses `\e]7501;…`, publishes `status-changed`; panel shows idle/working/blocked per session; Claude Code emits 7501 natively. Tailing every session would spawn a child per session — gated, or upstreamed to zmx as OSC passthrough (Q5) |
+| OSC 7577 resume                       | later; v1 "restore" is enough                                                                                                                                                                                                                                                                  |
+| agent skill                           | later: `den skill` writing a vibe/claude skill that uses capture/run/wait                                                                                                                                                                                                                     |
+| self-describing JSON API              | keep the op set tiny instead; document in README                                                                                                                                                                                                                                               |
+| niri integration                      | **the differentiator Rex cannot have**: focus, placement, and per-session workspaces are compositor-native (v1: focus only)                                                                                                                                                                    |
+
+## 9. Rewiring plan (what changes where)
+
+| Piece                          | Change                                                                                                                                                                                                               |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `s.fish`                       | becomes `den ssh $argv` (keep the name); semantics change: the session now lives in the *remote* zmx (§13), so it survives disconnects by design                                                                                                                                              |
+| `n.fish`                       | becomes `den open` + fzf picker (keep `n`); picker moves to `den pick`                                                                                                                                             |
+| `ns.fish`                      | thin wrapper over `den pick`                                                                                                                                                                                        |
+| `__zmx_focus` / `__zmx_resume` | deleted; superseded by `den focus`/`den attach`                                                                                                                                                                    |
+| `zmx-gate`                     | logic absorbed into dend (`--gate`)                                                                                                                                                                                 |
+| noctalia `shared.luau`         | `focusOrOpenCmd` → `den focus <name>`; `launchSessionCmd` → `den open <dir>`; one command each, still fire-and-forget shell (the no-callbacks lesson stands)                                                       |
+| noctalia `service.luau`        | consumes `den events` (watchdog + `den list -j` poll fallback); folder scan and remote hosts move behind `den` ops (`den dirs`, `den hosts`)                                                                    |
+| nvim workspace plugin          | demoted to a client: keeps float mode, `M.send` (now via `den send`), its own session restore on `UIEnter`; tool tabs (`tabs.lua`) deleted — den owns tool tabs; owned-session kill moves to `den kill --project` |
+| niri config                    | unchanged in v1 (Mod+N already toggles the panel)                                                                                                                                                                    |
+
+Migration is incremental: each wrapper can keep working while the layer below
+it switches, since naming and labels stay compatible.
+
+## 10. Milestones
+
+- **M1 — core + fix the bug.** Cargo project, dend with registry + pending-token
+  correlation, `open/ssh/focus/attach/list/kill` (+ `send/capture/dirs`
+  pass-throughs), started via niri `spawn-at-startup`; rewire `s`, `n`, `ns`;
+  delete `__zmx_*` only after the wrappers have run on den for a few days.
+  Day-one tests: the Opened/TitleChanged correlation race; daemon env
+  plumbing; event-stream reconnect. Acceptance: closed-window `s host` and
+  panel click reopen reliably; daemon restart and niri restart lose nothing.
+- **M2 — tools as tabs.** `den tool` (master window + `+new-tab`), launcher
+  config, `restore`, nvim plugin demotion, `tabs.lua` deleted.
+- **M3 — clients on the bus.** socket API + events, noctalia service migration
+  (stream child + watchdog + poll fallback).
+- **M4 — status.** OSC 7501 tailing (tool sessions only) + panel badges.
+- **M5 — shareable.** README, config docs, packaging (repo `den`, AUR optional),
+  `den skill` sketch.
+
+Each milestone ships with a short manual acceptance checklist (reopen after
+window close, survive daemon restart, survive compositor restart, remote host
+flows) — the failure reproduced today is checklist item one.
+
+## 11. Open questions
+
+1. ~~Repo/name~~ — resolved: **den** (daemon `dend`); collision check found no
+   Rust crate, terminal tool, or major project under that name.
+2. Should `den tool` windows land on the _project's_ workspace (niri
+   `focus-window` is global, but initial placement could use
+   `move-window-to-workspace`)? Default: same workspace, follow focus.
+3. Per-tool placement hints (lazygit narrow, vibe wide) — expressed as generic
+   sizes/widths in config, translated by each coupler backend into its own
+   dialect (niri column width, Hyprland windowrule); capability-gated. v1 or
+   later?
+4. Gate behavior for ssh sessions: not needed (no terminal queries) — confirm
+   by testing `s` against a real host during M1.
+5. Status parsing: `zmx tail` per tool session for 7501 only, or a zmx feature
+   request upstream (OSC passthrough) if tailing is too chatty?
+6. ~~Coupler scope~~ — resolved: niri only; a Hyprland backend is built when
+   the switch actually happens (the coupler keeps it config, not code).
+
+Settled in review: master window + tool tabs (liveness via zmx clients, not
+surface IDs); noctalia on the event stream with watchdog + poll fallback;
+`send/capture/dirs` pass-throughs in v1; no `SessionServer` abstraction —
+zmx is the declared dependency.
+
+## 12. Dependencies
+
+**Hard runtime** (must be installed): `zmx` (data plane: attach/labels/list/
+send/history/print-env/gate), `ghostty` (Term backend), `niri` (coupler
+backend v1).
+
+**Soft** (feature-gated, degrade gracefully): `fzf` (`den pick` only),
+`ssh`/`scp` (`den hosts push`, remote refresh).
+
+**Dropped vs today's stack:** `fish` (panel actions no longer shell out to
+`fish -c __zmx_resume`), `fd`+`jq` (folder scan goes native — the 36k-folder
+scan is what blew the Lua VM's CPU budget), `gdbus` (native D-Bus via zbus),
+systemd (niri `spawn-at-startup`), and nvim (one launcher among many).
+
+**Crates:** tokio (async), serde + serde_json (protocol, registry, zmx list
+parsing), clap (CLI), toml (config), zbus (Ghostty actions), niri-ipc (niri
+backend — the compositor's own event/action types, instead of spawning
+`niri msg` children and hand-parsing JSON), thiserror/anyhow (typed errors,
+ambiguity = exit 3), tracing + tracing-subscriber (daemon logs), jwalk
+(`den dirs` scan).
+
+Backends are modules in the single binary, not cargo features — a Hyprland
+backend later is code + config, no build matrix.
+
+## 13. Remote hosts — first-class, one command each
+
+Transport is **plain ssh** (keys are the auth; no ports, no extra trust
+surface, no native protocol in v1) — but the user never types ssh. The
+backend provisions, merges, mounts, and attaches.
+
+**UX surface (all a user ever runs):**
+
+```
+den host add panda@pandale.de     # once per host: connect, push zmx
+                                   # binary + terminfo if absent, register
+den ssh panda@pandale.de          # be on that machine: creates a zmx
+                                   # session ON the remote, attaches to it
+den open pandale.de:~/Git/proj    # project on the remote (policy below)
+den focus pandale.de/<session>    # or click the panel row
+```
+
+**Model:**
+
+- A registered host is a session source. The daemon polls `zmx list` on each
+  host over a persistent ssh `ControlMaster` (~free) and merges the result
+  into its session table: local and remote sessions appear side by side,
+  addressed `host/session`, grouped per host in the panel as today.
+- `den ssh` creates the session **on the remote zmx** — not a local session
+  wrapping ssh. The shell, cwd, and scrollback live on the host; a dropped
+  connection or powered-off desktop loses nothing. Reattach is a click.
+- Attaching is just a local window whose argv is `ssh host zmx attach name`
+  instead of `zmx attach name`: same token correlation, same registry, same
+  niri focus. Window liveness = niri (local); session liveness = remote
+  `clients`. No new machinery beyond: host registry, self-provisioning,
+  session-table merge.
+- Provisioning (pushing the right-arch static zmx binary + Ghostty terminfo)
+  happens inside `den host add`, with user consent implied by adding the
+  host — never silently on connect. This absorbs and supersedes `zmx-push`.
+
+**Remote projects — per-host policy, backend-executed:**
+
+```toml
+[host."pandale.de"]
+tools = "remote"     # default: launcher runs on the host inside remote zmx
+# tools = "local"    # daemon sshfs-mounts the project under
+                     # /run/user/$UID/den/mnt/<host>/ and runs the local
+                     # launcher (configs/plugins/LSP local; mount lifecycle
+                     # automatic; inotify caveats of §13.1 apply)
+```
+
+Caveats that remain true either way: keystrokes over ssh cost one RTT (fine
+on LAN); FUSE mounts don't deliver inotify (external changes detected by
+polling); heavy indexers crawl over the link. Clipboard works both ways via
+OSC 52 (Ghostty native; nvim needs an osc52 provider).
+
+Not in v1: Rex-style native transports (socket/Tailscale device pairing).
+ssh covers control + data; revisit only if latency measurably hurts.
+
+## 14. Security model
+
+den invents no crypto and opens no ports: every remote channel is a plain
+outbound `ssh`/`scp` call, so the security model is "your ssh config, never
+weakened."
+
+**Trust:** whoever can log in as you on a server gets its sessions — the same
+trust as Rex's SSH transport. The remote zmx socket lives in the remote user's
+`$XDG_RUNTIME_DIR` (tmpfs, `0700`), reachable only by processes already
+running as that user there. No second credential store exists to attack.
+
+**Daemon rules:**
+
+1. every daemon-initiated connection uses `BatchMode=yes` — it can never hang
+   on a password prompt or silently fall back to weaker auth; an
+   unauthenticated host renders as unreachable,
+2. host-key checking is never bypassed — `StrictHostKeyChecking no` /
+   `UserKnownHostsFile /dev/null` shortcuts are banned in den's ssh
+   invocations; a changed host key fails loudly (ssh default),
+3. `den host add` is trust-on-first-use with eyes open: the fingerprint is
+   shown for explicit confirmation; provisioning runs only in that
+   consenting step, never silently later,
+4. the host registry stores `user@host`, paths, and policy — never keys or
+   passwords; key material stays in `~/.ssh` and the agent,
+5. the control channel is a fixed command set (`zmx list/kill/set/attach`),
+   not arbitrary remote shell,
+6. local sockets (`den.sock`, ssh `ControlMaster`) live in `$XDG_RUNTIME_DIR`
+   — user-only, nothing network-exposed.
+
+**Inherited for free:** ed25519 / FIDO2 hardware keys, agent and passphrase
+policies, `ProxyJump` bastions, Tailscale as network layer, CA-based fleet
+keys — all work because ssh itself is the transport.
+
+**Honest limits:** anyone with your key sees your sessions (by design — same
+person, same trust); ControlMaster shares one auth across channels (standard
+ssh tradeoff, user-scoped sockets); remote sessions are as private as the
+remote machine. den's added attack surface over `s host` today is
+approximately zero: no custom crypto, no stored secrets, no telemetry.
+
+### 14.1 Flaws to prevent
+
+1. **Command injection.** Directory names, host strings, and session names
+   flow into commands. Local spawns: argv arrays only, never `sh -c` with
+   interpolated strings. Remote (ssh forces one command string): a single
+   rigorously shell-quoting function for every remote command, with property
+   tests using hostile names (`$(x)`, `;`, backticks, quotes, newlines).
+2. **Binary supply chain.** `den host add` uploads zmx; right-arch releases
+   are fetched from the network — a compromised source pushes a trojan to
+   every server. Pinned checksums verified before upload; never silently
+   overwrite a newer remote version; refuse unverified fetches.
+3. **Permission by umask.** The bug class that CI umask differences expose.
+   `den.sock` explicitly `0600`; mountpoints created `0700` by den itself,
+   verified empty and not a symlink before mounting (mount-over-symlink
+   redirects file access — classic FUSE flaw).
+4. **Name/label/title injection.** Crafted directory names must not become
+   fake labels (`kind=ssh` misclassification) or control chars in titles
+   (OSC confusion). Strict slug whitelist; labels validated when parsing
+   `zmx list`; control chars stripped from titles; correlation tokens
+   unguessable (random 128-bit — a guessed `den:<token>` title must not
+   hijack session correlation).
+5. **Protocol scope creep.** No arbitrary-exec op on the daemon socket,
+   ever — the fixed op set is a security boundary, not an inconvenience.
+6. **Secret leakage.** Scrollback contains everything typed, and
+   `den capture` can ship it. The events stream carries metadata only;
+   capture is an explicit op; daemon logs never record session output or
+   env values.
+7. **Identity boundaries.** dend never runs as root or system-wide service
+   (it manages one user's sessions); ssh `ControlPersist` bounded; master
+   sockets only in `$XDG_RUNTIME_DIR`.
+8. **Host-key bypass.** A test fails if any den ssh invocation lacks the
+   hardened flags (no `StrictHostKeyChecking no`, no
+   `UserKnownHostsFile /dev/null`, `BatchMode=yes` on daemon paths).
