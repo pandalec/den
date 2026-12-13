@@ -63,13 +63,13 @@ second daemon/client family — extract `crates/protocol` then, not now.
 | --- | --- | --- |
 | `coupler` | WM abstraction (`Coupler` trait per overview §4.1); niri backend v1 | auto-reconnect; snapshot reconcile on any stream death |
 | `term` | Ghostty backend: `+new-window`/`+new-tab`, `present-surface` refinement | argv-only spawns; titles sanitized |
-| `registry` | session ↔ window map, pending-token correlation, persistence | single-writer (one task owns mutations); reconcile by token, never trust WM ids |
+| `registry` | session ↔ window map, pending-token correlation, persistence | single-writer (one task owns mutations); reconcile by token, never trust WM ids; pending launches expire after the grace window (default 5 s) and are swept — a token seen after expiry re-correlates via the snapshot sweep, which also scans live titles for expired-but-matching tokens |
 | `sessions` | zmx integration: poll `zmx list`, launch with gate, send/capture pass-throughs | labels set at creation only; slug whitelist on names |
 | `remote` | host registry, `host add` provisioning, per-host ssh polls, `tools = "local"` mounts | one hardened quoting fn for every remote command (§14.1.1); bounded ControlPersist |
 | `api` | unix socket server: request/reply + event subscribe | socket `0600` explicit; typed errors |
 | `events` | event bus, NDJSON fan-out | metadata only — never session content (§14.1.6) |
 | `status` | OSC 7501 tailing for `kind=tool` sessions (M4) | tails die with sessions; restarted on reattach |
-| `config` | TOML load/validate, hot-reload via op | unknown keys are errors, not warnings |
+| `config` | TOML load/validate, hot-reload via op | unknown keys are errors, not warnings; parsing lives in the shared protocol crate so the CLI's `config check` works with the daemon down |
 
 Each trait (`Coupler`, `Term`) gets a fake implementation for tests — the
 correlation and focus state machines are exercised against a scripted window
@@ -101,13 +101,23 @@ mapping is rebuilt.
   client; clients subscribe to events on a dedicated connection.
 - Requests map 1:1 to the op set (`list`, `focus`, `open`, `tool`, `ssh`,
   `attach`, `restore`, `kill`, `status`, `host-add`, `dirs`, `send`,
-  `capture`, `events`, `config-reload`). **No `exec` op — ever (§14.1.5).**
+  `capture`, `events`, `config-reload`, `daemon-status`) — 16 ops, the
+  canonical list; the CLI table in den-cli-design.md §2 is its projection.
+  **No op executes anything outside the session model — no `exec`-style
+  escape hatch, ever (§14.1.5).** (`config check` is deliberately not an
+  op: it is a CLI-side parse of the shared config module, usable exactly
+  when the daemon is down or refusing to start.)
 - Replies: `ok` + payload, or `err` with a typed code: `ambiguous` (exit 3,
   includes match list), `not-found`, `unreachable-host`, `spawn-failed`,
   `no-session`, `not-provisioned`, `unsupported` (capability-gated).
 - Events: monotonic sequence numbers; a client may resubscribe with its last
   seen seq and receive everything it missed since daemon start (bounded
   ring buffer, e.g. 1024). At-least-once delivery, ordered per session.
+  **Gap detection:** on ring overflow or a lagging client the daemon emits
+  a `gap` event (the last contiguous seq delivered); a correct client
+  responds by resyncing via `list` — the noctalia poll fallback is this
+  resync path, not an ad-hoc workaround. Missed events are therefore never
+  silent.
 
 ## 6. Concurrency model
 
@@ -149,7 +159,10 @@ applied at every layer: every op either works, or returns a typed error.
 - `protocol`: round-trip and backward-compat tests (JSON fixtures checked in
   — they are the compatibility contract with noctalia/nvim).
 - `coupler`/`term` fakes: scripted window environments driving registry
-  state-machine tests: open/close/title-race/snapshot-reconcile.
+  state-machine tests: open/close/title-race/snapshot-reconcile, plus the
+  two pending-token GC cases — window never appears (eviction within the
+  grace window) and window appears after grace expiry (late correlation
+  via the snapshot sweep).
 - quoting fn: property tests with hostile strings (§14.1.1).
 - hardening test: no ssh invocation without BatchMode/known-hosts flags
   (§14.1.8).

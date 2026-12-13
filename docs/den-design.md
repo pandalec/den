@@ -246,7 +246,7 @@ den focus <session>           focus-or-reattach
 den list [-j] [--kind …]     sessions with window/liveness/status
 den restore [project]         reattach all of a project's sessions
 den kill <session…> [--project]
-den status [session]         OSC 7501 state (see §8)
+den status [session]         OSC 7501 state (M4, see §8)
 den events [-j]               NDJSON stream from the daemon
 den host add <user@host>      register + self-provision a remote (absorbs zmx-push)
 den pick                      fzf picker (absorbs ns; fzf stays external, like fd/jq today)
@@ -256,7 +256,8 @@ den dirs                      folder scan for the picker (absorbs the fd+jq scan
 ```
 
 Exit codes follow Rex's contract: ambiguity is a hard error that lists the
-matches; suffix/label/position resolution for humans.
+matches; suffix/label/position resolution for humans. The canonical op set
+lives in dend-design.md §5; this list is its CLI projection.
 
 ## 7. Daemon protocol
 
@@ -301,7 +302,7 @@ matches; suffix/label/position resolution for humans.
 | `__zmx_focus` / `__zmx_resume` | deleted; superseded by `den focus`/`den attach`                                                                                                                                                                    |
 | `zmx-gate`                     | logic absorbed into dend (`--gate`)                                                                                                                                                                                 |
 | noctalia `shared.luau`         | `focusOrOpenCmd` → `den focus <name>`; `launchSessionCmd` → `den open <dir>`; one command each, still fire-and-forget shell (the no-callbacks lesson stands)                                                       |
-| noctalia `service.luau`        | consumes `den events` (watchdog + `den list -j` poll fallback); folder scan and remote hosts move behind `den` ops (`den dirs`, `den hosts`)                                                                    |
+| noctalia `service.luau`        | consumes `den events` (watchdog + `den list -j` poll fallback); folder scan and remote hosts move behind `den` ops (`den dirs`, `den host add`)                                                                    |
 | nvim workspace plugin          | demoted to a client: keeps float mode, `M.send` (now via `den send`), its own session restore on `UIEnter`; tool tabs (`tabs.lua`) deleted — den owns tool tabs; owned-session kill moves to `den kill --project` |
 | niri config                    | unchanged in v1 (Mod+N already toggles the panel)                                                                                                                                                                    |
 
@@ -316,11 +317,12 @@ it switches, since naming and labels stay compatible.
   delete `__zmx_*` only after the wrappers have run on den for a few days.
   Day-one tests: the Opened/TitleChanged correlation race; daemon env
   plumbing; event-stream reconnect. Acceptance: closed-window `s host` and
-  panel click reopen reliably; daemon restart and niri restart lose nothing.
+  `den focus` reopen reliably; daemon restart and niri restart lose nothing.
 - **M2 — tools as tabs.** `den tool` (master window + `+new-tab`), launcher
   config, `restore`, nvim plugin demotion, `tabs.lua` deleted.
 - **M3 — clients on the bus.** socket API + events, noctalia service migration
-  (stream child + watchdog + poll fallback).
+  (stream child + watchdog + poll fallback) + the `shared.luau` swap
+  (`den focus` / `den open`). Acceptance adds: panel click reopens reliably.
 - **M4 — status.** OSC 7501 tailing (tool sessions only) + panel badges.
 - **M5 — shareable.** README, config docs, packaging, `den skill` sketch.
   Package names: `den` is taken on crates.io (an unrelated 2022 rsync-diff
@@ -362,7 +364,7 @@ send/history/print-env/gate), `ghostty` (Term backend), `niri` (coupler
 backend v1).
 
 **Soft** (feature-gated, degrade gracefully): `fzf` (`den pick` only),
-`ssh`/`scp` (`den hosts push`, remote refresh).
+`ssh`/`scp` (`den host add` provisioning, remote refresh).
 
 **Dropped vs today's stack:** `fish` (panel actions no longer shell out to
 `fish -c __zmx_resume`), `fd`+`jq` (folder scan goes native — the 36k-folder
@@ -410,6 +412,15 @@ den focus pandale.de/<session>    # or click the panel row
   niri focus. Window liveness = niri (local); session liveness = remote
   `clients`. No new machinery beyond: host registry, self-provisioning,
   session-table merge.
+- **Remote session lifecycle** (verified against running zmx): there is no
+  zmx daemon — each session is its own server process, started on demand by
+  the first `zmx attach` and surviving client death. So nothing needs
+  starting on the host beyond the binary — with one requirement: session
+  processes are children of the user's login session, so **`den host add`
+  checks `loginctl enable-linger` for the user and warns** — without
+  lingering, remote sessions die when the last ssh logout ends the user
+  manager. A host reboot empties its sessions (inherent to the model; the
+  next poll shows it clean).
 - Provisioning (pushing the right-arch static zmx binary + Ghostty terminfo)
   happens inside `den host add`, with user consent implied by adding the
   host — never silently on connect. This absorbs and supersedes `zmx-push`.
@@ -422,7 +433,7 @@ tools = "remote"     # default: launcher runs on the host inside remote zmx
 # tools = "local"    # daemon sshfs-mounts the project under
                      # /run/user/$UID/den/mnt/<host>/ and runs the local
                      # launcher (configs/plugins/LSP local; mount lifecycle
-                     # automatic; inotify caveats of §13.1 apply)
+                     # automatic; inotify does not fire through FUSE)
 ```
 
 Caveats that remain true either way: keystrokes over ssh cost one RTT (fine
@@ -481,8 +492,12 @@ approximately zero: no custom crypto, no stored secrets, no telemetry.
    tests using hostile names (`$(x)`, `;`, backticks, quotes, newlines).
 2. **Binary supply chain.** `den host add` uploads zmx; right-arch releases
    are fetched from the network — a compromised source pushes a trojan to
-   every server. Pinned checksums verified before upload; never silently
-   overwrite a newer remote version; refuse unverified fetches.
+   every server. The trust root is the den binary itself: expected SHA-256
+   hashes for supported zmx releases are compiled into dend at release
+   time; a fetched archive whose hash is not in that table is refused.
+   Never silently overwrite a newer remote version; refuse unverified
+   fetches. (Upstream signatures would be preferred; hashes-in-binary
+   bounds the damage to a den release, not to a fetch.)
 3. **Permission by umask.** The bug class that CI umask differences expose.
    `den.sock` explicitly `0600`; mountpoints created `0700` by den itself,
    verified empty and not a symlink before mounting (mount-over-symlink
@@ -493,8 +508,15 @@ approximately zero: no custom crypto, no stored secrets, no telemetry.
    `zmx list`; control chars stripped from titles; correlation tokens
    unguessable (random 128-bit — a guessed `den:<token>` title must not
    hijack session correlation).
-5. **Protocol scope creep.** No arbitrary-exec op on the daemon socket,
-   ever — the fixed op set is a security boundary, not an inconvenience.
+5. **Protocol scope creep.** No op executes anything *outside the session
+   model*: every launch (`open -- cmd`, `tool`, `ssh`) creates a tracked
+   session visible in registry and events; `send` types into a session the
+   user already owns. Those are execution by design, and the boundary that
+   makes them safe is the user-only socket — the claim to enforce is
+   **nothing runs untracked**. Forbidden is an `exec`-style escape hatch
+   that runs commands with no session, no registry entry, no events. (A
+   `den run` sugar op was considered and dropped: `open -- cmd` already
+   covers it, tracked.)
 6. **Secret leakage.** Scrollback contains everything typed, and
    `den capture` can ship it. The events stream carries metadata only;
    capture is an explicit op; daemon logs never record session output or

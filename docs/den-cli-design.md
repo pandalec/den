@@ -41,7 +41,10 @@ All commands map 1:1 to socket ops (§5 of dend-design.md).
 | `den pick` | `list` + local fzf | picker UI (see §4) |
 | `den events [-j]` | `events` | stream NDJSON until Ctrl-C |
 | `den daemon [status]` | — / `daemon-status` | `den daemon` execs dend (for niri `spawn-at-startup`); `status` queries health |
-| `den config (check\|reload)` | `config-*` | validate / hot-reload |
+| `den config (check\|reload)` | `check`: local; `reload`: `config-reload` | `check` parses and validates with the shared config module — works with the daemon down or broken, exactly when it's needed; `reload` asks a running daemon to hot-reload |
+
+The canonical op set (16 ops) lives in dend-design.md §5; this table is its
+CLI projection — the two must not drift apart.
 
 Ambiguity is exit 3 with the match list printed (Rex contract); unknown
 session = exit 1 `not-found`; unreachable host = exit 2 `unreachable-host`.
@@ -108,7 +111,7 @@ muscle memory and the panel survive the migration untouched.
 - Composition examples:
 
 ```
-den run -s proj:build -- make          # planned op (M4 review): run, capture on exit
+den open proj -- make test            # command runs as a tracked session
 den send proj:vibe "run the tests"
 den capture proj:build --screen | tail -20
 den events -j | jq 'select(.type=="status-changed")'
