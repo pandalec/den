@@ -82,7 +82,10 @@ mod tests {
     fn rejects_lookalikes() {
         assert_eq!(token_from_title("den:xyz"), None);
         assert_eq!(token_from_title("nvim: deadbeef"), None);
-        assert_eq!(token_from_title("den:zzz45678901234567890123456789012 x"), None);
+        assert_eq!(
+            token_from_title("den:zzz45678901234567890123456789012 x"),
+            None
+        );
     }
 
     #[test]

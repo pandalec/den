@@ -58,10 +58,13 @@ pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> Ses
         return SessionKind::Tool;
     }
     let bytes = name.as_bytes();
-    let looks_hashed = bytes.len() > 9
-        && bytes[..8].iter().all(|b| b.is_ascii_hexdigit())
-        && bytes[8] == b'-';
-    if looks_hashed { SessionKind::Project } else { SessionKind::Other }
+    let looks_hashed =
+        bytes.len() > 9 && bytes[..8].iter().all(|b| b.is_ascii_hexdigit()) && bytes[8] == b'-';
+    if looks_hashed {
+        SessionKind::Project
+    } else {
+        SessionKind::Other
+    }
 }
 
 pub fn session_info(
@@ -134,7 +137,10 @@ mod tests {
 
     #[test]
     fn tool_and_ssh_names() {
-        assert_eq!(tool_name("abcd1234-proj", "lazygit"), "abcd1234-proj:lazygit");
+        assert_eq!(
+            tool_name("abcd1234-proj", "lazygit"),
+            "abcd1234-proj:lazygit"
+        );
         assert_eq!(ssh_name("panda@pandale.de"), "ssh-panda_pandale.de");
     }
 
@@ -147,11 +153,26 @@ mod tests {
 
     #[test]
     fn classify_falls_back_to_name_shape() {
-        assert_eq!(classify("abcd1234-proj", &BTreeMap::new(), ""), SessionKind::Project);
-        assert_eq!(classify("abcd1234-proj:lazygit", &BTreeMap::new(), ""), SessionKind::Tool);
-        assert_eq!(classify("ssh-pandale.de", &BTreeMap::new(), ""), SessionKind::Ssh);
-        assert_eq!(classify("randomname", &BTreeMap::new(), "ssh foo"), SessionKind::Ssh);
-        assert_eq!(classify("randomname", &BTreeMap::new(), ""), SessionKind::Other);
+        assert_eq!(
+            classify("abcd1234-proj", &BTreeMap::new(), ""),
+            SessionKind::Project
+        );
+        assert_eq!(
+            classify("abcd1234-proj:lazygit", &BTreeMap::new(), ""),
+            SessionKind::Tool
+        );
+        assert_eq!(
+            classify("ssh-pandale.de", &BTreeMap::new(), ""),
+            SessionKind::Ssh
+        );
+        assert_eq!(
+            classify("randomname", &BTreeMap::new(), "ssh foo"),
+            SessionKind::Ssh
+        );
+        assert_eq!(
+            classify("randomname", &BTreeMap::new(), ""),
+            SessionKind::Other
+        );
     }
 
     #[test]

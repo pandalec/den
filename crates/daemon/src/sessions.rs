@@ -12,8 +12,18 @@ pub struct ZmxSession {
 }
 
 const RESERVED_KEYS: [&str; 12] = [
-    "name", "session_name", "clients", "created", "cwd", "cmd", "args", "pid", "session_pid",
-    "status", "started_in", "start_dir",
+    "name",
+    "session_name",
+    "clients",
+    "created",
+    "cwd",
+    "cmd",
+    "args",
+    "pid",
+    "session_pid",
+    "status",
+    "started_in",
+    "start_dir",
 ];
 
 pub fn parse_list(output: &str) -> Vec<ZmxSession> {
@@ -33,12 +43,7 @@ fn parse_line(line: &str) -> Option<ZmxSession> {
     let line = strip_to_first_field(line)?;
     let fields: Vec<(&str, &str)> = line.split('\t').filter_map(split_field).collect();
 
-    let get = |key: &str| {
-        fields
-            .iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| *v)
-    };
+    let get = |key: &str| fields.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
 
     let name = get("name").or_else(|| get("session_name"))?;
     if get("status") == Some("unreachable") {
@@ -98,10 +103,19 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         assert_eq!(project.name, "abcd1234-den");
         assert_eq!(project.clients, 2);
         assert_eq!(project.created, 1700000000);
-        assert_eq!(project.cwd.as_deref(), Some("file:///home/panda/Git/github.com/den"));
+        assert_eq!(
+            project.cwd.as_deref(),
+            Some("file:///home/panda/Git/github.com/den")
+        );
         assert_eq!(project.cmd, "nvim");
-        assert_eq!(project.labels.get("kind").map(String::as_str), Some("project"));
-        assert_eq!(project.labels.get("dir").map(String::as_str), Some("/home/panda/Git/github.com/den"));
+        assert_eq!(
+            project.labels.get("kind").map(String::as_str),
+            Some("project")
+        );
+        assert_eq!(
+            project.labels.get("dir").map(String::as_str),
+            Some("/home/panda/Git/github.com/den")
+        );
         assert!(!project.labels.contains_key("name"));
         assert!(!project.labels.contains_key("clients"));
 
@@ -148,7 +162,8 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
 
     #[test]
     fn cwd_with_spaces_survives_tab_split() {
-        let out = "name=sp\tclients=0\tcreated=1\tcwd=file:///home/panda/My Projects Folder\tcmd=fish\n";
+        let out =
+            "name=sp\tclients=0\tcreated=1\tcwd=file:///home/panda/My Projects Folder\tcmd=fish\n";
         let sessions = parse_list(out);
         assert_eq!(
             sessions[0].cwd.as_deref(),

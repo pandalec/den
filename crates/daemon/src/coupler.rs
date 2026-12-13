@@ -2,7 +2,7 @@ use crate::registry::{Window, WindowId, WmEvent};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CouplerError {
@@ -21,6 +21,7 @@ pub trait Coupler: Send + Sync {
     async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
 }
 
+#[derive(Default)]
 pub struct NiriState {
     workspaces: HashMap<u64, String>,
 }
@@ -31,9 +32,7 @@ pub struct NiriCoupler {
 
 impl NiriState {
     pub fn new() -> Self {
-        Self {
-            workspaces: HashMap::new(),
-        }
+        Self::default()
     }
 
     pub fn apply(&mut self, event: &niri_ipc::Event) -> Option<WmEvent> {
@@ -51,9 +50,7 @@ impl NiriState {
                     .map(|w| {
                         (
                             w.id,
-                            w.name
-                                .clone()
-                                .unwrap_or_else(|| format!("WS{}", w.idx)),
+                            w.name.clone().unwrap_or_else(|| format!("WS{}", w.idx)),
                         )
                     })
                     .collect();
@@ -90,7 +87,10 @@ impl NiriCoupler {
         }
     }
 
-    async fn request(&self, request: niri_ipc::Request) -> Result<niri_ipc::Response, CouplerError> {
+    async fn request(
+        &self,
+        request: niri_ipc::Request,
+    ) -> Result<niri_ipc::Response, CouplerError> {
         let mut stream = tokio::net::UnixStream::connect(&self.socket_path)
             .await
             .map_err(|e| CouplerError::Unavailable(e.to_string()))?;
@@ -117,23 +117,18 @@ impl NiriCoupler {
             other => {
                 return Err(CouplerError::Protocol(format!(
                     "unexpected reply to Windows: {other:?}"
-                )))
+                )));
             }
         };
         let workspace_names = match self.request(niri_ipc::Request::Workspaces).await? {
             niri_ipc::Response::Workspaces(workspaces) => workspaces
                 .into_iter()
-                .map(|w| {
-                    (
-                        w.id,
-                        w.name.unwrap_or_else(|| format!("WS{}", w.idx)),
-                    )
-                })
+                .map(|w| (w.id, w.name.unwrap_or_else(|| format!("WS{}", w.idx))))
                 .collect::<HashMap<_, _>>(),
             other => {
                 return Err(CouplerError::Protocol(format!(
                     "unexpected reply to Workspaces: {other:?}"
-                )))
+                )));
             }
         };
         Ok(windows
@@ -142,14 +137,18 @@ impl NiriCoupler {
                 id: WindowId(w.id),
                 title: w.title.clone().unwrap_or_default(),
                 app_id: w.app_id.clone(),
-                workspace: w.workspace_id.and_then(|id| workspace_names.get(&id).cloned()),
+                workspace: w
+                    .workspace_id
+                    .and_then(|id| workspace_names.get(&id).cloned()),
             })
             .collect())
     }
 
     pub async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {
         match self
-            .request(niri_ipc::Request::Action(niri_ipc::Action::FocusWindow { id: id.0 }))
+            .request(niri_ipc::Request::Action(niri_ipc::Action::FocusWindow {
+                id: id.0,
+            }))
             .await?
         {
             niri_ipc::Response::Handled => Ok(()),
@@ -181,8 +180,8 @@ impl NiriCoupler {
             .map_err(|e| CouplerError::Unavailable(e.to_string()))?;
         let (rd, mut wr) = stream.into_split();
         let mut lines = tokio::io::BufReader::new(rd).lines();
-        let mut request = serde_json::to_string(&niri_ipc::Request::EventStream)
-            .expect("request serializes");
+        let mut request =
+            serde_json::to_string(&niri_ipc::Request::EventStream).expect("request serializes");
         request.push('\n');
         wr.write_all(request.as_bytes())
             .await
@@ -192,14 +191,14 @@ impl NiriCoupler {
             .await
             .map_err(|e| CouplerError::Protocol(e.to_string()))?
             .ok_or_else(|| CouplerError::Protocol("niri closed without a reply".into()))?;
-        let reply: niri_ipc::Reply = serde_json::from_str(&reply_line)
-            .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+        let reply: niri_ipc::Reply =
+            serde_json::from_str(&reply_line).map_err(|e| CouplerError::Protocol(e.to_string()))?;
         match reply {
             Ok(niri_ipc::Response::Handled) => {}
             Ok(other) => {
                 return Err(CouplerError::Protocol(format!(
                     "unexpected reply to EventStream: {other:?}"
-                )))
+                )));
             }
             Err(msg) => return Err(CouplerError::ActionFailed(msg)),
         }
@@ -209,8 +208,8 @@ impl NiriCoupler {
             .await
             .map_err(|e| CouplerError::Protocol(e.to_string()))?
         {
-            let event: niri_ipc::Event = serde_json::from_str(&line)
-                .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+            let event: niri_ipc::Event =
+                serde_json::from_str(&line).map_err(|e| CouplerError::Protocol(e.to_string()))?;
             if let Some(wm_event) = state.apply(&event) {
                 tx.send(wm_event)
                     .await
@@ -241,7 +240,7 @@ mod tests {
     use super::*;
     use niri_ipc::{Event, WindowLayout};
     use std::time::Duration;
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::UnixListener;
 
     fn niri_window(id: u64, title: Option<&str>, workspace_id: Option<u64>) -> niri_ipc::Window {
@@ -290,7 +289,9 @@ mod tests {
         );
         assert_eq!(
             state.apply(&Event::WindowFocusChanged { id: Some(9) }),
-            Some(WmEvent::FocusChanged { id: Some(WindowId(9)) })
+            Some(WmEvent::FocusChanged {
+                id: Some(WindowId(9))
+            })
         );
         assert_eq!(
             state.apply(&Event::WindowFocusChanged { id: None }),
@@ -302,7 +303,10 @@ mod tests {
     fn unrelated_events_are_ignored() {
         let mut state = NiriState::new();
         assert_eq!(state.apply(&Event::KeyboardLayoutSwitched { idx: 1 }), None);
-        assert_eq!(state.apply(&Event::OverviewOpenedOrClosed { is_open: true }), None);
+        assert_eq!(
+            state.apply(&Event::OverviewOpenedOrClosed { is_open: true }),
+            None
+        );
     }
 
     #[test]
@@ -318,7 +322,12 @@ mod tests {
             is_focused: true,
             active_window_id: None,
         };
-        assert_eq!(state.apply(&Event::WorkspacesChanged { workspaces: vec![ws] }), None);
+        assert_eq!(
+            state.apply(&Event::WorkspacesChanged {
+                workspaces: vec![ws]
+            }),
+            None
+        );
         let event = Event::WindowOpenedOrChanged {
             window: niri_window(4, Some("x"), Some(2)),
         };
@@ -339,7 +348,9 @@ mod tests {
         stream: &mut (impl tokio::io::AsyncWriteExt + Unpin),
         value: &impl serde::Serialize,
     ) -> std::io::Result<()> {
-        stream.write_all(serde_json::to_string(value).unwrap().as_bytes()).await?;
+        stream
+            .write_all(serde_json::to_string(value).unwrap().as_bytes())
+            .await?;
         stream.write_all(b"\n").await
     }
 
@@ -387,7 +398,10 @@ mod tests {
         std::fs::remove_file(&path).ok();
         std::fs::create_dir_all(&dir).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
-        let windows = vec![niri_window(1, Some("a"), None), niri_window(2, Some("b"), None)];
+        let windows = vec![
+            niri_window(1, Some("a"), None),
+            niri_window(2, Some("b"), None),
+        ];
         let task = tokio::spawn(fake_niri(listener, 2, windows, vec![]));
         let coupler = NiriCoupler::new(&path);
         let snapshot = coupler.snapshot().await.unwrap();
@@ -429,7 +443,9 @@ mod tests {
             let mut lines = BufReader::new(rd).lines();
             let _: niri_ipc::Request =
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled)).await.unwrap();
+            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled))
+                .await
+                .unwrap();
             write_line(
                 &mut wr,
                 &Event::WindowOpenedOrChanged {
@@ -445,8 +461,12 @@ mod tests {
             let mut lines = BufReader::new(rd).lines();
             let _: niri_ipc::Request =
                 serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled)).await.unwrap();
-            write_line(&mut wr, &Event::WindowClosed { id: 1 }).await.unwrap();
+            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled))
+                .await
+                .unwrap();
+            write_line(&mut wr, &Event::WindowClosed { id: 1 })
+                .await
+                .unwrap();
         });
 
         let loop_task = tokio::spawn(async move {

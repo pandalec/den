@@ -1,4 +1,4 @@
-use crate::token::{token_from_title, Token};
+use crate::token::{Token, token_from_title};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -29,6 +29,7 @@ pub struct Entry {
     pub token: Token,
     pub backend: String,
     pub window: Option<WindowId>,
+    #[allow(dead_code)]
     pub display: String,
     #[serde(default)]
     pub title: String,
@@ -39,7 +40,6 @@ pub struct Entry {
 #[derive(Debug, Clone)]
 struct Pending {
     session: String,
-    display: String,
     deadline: u64,
 }
 
@@ -98,7 +98,6 @@ impl Registry {
             token,
             Pending {
                 session: session.to_string(),
-                display: display.to_string(),
                 deadline: now + GRACE_WINDOW_MS,
             },
         );
@@ -141,7 +140,9 @@ impl Registry {
                 for e in self.entries.values_mut() {
                     if e.window == Some(*id) {
                         e.window = None;
-                        out.push(CoreEvent::WindowClosed { session: e.session.clone() });
+                        out.push(CoreEvent::WindowClosed {
+                            session: e.session.clone(),
+                        });
                     }
                 }
                 if self.focused == Some(*id) {
@@ -158,14 +159,17 @@ impl Registry {
 
     fn correlate(&mut self, id: WindowId, title: &str, _now: u64) -> Option<String> {
         let token = token_from_title(title)?;
-        if let Some(p) = self.pending.remove(&token) {
-            if let Some(e) = self.entries.get_mut(&p.session) {
-                e.window = Some(id);
-                e.title = title.to_string();
-                return Some(p.session);
-            }
+        if let Some(p) = self.pending.remove(&token)
+            && let Some(e) = self.entries.get_mut(&p.session)
+        {
+            e.window = Some(id);
+            e.title = title.to_string();
+            return Some(p.session);
         }
-        if let Some(e) = self.entries.values_mut().find(|e| e.token == token && e.window.is_none())
+        if let Some(e) = self
+            .entries
+            .values_mut()
+            .find(|e| e.token == token && e.window.is_none())
         {
             e.window = Some(id);
             e.title = title.to_string();
@@ -188,9 +192,7 @@ impl Registry {
             .into_iter()
             .map(|(token, p)| {
                 self.expired.insert(token, p.clone());
-                CoreEvent::PendingExpired {
-                    session: p.session,
-                }
+                CoreEvent::PendingExpired { session: p.session }
             })
             .collect()
     }
@@ -205,30 +207,31 @@ impl Registry {
         }
         let expired = std::mem::take(&mut self.expired);
         for (token, p) in expired {
-            if let Some(&id) = by_token.get(&token) {
-                if let Some(e) = self.entries.get_mut(&p.session) {
-                    if e.window.is_none() {
-                        e.window = Some(id);
-                        summary.late_matched += 1;
-                    }
-                }
+            if let Some(&id) = by_token.get(&token)
+                && let Some(e) = self.entries.get_mut(&p.session)
+                && e.window.is_none()
+            {
+                e.window = Some(id);
+                summary.late_matched += 1;
             }
         }
         for e in self.entries.values_mut() {
-            if let Some(id) = e.window {
-                if !windows.iter().any(|w| w.id == id) {
-                    e.window = None;
-                    summary.lost += 1;
-                }
+            if let Some(id) = e.window
+                && !windows.iter().any(|w| w.id == id)
+            {
+                e.window = None;
+                summary.lost += 1;
             }
-            if e.window.is_none() {
-                if let Some(&id) = by_token.get(&e.token) {
-                    e.window = Some(id);
-                    summary.correlated += 1;
-                }
+            if e.window.is_none()
+                && let Some(&id) = by_token.get(&e.token)
+            {
+                e.window = Some(id);
+                summary.correlated += 1;
             }
         }
-        self.focused = self.focused.filter(|id| windows.iter().any(|w| w.id == *id));
+        self.focused = self
+            .focused
+            .filter(|id| windows.iter().any(|w| w.id == *id));
         summary
     }
 
@@ -354,9 +357,12 @@ mod tests {
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
         let events = r.on_event(&WmEvent::Closed(WindowId(5)), NOW + 50);
-        assert_eq!(events, vec![CoreEvent::WindowClosed {
-            session: "abcd1234-proj".to_string()
-        }]);
+        assert_eq!(
+            events,
+            vec![CoreEvent::WindowClosed {
+                session: "abcd1234-proj".to_string()
+            }]
+        );
         assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
     }
 
@@ -387,12 +393,25 @@ mod tests {
         r.on_event(&WmEvent::Opened(window(1, &t1)), NOW);
         r.on_event(&WmEvent::Opened(window(2, &t2)), NOW);
         let summary = r.reconcile(&[window(1, &t1), window(2, &t2)]);
-        assert_eq!(summary, ReconcileSummary { correlated: 0, lost: 0, late_matched: 0 });
-        assert_eq!(r.focus("aaaa1111-one"), FocusDecision::FocusWindow(WindowId(1)));
+        assert_eq!(
+            summary,
+            ReconcileSummary {
+                correlated: 0,
+                lost: 0,
+                late_matched: 0
+            }
+        );
+        assert_eq!(
+            r.focus("aaaa1111-one"),
+            FocusDecision::FocusWindow(WindowId(1))
+        );
         let summary = r.reconcile(&[window(2, &t2)]);
         assert_eq!(summary.lost, 1);
         assert_eq!(r.focus("aaaa1111-one"), FocusDecision::Reattach);
-        assert_eq!(r.focus("bbbb2222-two"), FocusDecision::FocusWindow(WindowId(2)));
+        assert_eq!(
+            r.focus("bbbb2222-two"),
+            FocusDecision::FocusWindow(WindowId(2))
+        );
     }
 
     #[test]
@@ -412,7 +431,12 @@ mod tests {
         let mut r = Registry::new();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
-        r.on_event(&WmEvent::FocusChanged { id: Some(WindowId(5)) }, NOW + 1);
+        r.on_event(
+            &WmEvent::FocusChanged {
+                id: Some(WindowId(5)),
+            },
+            NOW + 1,
+        );
         assert_eq!(r.focused(), Some(WindowId(5)));
         r.on_event(&WmEvent::Closed(WindowId(5)), NOW + 2);
         assert_eq!(r.focused(), None);
