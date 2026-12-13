@@ -1,0 +1,167 @@
+use den_protocol::{SessionInfo, SessionKind};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+pub fn slug(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+pub fn dir_hash(dir: &Path) -> String {
+    let dir_str = dir.to_string_lossy();
+    let d = Sha256::digest(dir_str.as_bytes());
+    d.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn project_name(dir: &Path) -> String {
+    let base = Path::new(dir)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    format!("{}-{}", dir_hash(dir), slug(&base))
+}
+
+pub fn tool_name(project: &str, tool: &str) -> String {
+    format!("{project}:{}", slug(tool))
+}
+
+pub fn ssh_name(host: &str) -> String {
+    format!("ssh-{}", slug(host))
+}
+
+pub fn project_of_tool(name: &str) -> Option<&str> {
+    let (project, tool) = name.rsplit_once(':')?;
+    (!tool.is_empty() && !project.is_empty()).then_some(project)
+}
+
+pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> SessionKind {
+    if let Some(kind) = labels.get("kind") {
+        match kind.as_str() {
+            "project" => return SessionKind::Project,
+            "tool" => return SessionKind::Tool,
+            "ssh" => return SessionKind::Ssh,
+            _ => {}
+        }
+    }
+    if name.starts_with("ssh-") || cmd.starts_with("ssh") {
+        return SessionKind::Ssh;
+    }
+    if name.rsplit_once(':').is_some() {
+        return SessionKind::Tool;
+    }
+    let bytes = name.as_bytes();
+    let looks_hashed = bytes.len() > 9
+        && bytes[..8].iter().all(|b| b.is_ascii_hexdigit())
+        && bytes[8] == b'-';
+    if looks_hashed { SessionKind::Project } else { SessionKind::Other }
+}
+
+pub fn session_info(
+    name: &str,
+    clients: u32,
+    created: u64,
+    cwd: Option<String>,
+    cmd: &str,
+    labels: &BTreeMap<String, String>,
+    window_alive: Option<bool>,
+) -> SessionInfo {
+    let kind = classify(name, labels, cmd);
+    let display = match &kind {
+        SessionKind::Project => name
+            .split_once('-')
+            .map(|(_, d)| d.to_string())
+            .unwrap_or_else(|| name.to_string()),
+        SessionKind::Tool => project_of_tool(name)
+            .and_then(|p| p.split_once('-').map(|(_, d)| d.to_string()))
+            .unwrap_or_else(|| name.to_string()),
+        SessionKind::Ssh => labels
+            .get("host")
+            .cloned()
+            .or_else(|| name.strip_prefix("ssh-").map(|s| s.to_string()))
+            .unwrap_or_else(|| name.to_string()),
+        SessionKind::Other => name.to_string(),
+    };
+    SessionInfo {
+        name: name.to_string(),
+        kind,
+        attached: clients > 0,
+        created,
+        cwd,
+        host: None,
+        display,
+        project: labels.get("project").cloned().or_else(|| {
+            project_of_tool(name)
+                .filter(|p| p.contains('-'))
+                .map(|p| p.to_string())
+        }),
+        window_alive,
+        labels: labels.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_name_is_stable_and_slugified() {
+        let a = project_name(Path::new("/home/panda/Git/github.com/den"));
+        let b = project_name(Path::new("/home/panda/Git/github.com/den"));
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 8 + 1 + 3);
+        assert!(a.ends_with("-den"));
+        assert!(a[..8].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn hostile_dir_names_are_neutralized() {
+        let n = project_name(Path::new("/tmp/$(rm -rf); `x`"));
+        for c in "$();`\\\n\0".chars() {
+            assert!(!n.contains(c), "name contains hostile char {c:?}: {n}");
+        }
+        assert!(n.ends_with("x_"));
+        assert!(n[..9].ends_with('-'));
+        assert!(n[..8].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn tool_and_ssh_names() {
+        assert_eq!(tool_name("abcd1234-proj", "lazygit"), "abcd1234-proj:lazygit");
+        assert_eq!(ssh_name("panda@pandale.de"), "ssh-panda_pandale.de");
+    }
+
+    #[test]
+    fn classify_prefers_labels() {
+        let mut labels = BTreeMap::new();
+        labels.insert("kind".to_string(), "ssh".to_string());
+        assert_eq!(classify("whatever", &labels, ""), SessionKind::Ssh);
+    }
+
+    #[test]
+    fn classify_falls_back_to_name_shape() {
+        assert_eq!(classify("abcd1234-proj", &BTreeMap::new(), ""), SessionKind::Project);
+        assert_eq!(classify("abcd1234-proj:lazygit", &BTreeMap::new(), ""), SessionKind::Tool);
+        assert_eq!(classify("ssh-pandale.de", &BTreeMap::new(), ""), SessionKind::Ssh);
+        assert_eq!(classify("randomname", &BTreeMap::new(), "ssh foo"), SessionKind::Ssh);
+        assert_eq!(classify("randomname", &BTreeMap::new(), ""), SessionKind::Other);
+    }
+
+    #[test]
+    fn info_groups_tools_by_project_label() {
+        let mut labels = BTreeMap::new();
+        labels.insert("project".to_string(), "abcd1234-proj".to_string());
+        labels.insert("kind".to_string(), "tool".to_string());
+        let info = session_info("abcd1234-proj:vibe", 0, 0, None, "", &labels, Some(false));
+        assert_eq!(info.project.as_deref(), Some("abcd1234-proj"));
+        assert_eq!(info.display, "proj");
+        assert!(!info.attached);
+    }
+}

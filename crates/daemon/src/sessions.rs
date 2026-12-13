@@ -1,0 +1,166 @@
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZmxSession {
+    pub name: String,
+    pub clients: u32,
+    pub created: u64,
+    pub cwd: Option<String>,
+    pub cmd: String,
+    pub args: String,
+    pub labels: BTreeMap<String, String>,
+}
+
+const RESERVED_KEYS: [&str; 12] = [
+    "name", "session_name", "clients", "created", "cwd", "cmd", "args", "pid", "session_pid",
+    "status", "started_in", "start_dir",
+];
+
+pub fn parse_list(output: &str) -> Vec<ZmxSession> {
+    output
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter(|line| !line.trim_start().starts_with("no sessions"))
+        .filter_map(parse_line)
+        .collect()
+}
+
+fn parse_line(line: &str) -> Option<ZmxSession> {
+    let line = line
+        .strip_prefix("→ ")
+        .or_else(|| line.strip_prefix("→\t"))
+        .unwrap_or(line);
+    let line = strip_to_first_field(line)?;
+    let fields: Vec<(&str, &str)> = line.split('\t').filter_map(split_field).collect();
+
+    let get = |key: &str| {
+        fields
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| *v)
+    };
+
+    let name = get("name").or_else(|| get("session_name"))?;
+    if get("status") == Some("unreachable") {
+        return None;
+    }
+
+    let labels = fields
+        .iter()
+        .filter(|(k, _)| !RESERVED_KEYS.contains(k))
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+
+    Some(ZmxSession {
+        name: name.to_string(),
+        clients: get("clients").and_then(|v| v.parse().ok()).unwrap_or(0),
+        created: get("created").and_then(|v| v.parse().ok()).unwrap_or(0),
+        cwd: get("cwd").filter(|v| !v.is_empty()).map(str::to_string),
+        cmd: get("cmd").unwrap_or_default().to_string(),
+        args: get("args").unwrap_or_default().to_string(),
+        labels,
+    })
+}
+
+fn strip_to_first_field(line: &str) -> Option<&str> {
+    for prefix in ["name=", "session_name="] {
+        if line.starts_with(prefix) {
+            return Some(line);
+        }
+    }
+    line.find("name=")
+        .or_else(|| line.find("session_name="))
+        .map(|i| &line[i..])
+}
+
+fn split_field(field: &str) -> Option<(&str, &str)> {
+    let (k, v) = field.split_once('=')?;
+    (!k.is_empty()).then_some((k, v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = "\
+→ name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=project\tdir=/home/panda/Git/github.com/den
+name=abcd1234-den:vibe\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Git/github.com/den\tcmd=zmx\targs=\towner=panda\tkind=tool\tproject=abcd1234-den
+name=ssh-pandale.de\tclients=1\tcreated=1700000100\tcwd=file:///home/panda\tcmd=ssh\targs=pandale.de
+name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
+";
+
+    #[test]
+    fn parses_core_fields_and_labels() {
+        let sessions = parse_list(SAMPLE);
+        assert_eq!(sessions.len(), 4);
+
+        let project = &sessions[0];
+        assert_eq!(project.name, "abcd1234-den");
+        assert_eq!(project.clients, 2);
+        assert_eq!(project.created, 1700000000);
+        assert_eq!(project.cwd.as_deref(), Some("file:///home/panda/Git/github.com/den"));
+        assert_eq!(project.cmd, "nvim");
+        assert_eq!(project.labels.get("kind").map(String::as_str), Some("project"));
+        assert_eq!(project.labels.get("dir").map(String::as_str), Some("/home/panda/Git/github.com/den"));
+        assert!(!project.labels.contains_key("name"));
+        assert!(!project.labels.contains_key("clients"));
+
+        let ssh = &sessions[2];
+        assert_eq!(ssh.cmd, "ssh");
+        assert_eq!(ssh.args, "pandale.de");
+    }
+
+    #[test]
+    fn strips_current_session_arrow() {
+        let sessions = parse_list(SAMPLE);
+        assert_eq!(sessions[0].name, "abcd1234-den");
+    }
+
+    #[test]
+    fn unknown_fields_are_labels() {
+        let sessions = parse_list(SAMPLE);
+        assert_eq!(sessions[3].name, "randomsession");
+        assert!(sessions[3].labels.is_empty());
+    }
+
+    #[test]
+    fn empty_output_and_no_sessions_line() {
+        assert!(parse_list("").is_empty());
+        assert!(parse_list("no sessions").is_empty());
+        assert!(parse_list("\n\nno sessions\n").is_empty());
+    }
+
+    #[test]
+    fn skips_unreachable_zombie_sockets() {
+        let out = "name=dead\tclients=0\tcreated=1\tcwd=\tstatus=unreachable\nname=alive\tclients=0\tcreated=2\tcwd=\n";
+        let sessions = parse_list(out);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].name, "alive");
+    }
+
+    #[test]
+    fn accepts_key_aliases() {
+        let out = "name=alias\tclients=0\tcreated=9\tstarted_in=/tmp\tsession_pid=123\n";
+        let sessions = parse_list(out);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].name, "alias");
+    }
+
+    #[test]
+    fn cwd_with_spaces_survives_tab_split() {
+        let out = "name=sp\tclients=0\tcreated=1\tcwd=file:///home/panda/My Projects Folder\tcmd=fish\n";
+        let sessions = parse_list(out);
+        assert_eq!(
+            sessions[0].cwd.as_deref(),
+            Some("file:///home/panda/My Projects Folder")
+        );
+    }
+
+    #[test]
+    fn malformed_lines_are_skipped_not_fatal() {
+        let out = "garbage without any fields\n\t\t\nname=ok\tclients=0\tcreated=1\n";
+        let sessions = parse_list(out);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].name, "ok");
+    }
+}

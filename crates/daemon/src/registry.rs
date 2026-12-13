@@ -1,0 +1,428 @@
+use crate::token::{token_from_title, Token};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+pub const GRACE_WINDOW_MS: u64 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct WindowId(pub u64);
+
+#[derive(Debug, Clone)]
+pub struct Window {
+    pub id: WindowId,
+    pub title: String,
+    pub app_id: Option<String>,
+    pub workspace: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum WmEvent {
+    Opened(Window),
+    Closed(WindowId),
+    TitleChanged { id: WindowId, title: String },
+    FocusChanged { id: Option<WindowId> },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Entry {
+    pub session: String,
+    pub token: Token,
+    pub backend: String,
+    pub window: Option<WindowId>,
+    pub display: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub launched_at: u64,
+}
+
+#[derive(Debug, Clone)]
+struct Pending {
+    session: String,
+    display: String,
+    deadline: u64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoreEvent {
+    WindowOpened { session: String, id: WindowId },
+    WindowClosed { session: String },
+    FocusChanged { id: Option<WindowId> },
+    PendingExpired { session: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusDecision {
+    FocusWindow(WindowId),
+    Reattach,
+    Unknown,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct ReconcileSummary {
+    pub correlated: usize,
+    pub lost: usize,
+    pub late_matched: usize,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Registry {
+    entries: HashMap<String, Entry>,
+    #[serde(skip)]
+    pending: HashMap<Token, Pending>,
+    #[serde(skip)]
+    expired: HashMap<Token, Pending>,
+    #[serde(skip)]
+    focused: Option<WindowId>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.values()
+    }
+
+    pub fn entry(&self, session: &str) -> Option<&Entry> {
+        self.entries.get(session)
+    }
+
+    pub fn focused(&self) -> Option<WindowId> {
+        self.focused
+    }
+
+    pub fn register_launch(&mut self, session: &str, token: Token, display: &str, now: u64) {
+        self.pending.insert(
+            token,
+            Pending {
+                session: session.to_string(),
+                display: display.to_string(),
+                deadline: now + GRACE_WINDOW_MS,
+            },
+        );
+        self.entries.insert(
+            session.to_string(),
+            Entry {
+                session: session.to_string(),
+                token,
+                backend: String::new(),
+                window: None,
+                display: display.to_string(),
+                title: String::new(),
+                launched_at: now,
+            },
+        );
+    }
+
+    pub fn on_event(&mut self, event: &WmEvent, now: u64) -> Vec<CoreEvent> {
+        match event {
+            WmEvent::Opened(w) => match self.correlate(w.id, &w.title, now) {
+                Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
+                None => Vec::new(),
+            },
+            WmEvent::TitleChanged { id, title } => {
+                if let Some(e) = self.entries.values_mut().find(|e| e.window == Some(*id)) {
+                    e.title = title.clone();
+                }
+                match self.correlate(*id, title, now) {
+                    Some(session) => vec![CoreEvent::WindowOpened { session, id: *id }],
+                    None => Vec::new(),
+                }
+            }
+            WmEvent::Closed(id) => {
+                let mut out = Vec::new();
+                for e in self.entries.values_mut() {
+                    if e.window == Some(*id) {
+                        e.window = None;
+                        out.push(CoreEvent::WindowClosed { session: e.session.clone() });
+                    }
+                }
+                if self.focused == Some(*id) {
+                    self.focused = None;
+                }
+                out
+            }
+            WmEvent::FocusChanged { id } => {
+                self.focused = *id;
+                vec![CoreEvent::FocusChanged { id: *id }]
+            }
+        }
+    }
+
+    fn correlate(&mut self, id: WindowId, title: &str, _now: u64) -> Option<String> {
+        let token = token_from_title(title)?;
+        if let Some(p) = self.pending.remove(&token) {
+            if let Some(e) = self.entries.get_mut(&p.session) {
+                e.window = Some(id);
+                e.title = title.to_string();
+                return Some(p.session);
+            }
+        }
+        if let Some(e) = self.entries.values_mut().find(|e| e.token == token && e.window.is_none())
+        {
+            e.window = Some(id);
+            e.title = title.to_string();
+            return Some(e.session.clone());
+        }
+        None
+    }
+
+    pub fn sweep_expired(&mut self, now: u64) -> Vec<CoreEvent> {
+        let mut newly_expired: Vec<(Token, Pending)> = Vec::new();
+        self.pending.retain(|token, p| {
+            if p.deadline < now {
+                newly_expired.push((*token, p.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        newly_expired
+            .into_iter()
+            .map(|(token, p)| {
+                self.expired.insert(token, p.clone());
+                CoreEvent::PendingExpired {
+                    session: p.session,
+                }
+            })
+            .collect()
+    }
+
+    pub fn reconcile(&mut self, windows: &[Window]) -> ReconcileSummary {
+        let mut summary = ReconcileSummary::default();
+        let mut by_token: HashMap<Token, WindowId> = HashMap::new();
+        for w in windows {
+            if let Some(t) = token_from_title(&w.title) {
+                by_token.insert(t, w.id);
+            }
+        }
+        let expired = std::mem::take(&mut self.expired);
+        for (token, p) in expired {
+            if let Some(&id) = by_token.get(&token) {
+                if let Some(e) = self.entries.get_mut(&p.session) {
+                    if e.window.is_none() {
+                        e.window = Some(id);
+                        summary.late_matched += 1;
+                    }
+                }
+            }
+        }
+        for e in self.entries.values_mut() {
+            if let Some(id) = e.window {
+                if !windows.iter().any(|w| w.id == id) {
+                    e.window = None;
+                    summary.lost += 1;
+                }
+            }
+            if e.window.is_none() {
+                if let Some(&id) = by_token.get(&e.token) {
+                    e.window = Some(id);
+                    summary.correlated += 1;
+                }
+            }
+        }
+        self.focused = self.focused.filter(|id| windows.iter().any(|w| w.id == *id));
+        summary
+    }
+
+    pub fn retain_sessions(&mut self, live: &dyn Fn(&str) -> bool) {
+        self.entries.retain(|name, _| live(name));
+        self.pending.retain(|_, p| live(&p.session));
+        self.expired.retain(|_, p| live(&p.session));
+    }
+
+    pub fn focus(&self, session: &str) -> FocusDecision {
+        match self.entries.get(session) {
+            Some(e) => match e.window {
+                Some(id) => FocusDecision::FocusWindow(id),
+                None => FocusDecision::Reattach,
+            },
+            None => FocusDecision::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::token::title_for;
+
+    const NOW: u64 = 1_000;
+
+    fn launched(registry: &mut Registry, session: &str) -> (Token, String) {
+        let token = Token::generate();
+        let display = "proj";
+        registry.register_launch(session, token, display, NOW);
+        (token, title_for(&token, display))
+    }
+
+    fn window(id: u64, title: &str) -> Window {
+        Window {
+            id: WindowId(id),
+            title: title.to_string(),
+            app_id: None,
+            workspace: None,
+        }
+    }
+
+    #[test]
+    fn correlation_via_opened_with_title() {
+        let mut r = Registry::new();
+        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let events = r.on_event(&WmEvent::Opened(window(7, &title)), NOW + 10);
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(7))
+        );
+        assert_eq!(events.len(), 1);
+        let _ = token;
+    }
+
+    #[test]
+    fn correlation_via_title_changed_inside_grace() {
+        let mut r = Registry::new();
+        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let events = r.on_event(
+            &WmEvent::TitleChanged {
+                id: WindowId(9),
+                title: title.clone(),
+            },
+            NOW + 100,
+        );
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(9))
+        );
+        assert_eq!(events.len(), 1);
+        let _ = token;
+    }
+
+    #[test]
+    fn correlation_after_grace_via_identity_not_deadline() {
+        let mut r = Registry::new();
+        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let expired = r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        assert_eq!(expired.len(), 1);
+        let events = r.on_event(
+            &WmEvent::TitleChanged {
+                id: WindowId(3),
+                title: title.clone(),
+            },
+            NOW + GRACE_WINDOW_MS + 2,
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(3))
+        );
+        let _ = token;
+    }
+
+    #[test]
+    fn window_after_grace_without_events_caught_by_snapshot_sweep() {
+        let mut r = Registry::new();
+        let (token, title) = launched(&mut r, "abcd1234-proj");
+        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        let summary = r.reconcile(&[window(3, &title)]);
+        assert_eq!(summary.late_matched, 1);
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(3))
+        );
+        let _ = token;
+    }
+
+    #[test]
+    fn window_never_appears_expires_quietly() {
+        let mut r = Registry::new();
+        launched(&mut r, "abcd1234-proj");
+        let expired = r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        assert_eq!(expired.len(), 1);
+        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+    }
+
+    #[test]
+    fn closed_window_means_reattach_not_loss() {
+        let mut r = Registry::new();
+        let (_, title) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
+        let events = r.on_event(&WmEvent::Closed(WindowId(5)), NOW + 50);
+        assert_eq!(events, vec![CoreEvent::WindowClosed {
+            session: "abcd1234-proj".to_string()
+        }]);
+        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+    }
+
+    #[test]
+    fn title_change_after_correlation_updates_display_only() {
+        let mut r = Registry::new();
+        let (_, title) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
+        r.on_event(
+            &WmEvent::TitleChanged {
+                id: WindowId(5),
+                title: "fish".to_string(),
+            },
+            NOW + 10,
+        );
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(5))
+        );
+        assert_eq!(r.entry("abcd1234-proj").unwrap().title, "fish");
+    }
+
+    #[test]
+    fn stream_death_reconcile_recovers_all_mappings() {
+        let mut r = Registry::new();
+        let (_, t1) = launched(&mut r, "aaaa1111-one");
+        let (_, t2) = launched(&mut r, "bbbb2222-two");
+        r.on_event(&WmEvent::Opened(window(1, &t1)), NOW);
+        r.on_event(&WmEvent::Opened(window(2, &t2)), NOW);
+        let summary = r.reconcile(&[window(1, &t1), window(2, &t2)]);
+        assert_eq!(summary, ReconcileSummary { correlated: 0, lost: 0, late_matched: 0 });
+        assert_eq!(r.focus("aaaa1111-one"), FocusDecision::FocusWindow(WindowId(1)));
+        let summary = r.reconcile(&[window(2, &t2)]);
+        assert_eq!(summary.lost, 1);
+        assert_eq!(r.focus("aaaa1111-one"), FocusDecision::Reattach);
+        assert_eq!(r.focus("bbbb2222-two"), FocusDecision::FocusWindow(WindowId(2)));
+    }
+
+    #[test]
+    fn unguessable_title_from_other_window_is_ignored() {
+        let mut r = Registry::new();
+        launched(&mut r, "abcd1234-proj");
+        let events = r.on_event(
+            &WmEvent::Opened(window(1, "den:00000000000000000000000000000000 fake")),
+            NOW,
+        );
+        assert!(events.is_empty());
+        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+    }
+
+    #[test]
+    fn focus_event_tracks_focus() {
+        let mut r = Registry::new();
+        let (_, title) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
+        r.on_event(&WmEvent::FocusChanged { id: Some(WindowId(5)) }, NOW + 1);
+        assert_eq!(r.focused(), Some(WindowId(5)));
+        r.on_event(&WmEvent::Closed(WindowId(5)), NOW + 2);
+        assert_eq!(r.focused(), None);
+    }
+
+    #[test]
+    fn persistence_round_trip_keeps_entries_not_pending() {
+        let mut r = Registry::new();
+        let (_, title) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
+        let json = serde_json::to_string(&r).unwrap();
+        let back: Registry = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(5))
+        );
+    }
+}
