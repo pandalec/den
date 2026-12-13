@@ -119,6 +119,22 @@ async fn run() -> Result<(), String> {
         }
     });
 
+    let daemon_for_shutdown = daemon.clone();
+    tokio::spawn(async move {
+        let sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        let sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+        let (mut sigterm, mut sigint) = match (sigterm, sigint) {
+            (Ok(t), Ok(i)) => (t, i),
+            _ => return,
+        };
+        tokio::select! {
+            _ = sigterm.recv() => {}
+            _ = sigint.recv() => {}
+        }
+        daemon_for_shutdown.shutdown().await;
+        std::process::exit(0);
+    });
+
     std::fs::create_dir_all(den_daemon::remote::ssh_cache_dir()).ok();
     let mut host_rx = host_rx;
     let daemon_for_hosts = daemon.clone();

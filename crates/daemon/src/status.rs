@@ -1,10 +1,9 @@
 use crate::bus::EventBus;
+use async_trait::async_trait;
 use den_protocol::Event;
 use std::collections::HashMap;
-use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use tokio::io::AsyncRead;
 use tokio::task::JoinHandle;
 
@@ -58,44 +57,19 @@ fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
     buf.windows(needle.len()).position(|w| w == needle)
 }
 
-pub struct TailStream {
-    _child: tokio::process::Child,
-    stdout: tokio::process::ChildStdout,
-}
-
-impl AsyncRead for TailStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stdout).poll_read(cx, buf)
-    }
-}
-
+#[async_trait]
 pub trait TailSpawner: Send + Sync {
-    fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>>;
+    async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>>;
 }
 
-pub struct ZmxTailSpawner;
+#[derive(Default)]
+pub struct ZmxIpcTailSpawner;
 
-impl TailSpawner for ZmxTailSpawner {
-    fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
-        let mut child = tokio::process::Command::new("zmx")
-            .arg("tail")
-            .arg("--raw")
-            .arg(session)
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .spawn()
-            .ok()?;
-        let stdout = child.stdout.take()?;
-        Some(Box::pin(TailStream {
-            _child: child,
-            stdout,
-        }))
+#[async_trait]
+impl TailSpawner for ZmxIpcTailSpawner {
+    async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        let stream = crate::zmx_ipc::subscribe_tail(session).await?;
+        Some(Box::pin(stream))
     }
 }
 
@@ -122,24 +96,29 @@ impl StatusTracker {
         }
     }
 
-    pub fn update_table(&self, tool_sessions: Vec<String>) {
+    pub async fn update_table(&self, tool_sessions: Vec<String>) {
         let inner = self.inner.clone();
-        let mut tails = inner.tails.lock().expect("tails lock");
         for name in tool_sessions.iter() {
-            if !tails.contains_key(name) {
-                let Some(stream) = inner.spawner.spawn(name) else {
-                    continue;
-                };
-                let task_inner = inner.clone();
-                let task_name = name.clone();
-                let handle = tokio::spawn(async move {
-                    StatusTracker::tail_loop(task_inner, stream, &task_name).await;
-                });
-                tails.insert(name.clone(), handle);
+            if inner.tails.lock().expect("tails lock").contains_key(name) {
+                continue;
             }
+            let Some(stream) = inner.spawner.spawn(name).await else {
+                continue;
+            };
+            let task_inner = inner.clone();
+            let task_name = name.clone();
+            let handle = tokio::spawn(async move {
+                StatusTracker::tail_loop(task_inner, stream, &task_name).await;
+            });
+            let mut tails = inner.tails.lock().expect("tails lock");
+            tails.entry(name.clone()).or_insert(handle);
         }
-        let mut statuses = inner.statuses.lock().expect("statuses lock");
-        statuses.retain(|name, _| tool_sessions.contains(name));
+        inner
+            .statuses
+            .lock()
+            .expect("statuses lock")
+            .retain(|name, _| tool_sessions.contains(name));
+        let mut tails = inner.tails.lock().expect("tails lock");
         tails.retain(|name, handle| {
             if tool_sessions.contains(name) {
                 true
@@ -157,6 +136,10 @@ impl StatusTracker {
             .expect("statuses lock")
             .get(session)
             .cloned()
+    }
+
+    pub fn tail_count(&self) -> usize {
+        self.inner.tails.lock().expect("tails lock").len()
     }
 
     pub fn all(&self) -> std::collections::BTreeMap<String, String> {
@@ -179,7 +162,9 @@ impl StatusTracker {
         let mut buf: Vec<u8> = Vec::new();
         loop {
             match stream.read(&mut raw).await {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => {
+                    break;
+                }
                 Ok(n) => {
                     buf.extend_from_slice(&raw[..n]);
                     for status in extract_osc7501(&mut buf) {
@@ -211,6 +196,8 @@ impl StatusTracker {
 mod tests {
     use super::*;
     use std::collections::VecDeque;
+    use std::io;
+    use std::task::{Context, Poll};
 
     fn extract(buf: &mut Vec<u8>) -> Vec<String> {
         let mut out = Vec::new();
@@ -304,8 +291,9 @@ mod tests {
         scripts: Mutex<VecDeque<Vec<u8>>>,
     }
 
+    #[async_trait]
     impl TailSpawner for FakeSpawner {
-        fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
             self.calls.lock().unwrap().push(session.to_string());
             let chunks: VecDeque<Vec<u8>> = self
                 .scripts
@@ -333,7 +321,9 @@ mod tests {
             ])),
         };
         let (tracker, fake) = tracker_with(spawner);
-        tracker.update_table(vec!["abcd1234-den:vibe".to_string()]);
+        tracker
+            .update_table(vec!["abcd1234-den:vibe".to_string()])
+            .await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             fake.calls.lock().unwrap().clone(),
@@ -370,7 +360,9 @@ mod tests {
             ])),
         };
         let (tracker, fake) = tracker_with(spawner);
-        tracker.update_table(vec!["abcd1234-den:vibe".to_string()]);
+        tracker
+            .update_table(vec!["abcd1234-den:vibe".to_string()])
+            .await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(fake.calls.lock().unwrap().len(), 1);
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -378,7 +370,9 @@ mod tests {
             tracker.inner.tails.lock().unwrap().is_empty(),
             "tail self-removes when the stream ends"
         );
-        tracker.update_table(vec!["abcd1234-den:vibe".to_string()]);
+        tracker
+            .update_table(vec!["abcd1234-den:vibe".to_string()])
+            .await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             fake.calls.lock().unwrap().len(),
@@ -396,10 +390,12 @@ mod tests {
             ])),
         };
         let (tracker, _fake) = tracker_with(spawner);
-        tracker.update_table(vec!["abcd1234-den:vibe".to_string()]);
+        tracker
+            .update_table(vec!["abcd1234-den:vibe".to_string()])
+            .await;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert!(tracker.get("abcd1234-den:vibe").is_some());
-        tracker.update_table(vec![]);
+        tracker.update_table(vec![]).await;
         assert!(tracker.get("abcd1234-den:vibe").is_none());
         assert!(tracker.inner.tails.lock().unwrap().is_empty());
     }

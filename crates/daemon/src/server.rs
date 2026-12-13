@@ -8,7 +8,7 @@ use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
 use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv, ssh_open_argv};
 use crate::sessions::{Sessions, ZmxSession, ghostty_argv, ghostty_tab_argv, zmx_attach_argv};
-use crate::status::{StatusTracker, ZmxTailSpawner};
+use crate::status::{StatusTracker, ZmxIpcTailSpawner};
 use den_protocol::{
     ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
     SessionKind,
@@ -111,13 +111,17 @@ impl<S: Sessions + 'static> Daemon<S> {
             }),
             bus: bus.clone(),
             host_state,
-            status: StatusTracker::new(bus, Arc::new(ZmxTailSpawner)),
+            status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
         }
     }
 
     pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
         self.status = status;
         self
+    }
+
+    pub async fn shutdown(&self) {
+        self.status.update_table(Vec::new()).await;
     }
 
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
@@ -150,7 +154,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool)
             .map(|s| s.name.clone())
             .collect();
-        self.status.update_table(tools);
+        self.status.update_table(tools).await;
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
@@ -1375,8 +1379,9 @@ mod tests {
         script: Vec<u8>,
     }
 
+    #[async_trait::async_trait]
     impl crate::status::TailSpawner for ScriptedSpawner {
-        fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
             self.calls.lock().unwrap().push(session.to_string());
             struct OneShot {
                 data: Vec<u8>,
@@ -1498,6 +1503,20 @@ mod tests {
         assert!(
             daemon.status.get("abcd1234-den:vibe").is_none(),
             "status cleared when the tool session leaves the table"
+        );
+
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 1),
+                tool_session("abcd1234-den:vibe"),
+            ])
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!spawner.calls.lock().unwrap().is_empty());
+        daemon.shutdown().await;
+        assert!(
+            daemon.status.tail_count() == 0,
+            "shutdown tears down status tails"
         );
     }
 
