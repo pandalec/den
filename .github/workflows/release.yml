@@ -1,0 +1,157 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            arch: amd64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: ${{ matrix.target }}
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/bin
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/git/db
+            target
+          key: Linux-den-${{ hashFiles('Cargo.lock') }}-${{ matrix.arch }}
+      - name: Set version from tag
+        run: scripts/set-version.sh "${GITHUB_REF_NAME#v}"
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }} --workspace
+      - name: Strip binaries
+        run: |
+          strip target/${{ matrix.target }}/release/den
+          strip target/${{ matrix.target }}/release/dend
+      - name: Package
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          dir="den-${TAG}-linux-${{ matrix.arch }}"
+          mkdir -p "dist/${dir}"
+          cp "target/${{ matrix.target }}/release/den" "dist/${dir}/"
+          cp "target/${{ matrix.target }}/release/dend" "dist/${dir}/"
+          cp README.md LICENSE "dist/${dir}/"
+          tar -czf "dist/${dir}.tar.gz" -C dist "${dir}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: den-linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+
+  release:
+    name: GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum *.tar.gz > checksums.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          # Immutable releases cannot gain assets or be edited after
+          # publishing, so the release is created as a draft, the
+          # assets land in the draft, and only then is it published.
+          release_id="$(gh api --method POST /repos/{owner}/{repo}/releases \
+            -f tag_name="$TAG" -f name="$TAG" \
+            -F draft=true -F generate_release_notes=true \
+            --jq .id)"
+          gh release upload "$TAG" dist/*
+          gh api --method PATCH "/repos/{owner}/{repo}/releases/$release_id" -F draft=false
+
+  arch:
+    name: Arch Linux packages
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work="$(mktemp -d)"
+          echo "WORK=${work}" >> "$GITHUB_ENV"
+          mkdir "${work}/dist"
+          gh release download "${GITHUB_REF_NAME}" --dir "${work}/dist"
+          cd "${work}/dist" && sha256sum -c checksums.txt
+      - name: Signing key
+        env:
+          SIGNING_KEY: ${{ secrets.ARCH_REPO_SIGNING_KEY }}
+        run: |
+          [[ -n "${SIGNING_KEY}" ]] || {
+            echo "ARCH_REPO_SIGNING_KEY secret is missing" >&2
+            exit 1
+          }
+          printf '%s' "${SIGNING_KEY}" | base64 -d > "${WORK}/seckey.asc"
+          gpg --show-keys "${WORK}/seckey.asc"
+      - name: Clone pandale arch repo
+        env:
+          REPO_TOKEN: ${{ secrets.ARCH_REPO_TOKEN }}
+        run: |
+          git clone --depth=1 \
+            "https://x-access-token:${REPO_TOKEN}@github.com/pandalec/arch-repo.git" \
+            "${WORK}/site"
+      - name: Seed work dirs with the existing repo state
+        run: |
+          for arch in x86_64 aarch64; do
+            mkdir -p "${WORK}/repo/${arch}"
+            if [[ -d "${WORK}/site/${arch}" ]]; then
+              cp -a "${WORK}/site/${arch}/." "${WORK}/repo/${arch}/"
+            fi
+          done
+      - name: Build packages
+        env:
+          SIGN_PASS: ${{ secrets.ARCH_REPO_SIGNING_PASSPHRASE }}
+        run: >
+          scripts/make-arch-repo.sh "${GITHUB_REF_NAME}" "${WORK}/dist"
+          "${WORK}/repo" "${WORK}/seckey.asc"
+      - name: Export public key
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          gpg --batch --import "${WORK}/seckey.asc"
+          gpg --armor --export > "${WORK}/pandale-repo.asc"
+          gpg --show-keys "${WORK}/pandale-repo.asc"
+      - name: Publish
+        env:
+          REPO_TOKEN: ${{ secrets.ARCH_REPO_TOKEN }}
+        run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          cd "${WORK}/site"
+          rm -rf x86_64 aarch64 pandale-repo.asc
+          mkdir x86_64 aarch64
+          cp -a "${WORK}/repo/x86_64/." x86_64/
+          cp -a "${WORK}/repo/aarch64/." aarch64/
+          cp "${WORK}/pandale-repo.asc" .
+          git add -A
+          git commit -m "den ${GITHUB_REF_NAME}" || echo "repo already up to date"
+          git push
