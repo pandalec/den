@@ -80,6 +80,7 @@ impl NiriState {
             workspace: window
                 .workspace_id
                 .and_then(|id| self.workspaces.get(&id).cloned()),
+            focused: window.is_focused,
         }
     }
 }
@@ -152,6 +153,7 @@ impl NiriCoupler {
                 workspace: w
                     .workspace_id
                     .and_then(|id| workspace_names.get(&id).cloned()),
+                focused: w.is_focused,
             })
             .collect())
     }

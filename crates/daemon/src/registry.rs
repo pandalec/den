@@ -14,6 +14,7 @@ pub struct Window {
     pub title: String,
     pub app_id: Option<String>,
     pub workspace: Option<String>,
+    pub focused: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -295,6 +296,7 @@ mod tests {
             title: title.to_string(),
             app_id: None,
             workspace: None,
+            focused: false,
         }
     }
 

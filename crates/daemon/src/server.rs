@@ -163,6 +163,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|s| s.name.clone())
             .collect();
         self.status.update_table(tools).await;
+        self.auto_restore_attached(None, &old, &table).await;
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
@@ -193,6 +194,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                 });
             }
         }
+        self.auto_restore_attached(Some(host), &old, &sessions)
+            .await;
     }
 
     async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
@@ -542,6 +545,83 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
+    async fn restore_members(&self, host: Option<&str>, root: &str) -> (Vec<String>, Vec<String>) {
+        let members: Vec<String> = {
+            let table = self.table.read().await;
+            let sessions = match host {
+                Some(host) => table.host_table(host).map(|s| s.as_slice()).unwrap_or(&[]),
+                None => table.local.as_slice(),
+            };
+            sessions
+                .iter()
+                .filter(|s| s.name == root || s.name.starts_with(&format!("{root}:")))
+                .map(|s| s.name.clone())
+                .collect()
+        };
+        let mut errors: Vec<String> = Vec::new();
+        for member in members.iter().filter(|m| *m != root) {
+            let member_attached = {
+                let table = self.table.read().await;
+                let found = match host {
+                    Some(host) => table
+                        .host_table(host)
+                        .and_then(|sessions| sessions.iter().find(|s| s.name == *member)),
+                    None => table.local.iter().find(|s| s.name == *member),
+                };
+                found.is_some_and(|s| self.is_attached(s))
+            };
+            if member_attached {
+                continue;
+            }
+            let display = member.split(':').next_back().unwrap_or(member);
+            if let Err(e) = self
+                .create_tab(
+                    &Target {
+                        host: host.map(|h| h.to_string()),
+                        session: root.to_string(),
+                    },
+                    member,
+                    display,
+                    None,
+                    &Self::tool_command(display),
+                    &TabExtras::default(),
+                )
+                .await
+            {
+                errors.push(format!("{member}: {}", e.message));
+            }
+        }
+        (members, errors)
+    }
+
+    async fn auto_restore_attached(&self, host: Option<&str>, old: &[ZmxSession], new: &[ZmxSession]) {
+        for session in new {
+            if naming::classify(&session.name, &session.labels, &session.cmd) != SessionKind::Project {
+                continue;
+            }
+            if !self.is_attached(session) {
+                continue;
+            }
+            let was_attached = old
+                .iter()
+                .find(|s| s.name == session.name)
+                .is_some_and(|s| self.is_attached(s));
+            if was_attached {
+                continue;
+            }
+            let address = Target {
+                host: host.map(|h| h.to_string()),
+                session: session.name.clone(),
+            }
+            .address();
+            tracing::info!("project {address} attached, restoring members");
+            let (_, errors) = self.restore_members(host, &session.name).await;
+            for error in errors {
+                tracing::warn!("auto-restore {address}: {error}");
+            }
+        }
+    }
+
     async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
         if let Some((root, tool)) = target.session.split_once(':') {
             let root_target = Target {
@@ -615,7 +695,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if *watch.borrow() == Some(id) {
             return true;
         }
-        tokio::time::timeout(FOCUS_VERIFY_TIMEOUT, async {
+        let verified = tokio::time::timeout(FOCUS_VERIFY_TIMEOUT, async {
             loop {
                 if watch.changed().await.is_err() {
                     return false;
@@ -626,7 +706,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(false);
+        if verified {
+            return true;
+        }
+        // niri emits no focus event when the action is a no-op (the window is
+        // already focused) and the watch can lag a dropped event stream; the
+        // compositor's own snapshot is the source of truth.
+        self.coupler
+            .snapshot()
+            .await
+            .map(|windows| windows.iter().any(|w| w.id == id && w.focused))
+            .unwrap_or(false)
     }
 
     async fn launch_session(
@@ -1108,67 +1199,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     host: target.host.clone(),
                     session: root.clone(),
                 };
-                let members: Vec<String> = {
-                    let table = self.table.read().await;
-                    match &target.host {
-                        Some(host) => table
-                            .host_table(host)
-                            .map(|sessions| {
-                                sessions
-                                    .iter()
-                                    .filter(|s| {
-                                        s.name == root || s.name.starts_with(&format!("{root}:"))
-                                    })
-                                    .map(|s| s.name.clone())
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                        None => table
-                            .local
-                            .iter()
-                            .filter(|s| s.name == root || s.name.starts_with(&format!("{root}:")))
-                            .map(|s| s.name.clone())
-                            .collect(),
-                    }
-                };
                 self.focus_or_reopen(&root_target).await?;
-                let mut errors: Vec<String> = Vec::new();
-                for member in members.iter().filter(|m| **m != root) {
-                    let member_attached = {
-                        let table = self.table.read().await;
-                        match &target.host {
-                            Some(host) => table
-                                .host_table(host)
-                                .and_then(|sessions| sessions.iter().find(|s| s.name == *member))
-                                .is_some_and(|s| self.is_attached(s)),
-                            None => table
-                                .local
-                                .iter()
-                                .find(|s| s.name == *member)
-                                .is_some_and(|s| self.is_attached(s)),
-                        }
-                    };
-                    if member_attached {
-                        continue;
-                    }
-                    let display = member.split(':').next_back().unwrap_or(member);
-                    if let Err(e) = self
-                        .create_tab(
-                            &Target {
-                                host: target.host.clone(),
-                                session: root.clone(),
-                            },
-                            member,
-                            display,
-                            None,
-                            &Self::tool_command(display),
-                            &TabExtras::default(),
-                        )
-                        .await
-                    {
-                        errors.push(format!("{member}: {}", e.message));
-                    }
-                }
+                let (members, errors) = self.restore_members(target.host.as_deref(), &root).await;
                 let restored: Vec<String> = members
                     .iter()
                     .map(|m| match &target.host {
@@ -1398,6 +1430,7 @@ mod tests {
 
     struct FakeCoupler {
         focused: Mutex<Vec<WindowId>>,
+        snap: Mutex<Vec<crate::registry::Window>>,
         on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
     }
 
@@ -1409,7 +1442,7 @@ mod tests {
         async fn snapshot(
             &self,
         ) -> Result<Vec<crate::registry::Window>, crate::coupler::CouplerError> {
-            Ok(vec![])
+            Ok(self.snap.lock().unwrap().clone())
         }
         async fn focus(&self, id: WindowId) -> Result<(), crate::coupler::CouplerError> {
             self.focused.lock().unwrap().push(id);
@@ -1503,6 +1536,7 @@ mod tests {
         let registry = RegistryActor::spawn(state, EventBus::default()).await;
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
             on_focus,
         });
         let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
@@ -1574,6 +1608,7 @@ mod tests {
         Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -1657,6 +1692,7 @@ mod tests {
         let daemon = Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -2109,6 +2145,7 @@ mod tests {
         let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -2205,6 +2242,7 @@ mod tests {
         let reg_for_cb = registry.clone();
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
             on_focus: Box::new(move |id| {
                 let reg = reg_for_cb.clone();
                 tokio::spawn(async move {
@@ -2245,6 +2283,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
 
@@ -2274,6 +2313,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
 
@@ -2290,6 +2330,71 @@ mod tests {
         assert_eq!(error.code, ErrorCode::FocusUnverified);
         let launches = daemon.sessions.launches.lock().unwrap();
         assert!(launches.is_empty(), "live window must not be duplicated");
+    }
+
+    #[tokio::test]
+    async fn focus_verification_falls_back_to_compositor_snapshot() {
+        let dir = std::env::temp_dir().join(format!("den-snap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("registry.json");
+        std::fs::remove_file(&state).ok();
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
+        let coupler = Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![crate::registry::Window {
+                id: WindowId(7),
+                title: String::new(),
+                app_id: None,
+                workspace: None,
+                focused: true,
+            }]),
+            on_focus: Box::new(|_| {}),
+        });
+        let (host_tx, _) = watch::channel(Vec::<String>::new());
+        let daemon = Arc::new(Daemon::new(
+            coupler.clone(),
+            Arc::new(FakeSessions {
+                table: vec![session("abcd1234-den", 1)],
+                launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
+            }),
+            registry,
+            Config::default(),
+            vec![session("abcd1234-den", 1)],
+            EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: std::env::temp_dir()
+                    .join(format!("den-snap-hosts-{}.toml", std::process::id())),
+                host_watch: host_tx,
+            },
+        ));
+        let token = daemon.registry.launch("abcd1234-den", "den").await;
+        let title = crate::token::title_for(&token, "den");
+        daemon
+            .registry
+            .wm_event(WmEvent::Opened(crate::registry::Window {
+                id: WindowId(7),
+                title,
+                app_id: None,
+                workspace: None,
+                focused: false,
+            }))
+            .await;
+
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: "abcd1234-den".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        assert_eq!(*coupler.focused.lock().unwrap(), vec![WindowId(7)]);
     }
 
     #[tokio::test]
@@ -2424,6 +2529,7 @@ mod tests {
         let registry_cb = registry.clone();
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
             on_focus: Box::new(move |id| {
                 let reg = registry_cb.clone();
                 tokio::spawn(async move {
@@ -2535,6 +2641,7 @@ mod tests {
             Daemon::new(
                 Arc::new(FakeCoupler {
                     focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
                     on_focus: Box::new(|_| {}),
                 }),
                 Arc::new(FakeSessions {
@@ -2576,6 +2683,7 @@ mod tests {
         let daemon = Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -2683,6 +2791,7 @@ mod tests {
         let reg_for_cb = registry.clone();
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
             on_focus: Box::new(move |id| {
                 let reg = reg_for_cb.clone();
                 tokio::spawn(async move {
@@ -2721,6 +2830,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
 
@@ -2960,6 +3070,7 @@ mod tests {
         let reg_for_cb = registry.clone();
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
             on_focus: Box::new(move |id| {
                 let reg = reg_for_cb.clone();
                 tokio::spawn(async move {
@@ -3001,6 +3112,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
 
@@ -3100,6 +3212,80 @@ mod tests {
         assert!(launches[1][1] == "+new-tab" && launches[2][1] == "+new-tab");
         assert!(launches[1].contains(&"abcd1234-den:lazygit".to_string()));
         assert!(launches[2].contains(&"abcd1234-den:vibe".to_string()));
+    }
+
+    #[tokio::test]
+    async fn set_table_auto_restores_detached_tools_when_project_attaches() {
+        let daemon = tool_daemon(
+            vec![
+                session("abcd1234-den", 0),
+                session("abcd1234-den:lazygit", 0),
+            ],
+            "abcd1234-den",
+        )
+        .await;
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 0),
+                session("abcd1234-den:lazygit", 0),
+            ])
+            .await;
+        assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 1),
+                session("abcd1234-den:lazygit", 0),
+            ])
+            .await;
+        {
+            let launches = daemon.sessions.launches.lock().unwrap();
+            assert_eq!(launches.len(), 1, "one tab for the detached member");
+            assert_eq!(launches[0][1], "+new-tab");
+            assert!(launches[0].contains(&"abcd1234-den:lazygit".to_string()));
+        }
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 1),
+                session("abcd1234-den:lazygit", 0),
+            ])
+            .await;
+        assert_eq!(
+            daemon.sessions.launches.lock().unwrap().len(),
+            1,
+            "no duplicate restore while the project stays attached"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_table_auto_restore_skips_attached_members_and_detached_projects() {
+        let daemon = tool_daemon(
+            vec![
+                session("abcd1234-den", 0),
+                session("abcd1234-den:lazygit", 0),
+            ],
+            "abcd1234-den",
+        )
+        .await;
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 1),
+                session("abcd1234-den:lazygit", 1),
+            ])
+            .await;
+        assert!(
+            daemon.sessions.launches.lock().unwrap().is_empty(),
+            "attached member must not get a second tab"
+        );
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 0),
+                session("abcd1234-den:lazygit", 0),
+            ])
+            .await;
+        assert!(
+            daemon.sessions.launches.lock().unwrap().is_empty(),
+            "detached project must not trigger restore"
+        );
     }
 
     #[tokio::test]
@@ -3205,6 +3391,7 @@ mod tests {
         let daemon = Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {

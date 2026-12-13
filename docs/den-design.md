@@ -304,7 +304,7 @@ lives in dend-design.md §5; this list is its CLI projection.
 | `zmx-gate`                     | logic absorbed into dend (`--gate`)                                                                                                                                                                                 |
 | noctalia `shared.luau`         | `focusOrOpenCmd` -> `den focus <name>`; `launchSessionCmd` -> `den open <dir>`; one command each, still fire-and-forget shell (the no-callbacks lesson stands)                                                       |
 | noctalia `service.luau`        | consumes `den events` (watchdog + `den list -j` poll fallback); folder scan and remote hosts move behind `den` ops (`den dirs`, `den host add`)                                                                    |
-| nvim workspace plugin          | demoted to a client: keeps float mode, `M.send` (now via `den send`), its own session restore on `UIEnter`; tool tabs (`tabs.lua`) deleted - den owns tool tabs; owned-session kill moves to `den kill --project` |
+| nvim workspace plugin          | demoted to a client: keeps float mode, `M.send` (now via `den send`); tool tabs (`tabs.lua`) deleted and restore glue (`UIEnter` label + `den restore`) removed - den owns tool tabs and auto-restores a project's members when the project session attaches; owned-session kill moves to `den kill --project` |
 | niri config                    | unchanged in v1 (Mod+N already toggles the panel)                                                                                                                                                                    |
 
 Migration is incremental: each wrapper can keep working while the layer below

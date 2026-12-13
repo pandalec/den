@@ -240,6 +240,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -272,6 +273,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
         actor
@@ -355,6 +357,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -382,6 +385,7 @@ mod tests {
                 title,
                 app_id: None,
                 workspace: None,
+                focused: false,
             }))
             .await;
         actor.reconcile(vec![]).await;
