@@ -105,6 +105,13 @@ impl Registry {
         self.entries.get(session)
     }
 
+    pub fn session_by_window(&self, id: WindowId) -> Option<&str> {
+        self.entries
+            .values()
+            .find(|e| e.window == Some(id))
+            .map(|e| e.session.as_str())
+    }
+
     pub fn focused(&self) -> Option<WindowId> {
         self.focused
     }

@@ -1,7 +1,7 @@
 mod client;
 
 use clap::{Parser, Subcommand};
-use client::{daemon_down_message, exit_code, print_reply, request};
+use client::{daemon_down_message, events_stream, exit_code, print_reply, request};
 use den_protocol::{CaptureFormat, Reply, Request};
 use std::io::{Read, Write};
 
@@ -70,6 +70,13 @@ enum Command {
         #[arg(short, long)]
         json: bool,
     },
+    /// Stream daemon events (NDJSON) until Ctrl-C
+    Events {
+        #[arg(long)]
+        since: Option<u64>,
+        #[arg(short, long)]
+        json: bool,
+    },
     /// Pick a session with fzf and focus it
     Pick,
     /// Start dend (for niri spawn-at-startup) or query its status
@@ -89,6 +96,9 @@ fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     if matches!(cli.command, Command::Daemon { command: None }) {
         return exec_dend();
+    }
+    if let Command::Events { since, json } = cli.command {
+        return run_events(since, json);
     }
     let req = match build_request(&cli.command) {
         Ok(Some(request)) => request,
@@ -174,6 +184,62 @@ fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
         den_protocol::SessionKind::Tool => "tool",
         den_protocol::SessionKind::Ssh => "ssh",
         den_protocol::SessionKind::Other => "other",
+    }
+}
+
+fn run_events(since: Option<u64>, json: bool) -> std::process::ExitCode {
+    let stream = match events_stream(since) {
+        Ok(stream) => stream,
+        Err(_) => {
+            eprintln!("den: {}", daemon_down_message());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    for line in stream {
+        if json {
+            println!("{line}");
+        } else {
+            println!("{}", event_line(&line));
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn event_line(raw: &str) -> String {
+    let event: Result<den_protocol::Event, _> = serde_json::from_str(raw);
+    let Ok(event) = event else {
+        return raw.to_string();
+    };
+    let (kind, detail) = match &event {
+        den_protocol::Event::DaemonStarted { .. } => ("daemon-started", None),
+        den_protocol::Event::SessionUpdated { session, .. } => {
+            ("session-updated", Some(session.clone()))
+        }
+        den_protocol::Event::SessionEnded { session, .. } => {
+            ("session-ended", Some(session.clone()))
+        }
+        den_protocol::Event::WindowOpened { session, .. } => {
+            ("window-opened", Some(session.clone()))
+        }
+        den_protocol::Event::WindowClosed { session, .. } => {
+            ("window-closed", Some(session.clone()))
+        }
+        den_protocol::Event::FocusChanged { session, .. } => ("focus-changed", session.clone()),
+        den_protocol::Event::StatusChanged {
+            session, status, ..
+        } => ("status-changed", Some(format!("{session} {status}"))),
+        den_protocol::Event::Gap {
+            last_contiguous, ..
+        } => (
+            "gap",
+            Some(format!(
+                "resync via `den list`; you have through {last_contiguous}"
+            )),
+        ),
+    };
+    match detail {
+        Some(detail) => format!("{:>6}  {kind:<16} {detail}", event.seq()),
+        None => format!("{:>6}  {kind}", event.seq()),
     }
 }
 
@@ -266,6 +332,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             },
         },
         Command::Dirs { .. } => Request::Dirs,
+        Command::Events { since, .. } => Request::Events { since: *since },
         Command::Pick => {
             return pick();
         }
@@ -335,4 +402,19 @@ fn pick() -> Result<Option<Request>, String> {
     Ok(Some(Request::Focus {
         session: name.to_string(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::event_line;
+
+    #[test]
+    fn event_line_renders_kind_and_detail() {
+        let raw = r#"{"type":"session-updated","seq":12,"session":"abcd1234-den"}"#;
+        assert_eq!(event_line(raw), "    12  session-updated  abcd1234-den");
+        let raw = r#"{"type":"gap","seq":42,"last_contiguous":41}"#;
+        assert!(event_line(raw).contains("gap"));
+        assert!(event_line(raw).contains("den list"));
+        assert_eq!(event_line("not json"), "not json");
+    }
 }

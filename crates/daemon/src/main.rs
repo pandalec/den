@@ -1,4 +1,5 @@
 use den_daemon::actor::RegistryActor;
+use den_daemon::bus::EventBus;
 use den_daemon::config::Config;
 use den_daemon::coupler::{Coupler, NiriCoupler};
 use den_daemon::server::{Daemon, serve};
@@ -39,7 +40,8 @@ async fn run() -> Result<(), String> {
         Err(e) => return Err(format!("coupler: {e}")),
     };
 
-    let registry = RegistryActor::spawn(state_path()).await;
+    let bus = EventBus::default();
+    let registry = RegistryActor::spawn(state_path(), bus.clone()).await;
 
     match coupler.snapshot().await {
         Ok(windows) => registry.reconcile(windows).await,
@@ -56,6 +58,7 @@ async fn run() -> Result<(), String> {
         registry.clone(),
         config,
         initial,
+        bus,
     ));
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);

@@ -1,4 +1,5 @@
 use crate::actor::RegistryActor;
+use crate::bus::EventBus;
 use crate::config::Config;
 use crate::coupler::Coupler;
 use crate::env::env_for;
@@ -6,7 +7,7 @@ use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
 use crate::sessions::{Sessions, ZmxSession, ghostty_argv, ghostty_tab_argv, zmx_attach_argv};
 use den_protocol::{
-    ApiError, DaemonStatusInfo, ErrorCode, PROTOCOL_VERSION, Reply, Request, SessionInfo,
+    ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
     SessionKind,
 };
 use std::os::unix::fs::PermissionsExt;
@@ -27,6 +28,7 @@ pub struct Daemon<S: Sessions> {
     config: Config,
     started: std::time::Instant,
     table: RwLock<Vec<ZmxSession>>,
+    pub bus: EventBus,
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -36,6 +38,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         registry: RegistryActor,
         config: Config,
         table: Vec<ZmxSession>,
+        bus: EventBus,
     ) -> Self {
         Self {
             coupler,
@@ -44,11 +47,35 @@ impl<S: Sessions + 'static> Daemon<S> {
             config,
             started: std::time::Instant::now(),
             table: RwLock::new(table),
+            bus,
         }
     }
 
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
-        *self.table.write().await = table;
+        let old = {
+            let mut current = self.table.write().await;
+            std::mem::replace(&mut *current, table.clone())
+        };
+        for session in old.iter() {
+            if !table.iter().any(|s| s.name == session.name) {
+                self.bus.publish(|seq| Event::SessionEnded {
+                    seq,
+                    session: session.name.clone(),
+                });
+            }
+        }
+        for session in table.iter() {
+            let changed = old
+                .iter()
+                .find(|s| s.name == session.name)
+                .is_none_or(|s| s != session);
+            if changed {
+                self.bus.publish(|seq| Event::SessionUpdated {
+                    seq,
+                    session: session.name.clone(),
+                });
+            }
+        }
     }
 
     async fn resolve(&self, wanted: &str) -> Result<String, ApiError> {
@@ -383,12 +410,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 };
                 Ok(Reply::ok(info))
             }
-            Request::Status { .. }
-            | Request::HostAdd { .. }
-            | Request::Events { .. }
-            | Request::ConfigReload => Err(ApiError::new(
+            Request::Status { .. } | Request::HostAdd { .. } | Request::ConfigReload => Err(
+                ApiError::new(ErrorCode::Unsupported, "op not implemented in this version"),
+            ),
+            Request::Events { .. } => Err(ApiError::new(
                 ErrorCode::Unsupported,
-                "op not implemented in this version",
+                "events requires a dedicated connection (serve handles it)",
             )),
             Request::Tool { name, dir } => {
                 let dir =
@@ -515,6 +542,7 @@ pub async fn serve<S: Sessions + 'static>(
     let listener = UnixListener::bind(socket_path).map_err(|e| e.to_string())?;
     let perms = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
+    daemon.bus.publish(|seq| Event::DaemonStarted { seq });
     loop {
         let (stream, _) = match listener.accept().await {
             Ok(s) => s,
@@ -526,6 +554,10 @@ pub async fn serve<S: Sessions + 'static>(
             let mut lines = BufReader::new(rd).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let reply = match serde_json::from_str::<Request>(&line) {
+                    Ok(Request::Events { since }) => {
+                        stream_events(daemon.bus.clone(), since, wr).await;
+                        return;
+                    }
                     Ok(request) => daemon.handle(request).await,
                     Err(e) => Reply::Err(ApiError::new(
                         ErrorCode::Io,
@@ -539,6 +571,68 @@ pub async fn serve<S: Sessions + 'static>(
                 }
             }
         });
+    }
+}
+
+async fn write_event(wr: &mut tokio::net::unix::OwnedWriteHalf, event: &Event) -> bool {
+    let mut out = serde_json::to_string(event).expect("event serializes");
+    out.push('\n');
+    wr.write_all(out.as_bytes()).await.is_ok()
+}
+
+async fn stream_events(
+    bus: EventBus,
+    since: Option<u64>,
+    mut wr: tokio::net::unix::OwnedWriteHalf,
+) {
+    let mut sub = bus.subscribe(since);
+    let mut position = match sub.gap.as_ref() {
+        Some(Event::Gap {
+            last_contiguous, ..
+        }) => *last_contiguous,
+        _ => since.unwrap_or(0),
+    };
+    if let Some(gap) = sub.gap
+        && !write_event(&mut wr, &gap).await
+    {
+        return;
+    }
+    for event in sub.replay.iter() {
+        if !write_event(&mut wr, event).await {
+            return;
+        }
+        position = event.seq();
+    }
+    loop {
+        match sub.live.recv().await {
+            Ok(event) => {
+                if !write_event(&mut wr, &event).await {
+                    return;
+                }
+                position = event.seq();
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                sub = bus.subscribe(Some(position));
+                if let Some(gap) = sub.gap {
+                    if !write_event(&mut wr, &gap).await {
+                        return;
+                    }
+                    if let Event::Gap {
+                        last_contiguous, ..
+                    } = gap
+                    {
+                        position = last_contiguous;
+                    }
+                }
+                for event in sub.replay.iter() {
+                    if !write_event(&mut wr, event).await {
+                        return;
+                    }
+                    position = event.seq();
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+        }
     }
 }
 
@@ -648,7 +742,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
-        let registry = RegistryActor::spawn(state).await;
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
             on_focus,
@@ -664,6 +758,7 @@ mod tests {
             registry,
             Config::default(),
             table,
+            EventBus::default(),
         ))
     }
 
@@ -697,7 +792,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
-        let registry = RegistryActor::spawn(state).await;
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
         let reg_for_cb = registry.clone();
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
@@ -719,6 +814,7 @@ mod tests {
             registry,
             Config::default(),
             vec![session("abcd1234-den", 1)],
+            EventBus::default(),
         ));
 
         let token = daemon.registry.launch("abcd1234-den", "den").await;
@@ -897,7 +993,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
-        let registry = RegistryActor::spawn(state).await;
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
         let registry_cb = registry.clone();
         let coupler = Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
@@ -924,6 +1020,7 @@ mod tests {
             registry,
             Config::default(),
             table,
+            EventBus::default(),
         ))
     }
 
@@ -1012,6 +1109,148 @@ mod tests {
         assert_eq!(status.backend, "fake");
         assert_eq!(status.sessions, 1);
         assert_eq!(status.protocol_version, PROTOCOL_VERSION);
+    }
+
+    #[tokio::test]
+    async fn set_table_publishes_session_lifecycle_events() {
+        let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+        let sub = daemon.bus.subscribe(None);
+        assert!(sub.replay.is_empty());
+
+        daemon.set_table(vec![session("abcd1234-den", 0)]).await;
+        daemon.set_table(vec![session("abcd1234-den", 1)]).await;
+        daemon.set_table(vec![session("abcd1234-den", 1)]).await;
+        daemon.set_table(vec![]).await;
+
+        let events = daemon.bus.subscribe(Some(0));
+        let kinds: Vec<&str> = events
+            .replay
+            .iter()
+            .map(|e| match e {
+                Event::SessionUpdated { session, .. } => {
+                    assert_eq!(session, "abcd1234-den");
+                    "updated"
+                }
+                Event::SessionEnded { session, .. } => {
+                    assert_eq!(session, "abcd1234-den");
+                    "ended"
+                }
+                other => panic!("unexpected event {other:?}"),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["updated", "updated", "ended"]);
+        let seqs: Vec<u64> = events.replay.iter().map(Event::seq).collect();
+        assert_eq!(seqs, vec![1, 2, 3]);
+    }
+
+    #[tokio::test]
+    async fn events_stream_replays_then_tails_over_socket() {
+        let dir = std::env::temp_dir().join(format!("den-sock-events-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("den.sock");
+        std::fs::remove_file(&path).ok();
+        let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+        daemon.bus.publish(|seq| Event::SessionUpdated {
+            seq,
+            session: "abcd1234-den".to_string(),
+        });
+        let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let request = serde_json::to_string(&Request::Events { since: Some(0) }).unwrap();
+        stream
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut lines = BufReader::new(stream).lines();
+        let first: Event =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            first,
+            Event::SessionUpdated {
+                seq: 1,
+                session: "abcd1234-den".to_string()
+            }
+        );
+        let second: Event =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert!(matches!(second, Event::DaemonStarted { .. }));
+
+        daemon.bus.publish(|seq| Event::SessionEnded {
+            seq,
+            session: "abcd1234-den".to_string(),
+        });
+        let third: Event =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(third.seq(), 3);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn events_gap_on_ring_overflow_over_socket() {
+        let dir = std::env::temp_dir().join(format!("den-sock-gap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("den.sock");
+        std::fs::remove_file(&path).ok();
+        let bus = crate::bus::EventBus::new(2, 64);
+        let dir2 = std::env::temp_dir().join(format!("den-gap-actor-{}", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
+        let state = dir2.join("registry.json");
+        std::fs::remove_file(&state).ok();
+        let registry = RegistryActor::spawn(state, bus.clone()).await;
+        let daemon = Arc::new(Daemon::new(
+            Arc::new(FakeCoupler {
+                focused: Mutex::new(vec![]),
+                on_focus: Box::new(|_| {}),
+            }),
+            Arc::new(FakeSessions {
+                table: vec![],
+                launches: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(std::collections::HashMap::new()),
+            }),
+            registry,
+            Config::default(),
+            vec![],
+            bus,
+        ));
+        let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        for i in 0..3 {
+            daemon.bus.publish(|seq| Event::StatusChanged {
+                seq,
+                session: format!("abcd1234-den-{i}"),
+                status: "ok".to_string(),
+            });
+        }
+
+        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let request = serde_json::to_string(&Request::Events { since: Some(0) }).unwrap();
+        stream
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut lines = BufReader::new(stream).lines();
+        let first: Event =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            first,
+            Event::Gap {
+                seq: 1,
+                last_contiguous: 0
+            }
+        );
+        let seqs: Vec<u64> = [
+            lines.next_line().await.unwrap().unwrap(),
+            lines.next_line().await.unwrap().unwrap(),
+        ]
+        .iter()
+        .map(|l| serde_json::from_str::<Event>(l).unwrap().seq())
+        .collect();
+        assert_eq!(seqs, vec![3, 4]);
+        server.abort();
     }
 
     #[tokio::test]

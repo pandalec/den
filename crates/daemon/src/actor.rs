@@ -1,5 +1,9 @@
-use crate::registry::{FocusDecision, GRACE_WINDOW_MS, Registry, Window, WindowId, WmEvent};
+use crate::bus::EventBus;
+use crate::registry::{
+    CoreEvent, FocusDecision, GRACE_WINDOW_MS, Registry, Window, WindowId, WmEvent,
+};
 use crate::token::Token;
+use den_protocol::Event;
 use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -35,7 +39,7 @@ pub struct RegistryActor {
 }
 
 impl RegistryActor {
-    pub async fn spawn(state_path: PathBuf) -> Self {
+    pub async fn spawn(state_path: PathBuf, bus: EventBus) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
         let (focus_tx, focus_rx) = watch::channel(None);
         let mut registry = Registry::load(&state_path).unwrap_or_default();
@@ -60,7 +64,32 @@ impl RegistryActor {
                         if let WmEvent::FocusChanged { id } = &event {
                             let _ = focus_tx.send(*id);
                         }
-                        registry.on_event(&event, clock);
+                        for core in registry.on_event(&event, clock) {
+                            match core {
+                                CoreEvent::WindowOpened { session, .. } => {
+                                    bus.publish(|seq| Event::WindowOpened {
+                                        seq,
+                                        session: session.clone(),
+                                    });
+                                }
+                                CoreEvent::WindowClosed { session } => {
+                                    bus.publish(|seq| Event::WindowClosed {
+                                        seq,
+                                        session: session.clone(),
+                                    });
+                                }
+                                CoreEvent::FocusChanged { id: Some(id) } => {
+                                    if let Some(session) = registry.session_by_window(id) {
+                                        bus.publish(|seq| Event::FocusChanged {
+                                            seq,
+                                            session: Some(session.to_string()),
+                                        });
+                                    }
+                                }
+                                CoreEvent::FocusChanged { id: None }
+                                | CoreEvent::PendingExpired { .. } => {}
+                            }
+                        }
                         persist = true;
                     }
                     Some(RegistryCmd::Launch {
@@ -192,7 +221,7 @@ mod tests {
     use std::time::Duration;
 
     async fn actor_with(state: &std::path::Path) -> RegistryActor {
-        RegistryActor::spawn(state.to_path_buf()).await
+        RegistryActor::spawn(state.to_path_buf(), EventBus::default()).await
     }
 
     #[tokio::test]
@@ -224,6 +253,61 @@ mod tests {
         let raw = std::fs::read_to_string(&state).unwrap();
         assert!(raw.contains("abcd1234-den"));
         assert!(raw.contains(&token.to_string()));
+    }
+
+    #[tokio::test]
+    async fn wm_events_publish_window_and_focus_events() {
+        let dir = std::env::temp_dir().join(format!("den-actor-bus-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("bus.json");
+        std::fs::remove_file(&state).ok();
+
+        let bus = EventBus::default();
+        let actor = RegistryActor::spawn(state, bus.clone()).await;
+        let token = actor.launch("abcd1234-den", "den").await;
+        let title = title_for(&token, "den");
+        actor
+            .wm_event(WmEvent::Opened(Window {
+                id: WindowId(11),
+                title,
+                app_id: None,
+                workspace: None,
+            }))
+            .await;
+        actor
+            .wm_event(WmEvent::FocusChanged {
+                id: Some(WindowId(11)),
+            })
+            .await;
+        actor.wm_event(WmEvent::Closed(WindowId(11))).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let events = bus.subscribe(None);
+        let names: Vec<String> = events
+            .replay
+            .iter()
+            .map(|e| match e {
+                Event::WindowOpened { session, .. }
+                | Event::WindowClosed { session, .. }
+                | Event::FocusChanged {
+                    session: Some(session),
+                    ..
+                } => session.clone(),
+                Event::FocusChanged { session: None, .. } => "-".to_string(),
+                _ => "-".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "abcd1234-den".to_string(),
+                "abcd1234-den".to_string(),
+                "abcd1234-den".to_string()
+            ]
+        );
+        assert!(matches!(events.replay[0], Event::WindowOpened { .. }));
+        assert!(matches!(events.replay[1], Event::FocusChanged { .. }));
+        assert!(matches!(events.replay[2], Event::WindowClosed { .. }));
     }
 
     #[tokio::test]
