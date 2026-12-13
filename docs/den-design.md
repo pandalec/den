@@ -322,8 +322,11 @@ it switches, since naming and labels stay compatible.
 - **M3 — clients on the bus.** socket API + events, noctalia service migration
   (stream child + watchdog + poll fallback).
 - **M4 — status.** OSC 7501 tailing (tool sessions only) + panel badges.
-- **M5 — shareable.** README, config docs, packaging (repo `den`, AUR optional),
-  `den skill` sketch.
+- **M5 — shareable.** README, config docs, packaging, `den skill` sketch.
+  Package names: `den` is taken on crates.io (an unrelated 2022 rsync-diff
+  lib) and on the AUR (an unrelated Python notes CLI, 2026) — publish as
+  `den-mux` (crates.io / AUR, `den-mux-git`) with the binaries `den` and
+  `dend` unchanged; `dend` itself is free in both registries.
 
 Each milestone ships with a short manual acceptance checklist (reopen after
 window close, survive daemon restart, survive compositor restart, remote host
