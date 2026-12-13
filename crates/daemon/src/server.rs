@@ -1295,7 +1295,7 @@ async fn scan_dirs() -> Vec<String> {
             ".venv",
         ];
         jwalk::WalkDir::new(&home)
-            .max_depth(6)
+            .max_depth(3)
             .skip_hidden(false)
             .process_read_dir(move |_depth, _path, _state, entries| {
                 entries.retain(|entry| {
