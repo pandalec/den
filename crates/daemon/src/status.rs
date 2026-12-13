@@ -83,6 +83,7 @@ impl TailSpawner for ZmxTailSpawner {
     fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
         let mut child = tokio::process::Command::new("zmx")
             .arg("tail")
+            .arg("--raw")
             .arg(session)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
