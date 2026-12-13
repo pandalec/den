@@ -91,6 +91,7 @@ pub enum ErrorCode {
     NoSession,
     NotProvisioned,
     Unsupported,
+    FocusUnverified,
     Io,
 }
 

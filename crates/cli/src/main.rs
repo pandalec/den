@@ -83,6 +83,9 @@ enum DaemonCommand {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    if matches!(cli.command, Command::Daemon { command: None }) {
+        return exec_dend();
+    }
     let req = match build_request(&cli.command) {
         Ok(Some(request)) => request,
         Ok(None) => return std::process::ExitCode::SUCCESS,
@@ -91,10 +94,6 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-
-    if matches!(cli.command, Command::Daemon { command: None }) {
-        return exec_dend();
-    }
 
     let json = matches!(
         cli.command,

@@ -115,12 +115,27 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn focus_or_reopen(&self, session: &str) -> Result<(), ApiError> {
         match self.registry.focus_query(session).await {
             FocusDecision::FocusWindow(id) => {
-                if self.coupler.focus(id).await.is_ok() && self.wait_focus_verified(id).await {
-                    return Ok(());
+                let focused = self.coupler.focus(id).await;
+                tracing::debug!("focus {session}: window {id:?} live, action {focused:?}");
+                if focused.is_ok() {
+                    let verified = self.wait_focus_verified(id).await;
+                    tracing::debug!("focus {session}: verified={verified}");
+                    if verified {
+                        return Ok(());
+                    }
                 }
+                Err(ApiError::new(
+                    ErrorCode::FocusUnverified,
+                    format!(
+                        "compositor accepted the focus action for window {} but no focus event followed — the window is alive; another surface may be holding keyboard focus",
+                        id.0
+                    ),
+                ))
+            }
+            FocusDecision::Reattach | FocusDecision::Unknown => {
+                tracing::debug!("focus {session}: no live window, reattaching");
                 self.attach_window(session).await
             }
-            FocusDecision::Reattach | FocusDecision::Unknown => self.attach_window(session).await,
         }
     }
 
@@ -624,6 +639,36 @@ mod tests {
         assert_eq!(*focused, vec![WindowId(42)]);
         let launches = daemon.sessions.launches.lock().unwrap();
         assert!(launches.is_empty(), "live window must not spawn a new one");
+    }
+
+    #[tokio::test]
+    async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
+        let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
+        let token = daemon.registry.launch("abcd1234-den", "den").await;
+        let title = crate::token::title_for(&token, "den");
+        daemon
+            .registry
+            .wm_event(WmEvent::Opened(crate::registry::Window {
+                id: WindowId(7),
+                title,
+                app_id: None,
+                workspace: None,
+            }))
+            .await;
+
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: "abcd1234-den".to_string(),
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("expected error");
+        };
+        assert_eq!(error.code, ErrorCode::FocusUnverified);
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(launches.is_empty(), "live window must not be duplicated");
     }
 
     #[tokio::test]

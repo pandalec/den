@@ -61,6 +61,13 @@ impl NiriState {
                     .collect();
                 None
             }
+            niri_ipc::Event::WindowsChanged { windows } => {
+                let focused = windows
+                    .iter()
+                    .find(|w| w.is_focused)
+                    .map(|w| WindowId(w.id));
+                Some(WmEvent::FocusChanged { id: focused })
+            }
             _ => None,
         }
     }
@@ -169,7 +176,8 @@ impl NiriCoupler {
         on_disconnect: impl Fn() + Send + Sync,
     ) -> Result<(), CouplerError> {
         loop {
-            if self.run_stream(&tx).await.is_err() {
+            if let Err(e) = self.run_stream(&tx).await {
+                tracing::debug!("event stream died: {e}; reconnecting");
                 on_disconnect();
             }
             tokio::time::sleep(std::time::Duration::from_millis(RECONNECT_DELAY_MS)).await;
@@ -213,9 +221,21 @@ impl NiriCoupler {
             .await
             .map_err(|e| CouplerError::Protocol(e.to_string()))?
         {
-            let event: niri_ipc::Event =
-                serde_json::from_str(&line).map_err(|e| CouplerError::Protocol(e.to_string()))?;
+            let event: niri_ipc::Event = serde_json::from_str(&line).map_err(|e| {
+                tracing::debug!(
+                    "event parse failed: {e}; line: {}",
+                    &line[..line.len().min(200)]
+                );
+                CouplerError::Protocol(e.to_string())
+            })?;
+            let variant = serde_json::to_value(&event)
+                .ok()
+                .and_then(|v| v.as_object().map(|o| o.keys().next().cloned()))
+                .flatten()
+                .unwrap_or_default();
+            tracing::debug!("event received: {variant}");
             if let Some(wm_event) = state.apply(&event) {
+                tracing::debug!("wm event translated: {wm_event:?}");
                 tx.send(wm_event)
                     .await
                     .map_err(|_| CouplerError::Protocol("event channel closed".into()))?;
@@ -319,6 +339,25 @@ mod tests {
         assert_eq!(
             state.apply(&Event::OverviewOpenedOrClosed { is_open: true }),
             None
+        );
+    }
+
+    #[test]
+    fn full_state_seeds_current_focus() {
+        let mut state = NiriState::new();
+        let mut focused = niri_window(9, Some("focused one"), None);
+        focused.is_focused = true;
+        let windows = vec![niri_window(1, Some("a"), None), focused];
+        assert_eq!(
+            state.apply(&Event::WindowsChanged { windows }),
+            Some(WmEvent::FocusChanged {
+                id: Some(WindowId(9))
+            })
+        );
+        let none: Vec<niri_ipc::Window> = vec![niri_window(2, Some("x"), None)];
+        assert_eq!(
+            state.apply(&Event::WindowsChanged { windows: none }),
+            Some(WmEvent::FocusChanged { id: None })
         );
     }
 
