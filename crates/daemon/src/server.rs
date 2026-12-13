@@ -8,6 +8,7 @@ use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
 use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv, ssh_open_argv};
 use crate::sessions::{Sessions, ZmxSession, ghostty_argv, ghostty_tab_argv, zmx_attach_argv};
+use crate::status::{StatusTracker, ZmxTailSpawner};
 use den_protocol::{
     ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
     SessionKind,
@@ -85,6 +86,7 @@ pub struct Daemon<S: Sessions> {
     table: RwLock<Tables>,
     pub bus: EventBus,
     pub host_state: HostState,
+    pub status: StatusTracker,
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -107,9 +109,15 @@ impl<S: Sessions + 'static> Daemon<S> {
                 local: table,
                 hosts: BTreeMap::new(),
             }),
-            bus,
+            bus: bus.clone(),
             host_state,
+            status: StatusTracker::new(bus, Arc::new(ZmxTailSpawner)),
         }
+    }
+
+    pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
+        self.status = status;
+        self
     }
 
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
@@ -137,6 +145,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 });
             }
         }
+        let tools: Vec<String> = table
+            .iter()
+            .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool)
+            .map(|s| s.name.clone())
+            .collect();
+        self.status.update_table(tools);
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
@@ -816,10 +830,28 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "registered": true,
                 })))
             }
-            Request::Status { .. } | Request::ConfigReload => Err(ApiError::new(
+            Request::ConfigReload => Err(ApiError::new(
                 ErrorCode::Unsupported,
                 "op not implemented in this version",
             )),
+            Request::Status { session } => match session {
+                None => Ok(Reply::ok(
+                    serde_json::to_value(self.status.all()).expect("statuses serialize"),
+                )),
+                Some(name) => {
+                    let target = self.resolve(&name).await?;
+                    if target.host.is_some() {
+                        return Err(ApiError::new(
+                            ErrorCode::Unsupported,
+                            "remote status tailing is post-v1 — the panel reads remote state from the poll table",
+                        ));
+                    }
+                    Ok(Reply::ok(serde_json::json!({
+                        "session": target.session,
+                        "status": self.status.get(&target.session),
+                    })))
+                }
+            },
             Request::Events { .. } => Err(ApiError::new(
                 ErrorCode::Unsupported,
                 "events requires a dedicated connection (serve handles it)",
@@ -1110,7 +1142,10 @@ mod tests {
     use async_trait::async_trait;
     use den_protocol::{CaptureFormat, Request};
     use std::os::unix::process::ExitStatusExt;
+    use std::pin::Pin;
     use std::sync::Mutex;
+    use std::task::{Context, Poll};
+    use tokio::io::AsyncRead;
 
     fn ok_output(stdout: &str) -> std::process::Output {
         std::process::Output {
@@ -1333,6 +1368,137 @@ mod tests {
                 host_watch: host_tx,
             },
         ))
+    }
+
+    struct ScriptedSpawner {
+        calls: Mutex<Vec<String>>,
+        script: Vec<u8>,
+    }
+
+    impl crate::status::TailSpawner for ScriptedSpawner {
+        fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+            self.calls.lock().unwrap().push(session.to_string());
+            struct OneShot {
+                data: Vec<u8>,
+                sent: bool,
+            }
+            impl AsyncRead for OneShot {
+                fn poll_read(
+                    mut self: Pin<&mut Self>,
+                    _cx: &mut Context<'_>,
+                    buf: &mut tokio::io::ReadBuf<'_>,
+                ) -> Poll<std::io::Result<()>> {
+                    if self.sent {
+                        return Poll::Ready(Ok(()));
+                    }
+                    self.sent = true;
+                    buf.put_slice(&self.data);
+                    Poll::Ready(Ok(()))
+                }
+            }
+            Some(Box::pin(OneShot {
+                data: self.script.clone(),
+                sent: false,
+            }))
+        }
+    }
+
+    fn tool_session(name: &str) -> ZmxSession {
+        let mut labels = BTreeMap::new();
+        labels.insert("kind".to_string(), "tool".to_string());
+        ZmxSession {
+            name: name.to_string(),
+            clients: 1,
+            created: 1700000000,
+            cwd: None,
+            cmd: "zmx".to_string(),
+            args: String::new(),
+            labels,
+        }
+    }
+
+    #[tokio::test]
+    async fn set_table_tails_tool_sessions_and_status_op_reports() {
+        let spawner = Arc::new(ScriptedSpawner {
+            calls: Mutex::new(vec![]),
+            script: b"\x1b]7501;working\x07".to_vec(),
+        });
+        let tracker = StatusTracker::new(EventBus::default(), spawner.clone());
+        let daemon = Daemon::new(
+            Arc::new(FakeCoupler {
+                focused: Mutex::new(vec![]),
+                on_focus: Box::new(|_| {}),
+            }),
+            Arc::new(FakeSessions {
+                table: vec![],
+                launches: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(std::collections::HashMap::new()),
+            }),
+            RegistryActor::spawn(
+                {
+                    let dir =
+                        std::env::temp_dir().join(format!("den-status-{}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let state = dir.join("registry.json");
+                    std::fs::remove_file(&state).ok();
+                    state
+                },
+                EventBus::default(),
+            )
+            .await,
+            Config::default(),
+            vec![],
+            EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: std::env::temp_dir().join("den-status-hosts.toml"),
+                host_watch: watch::channel(Vec::<String>::new()).0,
+            },
+        )
+        .with_status_tracker(tracker);
+
+        daemon
+            .set_table(vec![
+                session("abcd1234-den", 1),
+                tool_session("abcd1234-den:vibe"),
+            ])
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            spawner.calls.lock().unwrap().clone(),
+            vec!["abcd1234-den:vibe".to_string()],
+            "only tool sessions get tails"
+        );
+
+        let reply = ask(&daemon, Request::Status { session: None }).await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        let statuses = value.as_object().expect("map of statuses");
+        assert_eq!(
+            statuses.get("abcd1234-den:vibe").and_then(|s| s.as_str()),
+            Some("working")
+        );
+
+        let reply = ask(
+            &daemon,
+            Request::Status {
+                session: Some("abcd1234-den:vibe".to_string()),
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["status"], "working");
+
+        daemon.set_table(vec![session("abcd1234-den", 1)]).await;
+        assert!(
+            daemon.status.get("abcd1234-den:vibe").is_none(),
+            "status cleared when the tool session leaves the table"
+        );
     }
 
     #[tokio::test]

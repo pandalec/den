@@ -75,6 +75,12 @@ enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
+    /// Show OSC 7501 status of tool sessions
+    Status {
+        session: Option<String>,
+        #[arg(short, long)]
+        json: bool,
+    },
     /// Stream daemon events (NDJSON) until Ctrl-C
     Events {
         #[arg(long)]
@@ -128,7 +134,9 @@ fn main() -> std::process::ExitCode {
 
     let json = matches!(
         cli.command,
-        Command::List { json: true, .. } | Command::Dirs { json: true }
+        Command::List { json: true, .. }
+            | Command::Dirs { json: true }
+            | Command::Status { json: true, .. }
     );
     let reply = match request(req) {
         Ok(reply) => reply,
@@ -189,6 +197,17 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
         Command::Capture { .. } => {
             if let Some(capture) = value.get("capture").and_then(|c| c.as_str()) {
                 print!("{capture}");
+            }
+        }
+        Command::Status { session, .. } => {
+            if session.is_none()
+                && let Some(statuses) = value.as_object()
+            {
+                for (name, status) in statuses {
+                    println!("{:<32} {}", name, status.as_str().unwrap_or(""));
+                }
+            } else if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
+                println!("{status}");
             }
         }
         _ => print_reply(reply, json),
@@ -445,6 +464,9 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             },
         },
         Command::Dirs { .. } => Request::Dirs,
+        Command::Status { session, .. } => Request::Status {
+            session: session.clone(),
+        },
         Command::Events { since, .. } => Request::Events { since: *since },
         Command::Host {
             command: HostCommand::Add { user_at_host },
