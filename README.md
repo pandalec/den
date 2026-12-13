@@ -21,6 +21,29 @@ on a Wayland tiling compositor. If your need is "my sessions everywhere,
 from any device", Rex already ships that; den serves "my sessions, *this
 compositor*, reliably".
 
+## Install & run
+
+```
+cargo build --release
+cp target/release/den target/release/dend ~/.local/bin/
+```
+
+Run dend at login the designed way — one line in niri's config, next to
+your other `spawn-at-startup` entries:
+
+```kdl
+spawn-at-startup "den" "daemon"
+```
+
+dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
+`NIRI_SOCKET`, session bus), so it starts from niri, not from a bare
+systemd unit. If you prefer systemd supervision, use
+[dist/den.service](dist/den.service) *and* import the environment first:
+
+```kdl
+spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
+```
+
 Design docs:
 
 - [docs/den-design.md](docs/den-design.md) — system overview:
