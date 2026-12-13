@@ -21,12 +21,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cmd: Vec<String>,
     },
+    Env {
+        session: String,
+        key: String,
+    },
     Tool {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         argv: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        env: Vec<String>,
     },
     Ssh {
         host: String,

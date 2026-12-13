@@ -24,10 +24,14 @@ enum Command {
         #[arg(last = true)]
         cmd: Vec<String>,
     },
+    /// Print a tracked session environment variable
+    Env { session: String, key: String },
     /// Open a tool session as a tab in the project window
     Tool {
         name: String,
         dir: Option<String>,
+        #[arg(long = "env")]
+        env: Vec<String>,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -403,7 +407,16 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
                 cmd: cmd.clone(),
             }
         }
-        Command::Tool { name, dir, argv } => Request::Tool {
+        Command::Env { session, key } => Request::Env {
+            session: session.clone(),
+            key: key.clone(),
+        },
+        Command::Tool {
+            name,
+            dir,
+            env,
+            argv,
+        } => Request::Tool {
             name: name.clone(),
             dir: Some(dir.clone().unwrap_or_else(|| {
                 std::env::current_dir()
@@ -411,6 +424,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
                     .unwrap_or_default()
             })),
             argv: argv.clone(),
+            env: env.clone(),
         },
         Command::Restore { project } => Request::Restore {
             project: project.clone(),

@@ -87,6 +87,13 @@ pub struct Daemon<S: Sessions> {
     pub bus: EventBus,
     pub host_state: HostState,
     pub status: StatusTracker,
+    tab_launch: tokio::sync::Mutex<()>,
+}
+
+#[derive(Default)]
+struct TabExtras {
+    env: Vec<(String, String)>,
+    labels: Vec<(String, String)>,
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -112,6 +119,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
+            tab_launch: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -457,7 +465,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         display: &str,
         dir: Option<&Path>,
         command: &[String],
+        extra: &TabExtras,
     ) -> Result<(), ApiError> {
+        let (extra_env, extra_labels) = (&extra.env, &extra.labels);
+        let _serialized = self.tab_launch.lock().await;
         let project_name = &project.session;
         let mut surface = None;
         let mut last_err = None;
@@ -503,15 +514,24 @@ impl<S: Sessions + 'static> Daemon<S> {
             "tab target: project {} surface {surface}",
             project.address()
         );
-        let labels = vec![
+        let mut labels = vec![
             ("kind".to_string(), "tool".to_string()),
             ("tool".to_string(), display.to_string()),
             ("project".to_string(), project_name.to_string()),
         ];
-        let attach = match &project.host {
+        labels.extend(extra_labels.iter().cloned());
+        let mut wrapped = Vec::new();
+        if !extra_env.is_empty() {
+            wrapped.push("env".to_string());
+            for (key, value) in extra_env {
+                wrapped.push(format!("{key}={value}"));
+            }
+        }
+        wrapped.extend(match &project.host {
             None => zmx_attach_argv(tool_session, &labels, command),
             Some(host) => ssh_attach_argv(host, tool_session, &labels, command),
-        };
+        });
+        let attach = wrapped;
         let argv = ghostty_tab_argv(&surface, display, &attach);
         let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
         self.sessions
@@ -558,6 +578,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     tool,
                     cwd.as_deref().map(Path::new),
                     &command,
+                    &TabExtras::default(),
                 )
                 .await;
         }
@@ -967,7 +988,27 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ErrorCode::Unsupported,
                 "events requires a dedicated connection (serve handles it)",
             )),
-            Request::Tool { name, dir, argv } => {
+            Request::Env { session, key } => {
+                let target = self.resolve(&session).await?;
+                if target.host.is_some() {
+                    return Err(ApiError::new(
+                        ErrorCode::Unsupported,
+                        "remote env reads are post-v1 — use the poll table",
+                    ));
+                }
+                let value = self
+                    .sessions
+                    .env_var(&target.session, &key)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                Ok(Reply::ok(serde_json::json!({ "value": value })))
+            }
+            Request::Tool {
+                name,
+                dir,
+                argv,
+                env,
+            } => {
                 let dir =
                     dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
                 let path = PathBuf::from(&dir);
@@ -978,7 +1019,26 @@ impl<S: Sessions + 'static> Daemon<S> {
                 } else {
                     argv.clone()
                 };
-                if self.exists(&tool_session).await {
+                let args_label = (!argv.is_empty()).then(|| naming::argv_hash(&argv));
+                let mut session_exists = self.exists(&tool_session).await;
+                if let (true, Some(want)) = (session_exists, &args_label) {
+                    let stale = {
+                        let table = self.table.read().await;
+                        table
+                            .local
+                            .iter()
+                            .find(|s| s.name == tool_session)
+                            .is_some_and(|s| s.labels.get("args") != Some(want))
+                    };
+                    if stale {
+                        self.sessions
+                            .kill(std::slice::from_ref(&tool_session))
+                            .await
+                            .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                        session_exists = false;
+                    }
+                }
+                if session_exists {
                     let attached = self
                         .table
                         .read()
@@ -997,6 +1057,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             &name,
                             Some(&path),
                             &command,
+                            &TabExtras::default(),
                         )
                         .await?;
                     }
@@ -1004,12 +1065,27 @@ impl<S: Sessions + 'static> Daemon<S> {
                         serde_json::json!({ "session": tool_session, "existing": true }),
                     ));
                 }
+                let mut extra_labels = Vec::new();
+                if let Some(hash) = &args_label {
+                    extra_labels.push(("args".to_string(), hash.clone()));
+                }
+                let extra_env = env
+                    .iter()
+                    .filter_map(|kv| {
+                        kv.split_once('=')
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                    })
+                    .collect::<Vec<(String, String)>>();
                 self.create_tab(
                     &Target::local(project),
                     &tool_session,
                     &name,
                     Some(&path),
                     &command,
+                    &TabExtras {
+                        env: extra_env,
+                        labels: extra_labels,
+                    },
                 )
                 .await?;
                 Ok(Reply::ok(
@@ -1085,6 +1161,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             display,
                             None,
                             &Self::tool_command(display),
+                            &TabExtras::default(),
                         )
                         .await
                     {
@@ -1352,6 +1429,7 @@ mod tests {
     struct FakeSessions {
         table: Vec<ZmxSession>,
         launches: Mutex<Vec<Vec<String>>>,
+        launch_envs: Mutex<Vec<Vec<(String, String)>>>,
         kills: Mutex<Vec<String>>,
         surface: Mutex<std::collections::HashMap<String, String>>,
         env_var_errors: Mutex<Vec<String>>,
@@ -1392,10 +1470,11 @@ mod tests {
             &self,
             _title: &str,
             _dir: Option<&Path>,
-            _env: &[(String, String)],
+            env: &[(String, String)],
             argv: &[String],
         ) -> Result<(), String> {
             self.launches.lock().unwrap().push(argv.to_vec());
+            self.launch_envs.lock().unwrap().push(env.to_vec());
             Ok(())
         }
     }
@@ -1431,6 +1510,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: table.clone(),
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -1498,6 +1578,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: vec![],
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -1580,6 +1661,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: vec![],
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -2031,6 +2113,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: vec![],
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -2134,6 +2217,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: vec![session("abcd1234-den", 1)],
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -2341,6 +2425,7 @@ mod tests {
         let sessions = Arc::new(FakeSessions {
             table: table.clone(),
             launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
             surface: Mutex::new(
                 [(surface_of.to_string(), "0x1234".to_string())]
@@ -2379,6 +2464,7 @@ mod tests {
                 name: "shell".to_string(),
                 dir: Some(dir.to_string()),
                 argv: vec![],
+                env: vec![],
             },
         )
         .await;
@@ -2445,6 +2531,7 @@ mod tests {
                 Arc::new(FakeSessions {
                     table: table.clone(),
                     launches: Mutex::new(vec![]),
+                    launch_envs: Mutex::new(vec![]),
                     kills: Mutex::new(vec![]),
                     surface: Mutex::new(
                         [(surface_of.to_string(), "0x1234".to_string())]
@@ -2485,6 +2572,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: vec![session("abcd1234-den", 0)],
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -2599,6 +2687,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: table.clone(),
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),
@@ -2683,12 +2772,78 @@ mod tests {
                 name: "lazygit".to_string(),
                 dir: Some(dir.to_string()),
                 argv: vec![],
+                env: vec![],
             },
         )
         .await;
         assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
         let launches = daemon.sessions.launches.lock().unwrap();
         assert_eq!(launches.len(), 1, "tab launch happens after the retry");
+    }
+
+    #[tokio::test]
+    async fn tool_restarts_when_the_argv_hash_changes() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:jitui-local");
+        let mut stale = session(&tool, 1);
+        stale
+            .labels
+            .insert("args".to_string(), "00000000".to_string());
+        let daemon = tool_daemon(vec![session(&project, 1), stale], &project).await;
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "jitui-local".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec!["/home/p/dev/jitui".to_string()],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let kills = daemon.sessions.kills.lock().unwrap();
+        assert_eq!(*kills, vec![tool.clone()], "stale-args session restarted");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        let argv = &launches[0];
+        let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
+        assert!(
+            argv[labels_idx + 1].contains(&format!(
+                "args={}",
+                naming::argv_hash(&["/home/p/dev/jitui".to_string()])
+            )),
+            "creation pins the args hash: {}",
+            argv[labels_idx + 1]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_env_reaches_the_created_session() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "jitui".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec!["jitui".to_string()],
+                env: vec!["NVIM=/run/user/1000/nvim/abcd.sock".to_string()],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        let argv = &launches[0];
+        let env_idx = argv.iter().position(|a| a == "env").expect("env wrapper");
+        assert!(argv.contains(&"NVIM=/run/user/1000/nvim/abcd.sock".to_string()));
+        let zmx_idx = argv.iter().position(|a| a == "zmx").expect("zmx after env");
+        assert!(
+            env_idx < zmx_idx,
+            "env vars travel inside the tab command line, not the spawning process"
+        );
     }
 
     #[tokio::test]
@@ -2706,6 +2861,7 @@ mod tests {
                     "--hidden".to_string(),
                     "--files-to-exclude=build/**".to_string(),
                 ],
+                env: vec![],
             },
         )
         .await;
@@ -2755,6 +2911,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: table.clone(),
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(surfaces),
                 env_var_errors: Mutex::new(vec![]),
@@ -2812,6 +2969,7 @@ mod tests {
                 name: "lazygit".to_string(),
                 dir: Some(dir.to_string()),
                 argv: vec![],
+                env: vec![],
             },
         )
         .await;
@@ -2839,6 +2997,7 @@ mod tests {
                 name: "lazygit".to_string(),
                 dir: Some("/home/p/x".to_string()),
                 argv: vec![],
+                env: vec![],
             },
         )
         .await;
@@ -2986,6 +3145,7 @@ mod tests {
             Arc::new(FakeSessions {
                 table: vec![],
                 launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
                 env_var_errors: Mutex::new(vec![]),

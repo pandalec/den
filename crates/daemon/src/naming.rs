@@ -21,6 +21,13 @@ pub fn dir_hash(dir: &Path) -> String {
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
+pub fn argv_hash(argv: &[String]) -> String {
+    let joined = argv.join("\0");
+    let digest = Sha256::digest(joined.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    hex[..8].to_string()
+}
+
 pub fn project_name(dir: &Path) -> String {
     let base = Path::new(dir)
         .file_name()
