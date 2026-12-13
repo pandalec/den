@@ -19,6 +19,11 @@ pub trait Coupler: Send + Sync {
     fn backend(&self) -> &'static str;
     async fn snapshot(&self) -> Result<Vec<Window>, CouplerError>;
     async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
+    async fn event_loop(
+        &self,
+        tx: tokio::sync::mpsc::Sender<WmEvent>,
+        on_disconnect: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<(), CouplerError>;
 }
 
 #[derive(Default)]
@@ -232,6 +237,14 @@ impl Coupler for NiriCoupler {
 
     async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {
         NiriCoupler::focus(self, id).await
+    }
+
+    async fn event_loop(
+        &self,
+        tx: tokio::sync::mpsc::Sender<WmEvent>,
+        on_disconnect: Box<dyn Fn() + Send + Sync>,
+    ) -> Result<(), CouplerError> {
+        NiriCoupler::event_loop(self, tx, on_disconnect).await
     }
 }
 
@@ -482,7 +495,7 @@ mod tests {
         let second = rx.recv().await.unwrap();
         assert_eq!(second, WmEvent::Closed(WindowId(1)));
         assert!(disconnects.load(std::sync::atomic::Ordering::SeqCst) >= 1);
-        let _ = loop_task.abort();
+        loop_task.abort();
         server.await.unwrap();
     }
 

@@ -1,1 +1,258 @@
-fn main() {}
+mod client;
+
+use clap::{Parser, Subcommand};
+use client::{daemon_down_message, exit_code, print_reply, request};
+use den_protocol::{CaptureFormat, Reply, Request};
+use std::io::{Read, Write};
+
+#[derive(Parser)]
+#[command(
+    name = "den",
+    version,
+    about = "niri-native session multiplexer client"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Open a project session (focus or create) in a directory
+    Open {
+        dir: Option<String>,
+        #[arg(last = true)]
+        cmd: Vec<String>,
+    },
+    /// ssh inside a zmx session that survives window close
+    Ssh {
+        host: String,
+        #[arg(last = true)]
+        args: Vec<String>,
+    },
+    /// Focus a session's window, or reopen it in a new window
+    Focus { session: String },
+    /// Reattach a session in a new window
+    Attach { session: String },
+    /// List sessions
+    List {
+        #[arg(short, long)]
+        json: bool,
+        #[arg(long)]
+        kind: Option<String>,
+        #[arg(long)]
+        host: Option<String>,
+    },
+    /// Kill sessions
+    Kill {
+        sessions: Vec<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Send text to a session (argv or stdin)
+    Send { session: String, text: Vec<String> },
+    /// Dump a session's screen or scrollback
+    Capture {
+        session: String,
+        #[arg(long)]
+        screen: bool,
+        #[arg(long)]
+        html: bool,
+    },
+    /// List project directories for pickers
+    Dirs {
+        #[arg(short, long)]
+        json: bool,
+    },
+    /// Pick a session with fzf and focus it
+    Pick,
+    /// Start dend (for niri spawn-at-startup) or query its status
+    Daemon {
+        #[command(subcommand)]
+        command: Option<DaemonCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DaemonCommand {
+    /// Query daemon health
+    Status,
+}
+
+fn main() -> std::process::ExitCode {
+    let cli = Cli::parse();
+    let req = match build_request(&cli.command) {
+        Ok(Some(request)) => request,
+        Ok(None) => return std::process::ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("den: {message}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+
+    if matches!(cli.command, Command::Daemon { command: None }) {
+        return exec_dend();
+    }
+
+    let json = matches!(
+        cli.command,
+        Command::List { json: true, .. } | Command::Dirs { json: true }
+    );
+    let reply = match request(req) {
+        Ok(reply) => reply,
+        Err(_) => {
+            eprintln!("den: {}", daemon_down_message());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    if matches!(cli.command, Command::Pick) {
+        return std::process::ExitCode::from(exit_code(&reply));
+    }
+    print_reply(&reply, json);
+    std::process::ExitCode::from(exit_code(&reply))
+}
+
+fn exec_dend() -> std::process::ExitCode {
+    use std::os::unix::process::CommandExt;
+    let err = std::process::Command::new("dend").exec();
+    eprintln!("den: could not exec dend: {err}");
+    std::process::ExitCode::FAILURE
+}
+
+fn build_request(command: &Command) -> Result<Option<Request>, String> {
+    let request = match command {
+        Command::Open { dir, cmd } => {
+            let dir = dir
+                .clone()
+                .or_else(|| {
+                    std::env::current_dir()
+                        .ok()
+                        .map(|d| d.display().to_string())
+                })
+                .ok_or_else(|| "no directory and no cwd".to_string())?;
+            Request::Open {
+                dir: Some(dir),
+                cmd: cmd.clone(),
+            }
+        }
+        Command::Ssh { host, args } => Request::Ssh {
+            host: host.clone(),
+            args: args.clone(),
+        },
+        Command::Focus { session } => Request::Focus {
+            session: session.clone(),
+        },
+        Command::Attach { session } => Request::Attach {
+            session: session.clone(),
+        },
+        Command::List { kind, host, .. } => Request::List {
+            kind: kind.clone(),
+            host: host.clone(),
+        },
+        Command::Kill { sessions, force } => Request::Kill {
+            sessions: sessions.clone(),
+            project: false,
+            force: *force,
+        },
+        Command::Send { session, text } => {
+            let text = if text.is_empty() {
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .map_err(|e| e.to_string())?;
+                buf
+            } else {
+                text.join(" ")
+            };
+            if text.is_empty() {
+                return Err("send needs text or stdin".into());
+            }
+            Request::Send {
+                session: session.clone(),
+                text: Some(text),
+            }
+        }
+        Command::Capture {
+            session,
+            screen,
+            html,
+        } => Request::Capture {
+            session: session.clone(),
+            screen: *screen,
+            format: if *html {
+                CaptureFormat::Html
+            } else {
+                CaptureFormat::Vt
+            },
+        },
+        Command::Dirs { .. } => Request::Dirs,
+        Command::Pick => {
+            return pick();
+        }
+        Command::Daemon { command } => match command {
+            Some(DaemonCommand::Status) => Request::DaemonStatus,
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(request))
+}
+
+fn pick() -> Result<Option<Request>, String> {
+    let reply = match request(Request::List {
+        kind: None,
+        host: None,
+    }) {
+        Ok(reply) => reply,
+        Err(_) => {
+            eprintln!("den: {}", daemon_down_message());
+            std::process::exit(1);
+        }
+    };
+    let Reply::Ok(value) = reply else {
+        return Ok(None);
+    };
+    let infos: Vec<den_protocol::SessionInfo> =
+        serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let mut fzf = match std::process::Command::new("fzf")
+        .arg("--delimiter")
+        .arg("\t")
+        .arg("--with-nth")
+        .arg("2..")
+        .arg("--layout")
+        .arg("reverse")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(fzf) => fzf,
+        Err(_) => {
+            eprintln!("den pick: fzf not installed");
+            return Ok(None);
+        }
+    };
+    {
+        let stdin = fzf.stdin.as_mut().expect("fzf stdin");
+        for info in &infos {
+            let state = if info.attached {
+                "attached"
+            } else {
+                "detached"
+            };
+            let _ = writeln!(stdin, "{}\t{}\t{}", info.name, info.display, state);
+        }
+    }
+    fzf.stdin = None;
+    let output = fzf.wait_with_output().map_err(|e| e.to_string())?;
+    let choice = String::from_utf8_lossy(&output.stdout);
+    let name = choice
+        .lines()
+        .next()
+        .and_then(|line| line.split('\t').next())
+        .unwrap_or("");
+    if name.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Request::Focus {
+        session: name.to_string(),
+    }))
+}

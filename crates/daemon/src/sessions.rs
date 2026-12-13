@@ -1,3 +1,4 @@
+use den_protocol::CaptureFormat;
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +82,154 @@ fn strip_to_first_field(line: &str) -> Option<&str> {
 fn split_field(field: &str) -> Option<(&str, &str)> {
     let (k, v) = field.split_once('=')?;
     (!k.is_empty()).then_some((k, v))
+}
+
+#[async_trait::async_trait]
+pub trait Sessions: Send + Sync {
+    async fn list(&self) -> Result<Vec<ZmxSession>, String>;
+    async fn kill(&self, names: &[String]) -> Result<(), String>;
+    async fn send(&self, session: &str, text: &str) -> Result<(), String>;
+    async fn capture(
+        &self,
+        session: &str,
+        screen: bool,
+        format: CaptureFormat,
+    ) -> Result<String, String>;
+    async fn launch(
+        &self,
+        title: &str,
+        dir: Option<&std::path::Path>,
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), String>;
+}
+
+pub fn labels_string(labels: &[(String, String)]) -> Option<String> {
+    (!labels.is_empty()).then(|| {
+        labels
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+pub fn zmx_attach_argv(name: &str, labels: &[(String, String)], argv: &[String]) -> Vec<String> {
+    let mut out = vec!["zmx".to_string(), "attach".to_string()];
+    if let Some(labels) = labels_string(labels) {
+        out.push("--labels".to_string());
+        out.push(labels);
+    }
+    out.push(name.to_string());
+    out.extend(argv.iter().cloned());
+    out
+}
+
+pub fn ghostty_argv(title: &str, dir: Option<&std::path::Path>, command: &[String]) -> Vec<String> {
+    let mut out = vec![
+        "ghostty".to_string(),
+        "+new-window".to_string(),
+        format!("--title={title}"),
+    ];
+    if let Some(dir) = dir {
+        out.push(format!("--working-directory={}", dir.display()));
+    }
+    out.push("-e".to_string());
+    out.extend(command.iter().cloned());
+    out
+}
+
+pub struct ZmxSessions;
+
+impl ZmxSessions {
+    async fn run(&self, argv: &[String]) -> Result<std::process::Output, String> {
+        tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .output()
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+#[async_trait::async_trait]
+impl Sessions for ZmxSessions {
+    async fn list(&self) -> Result<Vec<ZmxSession>, String> {
+        let output = self.run(&["zmx".into(), "list".into()]).await?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        Ok(parse_list(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    async fn kill(&self, names: &[String]) -> Result<(), String> {
+        let mut argv = vec!["zmx".to_string(), "kill".to_string()];
+        argv.extend(names.iter().cloned());
+        let output = self.run(&argv).await?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        Ok(())
+    }
+
+    async fn send(&self, session: &str, text: &str) -> Result<(), String> {
+        let output = self
+            .run(&[
+                "zmx".to_string(),
+                "send".to_string(),
+                session.to_string(),
+                text.to_string(),
+            ])
+            .await?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        Ok(())
+    }
+
+    async fn capture(
+        &self,
+        session: &str,
+        screen: bool,
+        format: CaptureFormat,
+    ) -> Result<String, String> {
+        let mut argv = vec![
+            "zmx".to_string(),
+            "history".to_string(),
+            session.to_string(),
+        ];
+        argv.push(match format {
+            CaptureFormat::Vt => "--vt".to_string(),
+            CaptureFormat::Html => "--html".to_string(),
+        });
+        if screen {
+            argv.push("--screen".to_string());
+        }
+        let output = self.run(&argv).await?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    }
+
+    async fn launch(
+        &self,
+        _title: &str,
+        dir: Option<&std::path::Path>,
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), String> {
+        let command = tokio::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .envs(env.iter().cloned())
+            .current_dir(dir.unwrap_or(std::path::Path::new("/")))
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !command.status.success() {
+            return Err(String::from_utf8_lossy(&command.stderr).to_string());
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -169,6 +318,62 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
             sessions[0].cwd.as_deref(),
             Some("file:///home/panda/My Projects Folder")
         );
+    }
+
+    #[test]
+    fn labels_string_joins_and_omits_when_empty() {
+        let none: Vec<(String, String)> = vec![];
+        assert_eq!(labels_string(&none), None);
+        let labels = vec![
+            ("kind".to_string(), "ssh".to_string()),
+            ("host".to_string(), "pandale.de".to_string()),
+        ];
+        assert_eq!(
+            labels_string(&labels).as_deref(),
+            Some("kind=ssh host=pandale.de")
+        );
+    }
+
+    #[test]
+    fn zmx_attach_argv_is_an_argv_array_never_a_shell_string() {
+        let argv = zmx_attach_argv(
+            "ssh-pandale.de",
+            &[("kind".to_string(), "ssh".to_string())],
+            &["ssh".to_string(), "pandale.de".to_string()],
+        );
+        assert_eq!(
+            argv,
+            vec![
+                "zmx",
+                "attach",
+                "--labels",
+                "kind=ssh",
+                "ssh-pandale.de",
+                "ssh",
+                "pandale.de",
+            ]
+        );
+        let hostile = zmx_attach_argv("n", &[], &["a b".to_string(), "$(x)".to_string()]);
+        assert_eq!(hostile, vec!["zmx", "attach", "n", "a b", "$(x)"]);
+    }
+
+    #[test]
+    fn ghostty_argv_carries_title_and_command() {
+        let title = "den:0123456789abcdef0123456789abcdef proj";
+        let argv = ghostty_argv(
+            title,
+            Some(std::path::Path::new("/home/panda/Git/github.com/den")),
+            &["zmx".to_string(), "attach".to_string(), "n".to_string()],
+        );
+        assert_eq!(argv[0], "ghostty");
+        assert_eq!(argv[1], "+new-window");
+        assert_eq!(argv[2], format!("--title={title}"));
+        assert_eq!(
+            argv[3],
+            "--working-directory=/home/panda/Git/github.com/den"
+        );
+        assert_eq!(argv[4], "-e");
+        assert_eq!(argv[5], "zmx");
     }
 
     #[test]

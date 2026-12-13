@@ -1,6 +1,7 @@
 use crate::token::{Token, token_from_title};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 
 pub const GRACE_WINDOW_MS: u64 = 5_000;
 
@@ -79,6 +80,21 @@ pub struct Registry {
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn load(path: &Path) -> Option<Self> {
+        let raw = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(
+            path,
+            serde_json::to_string_pretty(self).expect("registry serializes"),
+        )
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
