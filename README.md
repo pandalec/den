@@ -33,19 +33,44 @@ Nothing is nvim-centric anymore.
 - A panel that shows what needs me — which agent is working, which build
   is blocked — and pings me when that changes.
 
-## What works (after all milestones)
+## What works
 
-| Milestone | You get |
-| --- | --- |
-| M1 | `den open/ssh/focus/kill`, reliable reopen after window close, fish wrappers swapped (`s`, `n`, `ns`) |
-| M2 | tools as tabs in the project window, any launcher, `den restore` |
-| M3a | socket API + event stream; noctalia panel on the bus |
-| M3b | `den host add`, remote sessions in the panel, two-PC pickup |
-| M4 | OSC 7501 status badges + attention pings |
-| later | `tools = "local"` (sshfs), Hyprland/Sway couplers, agent skill |
+| | Milestone | You get |
+| --- | --- | --- |
+| ✓ | M1 | `den open/ssh/focus/kill`, reliable reopen after window close, fish wrappers swapped (`s`, `n`, `ns`) |
+| ✓ | M2 | tools as tabs in the project window, any launcher, `den restore` |
+| | M3a | socket API + event stream; noctalia panel on the bus |
+| | M3b | `den host add`, remote sessions in the panel, two-PC pickup |
+| | M4 | OSC 7501 status badges + attention pings |
+| | later | `tools = "local"` (sshfs), Hyprland/Sway couplers, agent skill |
 
-Status: not implemented. The design is done and reviewed — see
-[docs/](docs/). M1 (core daemon + reliable focus) is next.
+M1 and M2 are in and smoke-tested against the real stack (niri + zmx +
+Ghostty). M3a — the panel on the bus — is next. Design:
+[docs/](docs/) ([overview](docs/den-design.md),
+[dend](docs/dend-design.md), [CLI](docs/den-cli-design.md)).
+
+## Install & run
+
+```
+cargo build --release
+cp target/release/den target/release/dend ~/.local/bin/
+```
+
+Run dend at login the designed way — one line in niri's config, next to
+your other `spawn-at-startup` entries:
+
+```kdl
+spawn-at-startup "den" "daemon"
+```
+
+dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
+`NIRI_SOCKET`, session bus), so it starts from niri, not from a bare
+systemd unit. If you prefer systemd supervision, use
+[dist/den.service](dist/den.service) *and* import the environment first:
+
+```kdl
+spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
+```
 
 ## Dependencies
 
