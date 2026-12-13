@@ -400,6 +400,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
+    fn is_attached(&self, session: &ZmxSession) -> bool {
+        session
+            .clients
+            .saturating_sub(u32::from(self.status.is_tailed(&session.name)))
+            > 0
+    }
+
+    fn tool_command(display: &str) -> Vec<String> {
+        if display == "shell" {
+            vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())]
+        } else {
+            vec![display.to_string()]
+        }
+    }
+
     async fn create_tab(
         &self,
         project: &Target,
@@ -409,34 +424,45 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<(), ApiError> {
         let project_name = &project.session;
         let mut surface = None;
-        for _ in 0..3 {
-            surface = match &project.host {
-                None => self
-                    .sessions
-                    .env_var(project_name, "GHOSTTY_SURFACE_ID")
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?,
+        let mut last_err = None;
+        for _ in 0..10 {
+            let attempt = match &project.host {
+                None => {
+                    self.sessions
+                        .env_var(project_name, "GHOSTTY_SURFACE_ID")
+                        .await
+                }
                 Some(host) => self
                     .host_state
                     .remotes
                     .env_var(host, project_name, "GHOSTTY_SURFACE_ID")
                     .await
-                    .map_err(remote_error)?,
+                    .map_err(|e| e.message().to_string()),
             };
+            match attempt {
+                Ok(value) => surface = value,
+                Err(e) => last_err = Some(e),
+            }
             if surface.is_some() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(200)).await;
         }
-        let surface = surface.ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::SpawnFailed,
-                format!(
-                    "project session {} has no window — den open first",
-                    project.address()
-                ),
-            )
-        })?;
+        let surface = match surface {
+            Some(surface) => surface,
+            None => {
+                if let Some(e) = last_err {
+                    return Err(ApiError::new(ErrorCode::SpawnFailed, e));
+                }
+                return Err(ApiError::new(
+                    ErrorCode::SpawnFailed,
+                    format!(
+                        "project session {} has no window — den open first",
+                        project.address()
+                    ),
+                ));
+            }
+        };
         tracing::info!(
             "tab target: project {} surface {surface}",
             project.address()
@@ -446,9 +472,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             ("tool".to_string(), display.to_string()),
             ("project".to_string(), project_name.to_string()),
         ];
+        let command = Self::tool_command(display);
         let attach = match &project.host {
-            None => zmx_attach_argv(tool_session, &labels, &[display.to_string()]),
-            Some(host) => ssh_attach_argv(host, tool_session, &labels, &[display.to_string()]),
+            None => zmx_attach_argv(tool_session, &labels, &command),
+            Some(host) => ssh_attach_argv(host, tool_session, &labels, &command),
         };
         let argv = ghostty_tab_argv(&surface, display, &attach);
         let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
@@ -460,6 +487,39 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
+        if let Some((root, tool)) = target.session.split_once(':') {
+            let root_target = Target {
+                host: target.host.clone(),
+                session: root.to_string(),
+            };
+            let (attached, cwd) = {
+                let table = self.table.read().await;
+                let sessions: &[ZmxSession] = match &target.host {
+                    None => &table.local,
+                    Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
+                };
+                let attached = sessions
+                    .iter()
+                    .find(|s| s.name == target.session)
+                    .is_some_and(|s| self.is_attached(s));
+                let cwd = sessions
+                    .iter()
+                    .find(|s| s.name == root)
+                    .and_then(crate::sessions::table_cwd_path);
+                (attached, cwd)
+            };
+            if attached {
+                return Box::pin(self.focus_or_reopen(&root_target)).await;
+            }
+            return self
+                .create_tab(
+                    &root_target,
+                    &target.session,
+                    tool,
+                    cwd.as_deref().map(Path::new),
+                )
+                .await;
+        }
         let address = target.address();
         match self.registry.focus_query(&address).await {
             FocusDecision::FocusWindow(id) => {
@@ -552,7 +612,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                     .address();
                     let alive = self.registry.alive_query(&address).await;
-                    infos.push(naming::session_info(session, alive, host_key.clone()));
+                    let tailed = self.status.is_tailed(&session.name);
+                    infos.push(naming::session_info(
+                        session,
+                        alive,
+                        host_key.clone(),
+                        tailed,
+                    ));
                 }
                 let filtered: Vec<SessionInfo> = infos
                     .into_iter()
@@ -874,7 +940,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .local
                         .iter()
                         .find(|s| s.name == tool_session)
-                        .is_some_and(|s| s.clients > 0);
+                        .is_some_and(|s| self.is_attached(s));
                     if attached {
                         self.focus_or_reopen(&Target::local(project.clone()))
                             .await?;
@@ -938,6 +1004,23 @@ impl<S: Sessions + 'static> Daemon<S> {
                 self.focus_or_reopen(&root_target).await?;
                 let mut errors: Vec<String> = Vec::new();
                 for member in members.iter().filter(|m| **m != root) {
+                    let member_attached = {
+                        let table = self.table.read().await;
+                        match &target.host {
+                            Some(host) => table
+                                .host_table(host)
+                                .and_then(|sessions| sessions.iter().find(|s| s.name == *member))
+                                .is_some_and(|s| self.is_attached(s)),
+                            None => table
+                                .local
+                                .iter()
+                                .find(|s| s.name == *member)
+                                .is_some_and(|s| self.is_attached(s)),
+                        }
+                    };
+                    if member_attached {
+                        continue;
+                    }
                     let display = member.split(':').next_back().unwrap_or(member);
                     if let Err(e) = self
                         .create_tab(
@@ -1217,6 +1300,7 @@ mod tests {
         launches: Mutex<Vec<Vec<String>>>,
         kills: Mutex<Vec<String>>,
         surface: Mutex<std::collections::HashMap<String, String>>,
+        env_var_errors: Mutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -1226,6 +1310,9 @@ mod tests {
         }
 
         async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, String> {
+            if let Some(err) = self.env_var_errors.lock().unwrap().pop() {
+                return Err(err);
+            }
             if key == "GHOSTTY_SURFACE_ID" {
                 Ok(self.surface.lock().unwrap().get(session).cloned())
             } else {
@@ -1292,6 +1379,7 @@ mod tests {
                 launches: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
             }),
             registry,
             Config::default(),
@@ -1358,6 +1446,7 @@ mod tests {
                 launches: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
             }),
             registry,
             Config::default(),
@@ -1439,6 +1528,7 @@ mod tests {
                 launches: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
             }),
             RegistryActor::spawn(
                 {
@@ -1889,6 +1979,7 @@ mod tests {
                 launches: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
             }),
             registry,
             Config::default(),
@@ -1991,6 +2082,7 @@ mod tests {
                 launches: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
             }),
             registry,
             Config::default(),
@@ -2201,6 +2293,7 @@ mod tests {
                     .into_iter()
                     .collect(),
             ),
+            env_var_errors: Mutex::new(vec![]),
         });
         let (host_tx, _) = watch::channel(Vec::<String>::new());
         let dir2 = std::env::temp_dir().join(format!("den-tool-hosts-{}", std::process::id()));
@@ -2219,6 +2312,283 @@ mod tests {
                 host_watch: host_tx,
             },
         ))
+    }
+
+    #[tokio::test]
+    async fn tool_shell_execs_the_users_shell_not_the_literal_name() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "shell".to_string(),
+                dir: Some(dir.to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        let argv = &launches[0];
+        let attach_idx = argv.iter().position(|a| a == "attach").unwrap();
+        let expected = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        let name_idx = argv
+            .iter()
+            .position(|a| *a == format!("{project}:shell"))
+            .unwrap();
+        assert_eq!(
+            argv[name_idx + 1],
+            expected,
+            "shell tool must exec $SHELL, not the literal name"
+        );
+        assert!(attach_idx < name_idx);
+    }
+
+    struct HeldSpawner {
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::status::TailSpawner for HeldSpawner {
+        async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+            self.calls.lock().unwrap().push(session.to_string());
+            struct Held;
+            impl AsyncRead for Held {
+                fn poll_read(
+                    self: Pin<&mut Self>,
+                    _cx: &mut Context<'_>,
+                    _buf: &mut tokio::io::ReadBuf<'_>,
+                ) -> Poll<std::io::Result<()>> {
+                    Poll::Pending
+                }
+            }
+            Some(Box::pin(Held))
+        }
+    }
+
+    async fn tailed_daemon(
+        table: Vec<ZmxSession>,
+        surface_of: &str,
+    ) -> (Arc<Daemon<FakeSessions>>, Arc<HeldSpawner>) {
+        let sdir =
+            std::env::temp_dir().join(format!("den-tail-{}-{}", std::process::id(), table.len()));
+        std::fs::create_dir_all(&sdir).unwrap();
+        let state = sdir.join("registry.json");
+        std::fs::remove_file(&state).ok();
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
+        let spawner = Arc::new(HeldSpawner {
+            calls: Mutex::new(vec![]),
+        });
+        let tracker = StatusTracker::new(EventBus::default(), spawner.clone());
+        let (host_tx, _) = watch::channel(Vec::<String>::new());
+        let daemon = Arc::new(
+            Daemon::new(
+                Arc::new(FakeCoupler {
+                    focused: Mutex::new(vec![]),
+                    on_focus: Box::new(|_| {}),
+                }),
+                Arc::new(FakeSessions {
+                    table: table.clone(),
+                    launches: Mutex::new(vec![]),
+                    kills: Mutex::new(vec![]),
+                    surface: Mutex::new(
+                        [(surface_of.to_string(), "0x1234".to_string())]
+                            .into_iter()
+                            .collect(),
+                    ),
+                    env_var_errors: Mutex::new(vec![]),
+                }),
+                registry,
+                Config::default(),
+                table.clone(),
+                EventBus::default(),
+                HostState {
+                    remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                    hosts: RwLock::new(Hosts::default()),
+                    hosts_file: sdir.join("hosts.toml"),
+                    host_watch: host_tx,
+                },
+            )
+            .with_status_tracker(tracker),
+        );
+        (daemon, spawner)
+    }
+
+    #[tokio::test]
+    async fn focus_tailed_but_detached_tool_reattaches_as_a_tab() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:shell");
+        let table = vec![session(&project, 1), session(&tool, 1)];
+        let (daemon, spawner) = tailed_daemon(table, &project).await;
+        daemon
+            .set_table(vec![session(&project, 1), session(&tool, 1)])
+            .await;
+        assert!(
+            spawner.calls.lock().unwrap().contains(&tool),
+            "tail spawned for the tool"
+        );
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: tool.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "reattach launch");
+        assert_eq!(
+            launches[0][1], "+new-tab",
+            "a tail-only client is not a live tab — must reattach"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_marks_tail_only_tool_sessions_detached() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:shell");
+        let table = vec![session(&project, 1), session(&tool, 1)];
+        let (daemon, _) = tailed_daemon(table, &project).await;
+        daemon
+            .set_table(vec![session(&project, 1), session(&tool, 1)])
+            .await;
+        let reply = ask(
+            &daemon,
+            Request::List {
+                kind: None,
+                host: None,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+        let tool_info = infos.iter().find(|i| i.name == tool).unwrap();
+        assert!(
+            !tool_info.attached,
+            "clients=1 with dend's own tail must read as detached"
+        );
+    }
+
+    #[tokio::test]
+    async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:shell");
+        let table = vec![session(&project, 1), session(&tool, 2)];
+        let sdir = std::env::temp_dir().join(format!("den-tool-focus-{}", std::process::id()));
+        std::fs::create_dir_all(&sdir).unwrap();
+        let state = sdir.join("registry.json");
+        std::fs::remove_file(&state).ok();
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
+        let reg_for_cb = registry.clone();
+        let coupler = Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            on_focus: Box::new(move |id| {
+                let reg = reg_for_cb.clone();
+                tokio::spawn(async move {
+                    reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+                });
+            }),
+        });
+        let (host_tx, _) = watch::channel(Vec::<String>::new());
+        let daemon = Arc::new(Daemon::new(
+            coupler.clone(),
+            Arc::new(FakeSessions {
+                table: table.clone(),
+                launches: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
+            }),
+            registry.clone(),
+            Config::default(),
+            table,
+            EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: sdir.join("hosts.toml"),
+                host_watch: host_tx,
+            },
+        ));
+        let token = daemon.registry.launch(&project, "proj").await;
+        let title = crate::token::title_for(&token, "proj");
+        daemon
+            .registry
+            .wm_event(WmEvent::Opened(crate::registry::Window {
+                id: WindowId(42),
+                title,
+                app_id: None,
+                workspace: None,
+            }))
+            .await;
+
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: tool.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let focused = coupler.focused.lock().unwrap();
+        assert_eq!(*focused, vec![WindowId(42)], "project window focused");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches.is_empty(),
+            "attached tool must not spawn a new window"
+        );
+    }
+
+    #[tokio::test]
+    async fn focus_detached_tool_reattaches_as_a_tab_not_a_window() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:shell");
+        let daemon = tool_daemon(vec![session(&project, 1), session(&tool, 0)], &project).await;
+
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: tool.clone(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "one reattach launch");
+        let argv = &launches[0];
+        assert_eq!(argv[0], "ghostty");
+        assert_eq!(argv[1], "+new-tab", "reattach lands as a tab");
+        assert!(argv.contains(&tool), "attach target");
+    }
+
+    #[tokio::test]
+    async fn tool_retries_through_transient_surface_env_not_found() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+        daemon
+            .sessions
+            .env_var_errors
+            .lock()
+            .unwrap()
+            .push("error: environment variable not found\n".to_string());
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some(dir.to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "tab launch happens after the retry");
     }
 
     #[tokio::test]
@@ -2406,6 +2776,7 @@ mod tests {
                 launches: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
                 surface: Mutex::new(std::collections::HashMap::new()),
+                env_var_errors: Mutex::new(vec![]),
             }),
             registry,
             Config::default(),

@@ -138,6 +138,14 @@ impl StatusTracker {
             .cloned()
     }
 
+    pub fn is_tailed(&self, session: &str) -> bool {
+        self.inner
+            .tails
+            .lock()
+            .expect("tails lock")
+            .contains_key(session)
+    }
+
     pub fn tail_count(&self) -> usize {
         self.inner.tails.lock().expect("tails lock").len()
     }

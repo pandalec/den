@@ -105,6 +105,23 @@ pub trait Sessions: Send + Sync {
     ) -> Result<(), String>;
 }
 
+pub fn local_path_from_cwd(uri: &str, hostname: &str) -> Option<std::path::PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    if let Some(path) = rest.strip_prefix('/') {
+        return Some(std::path::PathBuf::from(format!("/{path}")));
+    }
+    let (host, path) = rest.split_once('/')?;
+    (host.is_empty() || host == hostname).then(|| std::path::PathBuf::from(format!("/{path}")))
+}
+
+pub fn table_cwd_path(session: &ZmxSession) -> Option<std::path::PathBuf> {
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    local_path_from_cwd(session.cwd.as_deref()?, &hostname)
+}
+
 pub fn labels_string(labels: &[(String, String)]) -> Option<String> {
     (!labels.is_empty()).then(|| {
         labels
@@ -273,6 +290,25 @@ name=abcd1234-den:vibe\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Gi
 name=ssh-pandale.de\tclients=1\tcreated=1700000100\tcwd=file:///home/panda\tcmd=ssh\targs=pandale.de
 name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
 ";
+
+    #[test]
+    fn local_path_from_cwd_handles_zmx_uris() {
+        assert_eq!(
+            local_path_from_cwd("file://pndpc/tmp/den-e2e", "pndpc"),
+            Some(std::path::PathBuf::from("/tmp/den-e2e"))
+        );
+        assert_eq!(
+            local_path_from_cwd("file:///tmp/den-e2e", "pndpc"),
+            Some(std::path::PathBuf::from("/tmp/den-e2e"))
+        );
+        assert_eq!(
+            local_path_from_cwd("file://otherhost/tmp/x", "pndpc"),
+            None,
+            "a foreign host is not a local path"
+        );
+        assert_eq!(local_path_from_cwd("file://onlyhost", "pndpc"), None);
+        assert_eq!(local_path_from_cwd("/tmp/plain", "pndpc"), None);
+    }
 
     #[test]
     fn parses_core_fields_and_labels() {
