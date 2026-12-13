@@ -524,8 +524,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         ];
         labels.extend(extra_labels.iter().cloned());
         let mut wrapped = Vec::new();
-        if !extra_env.is_empty() {
+        if dir.is_some() || !extra_env.is_empty() {
             wrapped.push("env".to_string());
+            if let Some(dir) = dir {
+                wrapped.push("-C".to_string());
+                wrapped.push(dir.display().to_string());
+            }
             for (key, value) in extra_env {
                 wrapped.push(format!("{key}={value}"));
             }
@@ -2957,6 +2961,11 @@ mod tests {
         assert_eq!(launches.len(), 1);
         let argv = &launches[0];
         let env_idx = argv.iter().position(|a| a == "env").expect("env wrapper");
+        let c_idx = argv
+            .iter()
+            .position(|a| a == "-C")
+            .expect("cwd wrapper: ghostty tabs do not inherit the CLI cwd");
+        assert_eq!(argv[c_idx + 1], dir);
         assert!(argv.contains(&"NVIM=/run/user/1000/nvim/abcd.sock".to_string()));
         let zmx_idx = argv.iter().position(|a| a == "zmx").expect("zmx after env");
         assert!(
