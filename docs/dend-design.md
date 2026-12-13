@@ -107,6 +107,11 @@ mapping is rebuilt.
   escape hatch, ever (§14.1.5).** (`config check` is deliberately not an
   op: it is a CLI-side parse of the shared config module, usable exactly
   when the daemon is down or refusing to start.)
+- Op semantics branch on target locality: `focus` on a **local** session
+  focuses its window via the coupler, verified by the focus event; `focus`
+  on a **remote** session cannot focus a window on another machine — it
+  **reattaches here** (a new Ghostty window running the ssh attach). No op
+  ever pretends to control another machine's windows.
 - Replies: `ok` + payload, or `err` with a typed code: `ambiguous` (exit 3,
   includes match list), `not-found`, `unreachable-host`, `spawn-failed`,
   `no-session`, `not-provisioned`, `unsupported` (capability-gated).

@@ -262,7 +262,8 @@ lives in dend-design.md §5; this list is its CLI projection.
 ## 7. Daemon protocol
 
 - Unix socket `$XDG_RUNTIME_DIR/den.sock`. Requests: JSON
-  `{"op": "list|focus|open|tool|ssh|kill|restore|status", …}` → JSON reply
+  `{"op": "list|focus|…", …}` → JSON reply — the complete 16-op set is
+  dend-design.md §5; this example is illustrative, not canonical
   or typed error. The CLI is a thin client of this socket — the CLI _is_ the
   API documentation (and later the noctalia service consumes the same ops).
 - `den events`: NDJSON, at minimum
@@ -320,14 +321,15 @@ it switches, since naming and labels stay compatible.
   `den focus` reopen reliably; daemon restart and niri restart lose nothing.
 - **M2 — tools as tabs.** `den tool` (master window + `+new-tab`), launcher
   config, `restore`, nvim plugin demotion, `tabs.lua` deleted.
-- **M3 — clients and remotes on the bus.** socket API + events, noctalia
-  service migration (stream child + watchdog + poll fallback) + the
-  `shared.luau` swap (`den focus` / `den open`); remotes (§13):
-  `den host add` (self-provisioning + linger check), host registry, per-host
-  `ControlMaster` polls, session-table merge, project→host resolution —
-  M1's `den ssh` is the stateless form, this is registered remotes.
-  Acceptance adds: panel click reopens reliably; from PC B, a PC A session
-  lists and reopens after PC B's restart.
+- **M3a — clients on the bus.** socket API + events, noctalia service
+  migration (stream child + watchdog + poll fallback) + the `shared.luau`
+  swap (`den focus` / `den open`). Acceptance: panel click reopens
+  reliably.
+- **M3b — remotes on the bus.** `den host add` (self-provisioning + linger
+  check), host registry, per-host `ControlMaster` polls, session-table
+  merge, project→host resolution, remote focus semantics (§13.1). M1's
+  `den ssh` is the stateless form; this is registered remotes. Acceptance:
+  from PC B, a PC A session lists and reopens after PC B's restart.
 - **M4 — status.** OSC 7501 tailing (tool sessions only) + panel badges +
   attention pings (status-changed → niri urgent / panel badge) — local
   first; remote tailing folds into Q5's single mechanism decision.
@@ -336,6 +338,12 @@ it switches, since naming and labels stay compatible.
   lib) and on the AUR (an unrelated Python notes CLI, 2026) — publish as
   `den-mux` (crates.io / AUR, `den-mux-git`) with the binaries `den` and
   `dend` unchanged; `dend` itself is free in both registries.
+
+**Post-v1 backlog (designed, deliberately unscheduled):**
+`tools = "local"` sshfs mounts (§13) — the most fragile feature in the doc
+(no inotify through FUSE, mount lifecycle, mountpoint symlink checks), so
+it ships only after M5 proves the core. Until then the remote policy is
+`tools = "remote"` only.
 
 Each milestone ships with a short manual acceptance checklist (reopen after
 window close, survive daemon restart, survive compositor restart, remote host
@@ -461,7 +469,12 @@ memory:
   directory hash, and the same project path on both machines yields the
   same key. `den open proj` from PC B searches the merged session table,
   finds proj running on PC A, and attaches — `den restore proj` reattaches
-  its remote sessions. No addresses typed from memory.
+  its remote sessions. No addresses typed from memory. Boundaries stated,
+  not implied: resolution finds projects that *already have sessions*; a
+  project that exists on PC A but was never opened is addressed explicitly
+  (`den open pcA:~/Git/proj`) — a remote `dirs` op is post-v1. If live
+  sessions exist on both machines, **local wins**; the remote set is
+  reachable via `den focus host/proj` explicitly.
 - **Semantics that stay local on purpose**: `focus-changed` describes the
   machine you are on — a remote session's window focus is meaningful only
   where its window lives. The panel shows remote sessions with liveness

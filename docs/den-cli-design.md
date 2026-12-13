@@ -59,8 +59,11 @@ across versions, covered by fixture tests in `protocol`.
 - **No auto-spawn of the daemon.** Missing-socket error prints the fix
   (`den daemon` or the niri `spawn-at-startup` line). Auto-spawning hides
   lifecycle bugs and races; a daemon must be started, watched, and dumped.
-- **Config belongs to the daemon.** The CLI reads no config; per-host policy
-  etc. live in one place. (`den config check` asks the daemon.)
+- **Config is owned by the daemon, parsed in the shared crate.** The CLI
+  links the same config module dend loads, so `den config check` is a local
+  parse — valid exactly when the daemon is down or refusing to start —
+  while policy decisions (launchers, per-host tools) remain the daemon's
+  alone. The CLI never invents its own interpretation of a config value.
 - **Human output is decoration.** Every command accepts `--json`; human
   formatting (columns, age strings, glyphs) never carries information that
   `--json` lacks.
