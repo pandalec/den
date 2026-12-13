@@ -88,6 +88,7 @@ pub struct Daemon<S: Sessions> {
     pub host_state: HostState,
     pub status: StatusTracker,
     tab_launch: tokio::sync::Mutex<()>,
+    tool_creating: tokio::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 #[derive(Default)]
@@ -120,6 +121,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
             tab_launch: tokio::sync::Mutex::new(()),
+            tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -424,9 +426,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    async fn present_tool_tab(&self, session: &str) {
+    async fn present_tool_tab(&self, session: &str) -> bool {
         let Ok(Some(surface)) = self.sessions.env_var(session, "GHOSTTY_SURFACE_ID").await else {
-            return;
+            return false;
         };
         let class = "com.mitchellh.ghostty";
         let argv = vec![
@@ -443,7 +445,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             format!("[<uint64 {surface}>]"),
             "{}".to_string(),
         ];
-        let _ = self.sessions.launch("", None, &[], &argv).await;
+        self.sessions.launch("", None, &[], &argv).await.is_ok()
     }
 
     fn is_attached(&self, session: &ZmxSession) -> bool {
@@ -688,6 +690,24 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             FocusDecision::Reattach | FocusDecision::Unknown => {
+                let attached = {
+                    let table = self.table.read().await;
+                    let sessions: &[ZmxSession] = match &target.host {
+                        None => &table.local,
+                        Some(host) => {
+                            table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[])
+                        }
+                    };
+                    sessions
+                        .iter()
+                        .find(|s| s.name == target.session)
+                        .is_some_and(|s| self.is_attached(s))
+                };
+                if attached && target.host.is_none() && self.present_tool_tab(&target.session).await
+                {
+                    tracing::debug!("focus {address}: untracked window, presented live surface");
+                    return Ok(());
+                }
                 tracing::debug!("focus {address}: no live window, reattaching");
                 self.attach_window(target).await
             }
@@ -1117,6 +1137,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                 };
                 let args_label = (!argv.is_empty()).then(|| naming::argv_hash(&argv));
                 let mut session_exists = self.exists(&tool_session).await;
+                if !session_exists {
+                    match self.sessions.list().await {
+                        Ok(live) => self.set_table(live).await,
+                        Err(err) => tracing::warn!("tool existence refresh failed: {err}"),
+                    }
+                    session_exists = self.exists(&tool_session).await;
+                }
                 if let (true, Some(want)) = (session_exists, &args_label) {
                     let stale = {
                         let table = self.table.read().await;
@@ -1124,7 +1151,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .local
                             .iter()
                             .find(|s| s.name == tool_session)
-                            .is_some_and(|s| s.labels.get("args") != Some(want))
+                            .is_some_and(|s| s.args != *want)
                     };
                     if stale {
                         self.sessions
@@ -1133,6 +1160,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
                         session_exists = false;
                     }
+                }
+                if self.tool_creating.lock().await.contains(&tool_session) {
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": tool_session, "existing": true }),
+                    ));
                 }
                 if session_exists {
                     let attached = self
@@ -1144,7 +1176,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .find(|s| s.name == tool_session)
                         .is_some_and(|s| self.is_attached(s));
                     if attached {
-                        self.focus_or_reopen(&Target::local(project.clone()))
+                        self.focus_or_reopen(&Target::local(tool_session.clone()))
                             .await?;
                     } else {
                         self.create_tab(
@@ -1161,6 +1193,15 @@ impl<S: Sessions + 'static> Daemon<S> {
                         serde_json::json!({ "session": tool_session, "existing": true }),
                     ));
                 }
+                {
+                    let mut creating = self.tool_creating.lock().await;
+                    if creating.contains(&tool_session) {
+                        return Ok(Reply::ok(
+                            serde_json::json!({ "session": tool_session, "existing": true }),
+                        ));
+                    }
+                    creating.insert(tool_session.clone());
+                }
                 let mut extra_labels = Vec::new();
                 if let Some(hash) = &args_label {
                     extra_labels.push(("args".to_string(), hash.clone()));
@@ -1172,18 +1213,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .map(|(k, v)| (k.to_string(), v.to_string()))
                     })
                     .collect::<Vec<(String, String)>>();
-                self.create_tab(
-                    &Target::local(project),
-                    &tool_session,
-                    &name,
-                    Some(&path),
-                    &command,
-                    &TabExtras {
-                        env: extra_env,
-                        labels: extra_labels,
-                    },
-                )
-                .await?;
+                let created = self
+                    .create_tab(
+                        &Target::local(project),
+                        &tool_session,
+                        &name,
+                        Some(&path),
+                        &command,
+                        &TabExtras {
+                            env: extra_env,
+                            labels: extra_labels,
+                        },
+                    )
+                    .await;
+                self.tool_creating.lock().await.remove(&tool_session);
+                created?;
                 Ok(Reply::ok(
                     serde_json::json!({ "session": tool_session, "existing": false }),
                 ))
@@ -2915,9 +2959,7 @@ mod tests {
         let project = naming::project_name(std::path::Path::new(dir));
         let tool = format!("{project}:jitui-local");
         let mut stale = session(&tool, 1);
-        stale
-            .labels
-            .insert("args".to_string(), "00000000".to_string());
+        stale.args = "00000000".to_string();
         let daemon = tool_daemon(vec![session(&project, 1), stale], &project).await;
         let reply = ask(
             &daemon,
@@ -2943,6 +2985,98 @@ mod tests {
             )),
             "creation pins the args hash: {}",
             argv[labels_idx + 1]
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_with_matching_argv_hash_is_presented_not_restarted() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:jitui");
+        let mut existing = session(&tool, 1);
+        existing.args = naming::argv_hash(&["jitui".to_string()]);
+        let daemon = tool_daemon(vec![session(&project, 1), existing], &project).await;
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "jitui".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec!["jitui".to_string()],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let kills = daemon.sessions.kills.lock().unwrap();
+        assert!(kills.is_empty(), "same argv must not restart: {kills:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            !launches.iter().any(|argv| argv.contains(&"+new-tab".to_string())),
+            "attached tool is presented, not reattached as a new tab"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_refreshes_the_stale_table_before_creating() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:lazygit");
+        let mut existing = session(&tool, 1);
+        existing.args = naming::argv_hash(&["lazygit".to_string()]);
+        let daemon = tool_daemon(vec![session(&project, 1), existing], &project).await;
+        daemon
+            .table
+            .write()
+            .await
+            .local
+            .retain(|s| s.name != tool);
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec!["lazygit".to_string()],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let kills = daemon.sessions.kills.lock().unwrap();
+        assert!(
+            kills.is_empty(),
+            "a session alive in zmx must not be killed or duplicated: {kills:?}"
+        );
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            !launches
+                .iter()
+                .any(|argv| argv.contains(&"ghostty".to_string())),
+            "an attached live session is focused, not respawned: {launches:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tool_create_in_flight_is_not_duplicated() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(std::path::Path::new(dir));
+        let tool = format!("{project}:lazygit");
+        let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+        daemon.tool_creating.lock().await.insert(tool);
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some(dir.to_string()),
+                argv: vec!["lazygit".to_string()],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches.is_empty(),
+            "a create already in flight must not spawn a second tab: {launches:?}"
         );
     }
 
