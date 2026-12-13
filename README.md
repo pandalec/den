@@ -13,7 +13,8 @@ Not a terminal. Not a multiplexer. den replaces nothing:
 - **zmx** keeps the PTYs
 - **Ghostty** renders
 - **niri** manages the windows
-- **nvim** is just a launcher, one among many
+- **whatever you work in** — editor, shell, anything — is a configured
+  launcher, not an assumption
 
 den is the glue between them: a stateless CLI (`den`), a state-owning
 daemon (`dend`). The daemon owns the registry, polls zmx, watches the
