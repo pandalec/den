@@ -1,54 +1,58 @@
 # den
 
-Where the panda's sessions live while it's away — a niri-native session
-multiplexer over [zmx](https://github.com/neurosnap/zmx) + Ghostty.
-Stateless CLI client (`den`), state-owning daemon (`dend`).
+Where the panda's sessions live while it's away.
 
-## What den is — and isn't
+`den` is the sessions layer for my desktop: one panel, one command, sessions
+that survive closed windows, dead terminals, daemon restarts — and my other
+machines are just more session sources.
 
-den is an **integration layer, not a product**. It replaces nothing: zmx
-stays the PTY server, Ghostty stays the renderer, Neovim demotes to one
-launcher among many. Its scope is the one thing a terminal product
-structurally cannot have — **compositor-native control**: window focus
-verified by the compositor's focus event, per-project windows, WM-pluggable
-placement, and reliable session reopen fixed at the orchestration layer.
+## What it is
 
-Products like [Rex](https://www.superlogical.com/rex/docs/what-is-rex)
-(terminal + multiplexer + clients, cross-platform) must render their own
-everything and can never own window management. den is deliberately ~1% of
-that surface — orchestration only — in exchange for what Rex will never do
-on a Wayland tiling compositor. If your need is "my sessions everywhere,
-from any device", Rex already ships that; den serves "my sessions, *this
-compositor*, reliably".
+Not a terminal. Not a multiplexer. den replaces nothing:
 
-## Install & run
+- **zmx** keeps the PTYs
+- **Ghostty** renders
+- **niri** manages the windows
+- **nvim** is just a launcher, one among many
 
-```
-cargo build --release
-cp target/release/den target/release/dend ~/.local/bin/
-```
+den is the glue between them: a stateless CLI (`den`), a state-owning
+daemon (`dend`). The daemon owns the registry, polls zmx, watches the
+compositor, and speaks one small JSON protocol over a local socket. The
+panel, nvim, scripts, agents — everyone is a client of the same socket.
+Nothing is nvim-centric anymore.
 
-Run dend at login the designed way — one line in niri's config, next to
-your other `spawn-at-startup` entries:
+## What it should be
 
-```kdl
-spawn-at-startup "den" "daemon"
-```
+- Sessions I can close and reopen without thinking. Focus that never lies
+  — the compositor confirms it, not a terminal pointer.
+- One window per project, tools as tabs in it, managed by the compositor.
+- ssh sessions that live on the server, not in my terminal. Close
+  everything, come back later, everything is still there.
+- My two PCs know each other's sessions: `den open proj` finds the project
+  wherever it is running. No addresses from memory.
+- A panel that shows what needs me — which agent is working, which build
+  is blocked — and pings me when that changes.
 
-dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
-`NIRI_SOCKET`, session bus), so it starts from niri, not from a bare
-systemd unit. If you prefer systemd supervision, use
-[dist/den.service](dist/den.service) *and* import the environment first:
+## What works (after all milestones)
 
-```kdl
-spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
-```
+| Milestone | You get |
+| --- | --- |
+| M1 | `den open/ssh/focus/kill`, reliable reopen after window close, fish wrappers swapped (`s`, `n`, `ns`) |
+| M2 | tools as tabs in the project window, any launcher, `den restore` |
+| M3a | socket API + event stream; noctalia panel on the bus |
+| M3b | `den host add`, remote sessions in the panel, two-PC pickup |
+| M4 | OSC 7501 status badges + attention pings |
+| later | `tools = "local"` (sshfs), Hyprland/Sway couplers, agent skill |
 
-Design docs:
+Status: not implemented. The design is done and reviewed — see
+[docs/](docs/). M1 (core daemon + reliable focus) is next.
 
-- [docs/den-design.md](docs/den-design.md) — system overview:
-  architecture, session model, coupler, remotes, security
-- [docs/dend-design.md](docs/dend-design.md) — the daemon
-- [docs/den-cli-design.md](docs/den-cli-design.md) — the CLI client
+## Dependencies
 
-Not yet implemented — M1 (core daemon + reliable focus) is next.
+Hard: [zmx](https://github.com/neurosnap/zmx) (PTY server), ghostty
+(renderer), niri (coupler backend v1).
+
+Optional: fzf (`den pick`), ssh/scp (remote hosts).
+
+Everything else is plain local sockets and env vars. No ports, no telemetry,
+no second credential store — remote security is your ssh config, unweakened.
