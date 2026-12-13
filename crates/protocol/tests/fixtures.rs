@@ -62,3 +62,23 @@ fn event_gap_wire_shape_is_stable() {
     assert_eq!(parsed, event);
     assert_eq!(parsed.seq(), 42);
 }
+
+#[test]
+fn request_host_add_wire_shape_is_stable() {
+    let request = Request::HostAdd {
+        user_at_host: "panda@pandale.de".to_string(),
+        fingerprint: Some("SHA256:abcdefghijklmnopqrstuvwxyz0123456789abcdefghij".to_string()),
+    };
+    assert_eq!(wire(&request), fixture("request-host-add.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-host-add.json")).unwrap();
+    assert_eq!(parsed, request);
+    let bare = serde_json::from_str::<Request>(r#"{"op":"host-add","user_at_host":"pandale.de"}"#)
+        .unwrap();
+    assert_eq!(
+        bare,
+        Request::HostAdd {
+            user_at_host: "pandale.de".to_string(),
+            fingerprint: None,
+        }
+    );
+}

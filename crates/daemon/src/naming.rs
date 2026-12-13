@@ -68,15 +68,13 @@ pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> Ses
 }
 
 pub fn session_info(
-    name: &str,
-    clients: u32,
-    created: u64,
-    cwd: Option<String>,
-    cmd: &str,
-    labels: &BTreeMap<String, String>,
+    session: &crate::sessions::ZmxSession,
     window_alive: Option<bool>,
+    host: Option<String>,
 ) -> SessionInfo {
-    let kind = classify(name, labels, cmd);
+    let name = session.name.as_str();
+    let labels = &session.labels;
+    let kind = classify(name, labels, &session.cmd);
     let display = match &kind {
         SessionKind::Project => name
             .split_once('-')
@@ -95,10 +93,9 @@ pub fn session_info(
     SessionInfo {
         name: name.to_string(),
         kind,
-        attached: clients > 0,
-        created,
-        cwd,
-        host: None,
+        attached: session.clients > 0,
+        created: session.created,
+        cwd: session.cwd.clone(),
         display,
         project: labels.get("project").cloned().or_else(|| {
             project_of_tool(name)
@@ -107,6 +104,7 @@ pub fn session_info(
         }),
         window_alive,
         labels: labels.clone(),
+        host,
     }
 }
 
@@ -180,7 +178,16 @@ mod tests {
         let mut labels = BTreeMap::new();
         labels.insert("project".to_string(), "abcd1234-proj".to_string());
         labels.insert("kind".to_string(), "tool".to_string());
-        let info = session_info("abcd1234-proj:vibe", 0, 0, None, "", &labels, Some(false));
+        let session = crate::sessions::ZmxSession {
+            name: "abcd1234-proj:vibe".to_string(),
+            clients: 0,
+            created: 0,
+            cwd: None,
+            cmd: String::new(),
+            args: String::new(),
+            labels,
+        };
+        let info = session_info(&session, Some(false), None);
         assert_eq!(info.project.as_deref(), Some("abcd1234-proj"));
         assert_eq!(info.display, "proj");
         assert!(!info.attached);

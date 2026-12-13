@@ -40,13 +40,13 @@ socket. Nothing is hardwired to a specific editor or terminal.
 | --- | --- | --- |
 | ✓ | M1 | `den open/ssh/focus/kill`, reliable reopen after window close, fish wrappers swapped (`s`, `n`, `ns`) |
 | ✓ | M2 | tools as tabs in the project window, any launcher, `den restore` |
-| | M3a | socket API + event stream; noctalia panel on the bus |
-| | M3b | `den host add`, remote sessions in the panel, two-PC pickup |
+| ✓ | M3a | `den events` NDJSON stream with resubscribe + gap resync; every state change publishes |
+| ✓ | M3b | `den host add` (zmx push, linger check), remote polls, `host/session` addressing, `den ssh` on registered hosts creates the session on the remote, two-PC pickup |
 | | M4 | OSC 7501 status badges + attention pings |
 | | later | `tools = "local"` (sshfs), Hyprland/Sway couplers, agent skill |
 
-M1 and M2 are in and smoke-tested against the real stack (niri + zmx +
-Ghostty). M3a - the panel on the bus - is next. Design:
+M1, M2 and M3 are in and smoke-tested against the real stack (niri + zmx +
+Ghostty, plus a live remote host for M3b). Design:
 [docs/](docs/) ([overview](docs/den-design.md),
 [dend](docs/dend-design.md), [CLI](docs/den-cli-design.md)).
 

@@ -2,12 +2,24 @@ use den_daemon::actor::RegistryActor;
 use den_daemon::bus::EventBus;
 use den_daemon::config::Config;
 use den_daemon::coupler::{Coupler, NiriCoupler};
+use den_daemon::hosts::{Hosts, hosts_path};
+use den_daemon::remote::SshRemotes;
 use den_daemon::server::{Daemon, serve};
 use den_daemon::sessions::{Sessions, ZmxSessions};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+fn poll_interval(host: &str) -> Duration {
+    let jitter = host
+        .bytes()
+        .map(u64::from)
+        .reduce(|a, b| a.wrapping_mul(31).wrapping_add(b))
+        .unwrap_or(0)
+        % 1500;
+    Duration::from_secs(5) + Duration::from_millis(jitter)
+}
 
 fn state_path() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
@@ -42,6 +54,8 @@ async fn run() -> Result<(), String> {
 
     let bus = EventBus::default();
     let registry = RegistryActor::spawn(state_path(), bus.clone()).await;
+    let hosts = Hosts::load(&hosts_path());
+    let (host_tx, host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
 
     match coupler.snapshot().await {
         Ok(windows) => registry.reconcile(windows).await,
@@ -59,6 +73,12 @@ async fn run() -> Result<(), String> {
         config,
         initial,
         bus,
+        den_daemon::server::HostState {
+            remotes: SshRemotes::new(),
+            hosts: tokio::sync::RwLock::new(hosts),
+            hosts_file: hosts_path(),
+            host_watch: host_tx,
+        },
     ));
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
@@ -96,6 +116,55 @@ async fn run() -> Result<(), String> {
                 Err(e) => tracing::warn!("zmx poll failed: {e}"),
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+
+    std::fs::create_dir_all(den_daemon::remote::ssh_cache_dir()).ok();
+    let mut host_rx = host_rx;
+    let daemon_for_hosts = daemon.clone();
+    tokio::spawn(async move {
+        let daemon = daemon_for_hosts;
+        let mut pollers: std::collections::HashMap<String, tokio::task::JoinHandle<()>> =
+            std::collections::HashMap::new();
+        loop {
+            let current = host_rx.borrow().clone();
+            pollers.retain(|host, task| {
+                if current.contains(host) {
+                    true
+                } else {
+                    task.abort();
+                    false
+                }
+            });
+            for host in &current {
+                if !pollers.contains_key(host) {
+                    let daemon = daemon.clone();
+                    let host = host.clone();
+                    let rx = host_rx.clone();
+                    pollers.insert(
+                        host.clone(),
+                        tokio::spawn(async move {
+                            let interval = poll_interval(&host);
+                            loop {
+                                if !rx.borrow().contains(&host) {
+                                    return;
+                                }
+                                match daemon.host_state.remotes.list(&host).await {
+                                    Ok(sessions) => daemon.set_host_table(&host, sessions).await,
+                                    Err(e) => {
+                                        tracing::warn!("host {host} poll failed: {}", e.message());
+                                        daemon.set_host_table(&host, Vec::new()).await;
+                                    }
+                                }
+                                tokio::time::sleep(interval).await;
+                            }
+                        }),
+                    );
+                }
+            }
+            if host_rx.changed().await.is_err() {
+                return;
+            }
         }
     });
 

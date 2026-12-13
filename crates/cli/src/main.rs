@@ -3,7 +3,7 @@ mod client;
 use clap::{Parser, Subcommand};
 use client::{daemon_down_message, events_stream, exit_code, print_reply, request};
 use den_protocol::{CaptureFormat, Reply, Request};
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 
 #[derive(Parser)]
 #[command(
@@ -70,6 +70,11 @@ enum Command {
         #[arg(short, long)]
         json: bool,
     },
+    /// Manage remote hosts
+    Host {
+        #[command(subcommand)]
+        command: HostCommand,
+    },
     /// Stream daemon events (NDJSON) until Ctrl-C
     Events {
         #[arg(long)]
@@ -87,6 +92,12 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum HostCommand {
+    /// Connect, provision zmx, and register a remote host
+    Add { user_at_host: String },
+}
+
+#[derive(Subcommand)]
 enum DaemonCommand {
     /// Query daemon health
     Status,
@@ -99,6 +110,12 @@ fn main() -> std::process::ExitCode {
     }
     if let Command::Events { since, json } = cli.command {
         return run_events(since, json);
+    }
+    if let Command::Host {
+        command: HostCommand::Add { user_at_host },
+    } = &cli.command
+    {
+        return run_host_add(user_at_host);
     }
     let req = match build_request(&cli.command) {
         Ok(Some(request)) => request,
@@ -184,6 +201,102 @@ fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
         den_protocol::SessionKind::Tool => "tool",
         den_protocol::SessionKind::Ssh => "ssh",
         den_protocol::SessionKind::Other => "other",
+    }
+}
+
+fn run_host_add(user_at_host: &str) -> std::process::ExitCode {
+    let fingerprint = match confirm_host_keys(user_at_host) {
+        Ok(fingerprint) => fingerprint,
+        Err(message) => {
+            eprintln!("den: {message}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let reply = match request(Request::HostAdd {
+        user_at_host: user_at_host.to_string(),
+        fingerprint,
+    }) {
+        Ok(reply) => reply,
+        Err(_) => {
+            eprintln!("den: {}", daemon_down_message());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    match &reply {
+        Reply::Ok(value) => {
+            println!(
+                "host {} registered",
+                value["host"].as_str().unwrap_or(user_at_host)
+            );
+            if value["zmx_pushed"].as_bool() == Some(true) {
+                println!("  zmx binary pushed and verified");
+            }
+            for warning in value["warnings"].as_array().unwrap_or(&vec![]) {
+                if let Some(warning) = warning.as_str() {
+                    eprintln!("  warning: {warning}");
+                }
+            }
+        }
+        Reply::Err(error) => {
+            eprintln!("den: {}", error.message);
+            return std::process::ExitCode::from(error.exit_code());
+        }
+    }
+    std::process::ExitCode::SUCCESS
+}
+
+fn confirm_host_keys(user_at_host: &str) -> Result<Option<String>, String> {
+    let target = user_at_host
+        .split_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(user_at_host);
+    let keys = std::process::Command::new("ssh-keyscan")
+        .args(["-T", "5", target])
+        .output()
+        .map_err(|e| format!("ssh-keyscan failed: {e}"))?;
+    if keys.stdout.is_empty() {
+        return Err(format!(
+            "{target} does not answer — cannot confirm host keys"
+        ));
+    }
+    let fingerprints = std::process::Command::new("ssh-keygen")
+        .args(["-lf", "-"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(&keys.stdout)?;
+            }
+            child.wait_with_output()
+        })
+        .map_err(|e| format!("ssh-keygen failed: {e}"))?;
+    let fingerprint_text = String::from_utf8_lossy(&fingerprints.stdout).to_string();
+    let lines: Vec<&str> = fingerprint_text.lines().collect();
+    if lines.is_empty() {
+        return Err(format!("cannot parse host keys of {target}"));
+    }
+    for line in &lines {
+        println!("  {line}");
+    }
+    let confirmed = lines
+        .iter()
+        .find_map(|line| line.split_whitespace().find(|t| t.starts_with("SHA256:")))
+        .map(str::to_string);
+    if !std::io::stdin().is_terminal() {
+        return Ok(None);
+    }
+    print!("add {user_at_host} with these host keys? [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut answer = String::new();
+    std::io::stdin()
+        .read_line(&mut answer)
+        .map_err(|e| e.to_string())?;
+    if answer.trim().eq_ignore_ascii_case("y") {
+        Ok(confirmed)
+    } else {
+        Err("aborted".to_string())
     }
 }
 
@@ -333,6 +446,12 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         },
         Command::Dirs { .. } => Request::Dirs,
         Command::Events { since, .. } => Request::Events { since: *since },
+        Command::Host {
+            command: HostCommand::Add { user_at_host },
+        } => Request::HostAdd {
+            user_at_host: user_at_host.clone(),
+            fingerprint: None,
+        },
         Command::Pick => {
             return pick();
         }

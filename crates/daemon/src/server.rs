@@ -3,23 +3,78 @@ use crate::bus::EventBus;
 use crate::config::Config;
 use crate::coupler::Coupler;
 use crate::env::env_for;
+use crate::hosts::Hosts;
 use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
+use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv, ssh_open_argv};
 use crate::sessions::{Sessions, ZmxSession, ghostty_argv, ghostty_tab_argv, zmx_attach_argv};
 use den_protocol::{
     ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
     SessionKind,
 };
+use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, watch};
 
 const FOCUS_VERIFY_TIMEOUT: Duration = Duration::from_millis(2000);
 const SUFFIX_MIN: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub host: Option<String>,
+    pub session: String,
+}
+
+impl Target {
+    pub fn address(&self) -> String {
+        match &self.host {
+            Some(host) => format!("{host}/{}", self.session),
+            None => self.session.clone(),
+        }
+    }
+
+    fn local(session: String) -> Self {
+        Self {
+            host: None,
+            session,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Tables {
+    pub local: Vec<ZmxSession>,
+    pub hosts: BTreeMap<String, Vec<ZmxSession>>,
+}
+
+impl Tables {
+    pub fn snapshot(&self) -> Vec<(Option<String>, ZmxSession)> {
+        let mut out: Vec<(Option<String>, ZmxSession)> =
+            self.local.iter().map(|s| (None, s.clone())).collect();
+        for (host, sessions) in &self.hosts {
+            for session in sessions {
+                out.push((Some(host.clone()), session.clone()));
+            }
+        }
+        out
+    }
+
+    fn host_table(&self, host: &str) -> Option<&Vec<ZmxSession>> {
+        self.hosts.get(host)
+    }
+}
+
+pub struct HostState {
+    pub remotes: SshRemotes,
+    pub hosts: RwLock<Hosts>,
+    pub hosts_file: PathBuf,
+    pub host_watch: watch::Sender<Vec<String>>,
+}
 
 pub struct Daemon<S: Sessions> {
     coupler: Arc<dyn Coupler>,
@@ -27,8 +82,9 @@ pub struct Daemon<S: Sessions> {
     registry: RegistryActor,
     config: Config,
     started: std::time::Instant,
-    table: RwLock<Vec<ZmxSession>>,
+    table: RwLock<Tables>,
     pub bus: EventBus,
+    pub host_state: HostState,
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -39,6 +95,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         config: Config,
         table: Vec<ZmxSession>,
         bus: EventBus,
+        host_state: HostState,
     ) -> Self {
         Self {
             coupler,
@@ -46,15 +103,19 @@ impl<S: Sessions + 'static> Daemon<S> {
             registry,
             config,
             started: std::time::Instant::now(),
-            table: RwLock::new(table),
+            table: RwLock::new(Tables {
+                local: table,
+                hosts: BTreeMap::new(),
+            }),
             bus,
+            host_state,
         }
     }
 
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
         let old = {
             let mut current = self.table.write().await;
-            std::mem::replace(&mut *current, table.clone())
+            std::mem::replace(&mut current.local, table.clone())
         };
         for session in old.iter() {
             if !table.iter().any(|s| s.name == session.name) {
@@ -78,60 +139,242 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    async fn resolve(&self, wanted: &str) -> Result<String, ApiError> {
+    pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
+        let old = {
+            let mut current = self.table.write().await;
+            std::mem::replace(
+                current.hosts.entry(host.to_string()).or_default(),
+                sessions.clone(),
+            )
+        };
+        for session in old.iter() {
+            if !sessions.iter().any(|s| s.name == session.name) {
+                self.bus.publish(|seq| Event::SessionEnded {
+                    seq,
+                    session: format!("{host}/{}", session.name),
+                });
+            }
+        }
+        for session in sessions.iter() {
+            let changed = old
+                .iter()
+                .find(|s| s.name == session.name)
+                .is_none_or(|s| s != session);
+            if changed {
+                self.bus.publish(|seq| Event::SessionUpdated {
+                    seq,
+                    session: format!("{host}/{}", session.name),
+                });
+            }
+        }
+    }
+
+    async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
         let table = self.table.read().await;
-        if table.iter().any(|s| s.name == wanted) {
-            return Ok(wanted.to_string());
+        if let Some((host, name)) = wanted.split_once('/') {
+            if !self.host_state.hosts.read().await.contains(host) {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no registered host {host} — `den host add {host}` first"),
+                ));
+            }
+            let host_sessions = table.host_table(host).ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("host {host} has no sessions yet"),
+                )
+            })?;
+            if host_sessions.iter().any(|s| s.name == name) {
+                return Ok(Target {
+                    host: Some(host.to_string()),
+                    session: name.to_string(),
+                });
+            }
+            if name.len() < SUFFIX_MIN {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("session address too short (min {SUFFIX_MIN} chars): {wanted}"),
+                ));
+            }
+            let mut matches: Vec<String> = host_sessions
+                .iter()
+                .filter(|s| s.name.ends_with(name))
+                .map(|s| format!("{host}/{}", s.name))
+                .collect();
+            return match matches.len() {
+                0 => Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no session matches {wanted}"),
+                )),
+                1 => Ok(Target {
+                    host: Some(host.to_string()),
+                    session: matches.remove(0).split_once('/').unwrap().1.to_string(),
+                }),
+                _ => Err(ApiError::ambiguous(matches)),
+            };
         }
-        if wanted.len() < SUFFIX_MIN {
-            return Err(ApiError::new(
-                ErrorCode::NotFound,
-                format!("session address too short (min {SUFFIX_MIN} chars): {wanted}"),
-            ));
+        if table.local.iter().any(|s| s.name == wanted) {
+            return Ok(Target::local(wanted.to_string()));
         }
-        let mut matches: Vec<String> = table
-            .iter()
-            .filter(|s| s.name.ends_with(wanted))
-            .map(|s| s.name.clone())
+        let matches: Vec<(Option<String>, String)> = table
+            .snapshot()
+            .into_iter()
+            .filter(|(_, s)| {
+                s.name == wanted || { wanted.len() >= SUFFIX_MIN && s.name.ends_with(wanted) }
+            })
+            .map(|(host, s)| (host, s.name))
             .collect();
-        match matches.len() {
+        let mut local: Vec<String> = matches
+            .iter()
+            .filter(|(h, _)| h.is_none())
+            .map(|(_, n)| n.clone())
+            .collect();
+        if local.len() == 1 {
+            return Ok(Target::local(local.remove(0)));
+        }
+        if local.len() > 1 {
+            return Err(ApiError::ambiguous(local));
+        }
+        let remote: Vec<String> = matches
+            .iter()
+            .filter(|(h, _)| h.is_some())
+            .map(|(h, n)| format!("{}/{}", h.clone().unwrap(), n))
+            .collect();
+        match remote.len() {
             0 => Err(ApiError::new(
                 ErrorCode::NotFound,
                 format!("no session matches {wanted}"),
             )),
-            1 => Ok(matches.remove(0)),
-            _ => Err(ApiError::ambiguous(matches)),
+            1 => {
+                let (host, name) = remote[0].split_once('/').unwrap();
+                Ok(Target {
+                    host: Some(host.to_string()),
+                    session: name.to_string(),
+                })
+            }
+            _ => Err(ApiError::ambiguous(remote)),
         }
     }
 
-    async fn expand_projects(&self, names: &[String]) -> Vec<String> {
+    async fn expand_projects(&self, targets: &[Target]) -> Vec<Target> {
         let table = self.table.read().await;
-        let mut expanded: Vec<String> = Vec::new();
-        for name in names {
-            let root = name.split(':').next().unwrap_or(name);
-            for session in table.iter() {
+        let mut expanded: Vec<Target> = Vec::new();
+        for target in targets {
+            let root = &target.session;
+            let candidates: Vec<ZmxSession> = match &target.host {
+                None => table.local.clone(),
+                Some(host) => table.host_table(host).cloned().unwrap_or_default(),
+            };
+            for session in candidates {
                 let in_project =
-                    session.name == root || session.name.starts_with(&format!("{root}:"));
-                if in_project && !expanded.contains(&session.name) {
-                    expanded.push(session.name.clone());
+                    session.name == *root || session.name.starts_with(&format!("{root}:"));
+                if in_project {
+                    let expanded_target = Target {
+                        host: target.host.clone(),
+                        session: session.name.clone(),
+                    };
+                    if !expanded.contains(&expanded_target) {
+                        expanded.push(expanded_target);
+                    }
                 }
             }
         }
         expanded
     }
 
-    async fn exists(&self, name: &str) -> bool {
-        self.table.read().await.iter().any(|s| s.name == name)
+    async fn host_has_session(&self, host: &str, name: &str) -> bool {
+        self.table
+            .read()
+            .await
+            .host_table(host)
+            .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
     }
 
-    async fn attach_window(&self, session: &str) -> Result<(), ApiError> {
+    async fn exists(&self, name: &str) -> bool {
+        self.table.read().await.local.iter().any(|s| s.name == name)
+    }
+
+    async fn parse_remote_dir(&self, dir: &str) -> Result<Option<(String, String)>, ApiError> {
+        let Some((host, path)) = dir.split_once(':') else {
+            return Ok(None);
+        };
+        if host.contains('/') || path.starts_with("//") || host.is_empty() || path.is_empty() {
+            return Ok(None);
+        }
+        if !self.host_state.hosts.read().await.contains(host) {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("host {host} is not registered — `den host add {host}` first"),
+            ));
+        }
+        let remote_path = self
+            .host_state
+            .remotes
+            .remote_path(host, path)
+            .await
+            .map_err(remote_error)?;
+        Ok(Some((host.to_string(), remote_path)))
+    }
+
+    async fn find_remote_project(&self, name: &str) -> Result<Option<String>, ApiError> {
+        let table = self.table.read().await;
+        let mut matches: Vec<String> = table
+            .hosts
+            .keys()
+            .filter(|host| {
+                table
+                    .host_table(host)
+                    .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
+            })
+            .cloned()
+            .collect();
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err(ApiError::ambiguous(
+                matches.iter().map(|h| format!("{h}/{name}")).collect(),
+            )),
+        }
+    }
+
+    async fn attach_window(&self, target: &Target) -> Result<(), ApiError> {
+        let session = &target.session;
         let display = session
             .split_once('-')
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| session.to_string());
-        let token = self.registry.launch(session, &display).await;
+        let address = target.address();
+        let token = self.registry.launch(&address, &display).await;
         let title = crate::token::title_for(&token, &display);
-        let argv = ghostty_argv(&title, None, &zmx_attach_argv(session, &[], &[]));
+        let attach = match &target.host {
+            None => zmx_attach_argv(session, &[], &[]),
+            Some(host) => ssh_attach_argv(host, session, &[], &[]),
+        };
+        let argv = ghostty_argv(&title, None, &attach);
+        self.sessions
+            .launch(&title, None, &[], &argv)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+        Ok(())
+    }
+
+    async fn launch_remote_window(
+        &self,
+        host: &str,
+        session: &str,
+        display: &str,
+        dir: Option<&str>,
+        labels: &[(String, String)],
+        cmd: &[String],
+    ) -> Result<(), ApiError> {
+        let address = format!("{host}/{session}");
+        let token = self.registry.launch(&address, display).await;
+        let title = crate::token::title_for(&token, display);
+        let attach = match dir {
+            None => ssh_attach_argv(host, session, labels, cmd),
+            Some(dir) => ssh_open_argv(host, dir, session, labels, cmd),
+        };
+        let argv = ghostty_argv(&title, None, &attach);
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
@@ -141,18 +384,27 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn create_tab(
         &self,
-        project: &str,
+        project: &Target,
         tool_session: &str,
         display: &str,
         dir: Option<&Path>,
     ) -> Result<(), ApiError> {
+        let project_name = &project.session;
         let mut surface = None;
         for _ in 0..3 {
-            surface = self
-                .sessions
-                .env_var(project, "GHOSTTY_SURFACE_ID")
-                .await
-                .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+            surface = match &project.host {
+                None => self
+                    .sessions
+                    .env_var(project_name, "GHOSTTY_SURFACE_ID")
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?,
+                Some(host) => self
+                    .host_state
+                    .remotes
+                    .env_var(host, project_name, "GHOSTTY_SURFACE_ID")
+                    .await
+                    .map_err(remote_error)?,
+            };
             if surface.is_some() {
                 break;
             }
@@ -161,18 +413,27 @@ impl<S: Sessions + 'static> Daemon<S> {
         let surface = surface.ok_or_else(|| {
             ApiError::new(
                 ErrorCode::SpawnFailed,
-                format!("project session {project} has no window — den open first"),
+                format!(
+                    "project session {} has no window — den open first",
+                    project.address()
+                ),
             )
         })?;
-        tracing::info!("tab target: project {project} surface {surface}");
+        tracing::info!(
+            "tab target: project {} surface {surface}",
+            project.address()
+        );
         let labels = vec![
             ("kind".to_string(), "tool".to_string()),
             ("tool".to_string(), display.to_string()),
-            ("project".to_string(), project.to_string()),
+            ("project".to_string(), project_name.to_string()),
         ];
-        let attach = zmx_attach_argv(tool_session, &labels, &[display.to_string()]);
+        let attach = match &project.host {
+            None => zmx_attach_argv(tool_session, &labels, &[display.to_string()]),
+            Some(host) => ssh_attach_argv(host, tool_session, &labels, &[display.to_string()]),
+        };
         let argv = ghostty_tab_argv(&surface, display, &attach);
-        let env = env_for(tool_session, Some(project), SessionKind::Tool);
+        let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
         self.sessions
             .launch("", dir, &env, &argv)
             .await
@@ -180,14 +441,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    async fn focus_or_reopen(&self, session: &str) -> Result<(), ApiError> {
-        match self.registry.focus_query(session).await {
+    async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
+        let address = target.address();
+        match self.registry.focus_query(&address).await {
             FocusDecision::FocusWindow(id) => {
                 let focused = self.coupler.focus(id).await;
-                tracing::debug!("focus {session}: window {id:?} live, action {focused:?}");
+                tracing::debug!("focus {address}: window {id:?} live, action {focused:?}");
                 if focused.is_ok() {
                     let verified = self.wait_focus_verified(id).await;
-                    tracing::debug!("focus {session}: verified={verified}");
+                    tracing::debug!("focus {address}: verified={verified}");
                     if verified {
                         return Ok(());
                     }
@@ -201,8 +463,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             FocusDecision::Reattach | FocusDecision::Unknown => {
-                tracing::debug!("focus {session}: no live window, reattaching");
-                self.attach_window(session).await
+                tracing::debug!("focus {address}: no live window, reattaching");
+                self.attach_window(target).await
             }
         }
     }
@@ -263,19 +525,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "other" => Some(SessionKind::Other),
                     _ => None,
                 });
-                let table = self.table.read().await;
+                let snapshot = self.table.read().await.snapshot();
                 let mut infos = Vec::new();
-                for session in table.iter() {
-                    let alive = self.registry.alive_query(&session.name).await;
-                    infos.push(naming::session_info(
-                        &session.name,
-                        session.clients,
-                        session.created,
-                        session.cwd.clone(),
-                        &session.cmd,
-                        &session.labels,
-                        alive,
-                    ));
+                for (host_key, session) in snapshot.iter() {
+                    let address = Target {
+                        host: host_key.clone(),
+                        session: session.name.clone(),
+                    }
+                    .address();
+                    let alive = self.registry.alive_query(&address).await;
+                    infos.push(naming::session_info(session, alive, host_key.clone()));
                 }
                 let filtered: Vec<SessionInfo> = infos
                     .into_iter()
@@ -291,36 +550,87 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             Request::Focus { session } => {
-                let name = self.resolve(&session).await?;
-                self.focus_or_reopen(&name).await?;
-                Ok(Reply::ok(serde_json::json!({ "session": name })))
+                let target = self.resolve(&session).await?;
+                self.focus_or_reopen(&target).await?;
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": target.address(), "host": target.host }),
+                ))
             }
             Request::Attach { session } => {
-                let name = self.resolve(&session).await?;
-                self.attach_window(&name).await?;
-                Ok(Reply::ok(serde_json::json!({ "session": name })))
+                let target = self.resolve(&session).await?;
+                self.attach_window(&target).await?;
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": target.address(), "host": target.host }),
+                ))
             }
             Request::Open { dir, cmd } => {
                 let Some(dir) = dir else {
                     return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
                 };
-                let path = PathBuf::from(&dir);
-                let name = naming::project_name(&path);
-                if self.exists(&name).await {
-                    self.focus_or_reopen(&name).await?;
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": name, "existing": true }),
-                    ));
-                }
-                let display = path
-                    .file_name()
-                    .map(|d| d.to_string_lossy().to_string())
-                    .unwrap_or_else(|| name.clone());
                 let argv: Vec<String> = if cmd.is_empty() {
                     vec![self.config.launcher.command.clone()]
                 } else {
                     cmd
                 };
+                if let Some(target) = self.parse_remote_dir(&dir).await? {
+                    let host = target.0;
+                    let remote_path = target.1;
+                    let path = PathBuf::from(&remote_path);
+                    let name = naming::project_name(&path);
+                    let target = Target {
+                        host: Some(host.clone()),
+                        session: name.clone(),
+                    };
+                    if self.host_has_session(&host, &name).await {
+                        self.focus_or_reopen(&target).await?;
+                        return Ok(Reply::ok(serde_json::json!({
+                            "session": target.address(),
+                            "existing": true
+                        })));
+                    }
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    self.launch_remote_window(
+                        &host,
+                        &name,
+                        &display,
+                        Some(&remote_path),
+                        &[("kind".to_string(), "project".to_string())],
+                        &argv,
+                    )
+                    .await?;
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": target.address(),
+                        "existing": false
+                    })));
+                }
+                let path = PathBuf::from(&dir);
+                let name = naming::project_name(&path);
+                if self.exists(&name).await {
+                    self.focus_or_reopen(&Target::local(name.clone())).await?;
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": true }),
+                    ));
+                }
+                let roaming = self.find_remote_project(&name).await?;
+                if let Some(host) = roaming {
+                    let target = Target {
+                        host: Some(host.clone()),
+                        session: name.clone(),
+                    };
+                    self.focus_or_reopen(&target).await?;
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": target.address(),
+                        "host": host,
+                        "existing": true
+                    })));
+                }
+                let display = path
+                    .file_name()
+                    .map(|d| d.to_string_lossy().to_string())
+                    .unwrap_or_else(|| name.clone());
                 let env = env_for(&name, Some(&name), SessionKind::Project);
                 self.launch_session(
                     &name,
@@ -337,8 +647,32 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             Request::Ssh { host, args } => {
                 let name = naming::ssh_name(&host);
+                if self.host_state.hosts.read().await.contains(&host) {
+                    let target = Target {
+                        host: Some(host.clone()),
+                        session: name.clone(),
+                    };
+                    if self.host_has_session(&host, &name).await {
+                        self.focus_or_reopen(&target).await?;
+                        return Ok(Reply::ok(serde_json::json!({
+                            "session": target.address(),
+                            "existing": true
+                        })));
+                    }
+                    let host_label = naming::slug(&host);
+                    let labels = vec![
+                        ("kind".to_string(), "ssh".to_string()),
+                        ("host".to_string(), host_label.clone()),
+                    ];
+                    self.launch_remote_window(&host, &name, &host_label, None, &labels, &args)
+                        .await?;
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": target.address(),
+                        "existing": false
+                    })));
+                }
                 if self.exists(&name).await {
-                    self.focus_or_reopen(&name).await?;
+                    self.focus_or_reopen(&Target::local(name.clone())).await?;
                     return Ok(Reply::ok(
                         serde_json::json!({ "session": name, "existing": true }),
                     ));
@@ -360,29 +694,61 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::Kill {
                 sessions, project, ..
             } => {
-                let mut names = Vec::new();
+                let mut targets = Vec::new();
                 for session in &sessions {
-                    names.push(self.resolve(session).await?);
+                    targets.push(self.resolve(session).await?);
                 }
                 if project {
-                    names = self.expand_projects(&names).await;
+                    targets = self.expand_projects(&targets).await;
                 }
-                self.sessions
-                    .kill(&names)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
-                for name in &names {
-                    self.registry.drop_session(name).await;
+                let mut local: Vec<String> = Vec::new();
+                let mut remote: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for target in &targets {
+                    match &target.host {
+                        None => local.push(target.session.clone()),
+                        Some(host) => remote
+                            .entry(host.clone())
+                            .or_default()
+                            .push(target.session.clone()),
+                    }
                 }
-                Ok(Reply::ok(serde_json::json!({ "killed": names })))
+                if !local.is_empty() {
+                    self.sessions
+                        .kill(&local)
+                        .await
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                }
+                for (host, names) in &remote {
+                    self.host_state
+                        .remotes
+                        .kill(host, names)
+                        .await
+                        .map_err(remote_error)?;
+                }
+                for target in &targets {
+                    self.registry.drop_session(&target.address()).await;
+                }
+                let killed: Vec<String> = targets.iter().map(Target::address).collect();
+                Ok(Reply::ok(serde_json::json!({ "killed": killed })))
             }
             Request::Send { session, text } => {
-                let name = self.resolve(&session).await?;
+                let target = self.resolve(&session).await?;
                 let text = text.unwrap_or_default();
-                self.sessions
-                    .send(&name, &text)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                match &target.host {
+                    None => {
+                        self.sessions
+                            .send(&target.session, &text)
+                            .await
+                            .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                    }
+                    Some(host) => {
+                        self.host_state
+                            .remotes
+                            .send(host, &target.session, &text)
+                            .await
+                            .map_err(remote_error)?;
+                    }
+                }
                 Ok(Reply::ok(serde_json::json!({ "sent": true })))
             }
             Request::Capture {
@@ -390,29 +756,70 @@ impl<S: Sessions + 'static> Daemon<S> {
                 screen,
                 format,
             } => {
-                let name = self.resolve(&session).await?;
-                let output = self
-                    .sessions
-                    .capture(&name, screen, format)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                let target = self.resolve(&session).await?;
+                let output = match &target.host {
+                    None => self
+                        .sessions
+                        .capture(&target.session, screen, format)
+                        .await
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e))?,
+                    Some(host) => self
+                        .host_state
+                        .remotes
+                        .capture(host, &target.session, screen, format)
+                        .await
+                        .map_err(remote_error)?,
+                };
                 Ok(Reply::ok(serde_json::json!({ "capture": output })))
             }
             Request::DaemonStatus => {
+                let sessions = self.table.read().await.snapshot().len();
                 let info = DaemonStatusInfo {
                     protocol_version: PROTOCOL_VERSION,
                     uptime_secs: self.started.elapsed().as_secs(),
                     backend: self.coupler.backend().to_string(),
                     registry_size: self.registry.count().await,
-                    sessions: self.table.read().await.len(),
+                    sessions,
                     last_reconcile_unix: None,
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 };
                 Ok(Reply::ok(info))
             }
-            Request::Status { .. } | Request::HostAdd { .. } | Request::ConfigReload => Err(
-                ApiError::new(ErrorCode::Unsupported, "op not implemented in this version"),
-            ),
+            Request::HostAdd {
+                user_at_host,
+                fingerprint,
+            } => {
+                std::fs::create_dir_all(crate::remote::ssh_cache_dir())
+                    .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                let info = self
+                    .host_state
+                    .remotes
+                    .provision(&user_at_host, fingerprint.as_deref())
+                    .await
+                    .map_err(remote_error)?;
+                let mut hosts = self.host_state.hosts.write().await;
+                let added = hosts.add(&user_at_host);
+                if added {
+                    hosts
+                        .save(&self.host_state.hosts_file)
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                    let list = hosts.hosts.clone();
+                    drop(hosts);
+                    let _ = self.host_state.host_watch.send(list);
+                }
+                Ok(Reply::ok(serde_json::json!({
+                    "host": user_at_host,
+                    "linger": info.linger,
+                    "zmx_pushed": info.zmx_pushed,
+                    "terminfo_pushed": info.terminfo_pushed,
+                    "warnings": info.warnings,
+                    "registered": true,
+                })))
+            }
+            Request::Status { .. } | Request::ConfigReload => Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "op not implemented in this version",
+            )),
             Request::Events { .. } => Err(ApiError::new(
                 ErrorCode::Unsupported,
                 "events requires a dedicated connection (serve handles it)",
@@ -428,20 +835,27 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .table
                         .read()
                         .await
+                        .local
                         .iter()
                         .find(|s| s.name == tool_session)
                         .is_some_and(|s| s.clients > 0);
                     if attached {
-                        self.focus_or_reopen(&project).await?;
-                    } else {
-                        self.create_tab(&project, &tool_session, &name, Some(&path))
+                        self.focus_or_reopen(&Target::local(project.clone()))
                             .await?;
+                    } else {
+                        self.create_tab(
+                            &Target::local(project.clone()),
+                            &tool_session,
+                            &name,
+                            Some(&path),
+                        )
+                        .await?;
                     }
                     return Ok(Reply::ok(
                         serde_json::json!({ "session": tool_session, "existing": true }),
                     ));
                 }
-                self.create_tab(&project, &tool_session, &name, Some(&path))
+                self.create_tab(&Target::local(project), &tool_session, &name, Some(&path))
                     .await?;
                 Ok(Reply::ok(
                     serde_json::json!({ "session": tool_session, "existing": false }),
@@ -451,26 +865,68 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let Some(project) = project else {
                     return Err(ApiError::new(ErrorCode::Io, "restore requires a project"));
                 };
-                let resolved = self.resolve(&project).await?;
-                let root = resolved.split(':').next().unwrap_or(&resolved).to_string();
-                let members: Vec<String> = self
-                    .table
-                    .read()
-                    .await
-                    .iter()
-                    .filter(|s| s.name == root || s.name.starts_with(&format!("{root}:")))
-                    .map(|s| s.name.clone())
-                    .collect();
-                self.focus_or_reopen(&root).await?;
+                let target = self.resolve(&project).await?;
+                let root = target
+                    .session
+                    .split(':')
+                    .next()
+                    .unwrap_or(&target.session)
+                    .to_string();
+                let root_target = Target {
+                    host: target.host.clone(),
+                    session: root.clone(),
+                };
+                let members: Vec<String> = {
+                    let table = self.table.read().await;
+                    match &target.host {
+                        Some(host) => table
+                            .host_table(host)
+                            .map(|sessions| {
+                                sessions
+                                    .iter()
+                                    .filter(|s| {
+                                        s.name == root || s.name.starts_with(&format!("{root}:"))
+                                    })
+                                    .map(|s| s.name.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                        None => table
+                            .local
+                            .iter()
+                            .filter(|s| s.name == root || s.name.starts_with(&format!("{root}:")))
+                            .map(|s| s.name.clone())
+                            .collect(),
+                    }
+                };
+                self.focus_or_reopen(&root_target).await?;
                 let mut errors: Vec<String> = Vec::new();
                 for member in members.iter().filter(|m| **m != root) {
                     let display = member.split(':').next_back().unwrap_or(member);
-                    if let Err(e) = self.create_tab(&root, member, display, None).await {
+                    if let Err(e) = self
+                        .create_tab(
+                            &Target {
+                                host: target.host.clone(),
+                                session: root.clone(),
+                            },
+                            member,
+                            display,
+                            None,
+                        )
+                        .await
+                    {
                         errors.push(format!("{member}: {}", e.message));
                     }
                 }
+                let restored: Vec<String> = members
+                    .iter()
+                    .map(|m| match &target.host {
+                        Some(host) => format!("{host}/{m}"),
+                        None => m.clone(),
+                    })
+                    .collect();
                 Ok(Reply::ok(
-                    serde_json::json!({ "restored": members, "errors": errors }),
+                    serde_json::json!({ "restored": restored, "errors": errors }),
                 ))
             }
             Request::Dirs => {
@@ -478,6 +934,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Ok(Reply::ok(serde_json::json!({ "dirs": dirs })))
             }
         }
+    }
+}
+
+fn remote_error(error: RemoteError) -> ApiError {
+    match error {
+        RemoteError::Unreachable(message) => ApiError::new(ErrorCode::UnreachableHost, message),
+        RemoteError::FingerprintMismatch(message) => {
+            ApiError::new(ErrorCode::NotProvisioned, message)
+        }
+        RemoteError::Failed(message) => ApiError::new(ErrorCode::Io, message),
     }
 }
 
@@ -640,9 +1106,41 @@ async fn stream_events(
 mod tests {
     use super::*;
     use crate::registry::WmEvent;
+    use crate::remote::Runner;
     use async_trait::async_trait;
     use den_protocol::{CaptureFormat, Request};
+    use std::os::unix::process::ExitStatusExt;
     use std::sync::Mutex;
+
+    fn ok_output(stdout: &str) -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(0),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: Vec::new(),
+        }
+    }
+
+    fn fail_output(stderr: &str) -> std::process::Output {
+        std::process::Output {
+            status: std::process::ExitStatus::from_raw(1),
+            stdout: Vec::new(),
+            stderr: stderr.as_bytes().to_vec(),
+        }
+    }
+
+    #[derive(Default)]
+    struct FakeRunner;
+
+    #[async_trait]
+    impl Runner for FakeRunner {
+        async fn run(
+            &self,
+            _argv: &[String],
+            _stdin: Option<Vec<u8>>,
+        ) -> Result<std::process::Output, String> {
+            Ok(ok_output(""))
+        }
+    }
 
     struct FakeCoupler {
         focused: Mutex<Vec<WindowId>>,
@@ -747,6 +1245,7 @@ mod tests {
             focused: Mutex::new(vec![]),
             on_focus,
         });
+        let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
         Arc::new(Daemon::new(
             coupler,
             Arc::new(FakeSessions {
@@ -759,11 +1258,507 @@ mod tests {
             Config::default(),
             table,
             EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts {
+                    hosts: vec!["testhost".to_string()],
+                }),
+                hosts_file: dir.join("hosts.toml"),
+                host_watch: host_tx,
+            },
         ))
     }
 
     async fn ask(daemon: &Daemon<FakeSessions>, request: Request) -> Reply {
         daemon.handle(request).await
+    }
+
+    struct CannedRunner {
+        responses: Vec<(&'static str, std::process::Output)>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl Runner for CannedRunner {
+        async fn run(
+            &self,
+            argv: &[String],
+            _stdin: Option<Vec<u8>>,
+        ) -> Result<std::process::Output, String> {
+            let joined = argv.join(" ");
+            self.calls.lock().unwrap().push(joined.clone());
+            for (key, output) in &self.responses {
+                if joined.contains(key) {
+                    return Ok(output.clone());
+                }
+            }
+            Ok(ok_output(""))
+        }
+    }
+
+    async fn remote_daemon(
+        responses: Vec<(&'static str, std::process::Output)>,
+    ) -> Arc<Daemon<FakeSessions>> {
+        let dir = std::env::temp_dir().join(format!("den-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("registry.json");
+        std::fs::remove_file(&state).ok();
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
+        let runner = Arc::new(CannedRunner {
+            responses,
+            calls: Mutex::new(vec![]),
+        });
+        let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
+        Arc::new(Daemon::new(
+            Arc::new(FakeCoupler {
+                focused: Mutex::new(vec![]),
+                on_focus: Box::new(|_| {}),
+            }),
+            Arc::new(FakeSessions {
+                table: vec![],
+                launches: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(std::collections::HashMap::new()),
+            }),
+            registry,
+            Config::default(),
+            vec![],
+            EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(runner),
+                hosts: RwLock::new(Hosts {
+                    hosts: vec!["testhost".to_string()],
+                }),
+                hosts_file: dir.join("hosts.toml"),
+                host_watch: host_tx,
+            },
+        ))
+    }
+
+    #[tokio::test]
+    async fn set_host_table_publishes_remote_address_events() {
+        let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+        daemon
+            .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+            .await;
+        daemon
+            .set_host_table("testhost", vec![session("abcd1234-den", 2)])
+            .await;
+        daemon.set_host_table("testhost", vec![]).await;
+        let events = daemon.bus.subscribe(Some(0));
+        let sessions: Vec<String> = events
+            .replay
+            .iter()
+            .map(|e| match e {
+                Event::SessionUpdated { session, .. } | Event::SessionEnded { session, .. } => {
+                    session.clone()
+                }
+                _ => "-".to_string(),
+            })
+            .collect();
+        assert_eq!(
+            sessions,
+            vec![
+                "testhost/abcd1234-den".to_string(),
+                "testhost/abcd1234-den".to_string(),
+                "testhost/abcd1234-den".to_string()
+            ]
+        );
+        assert!(matches!(events.replay[2], Event::SessionEnded { .. }));
+    }
+
+    #[tokio::test]
+    async fn list_merges_remote_sessions_with_host_tag() {
+        let daemon = test_daemon(vec![session("aaaa1111-local", 1)], Box::new(|_| {})).await;
+        daemon
+            .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+            .await;
+        let reply = ask(
+            &daemon,
+            Request::List {
+                kind: None,
+                host: None,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok");
+        };
+        let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+        assert_eq!(infos.len(), 2);
+        let remote = infos.iter().find(|i| i.host.is_some()).unwrap();
+        assert_eq!(remote.name, "abcd1234-den");
+        assert_eq!(remote.host.as_deref(), Some("testhost"));
+        let reply = ask(
+            &daemon,
+            Request::List {
+                kind: None,
+                host: Some("testhost".to_string()),
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok");
+        };
+        let only_remote: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+        assert_eq!(only_remote.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resolution_local_wins_then_remote_suffix() {
+        let daemon = test_daemon(vec![session("aaaa1111-lazygit", 0)], Box::new(|_| {})).await;
+        daemon
+            .set_host_table("testhost", vec![session("bbbb2222-lazygit", 0)])
+            .await;
+        let reply = daemon
+            .handle(Request::Focus {
+                session: "lazygit".to_string(),
+            })
+            .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected local win, got {reply:?}");
+        };
+        assert_eq!(value["session"], "aaaa1111-lazygit");
+
+        let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+        daemon
+            .set_host_table("testhost", vec![session("bbbb2222-lazygit", 0)])
+            .await;
+        let reply = daemon
+            .handle(Request::Focus {
+                session: "lazygit".to_string(),
+            })
+            .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["session"], "testhost/bbbb2222-lazygit");
+    }
+
+    #[tokio::test]
+    async fn focus_remote_session_reattaches_here_over_ssh() {
+        let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+        daemon
+            .set_host_table("testhost", vec![session("abcd1234-den", 0)])
+            .await;
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: "testhost/abcd1234-den".to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        let argv = &launches[0];
+        assert_eq!(argv[0], "ghostty");
+        let ssh_idx = argv.iter().position(|a| a == "ssh").unwrap();
+        assert!(argv[ssh_idx + 1].starts_with("-o"));
+        assert!(argv.contains(&"testhost".to_string()));
+        let command = argv.last().unwrap();
+        assert_eq!(
+            command,
+            "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den"
+        );
+    }
+
+    #[tokio::test]
+    async fn kill_remote_sends_ssh_kill_and_registry_drop() {
+        let daemon = remote_daemon(vec![]).await;
+        daemon
+            .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+            .await;
+        let reply = ask(
+            &daemon,
+            Request::Kill {
+                sessions: vec!["testhost/abcd1234-den".to_string()],
+                project: false,
+                force: true,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["killed"][0], "testhost/abcd1234-den");
+        assert!(daemon.sessions.kills.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
+        let daemon = remote_daemon(vec![]).await;
+        let reply = ask(
+            &daemon,
+            Request::Ssh {
+                host: "testhost".to_string(),
+                args: vec![],
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["session"], "testhost/ssh-testhost");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        let argv = &launches[0];
+        assert!(argv.contains(&"ssh".to_string()));
+        assert!(
+            argv.last().unwrap().contains("attach --labels 'kind=ssh"),
+            "remote attach command, got {:?}",
+            argv.last().unwrap()
+        );
+        assert!(!argv.iter().any(|a| a == "zmx"), "no local zmx wrap");
+    }
+
+    #[tokio::test]
+    async fn open_roams_to_remote_project_when_local_is_absent() {
+        let daemon = remote_daemon(vec![]).await;
+        daemon
+            .set_host_table(
+                "testhost",
+                vec![session(
+                    &naming::project_name(Path::new("/home/panda/git/den")),
+                    1,
+                )],
+            )
+            .await;
+        let reply = ask(
+            &daemon,
+            Request::Open {
+                dir: Some("/home/panda/git/den".to_string()),
+                cmd: vec![],
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["existing"], true);
+        assert_eq!(value["host"], "testhost");
+        assert!(value["session"].as_str().unwrap().starts_with("testhost/"));
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "reattach window launched");
+        assert_eq!(launches[0][0], "ghostty");
+    }
+
+    #[tokio::test]
+    async fn open_with_host_path_creates_remote_project() {
+        let daemon = remote_daemon(vec![(
+            "cd ~/Git/den && pwd",
+            ok_output("/home/panda/Git/den"),
+        )])
+        .await;
+        let reply = ask(
+            &daemon,
+            Request::Open {
+                dir: Some("testhost:~/Git/den".to_string()),
+                cmd: vec![],
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["existing"], false);
+        let expected = naming::project_name(Path::new("/home/panda/Git/den"));
+        assert_eq!(value["session"], format!("testhost/{expected}"));
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        let command = launches[0].last().unwrap();
+        assert_eq!(
+            command,
+            &format!(
+                "cd /home/panda/Git/den && exec \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels kind=project {expected} nvim"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn open_with_unregistered_host_is_a_typed_error() {
+        let daemon = remote_daemon(vec![]).await;
+        let reply = ask(
+            &daemon,
+            Request::Open {
+                dir: Some("other.host:~/Git/den".to_string()),
+                cmd: vec![],
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("expected error");
+        };
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert!(error.message.contains("host add"));
+    }
+
+    #[tokio::test]
+    async fn host_add_provisions_and_registers() {
+        let daemon = remote_daemon(vec![
+            ("loginctl", ok_output("Linger=yes")),
+            ("command -v zmx", ok_output("/usr/bin/zmx")),
+        ])
+        .await;
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "panda@newhost.de".to_string(),
+                fingerprint: None,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["linger"], true);
+        assert_eq!(value["zmx_pushed"], false);
+        assert_eq!(value["registered"], true);
+        assert!(
+            daemon
+                .host_state
+                .hosts
+                .read()
+                .await
+                .contains("panda@newhost.de")
+        );
+        let saved = crate::hosts::Hosts::load(
+            &std::env::temp_dir()
+                .join(format!("den-remote-{}", std::process::id()))
+                .join("hosts.toml"),
+        );
+        assert!(saved.contains("panda@newhost.de"));
+    }
+
+    #[tokio::test]
+    async fn host_add_pushes_zmx_when_absent_and_verifies() {
+        let responses: Vec<(&'static str, std::process::Output)> = vec![
+            ("testhost command -v zmx", ok_output("")),
+            ("sh -c command -v zmx", ok_output("/usr/bin/zmx")),
+            ("uname -m", ok_output("x86_64")),
+        ];
+        let daemon = remote_daemon(responses).await;
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "newhost.de".to_string(),
+                fingerprint: None,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["zmx_pushed"], true);
+    }
+
+    #[tokio::test]
+    async fn host_add_refuses_fingerprint_mismatch() {
+        let daemon = remote_daemon(vec![(
+            "ssh-keyscan",
+            ok_output("ssh-ed25519 AAAAC3Nza host\n"),
+        )])
+        .await;
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "newhost.de".to_string(),
+                fingerprint: Some("SHA256:totallydifferent".to_string()),
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("expected error");
+        };
+        assert_eq!(error.code, ErrorCode::NotProvisioned);
+        assert!(error.message.contains("do not match"));
+        assert!(!daemon.host_state.hosts.read().await.contains("newhost.de"));
+    }
+
+    #[tokio::test]
+    async fn host_add_unreachable_host_is_exit_two() {
+        struct UnreachableRunner;
+        #[async_trait]
+        impl Runner for UnreachableRunner {
+            async fn run(
+                &self,
+                _argv: &[String],
+                _stdin: Option<Vec<u8>>,
+            ) -> Result<std::process::Output, String> {
+                Ok(fail_output("ssh: connect to host: No route to host"))
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("den-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("registry2.json");
+        std::fs::remove_file(&state).ok();
+        let registry = RegistryActor::spawn(state, EventBus::default()).await;
+        let (host_tx, _) = watch::channel(Vec::<String>::new());
+        let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
+            Arc::new(FakeCoupler {
+                focused: Mutex::new(vec![]),
+                on_focus: Box::new(|_| {}),
+            }),
+            Arc::new(FakeSessions {
+                table: vec![],
+                launches: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(std::collections::HashMap::new()),
+            }),
+            registry,
+            Config::default(),
+            vec![],
+            EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(UnreachableRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: dir.join("hosts2.toml"),
+                host_watch: host_tx,
+            },
+        ));
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "dead.host".to_string(),
+                fingerprint: None,
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("expected error");
+        };
+        assert_eq!(error.code, ErrorCode::UnreachableHost);
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[tokio::test]
+    async fn send_and_capture_dispatch_to_remote() {
+        let daemon = remote_daemon(vec![("--vt --screen", ok_output("remote screen dump"))]).await;
+        daemon
+            .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+            .await;
+        let reply = ask(
+            &daemon,
+            Request::Send {
+                session: "testhost/abcd1234-den".to_string(),
+                text: Some("run the tests".to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let reply = ask(
+            &daemon,
+            Request::Capture {
+                session: "testhost/abcd1234-den".to_string(),
+                screen: true,
+                format: CaptureFormat::Vt,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok");
+        };
+        assert_eq!(value["capture"], "remote screen dump");
     }
 
     #[tokio::test]
@@ -803,6 +1798,7 @@ mod tests {
                 });
             }),
         });
+        let (host_tx, _) = watch::channel(Vec::<String>::new());
         let daemon = Arc::new(Daemon::new(
             coupler.clone(),
             Arc::new(FakeSessions {
@@ -815,6 +1811,13 @@ mod tests {
             Config::default(),
             vec![session("abcd1234-den", 1)],
             EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: std::env::temp_dir()
+                    .join(format!("den-focus-hosts-{}.toml", std::process::id())),
+                host_watch: host_tx,
+            },
         ));
 
         let token = daemon.registry.launch("abcd1234-den", "den").await;
@@ -1014,6 +2017,9 @@ mod tests {
                     .collect(),
             ),
         });
+        let (host_tx, _) = watch::channel(Vec::<String>::new());
+        let dir2 = std::env::temp_dir().join(format!("den-tool-hosts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir2).unwrap();
         Arc::new(Daemon::new(
             coupler,
             sessions,
@@ -1021,6 +2027,12 @@ mod tests {
             Config::default(),
             table,
             EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: dir2.join("hosts.toml"),
+                host_watch: host_tx,
+            },
         ))
     }
 
@@ -1214,6 +2226,12 @@ mod tests {
             Config::default(),
             vec![],
             bus,
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: dir2.join("hosts.toml"),
+                host_watch: watch::channel(Vec::<String>::new()).0,
+            },
         ));
         let server = tokio::spawn(serve(path.clone(), daemon.clone()));
         tokio::time::sleep(Duration::from_millis(100)).await;

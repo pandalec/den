@@ -51,6 +51,8 @@ pub enum Request {
     },
     HostAdd {
         user_at_host: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fingerprint: Option<String>,
     },
     Dirs,
     Send {
