@@ -287,7 +287,7 @@ lives in dend-design.md §5; this list is its CLI projection.
 | `capture`                             | `zmx history --vt/--html --screen` already covers it                                                                                                                                                                                                                                           |
 | `run/send/wait`                       | `zmx run/send/wait` already covers it                                                                                                                                                                                                                                                          |
 | OSC 7501 status badges                | dend tails `kind=tool` sessions only (`zmx tail`), parses `\e]7501;…`, publishes `status-changed`; panel shows idle/working/blocked per session; Claude Code emits 7501 natively. Tailing every session would spawn a child per session — gated, or upstreamed to zmx as OSC passthrough (Q5) |
-| OSC 7577 resume                       | later; v1 "restore" is enough                                                                                                                                                                                                                                                                  |
+| OSC 7577 resume                       | later — PTY persistence already covers the running case (the program keeps running while you're away); 7577 would add crashed/exited recovery |
 | agent skill                           | later: `den skill` writing a vibe/claude skill that uses capture/run/wait                                                                                                                                                                                                                     |
 | self-describing JSON API              | keep the op set tiny instead; document in README                                                                                                                                                                                                                                               |
 | niri integration                      | **the differentiator Rex cannot have**: focus, placement, and per-session workspaces are compositor-native (v1: focus only)                                                                                                                                                                    |
@@ -320,10 +320,17 @@ it switches, since naming and labels stay compatible.
   `den focus` reopen reliably; daemon restart and niri restart lose nothing.
 - **M2 — tools as tabs.** `den tool` (master window + `+new-tab`), launcher
   config, `restore`, nvim plugin demotion, `tabs.lua` deleted.
-- **M3 — clients on the bus.** socket API + events, noctalia service migration
-  (stream child + watchdog + poll fallback) + the `shared.luau` swap
-  (`den focus` / `den open`). Acceptance adds: panel click reopens reliably.
-- **M4 — status.** OSC 7501 tailing (tool sessions only) + panel badges.
+- **M3 — clients and remotes on the bus.** socket API + events, noctalia
+  service migration (stream child + watchdog + poll fallback) + the
+  `shared.luau` swap (`den focus` / `den open`); remotes (§13):
+  `den host add` (self-provisioning + linger check), host registry, per-host
+  `ControlMaster` polls, session-table merge, project→host resolution —
+  M1's `den ssh` is the stateless form, this is registered remotes.
+  Acceptance adds: panel click reopens reliably; from PC B, a PC A session
+  lists and reopens after PC B's restart.
+- **M4 — status.** OSC 7501 tailing (tool sessions only) + panel badges +
+  attention pings (status-changed → niri urgent / panel badge) — local
+  first; remote tailing folds into Q5's single mechanism decision.
 - **M5 — shareable.** README, config docs, packaging, `den skill` sketch.
   Package names: `den` is taken on crates.io (an unrelated 2022 rsync-diff
   lib) and on the AUR (an unrelated Python notes CLI, 2026) — publish as
@@ -440,6 +447,26 @@ Caveats that remain true either way: keystrokes over ssh cost one RTT (fine
 on LAN); FUSE mounts don't deliver inotify (external changes detected by
 polling); heavy indexers crawl over the link. Clipboard works both ways via
 OSC 52 (Ghostty native; nvim needs an osc52 provider).
+
+### 13.1 Roaming — two-PC pickup
+
+A second workstation needs no new machinery: from PC B, PC A is just a
+registered host. What makes pickup one command instead of an address from
+memory:
+
+- **Mutual registration**: `den host add` run once on each side. The host
+  registry is a plain `~/.config/den/hosts.toml` — syncable via dotfiles;
+  den does no syncing of its own (same as per-path launcher config).
+- **Project→host resolution is a table lookup**: session names embed the
+  directory hash, and the same project path on both machines yields the
+  same key. `den open proj` from PC B searches the merged session table,
+  finds proj running on PC A, and attaches — `den restore proj` reattaches
+  its remote sessions. No addresses typed from memory.
+- **Semantics that stay local on purpose**: `focus-changed` describes the
+  machine you are on — a remote session's window focus is meaningful only
+  where its window lives. The panel shows remote sessions with liveness
+  (clients, age, status) but never remote focus state. Remote status
+  tailing is Q5's decision applied once — one mechanism, local and remote.
 
 Not in v1: Rex-style native transports (socket/Tailscale device pairing).
 ssh covers control + data; revisit only if latency measurably hurts.
