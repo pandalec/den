@@ -7,7 +7,9 @@ use crate::hosts::Hosts;
 use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
 use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv, ssh_open_argv};
-use crate::sessions::{Sessions, ZmxSession, ghostty_argv, ghostty_tab_argv, zmx_attach_argv};
+use crate::sessions::{
+    Sessions, ZmxSession, ensure_socket_parents, ghostty_argv, ghostty_tab_argv, zmx_attach_argv,
+};
 use crate::status::{StatusTracker, ZmxIpcTailSpawner};
 use den_protocol::{
     ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
@@ -522,6 +524,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             argv,
             extra,
         } = *spawn;
+        ensure_socket_parents(argv);
         let display = project
             .split_once('-')
             .map(|(_, d)| d.to_string())
@@ -735,6 +738,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         extra: &TabExtras,
     ) -> Result<(), ApiError> {
         let (extra_env, extra_labels) = (&extra.env, &extra.labels);
+        if project.host.is_none() {
+            ensure_socket_parents(command);
+        }
         let _serialized = self.tab_launch.lock().await;
         let project_name = &project.session;
         let mut surface = None;

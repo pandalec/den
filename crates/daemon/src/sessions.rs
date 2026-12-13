@@ -151,6 +151,17 @@ pub fn zmx_attach_argv(
     out
 }
 
+pub fn ensure_socket_parents(argv: &[String]) {
+    for arg in argv {
+        let Some(parent) = std::path::Path::new(arg).parent() else {
+            continue;
+        };
+        if arg.ends_with(".sock") && !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).ok();
+        }
+    }
+}
+
 pub fn ghostty_tab_argv(surface_id: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
     let mut out = vec![
         "ghostty".to_string(),
@@ -412,6 +423,24 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
             labels_string(&labels).as_deref(),
             Some("kind=ssh host=pandale.de")
         );
+    }
+
+    #[test]
+    fn ensure_socket_parents_creates_missing_parents_and_skips_non_sockets() {
+        let base = std::env::temp_dir().join(format!("den-sock-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let sock = base.join("nested").join("x.sock");
+        let argv = vec![
+            "nvim".to_string(),
+            "--listen".to_string(),
+            sock.display().to_string(),
+            "/tmp/plain-arg.txt".to_string(),
+        ];
+        ensure_socket_parents(&argv);
+        ensure_socket_parents(&argv);
+        assert!(base.join("nested").exists());
+        assert!(!sock.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
