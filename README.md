@@ -19,8 +19,8 @@ Not a terminal. Not a multiplexer. den replaces nothing:
 den is the glue between them: a stateless CLI (`den`), a state-owning
 daemon (`dend`). The daemon owns the registry, polls zmx, watches the
 compositor, and speaks one small JSON protocol over a local socket. The
-panel, nvim, scripts, agents — everyone is a client of the same socket.
-Nothing is nvim-centric anymore.
+panel, editors, scripts, agents — everyone is a client of the same
+socket. Nothing is hardwired to a specific editor or terminal.
 
 ## What it should be
 
