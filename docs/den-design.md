@@ -166,8 +166,10 @@ established at launch:
    with a unique token. Correlation may arrive via the coupler's `Opened`
    event **or** a `TitleChanged` within a grace window: Ghostty may apply
    `--title` only after niri first sees the window, so pending launches are
-   kept in a table and matched against both events. (Day-one M1 test — this
-   race decides the queue's shape.)
+   kept in a table and matched against both events. (Verified 2026-12
+   against niri 26.04 + ghostty 1.4.1-dev: the full title is already
+   present in the first event — niri `WindowOpenedOrChanged` — so the
+   grace window is a safety net, not the primary path.)
 2. `TitleChanged` afterwards does not break the mapping (id is already
    recorded); the daemon keeps each window's current title for display only.
 3. `Closed` evicts the entry — this is the liveness signal Ghostty cannot
