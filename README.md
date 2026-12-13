@@ -2,9 +2,11 @@
 
 Where the panda's sessions live while it's away.
 
-`den` is the sessions layer for my desktop: one panel, one command, sessions
-that survive closed windows, dead terminals, daemon restarts - and my other
-machines are just more session sources.
+The name works three ways: a den is where a bear dens up - and this bear
+works in sessions, not trees. A den is also the small room at home where
+you read and work. And D.E.N. stands for **Durable Environments for
+Niri**: sessions that survive whatever happens around them, native to the
+compositor.
 
 ## What it is
 
@@ -34,21 +36,24 @@ socket. Nothing is hardwired to a specific editor or terminal.
 - A panel that shows what needs me - which agent is working, which build
   is blocked - and pings me when that changes.
 
-## What works
+## What you get
 
-| | Milestone | You get |
-| --- | --- | --- |
-| ✓ | M1 | `den open/ssh/focus/kill`, reliable reopen after window close, fish wrappers swapped (`s`, `n`, `ns`) |
-| ✓ | M2 | tools as tabs in the project window, any launcher, `den restore` |
-| ✓ | M3a | `den events` NDJSON stream with resubscribe + gap resync; every state change publishes |
-| ✓ | M3b | `den host add` (zmx push, linger check), remote polls, `host/session` addressing, `den ssh` on registered hosts creates the session on the remote, two-PC pickup |
-| | M4 | OSC 7501 status badges + attention pings |
-| | later | `tools = "local"` (sshfs), Hyprland/Sway couplers, agent skill |
+- `den open <dir>`: a directory as a persistent session, in your editor
+  of choice or a plain shell
+- `den focus <session>`: reopen after window close, daemon restart, even
+  compositor restart - the registry reconciles, the session comes back
+- `den tool <name>`: tools as tabs in the project window, one window per
+  project
+- `den ssh <host>`: remote sessions that live in the server's zmx, not in
+  your terminal
+- `den restore <project>`: everything a project owns, reattached in one
+  command
+- one JSON API and event stream on a local socket: panel, editor,
+  scripts and agents are all the same kind of client
 
-M1, M2 and M3 are in and smoke-tested against the real stack (niri + zmx +
-Ghostty, plus a live remote host for M3b). Design:
-[docs/](docs/) ([overview](docs/den-design.md),
-[dend](docs/dend-design.md), [CLI](docs/den-cli-design.md)).
+Early development; the design docs in [docs/](docs/) describe the full
+plan ([overview](docs/den-design.md), [dend](docs/dend-design.md),
+[CLI](docs/den-cli-design.md)).
 
 ## Install & run
 
