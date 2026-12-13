@@ -7,7 +7,7 @@ pub const GRACE_WINDOW_MS: u64 = 5_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WindowId(pub u64);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Window {
     pub id: WindowId,
     pub title: String,
@@ -15,7 +15,7 @@ pub struct Window {
     pub workspace: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WmEvent {
     Opened(Window),
     Closed(WindowId),
@@ -118,10 +118,15 @@ impl Registry {
 
     pub fn on_event(&mut self, event: &WmEvent, now: u64) -> Vec<CoreEvent> {
         match event {
-            WmEvent::Opened(w) => match self.correlate(w.id, &w.title, now) {
-                Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
-                None => Vec::new(),
-            },
+            WmEvent::Opened(w) => {
+                if let Some(e) = self.entries.values_mut().find(|e| e.window == Some(w.id)) {
+                    e.title = w.title.clone();
+                }
+                match self.correlate(w.id, &w.title, now) {
+                    Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
+                    None => Vec::new(),
+                }
+            }
             WmEvent::TitleChanged { id, title } => {
                 if let Some(e) = self.entries.values_mut().find(|e| e.window == Some(*id)) {
                     e.title = title.clone();
@@ -411,6 +416,21 @@ mod tests {
         assert_eq!(r.focused(), Some(WindowId(5)));
         r.on_event(&WmEvent::Closed(WindowId(5)), NOW + 2);
         assert_eq!(r.focused(), None);
+    }
+
+    #[test]
+    fn opened_again_after_correlation_updates_title() {
+        let mut r = Registry::new();
+        let (token, title) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
+        let new_title = format!("{title} [build]");
+        r.on_event(&WmEvent::Opened(window(5, &new_title)), NOW + 5);
+        assert_eq!(r.entry("abcd1234-proj").unwrap().title, new_title);
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(5))
+        );
+        let _ = token;
     }
 
     #[test]

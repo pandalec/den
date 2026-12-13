@@ -1,0 +1,476 @@
+use crate::registry::{Window, WindowId, WmEvent};
+use async_trait::async_trait;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+#[derive(Debug, thiserror::Error)]
+pub enum CouplerError {
+    #[error("niri socket unavailable: {0}")]
+    Unavailable(String),
+    #[error("niri protocol error: {0}")]
+    Protocol(String),
+    #[error("niri action failed: {0}")]
+    ActionFailed(String),
+}
+
+#[async_trait]
+pub trait Coupler: Send + Sync {
+    fn backend(&self) -> &'static str;
+    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError>;
+    async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
+}
+
+pub struct NiriState {
+    workspaces: HashMap<u64, String>,
+}
+
+pub struct NiriCoupler {
+    socket_path: PathBuf,
+}
+
+impl NiriState {
+    pub fn new() -> Self {
+        Self {
+            workspaces: HashMap::new(),
+        }
+    }
+
+    pub fn apply(&mut self, event: &niri_ipc::Event) -> Option<WmEvent> {
+        match event {
+            niri_ipc::Event::WindowOpenedOrChanged { window } => {
+                Some(WmEvent::Opened(self.translate(window)))
+            }
+            niri_ipc::Event::WindowClosed { id } => Some(WmEvent::Closed(WindowId(*id))),
+            niri_ipc::Event::WindowFocusChanged { id } => Some(WmEvent::FocusChanged {
+                id: id.map(WindowId),
+            }),
+            niri_ipc::Event::WorkspacesChanged { workspaces } => {
+                self.workspaces = workspaces
+                    .iter()
+                    .map(|w| {
+                        (
+                            w.id,
+                            w.name
+                                .clone()
+                                .unwrap_or_else(|| format!("WS{}", w.idx)),
+                        )
+                    })
+                    .collect();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn translate(&self, window: &niri_ipc::Window) -> Window {
+        Window {
+            id: WindowId(window.id),
+            title: window.title.clone().unwrap_or_default(),
+            app_id: window.app_id.clone(),
+            workspace: window
+                .workspace_id
+                .and_then(|id| self.workspaces.get(&id).cloned()),
+        }
+    }
+}
+
+const RECONNECT_DELAY_MS: u64 = 200;
+
+impl NiriCoupler {
+    pub fn from_env() -> Result<Self, CouplerError> {
+        let path = std::env::var_os("NIRI_SOCKET")
+            .ok_or_else(|| CouplerError::Unavailable("NIRI_SOCKET is not set".into()))?;
+        Ok(Self::new(path))
+    }
+
+    pub fn new(socket_path: impl Into<PathBuf>) -> Self {
+        Self {
+            socket_path: socket_path.into(),
+        }
+    }
+
+    async fn request(&self, request: niri_ipc::Request) -> Result<niri_ipc::Response, CouplerError> {
+        let mut stream = tokio::net::UnixStream::connect(&self.socket_path)
+            .await
+            .map_err(|e| CouplerError::Unavailable(e.to_string()))?;
+        let mut buf = serde_json::to_string(&request).expect("request serializes");
+        buf.push('\n');
+        stream
+            .write_all(buf.as_bytes())
+            .await
+            .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+        let mut lines = tokio::io::BufReader::new(stream).lines();
+        let line = lines
+            .next_line()
+            .await
+            .map_err(|e| CouplerError::Protocol(e.to_string()))?
+            .ok_or_else(|| CouplerError::Protocol("niri closed without a reply".into()))?;
+        let reply: niri_ipc::Reply =
+            serde_json::from_str(&line).map_err(|e| CouplerError::Protocol(e.to_string()))?;
+        reply.map_err(CouplerError::ActionFailed)
+    }
+
+    pub async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
+        let windows = match self.request(niri_ipc::Request::Windows).await? {
+            niri_ipc::Response::Windows(windows) => windows,
+            other => {
+                return Err(CouplerError::Protocol(format!(
+                    "unexpected reply to Windows: {other:?}"
+                )))
+            }
+        };
+        let workspace_names = match self.request(niri_ipc::Request::Workspaces).await? {
+            niri_ipc::Response::Workspaces(workspaces) => workspaces
+                .into_iter()
+                .map(|w| {
+                    (
+                        w.id,
+                        w.name.unwrap_or_else(|| format!("WS{}", w.idx)),
+                    )
+                })
+                .collect::<HashMap<_, _>>(),
+            other => {
+                return Err(CouplerError::Protocol(format!(
+                    "unexpected reply to Workspaces: {other:?}"
+                )))
+            }
+        };
+        Ok(windows
+            .iter()
+            .map(|w| Window {
+                id: WindowId(w.id),
+                title: w.title.clone().unwrap_or_default(),
+                app_id: w.app_id.clone(),
+                workspace: w.workspace_id.and_then(|id| workspace_names.get(&id).cloned()),
+            })
+            .collect())
+    }
+
+    pub async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {
+        match self
+            .request(niri_ipc::Request::Action(niri_ipc::Action::FocusWindow { id: id.0 }))
+            .await?
+        {
+            niri_ipc::Response::Handled => Ok(()),
+            other => Err(CouplerError::Protocol(format!(
+                "unexpected reply to FocusWindow: {other:?}"
+            ))),
+        }
+    }
+
+    pub async fn event_loop(
+        &self,
+        tx: tokio::sync::mpsc::Sender<WmEvent>,
+        on_disconnect: impl Fn() + Send + Sync,
+    ) -> Result<(), CouplerError> {
+        loop {
+            if self.run_stream(&tx).await.is_err() {
+                on_disconnect();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(RECONNECT_DELAY_MS)).await;
+        }
+    }
+
+    async fn run_stream(
+        &self,
+        tx: &tokio::sync::mpsc::Sender<WmEvent>,
+    ) -> Result<(), CouplerError> {
+        let stream = tokio::net::UnixStream::connect(&self.socket_path)
+            .await
+            .map_err(|e| CouplerError::Unavailable(e.to_string()))?;
+        let (rd, mut wr) = stream.into_split();
+        let mut lines = tokio::io::BufReader::new(rd).lines();
+        let mut request = serde_json::to_string(&niri_ipc::Request::EventStream)
+            .expect("request serializes");
+        request.push('\n');
+        wr.write_all(request.as_bytes())
+            .await
+            .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+        let reply_line = lines
+            .next_line()
+            .await
+            .map_err(|e| CouplerError::Protocol(e.to_string()))?
+            .ok_or_else(|| CouplerError::Protocol("niri closed without a reply".into()))?;
+        let reply: niri_ipc::Reply = serde_json::from_str(&reply_line)
+            .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+        match reply {
+            Ok(niri_ipc::Response::Handled) => {}
+            Ok(other) => {
+                return Err(CouplerError::Protocol(format!(
+                    "unexpected reply to EventStream: {other:?}"
+                )))
+            }
+            Err(msg) => return Err(CouplerError::ActionFailed(msg)),
+        }
+        let mut state = NiriState::new();
+        while let Some(line) = lines
+            .next_line()
+            .await
+            .map_err(|e| CouplerError::Protocol(e.to_string()))?
+        {
+            let event: niri_ipc::Event = serde_json::from_str(&line)
+                .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+            if let Some(wm_event) = state.apply(&event) {
+                tx.send(wm_event)
+                    .await
+                    .map_err(|_| CouplerError::Protocol("event channel closed".into()))?;
+            }
+        }
+        Err(CouplerError::Protocol("event stream ended".into()))
+    }
+}
+
+#[async_trait]
+impl Coupler for NiriCoupler {
+    fn backend(&self) -> &'static str {
+        "niri"
+    }
+
+    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
+        NiriCoupler::snapshot(self).await
+    }
+
+    async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {
+        NiriCoupler::focus(self, id).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use niri_ipc::{Event, WindowLayout};
+    use std::time::Duration;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    fn niri_window(id: u64, title: Option<&str>, workspace_id: Option<u64>) -> niri_ipc::Window {
+        niri_ipc::Window {
+            id,
+            title: title.map(String::from),
+            app_id: Some("ghostty".to_string()),
+            pid: Some(1000),
+            workspace_id,
+            is_focused: false,
+            is_floating: false,
+            is_urgent: false,
+            layout: WindowLayout {
+                pos_in_scrolling_layout: None,
+                tile_size: (10.0, 10.0),
+                window_size: (10, 10),
+                tile_pos_in_workspace_view: None,
+                window_offset_in_tile: (0.0, 0.0),
+            },
+            focus_timestamp: None,
+        }
+    }
+
+    #[test]
+    fn opened_event_translates_with_title() {
+        let mut state = NiriState::new();
+        let event = Event::WindowOpenedOrChanged {
+            window: niri_window(7, Some("den:abcd proj"), Some(1)),
+        };
+        match state.apply(&event) {
+            Some(WmEvent::Opened(w)) => {
+                assert_eq!(w.id, WindowId(7));
+                assert_eq!(w.title, "den:abcd proj");
+                assert_eq!(w.app_id.as_deref(), Some("ghostty"));
+            }
+            other => panic!("expected Opened, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn closed_and_focus_translate() {
+        let mut state = NiriState::new();
+        assert_eq!(
+            state.apply(&Event::WindowClosed { id: 3 }),
+            Some(WmEvent::Closed(WindowId(3)))
+        );
+        assert_eq!(
+            state.apply(&Event::WindowFocusChanged { id: Some(9) }),
+            Some(WmEvent::FocusChanged { id: Some(WindowId(9)) })
+        );
+        assert_eq!(
+            state.apply(&Event::WindowFocusChanged { id: None }),
+            Some(WmEvent::FocusChanged { id: None })
+        );
+    }
+
+    #[test]
+    fn unrelated_events_are_ignored() {
+        let mut state = NiriState::new();
+        assert_eq!(state.apply(&Event::KeyboardLayoutSwitched { idx: 1 }), None);
+        assert_eq!(state.apply(&Event::OverviewOpenedOrClosed { is_open: true }), None);
+    }
+
+    #[test]
+    fn workspaces_changed_updates_name_map() {
+        let mut state = NiriState::new();
+        let ws = niri_ipc::Workspace {
+            id: 2,
+            idx: 0,
+            name: Some("main".to_string()),
+            output: Some("DP-1".to_string()),
+            is_urgent: false,
+            is_active: true,
+            is_focused: true,
+            active_window_id: None,
+        };
+        assert_eq!(state.apply(&Event::WorkspacesChanged { workspaces: vec![ws] }), None);
+        let event = Event::WindowOpenedOrChanged {
+            window: niri_window(4, Some("x"), Some(2)),
+        };
+        match state.apply(&event) {
+            Some(WmEvent::Opened(w)) => assert_eq!(w.workspace.as_deref(), Some("main")),
+            other => panic!("expected Opened, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn focus_request_wire_shape() {
+        let request = niri_ipc::Request::Action(niri_ipc::Action::FocusWindow { id: 7 });
+        let json = serde_json::to_string(&request).unwrap();
+        assert_eq!(json, r#"{"Action":{"FocusWindow":{"id":7}}}"#);
+    }
+
+    async fn write_line(
+        stream: &mut (impl tokio::io::AsyncWriteExt + Unpin),
+        value: &impl serde::Serialize,
+    ) -> std::io::Result<()> {
+        stream.write_all(serde_json::to_string(value).unwrap().as_bytes()).await?;
+        stream.write_all(b"\n").await
+    }
+
+    async fn fake_niri(
+        listener: UnixListener,
+        connections: usize,
+        windows: Vec<niri_ipc::Window>,
+        then_events: Vec<Event>,
+    ) {
+        for _ in 0..connections {
+            let (stream, _) = match listener.accept().await {
+                Ok(s) => s,
+                Err(_) => break,
+            };
+            let (rd, mut wr) = stream.into_split();
+            let mut lines = BufReader::new(rd).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let request: niri_ipc::Request = serde_json::from_str(&line).unwrap();
+                let reply: Result<niri_ipc::Response, String> = match &request {
+                    niri_ipc::Request::Windows => Ok(niri_ipc::Response::Windows(windows.clone())),
+                    niri_ipc::Request::Workspaces => Ok(niri_ipc::Response::Workspaces(vec![])),
+                    niri_ipc::Request::Action(_) => Ok(niri_ipc::Response::Handled),
+                    niri_ipc::Request::EventStream => {
+                        write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled))
+                            .await
+                            .unwrap();
+                        for event in &then_events {
+                            write_line(&mut wr, event).await.unwrap();
+                        }
+                        break;
+                    }
+                    _ => Err("unsupported request".to_string()),
+                };
+                if write_line(&mut wr, &reply).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_over_wire() {
+        let dir = std::env::temp_dir().join(format!("den-test-{}", std::process::id()));
+        let path = dir.join("snapshot.sock");
+        std::fs::remove_file(&path).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let windows = vec![niri_window(1, Some("a"), None), niri_window(2, Some("b"), None)];
+        let task = tokio::spawn(fake_niri(listener, 2, windows, vec![]));
+        let coupler = NiriCoupler::new(&path);
+        let snapshot = coupler.snapshot().await.unwrap();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[0].id, WindowId(1));
+        assert_eq!(snapshot[1].title, "b");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn focus_over_wire() {
+        let dir = std::env::temp_dir().join(format!("den-test-{}", std::process::id()));
+        let path = dir.join("focus.sock");
+        std::fs::remove_file(&path).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = UnixListener::bind(&path).unwrap();
+        let task = tokio::spawn(fake_niri(listener, 1, vec![], vec![]));
+        let coupler = NiriCoupler::new(&path);
+        coupler.focus(WindowId(7)).await.unwrap();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn event_loop_translates_and_recovers_from_disconnect() {
+        let dir = std::env::temp_dir().join(format!("den-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.sock");
+        std::fs::remove_file(&path).ok();
+
+        let listener = UnixListener::bind(&path).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let disconnects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let d2 = disconnects.clone();
+        let coupler = NiriCoupler::new(&path);
+
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = stream.into_split();
+            let mut lines = BufReader::new(rd).lines();
+            let _: niri_ipc::Request =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled)).await.unwrap();
+            write_line(
+                &mut wr,
+                &Event::WindowOpenedOrChanged {
+                    window: niri_window(1, Some("first"), None),
+                },
+            )
+            .await
+            .unwrap();
+            drop((wr, lines));
+
+            let (stream2, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = stream2.into_split();
+            let mut lines = BufReader::new(rd).lines();
+            let _: niri_ipc::Request =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled)).await.unwrap();
+            write_line(&mut wr, &Event::WindowClosed { id: 1 }).await.unwrap();
+        });
+
+        let loop_task = tokio::spawn(async move {
+            coupler
+                .event_loop(tx, move || {
+                    d2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+                .await
+        });
+
+        let first = rx.recv().await.unwrap();
+        assert!(matches!(first, WmEvent::Opened(ref w) if w.title == "first"));
+        let second = rx.recv().await.unwrap();
+        assert_eq!(second, WmEvent::Closed(WindowId(1)));
+        assert!(disconnects.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        let _ = loop_task.abort();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_socket_is_typed_unavailable() {
+        let coupler = NiriCoupler::new("/nonexistent/den-test-missing.sock");
+        let err = coupler.snapshot().await.unwrap_err();
+        assert!(matches!(err, CouplerError::Unavailable(_)));
+        let _ = Duration::from_millis(1);
+    }
+}
