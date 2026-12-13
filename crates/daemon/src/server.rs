@@ -951,7 +951,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    async fn snapshot_focus(&self, id: WindowId) -> bool {
+        self.coupler
+            .snapshot()
+            .await
+            .map(|windows| windows.iter().any(|w| w.id == id && w.focused))
+            .unwrap_or(false)
+    }
+
     async fn wait_focus_verified(&self, id: WindowId) -> bool {
+        // niri emits no focus event when the action is a no-op (the window is
+        // already focused, e.g. switching a tool tab inside it), so the
+        // compositor snapshot is checked first instead of waiting it out.
+        if self.snapshot_focus(id).await {
+            return true;
+        }
         let mut watch = self.registry.focus_watch();
         if *watch.borrow() == Some(id) {
             return true;
@@ -971,14 +985,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if verified {
             return true;
         }
-        // niri emits no focus event when the action is a no-op (the window is
-        // already focused) and the watch can lag a dropped event stream; the
-        // compositor's own snapshot is the source of truth.
-        self.coupler
-            .snapshot()
-            .await
-            .map(|windows| windows.iter().any(|w| w.id == id && w.focused))
-            .unwrap_or(false)
+        self.snapshot_focus(id).await
     }
 
     async fn launch_session(
