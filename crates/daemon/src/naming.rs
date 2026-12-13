@@ -88,9 +88,15 @@ pub fn session_info(
             .split_once('-')
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| name.to_string()),
-        SessionKind::Tool => project_of_tool(name)
-            .and_then(|p| p.split_once('-').map(|(_, d)| d.to_string()))
-            .unwrap_or_else(|| name.to_string()),
+        SessionKind::Tool => labels
+            .get("tool")
+            .cloned()
+            .or_else(|| name.rsplit_once(':').map(|(_, t)| t.to_string()))
+            .unwrap_or_else(|| {
+                project_of_tool(name)
+                    .and_then(|p| p.split_once('-').map(|(_, d)| d.to_string()))
+                    .unwrap_or_else(|| name.to_string())
+            }),
         SessionKind::Ssh => labels
             .get("host")
             .cloned()
@@ -197,7 +203,7 @@ mod tests {
         };
         let info = session_info(&session, Some(false), None, false);
         assert_eq!(info.project.as_deref(), Some("abcd1234-proj"));
-        assert_eq!(info.display, "proj");
+        assert_eq!(info.display, "vibe");
         assert!(!info.attached);
     }
 }

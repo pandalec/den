@@ -20,6 +20,8 @@ pub enum Request {
         dir: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         cmd: Vec<String>,
+        #[serde(default)]
+        attach: bool,
     },
     Env {
         session: String,

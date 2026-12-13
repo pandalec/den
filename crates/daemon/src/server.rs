@@ -279,6 +279,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         if local.len() > 1 {
             return Err(ApiError::ambiguous(local));
         }
+        let prefix = format!("{wanted}:");
+        if table
+            .local
+            .iter()
+            .any(|s| s.labels.get("project").map(|p| p == wanted).unwrap_or(false))
+            || table.local.iter().any(|s| s.name.starts_with(&prefix))
+        {
+            return Ok(Target::local(wanted.to_string()));
+        }
         let remote: Vec<String> = matches
             .iter()
             .filter(|(h, _)| h.is_some())
@@ -463,6 +472,220 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    async fn project_surface(&self, project: &str) -> Option<String> {
+        let prefix = format!("{project}:");
+        let candidates: Vec<String> = {
+            let table = self.table.read().await;
+            let mut names: Vec<String> = table
+                .local
+                .iter()
+                .filter(|s| {
+                    s.name == project
+                        || s.name.starts_with(&prefix)
+                        || s.labels.get("project") == Some(&project.to_string())
+                })
+                .map(|s| s.name.clone())
+                .collect();
+            names.dedup();
+            names
+        };
+        for name in candidates {
+            if let Ok(Some(surface)) = self.sessions.env_var(&name, "GHOSTTY_SURFACE_ID").await {
+                return Some(surface);
+            }
+        }
+        None
+    }
+
+    async fn spawn_project_window(
+        &self,
+        project: &str,
+        session: &str,
+        tool_name: Option<&str>,
+        dir: Option<&Path>,
+        argv: &[String],
+        extra: &TabExtras,
+    ) -> Result<(), ApiError> {
+        let display = project
+            .split_once('-')
+            .map(|(_, d)| d.to_string())
+            .unwrap_or_else(|| project.to_string());
+        let token = self.registry.launch(project, &display).await;
+        let title = match tool_name {
+            Some(tool) => self
+                .config
+                .tab_title
+                .title_with_icon(tool, &display)
+                .unwrap_or_else(|| display.clone()),
+            None => display.clone(),
+        };
+        let title = format!("{}{token} {title}", crate::token::TITLE_PREFIX);
+        let mut labels = Vec::new();
+        if let Some(tool) = tool_name {
+            labels.push(("kind".to_string(), "tool".to_string()));
+            labels.push(("tool".to_string(), tool.to_string()));
+            labels.push(("project".to_string(), project.to_string()));
+        }
+        labels.extend(extra.labels.iter().cloned());
+        let attach = zmx_attach_argv(session, &labels, argv, true);
+        let argv = ghostty_argv(&title, dir, &attach);
+        let env = env_for(session, Some(project), SessionKind::Tool);
+        self.sessions
+            .launch(&title, dir, &env, &argv)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+        Ok(())
+    }
+
+    fn project_members(&self, table: &Tables, project: &str) -> Vec<ZmxSession> {
+        let prefix = format!("{project}:");
+        let mut members: Vec<ZmxSession> = table
+            .local
+            .iter()
+            .filter(|s| {
+                s.name == project
+                    || s.name.starts_with(&prefix)
+                    || s.labels.get("project") == Some(&project.to_string())
+            })
+            .cloned()
+            .collect();
+        members.sort_by_key(|s| s.created);
+        members
+    }
+
+    async fn restore_project(
+        &self,
+        project: &str,
+        dir: Option<&Path>,
+    ) -> Result<(Vec<String>, Vec<String>), ApiError> {
+        let members = {
+            let table = self.table.read().await;
+            self.project_members(&table, project)
+        };
+        if let Some(member) = members.iter().find(|m| self.is_attached(m)) {
+            if self.present_tool_tab(&member.name).await {
+                return Ok((members.iter().map(|m| m.name.clone()).collect(), Vec::new()));
+            }
+        }
+        let mut errors = Vec::new();
+        match members.first() {
+            Some(first) => {
+                let first_name = first.name.clone();
+                let tool = first.labels.get("tool").cloned();
+                let argv = match &tool {
+                    Some(t) => Self::tool_command(t),
+                    None => Vec::new(),
+                };
+                let cwd_buf = dir
+                    .map(|d| d.to_path_buf())
+                    .or_else(|| crate::sessions::table_cwd_path(first));
+                let cwd = cwd_buf.as_deref().map(Path::new);
+                if let Err(e) = self
+                    .spawn_project_window(
+                        project,
+                        &first_name,
+                        tool.as_deref(),
+                        cwd,
+                        &argv,
+                        &TabExtras::default(),
+                    )
+                    .await
+                {
+                    errors.push(format!("{first_name}: {}", e.message));
+                }
+                for member in members.iter().skip(1) {
+                    if self.member_attached(None, member).await {
+                        continue;
+                    }
+                    let display = member
+                        .labels
+                        .get("tool")
+                        .cloned()
+                        .unwrap_or_else(|| member.name.clone());
+                    let command = Self::tool_command(&display);
+                    if let Err(e) = self
+                        .create_tab(
+                            &Target::local(project.to_string()),
+                            &member.name,
+                            &display,
+                            None,
+                            &command,
+                            &TabExtras::default(),
+                        )
+                        .await
+                    {
+                        errors.push(format!("{}: {}", member.name, e.message));
+                    }
+                }
+            }
+            None => {
+                let hash = naming::dir_hash(dir.unwrap_or_else(|| Path::new(project)));
+                let autostart = &self.config.project.autostart;
+                match autostart.first() {
+                    Some(first) => {
+                        let session = naming::tool_name(project, &first.name);
+                        let argv = first.argv_for(dir.unwrap_or_else(|| Path::new(project)), &hash);
+                        self.spawn_project_window(
+                            project,
+                            &session,
+                            Some(&first.name),
+                            dir,
+                            &argv,
+                            &TabExtras::default(),
+                        )
+                        .await?;
+                        for tool in autostart.iter().skip(1) {
+                            let session = naming::tool_name(project, &tool.name);
+                            let argv =
+                                tool.argv_for(dir.unwrap_or_else(|| Path::new(project)), &hash);
+                            if let Err(e) = self
+                                .create_tab(
+                                    &Target::local(project.to_string()),
+                                    &session,
+                                    &tool.name,
+                                    dir,
+                                    &argv,
+                                    &TabExtras::default(),
+                                )
+                                .await
+                            {
+                                errors.push(format!("{}: {}", session, e.message));
+                            }
+                        }
+                    }
+                    None => {
+                        let display = project
+                            .split_once('-')
+                            .map(|(_, d)| d.to_string())
+                            .unwrap_or_else(|| project.to_string());
+                        let command = vec![self.config.launcher.command.clone()];
+                        let env = env_for(project, Some(project), SessionKind::Project);
+                        self.launch_session(
+                            project,
+                            &display,
+                            dir,
+                            &[("kind".to_string(), "project".to_string())],
+                            env,
+                            &command,
+                        )
+                        .await?;
+                    }
+                }
+            }
+        }
+        Ok((
+            members.iter().map(|m| m.name.clone()).collect(),
+            errors,
+        ))
+    }
+
+    async fn member_attached(&self, host: Option<&str>, member: &ZmxSession) -> bool {
+        if host.is_some() {
+            return member.clients > 0;
+        }
+        self.is_attached(member)
+    }
+
     async fn create_tab(
         &self,
         project: &Target,
@@ -479,11 +702,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut last_err = None;
         for _ in 0..10 {
             let attempt = match &project.host {
-                None => {
-                    self.sessions
-                        .env_var(project_name, "GHOSTTY_SURFACE_ID")
-                        .await
-                }
+                None => Ok(self.project_surface(project_name).await),
                 Some(host) => self
                     .host_state
                     .remotes
@@ -690,6 +909,24 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             FocusDecision::Reattach | FocusDecision::Unknown => {
+                let is_ssh = if target.host.is_none() {
+                    let table = self.table.read().await;
+                    table
+                        .local
+                        .iter()
+                        .find(|s| s.name == target.session)
+                        .map(|s| {
+                            naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh
+                        })
+                        .unwrap_or_else(|| target.session.starts_with("ssh-"))
+                } else {
+                    true
+                };
+                if !is_ssh {
+                    tracing::debug!("focus {address}: no live window, restoring project");
+                    self.restore_project(&target.session, None).await?;
+                    return Ok(());
+                }
                 let attached = {
                     let table = self.table.read().await;
                     let sessions: &[ZmxSession] = match &target.host {
@@ -754,7 +991,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         argv: &[String],
     ) -> Result<(), ApiError> {
         let token = self.registry.launch(session, display).await;
-        let title = crate::token::title_for(&token, display);
+        let program = argv
+            .first()
+            .map(|a| {
+                std::path::Path::new(a)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| a.clone())
+            })
+            .unwrap_or_default();
+        let tab = self
+            .config
+            .tab_title
+            .title_with_icon(&program, display)
+            .unwrap_or_else(|| display.to_string());
+        let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
         let attach = zmx_attach_argv(session, labels, argv, true);
         let ghostty = ghostty_argv(&title, dir, &attach);
         self.sessions
@@ -798,6 +1049,50 @@ impl<S: Sessions + 'static> Daemon<S> {
                         tailed,
                     ));
                 }
+                let mut seen_projects: std::collections::HashSet<String> = infos
+                    .iter()
+                    .filter(|i| i.kind == SessionKind::Project && i.host.is_none())
+                    .map(|i| i.name.clone())
+                    .collect();
+                let tool_projects: std::collections::HashSet<String> = snapshot
+                    .iter()
+                    .filter(|(h, s)| {
+                        h.is_none()
+                            && naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
+                    })
+                    .filter_map(|(_, s)| s.labels.get("project").cloned())
+                    .collect();
+                for project in tool_projects {
+                    if !seen_projects.insert(project.clone()) {
+                        continue;
+                    }
+                    let alive = self.registry.alive_query(&project).await;
+                    let created = snapshot
+                        .iter()
+                        .filter(|(_, s)| {
+                            s.name == project
+                                || s.name.starts_with(&format!("{project}:"))
+                                || s.labels.get("project") == Some(&project)
+                        })
+                        .map(|(_, s)| s.created)
+                        .min()
+                        .unwrap_or(0);
+                    infos.push(SessionInfo {
+                        name: project.clone(),
+                        kind: SessionKind::Project,
+                        attached: alive == Some(true),
+                        created,
+                        cwd: None,
+                        host: None,
+                        display: project
+                            .split_once('-')
+                            .map(|(_, d)| d.to_string())
+                            .unwrap_or_else(|| project.clone()),
+                        project: None,
+                        window_alive: alive,
+                        labels: BTreeMap::new(),
+                    });
+                }
                 let filtered: Vec<SessionInfo> = infos
                     .into_iter()
                     .filter(|info| {
@@ -825,15 +1120,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     serde_json::json!({ "session": target.address(), "host": target.host }),
                 ))
             }
-            Request::Open { dir, cmd } => {
+            Request::Open { dir, cmd, attach } => {
                 let Some(dir) = dir else {
                     return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
                 };
                 let argv: Vec<String> = if cmd.is_empty() {
                     vec![self.config.launcher.command.clone()]
                 } else {
-                    cmd
+                    cmd.clone()
                 };
+                let explicit_cmd = !cmd.is_empty();
                 if let Some(target) = self.parse_remote_dir(&dir).await? {
                     let host = target.0;
                     let remote_path = target.1;
@@ -870,12 +1166,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 let path = PathBuf::from(&dir);
                 let name = naming::project_name(&path);
-                if self.exists(&name).await {
-                    self.focus_or_reopen(&Target::local(name.clone())).await?;
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": name, "existing": true }),
-                    ));
-                }
                 let roaming = self.find_remote_project(&name).await?;
                 if let Some(host) = roaming {
                     let target = Target {
@@ -889,22 +1179,105 @@ impl<S: Sessions + 'static> Daemon<S> {
                         "existing": true
                     })));
                 }
-                let display = path
-                    .file_name()
-                    .map(|d| d.to_string_lossy().to_string())
-                    .unwrap_or_else(|| name.clone());
-                let env = env_for(&name, Some(&name), SessionKind::Project);
-                self.launch_session(
-                    &name,
-                    &display,
-                    Some(&path),
-                    &[("kind".to_string(), "project".to_string())],
-                    env,
-                    &argv,
-                )
-                .await?;
+                let alive = self.registry.alive_query(&name).await;
+                if alive == Some(true) {
+                    self.focus_or_reopen(&Target::local(name.clone())).await?;
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": true }),
+                    ));
+                }
+                let members = {
+                    let table = self.table.read().await;
+                    self.project_members(&table, &name)
+                };
+                if let Some(member) = members.iter().find(|m| self.is_attached(m)) {
+                    if self.present_tool_tab(&member.name).await {
+                        return Ok(Reply::ok(
+                            serde_json::json!({ "session": name, "existing": true }),
+                        ));
+                    }
+                }
+                if attach {
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    let hash = naming::dir_hash(&path);
+                    let (session, labels, argv) = match members.first() {
+                        Some(first) => {
+                            let argv = first
+                                .labels
+                                .get("tool")
+                                .map(|t| Self::tool_command(t))
+                                .unwrap_or_default();
+                            let mut labels = vec!["kind=project".to_string()];
+                            if let Some(tool) = first.labels.get("tool") {
+                                labels = vec![
+                                    "kind=tool".to_string(),
+                                    format!("tool={tool}"),
+                                    format!("project={name}"),
+                                ];
+                            }
+                            (first.name.clone(), labels, argv)
+                        }
+                        None => match self.config.project.autostart.first() {
+                            Some(tool) => (
+                                naming::tool_name(&name, &tool.name),
+                                vec![
+                                    "kind=tool".to_string(),
+                                    format!("tool={}", tool.name),
+                                    format!("project={name}"),
+                                ],
+                                tool.argv_for(&path, &hash),
+                            ),
+                            None => (
+                                name.clone(),
+                                vec!["kind=project".to_string()],
+                                argv,
+                            ),
+                        },
+                    };
+                    let token = self.registry.launch(&name, &display).await;
+                    let title = format!("{}{token} {display}", crate::token::TITLE_PREFIX);
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": session,
+                        "existing": !members.is_empty(),
+                        "attach": {
+                            "session": session,
+                            "dir": dir,
+                            "labels": labels,
+                            "argv": argv,
+                            "title": title,
+                        },
+                    })));
+                }
+                let existing = !members.is_empty();
+                if !existing && explicit_cmd {
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    let env = env_for(&name, Some(&name), SessionKind::Project);
+                    self.launch_session(
+                        &name,
+                        &display,
+                        Some(&path),
+                        &[("kind".to_string(), "project".to_string())],
+                        env,
+                        &argv,
+                    )
+                    .await?;
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": false }),
+                    ));
+                }
+                let dir_arg = Some(path.as_path());
+                let (_, errors) = self.restore_project(&name, dir_arg).await?;
+                for error in &errors {
+                    tracing::warn!("open {name}: {error}");
+                }
                 Ok(Reply::ok(
-                    serde_json::json!({ "session": name, "existing": false }),
+                    serde_json::json!({ "session": name, "existing": existing }),
                 ))
             }
             Request::Ssh { host, args } => {
@@ -1247,15 +1620,26 @@ impl<S: Sessions + 'static> Daemon<S> {
                     host: target.host.clone(),
                     session: root.clone(),
                 };
-                self.focus_or_reopen(&root_target).await?;
-                let (members, errors) = self.restore_members(target.host.as_deref(), &root).await;
-                let restored: Vec<String> = members
-                    .iter()
-                    .map(|m| match &target.host {
-                        Some(host) => format!("{host}/{m}"),
-                        None => m.clone(),
-                    })
-                    .collect();
+                let alive = self.registry.alive_query(&root).await;
+                let (restored, errors) = match (&target.host, alive) {
+                    (None, Some(true)) => {
+                        self.focus_or_reopen(&root_target).await?;
+                        self.restore_members(None, &root).await
+                    }
+                    (None, _) => {
+                        let (members, errors) = self.restore_project(&root, None).await?;
+                        (members, errors)
+                    }
+                    (Some(host), _) => {
+                        self.focus_or_reopen(&root_target).await?;
+                        let (mut members, errors) =
+                            self.restore_members(Some(host), &root).await;
+                        for m in members.iter_mut() {
+                            *m = format!("{host}/{m}");
+                        }
+                        (members, errors)
+                    }
+                };
                 Ok(Reply::ok(
                     serde_json::json!({ "restored": restored, "errors": errors }),
                 ))
@@ -1341,6 +1725,25 @@ pub async fn serve<S: Sessions + 'static>(
     let perms = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
+    {
+        let daemon = daemon.clone();
+        let subscription = daemon.bus.subscribe(None);
+        let mut live = subscription.live;
+        tokio::spawn(async move {
+            while let Ok(event) = live.recv().await {
+                let den_protocol::Event::WindowOpened { session, .. } = event else {
+                    continue;
+                };
+                if session.contains('/') || session.contains(':') {
+                    continue;
+                }
+                let (_, errors) = daemon.restore_members(None, &session).await;
+                for error in errors {
+                    tracing::warn!("auto-restore {session}: {error}");
+                }
+            }
+        });
+    }
     loop {
         let (stream, _) = match listener.accept().await {
             Ok(s) => s,
@@ -2010,6 +2413,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn open_spawns_the_autostart_tool_as_the_windows_first_tab() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(Path::new(dir));
+        let mut config = Config::default();
+        config.project.autostart = vec![crate::config::AutostartTool {
+            name: "neovim".to_string(),
+            cmd: "nvim --listen {runtime}/nvim/{hash}.sock".to_string(),
+        }];
+        let daemon = tool_daemon_with_config(vec![], &project, config).await;
+        let reply = ask(
+            &daemon,
+            Request::Open {
+                dir: Some(dir.to_string()),
+                cmd: vec![],
+                attach: false,
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "one window spawn");
+        let argv = &launches[0];
+        assert_eq!(argv[0], "ghostty");
+        assert_eq!(argv[1], "+new-window");
+        let session = format!("{project}:neovim");
+        let idx = argv.iter().position(|a| *a == session).unwrap();
+        assert!(argv[idx + 1..idx + 4].contains(&"den".to_string()));
+        assert!(argv.contains(&"nvim".to_string()), "autostart argv exec");
+        assert!(
+            argv.iter()
+                .any(|a| a.contains("{runtime}") == false && a.ends_with(".sock")),
+            "hash and runtime substituted: {argv:?}"
+        );
+        let labels_idx = argv.iter().position(|a| *a == "--labels").unwrap();
+        assert!(argv[labels_idx + 1].contains("tool=neovim"));
+        assert!(argv[labels_idx + 1].contains(&format!("project={project}")));
+    }
+
+    #[tokio::test]
+    async fn open_attaches_the_first_member_in_the_callers_terminal() {
+        let dir = "/home/p/x";
+        let project = naming::project_name(Path::new(dir));
+        let tool = format!("{project}:neovim");
+        let mut existing = session(&tool, 0);
+        existing
+            .labels
+            .insert("tool".to_string(), "neovim".to_string());
+        existing.labels.insert(
+            "project".to_string(),
+            project.clone(),
+        );
+        let daemon = tool_daemon(vec![existing], &project).await;
+        let reply = ask(
+            &daemon,
+            Request::Open {
+                dir: Some(dir.to_string()),
+                cmd: vec![],
+                attach: true,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        assert_eq!(value["session"].as_str().unwrap(), tool);
+        assert_eq!(value["existing"], true);
+        let attach = &value["attach"];
+        assert_eq!(attach["session"].as_str().unwrap(), tool);
+        assert!(attach["title"].as_str().unwrap().starts_with("den:"));
+        let labels = attach["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l.as_str().unwrap_or_default())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(labels.contains("kind=tool"));
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches.is_empty(),
+            "no window spawn for an in-terminal attach: {launches:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn open_roams_to_remote_project_when_local_is_absent() {
         let daemon = remote_daemon(vec![]).await;
         daemon
@@ -2026,6 +2514,7 @@ mod tests {
             Request::Open {
                 dir: Some("/home/panda/git/den".to_string()),
                 cmd: vec![],
+                attach: false,
             },
         )
         .await;
@@ -2052,6 +2541,7 @@ mod tests {
             Request::Open {
                 dir: Some("testhost:~/Git/den".to_string()),
                 cmd: vec![],
+                attach: false,
             },
         )
         .await;
@@ -2080,6 +2570,7 @@ mod tests {
             Request::Open {
                 dir: Some("other.host:~/Git/den".to_string()),
                 cmd: vec![],
+                attach: false,
             },
         )
         .await;

@@ -11,6 +11,8 @@ pub struct Config {
     pub launcher: LauncherConfig,
     #[serde(default)]
     pub tab_title: TabTitleConfig,
+    #[serde(default)]
+    pub project: ProjectConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -52,14 +54,18 @@ pub struct TabTitleConfig {
 
 impl TabTitleConfig {
     pub fn title_for(&self, tool: &str) -> Option<String> {
+        self.title_with_icon(tool, tool)
+    }
+
+    pub fn title_with_icon(&self, icon_key: &str, text: &str) -> Option<String> {
         match self.mode {
             TabTitleMode::Keep => None,
-            TabTitleMode::Tool => Some(tool.to_string()),
+            TabTitleMode::Tool => Some(text.to_string()),
             TabTitleMode::Icon => self
                 .icons
-                .get(tool)
-                .map(|icon| format!("{icon}  {tool}"))
-                .or_else(|| Some(tool.to_string())),
+                .get(icon_key)
+                .map(|icon| format!("{icon}  {text}"))
+                .or_else(|| Some(text.to_string())),
         }
     }
 }
@@ -71,6 +77,33 @@ pub enum TabTitleMode {
     #[default]
     Tool,
     Icon,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    #[serde(default)]
+    pub autostart: Vec<AutostartTool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutostartTool {
+    pub name: String,
+    pub cmd: String,
+}
+
+impl AutostartTool {
+    pub fn argv_for(&self, dir: &Path, hash: &str) -> Vec<String> {
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run".to_string());
+        self.cmd
+            .replace("{dir}", &dir.display().to_string())
+            .replace("{hash}", hash)
+            .replace("{runtime}", &runtime)
+            .split_whitespace()
+            .map(str::to_string)
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -111,7 +144,7 @@ impl Config {
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
         let value: toml::Value =
             toml::from_str::<toml::Value>(raw).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        let known = ["wm", "launcher", "tab_title"];
+        let known = ["wm", "launcher", "tab_title", "project"];
         if let Some(table) = value.as_table() {
             for key in table.keys() {
                 if !known.contains(&key.as_str()) {

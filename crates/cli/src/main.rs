@@ -21,6 +21,9 @@ enum Command {
     /// Open a project session (focus or create) in a directory
     Open {
         dir: Option<String>,
+        /// Open in a new window even when run from a terminal
+        #[arg(long)]
+        window: bool,
         #[arg(last = true)]
         cmd: Vec<String>,
     },
@@ -165,8 +168,67 @@ fn main() -> std::process::ExitCode {
     if matches!(cli.command, Command::Pick) {
         return std::process::ExitCode::from(exit_code(&reply));
     }
+    if let Reply::Ok(value) = &reply {
+        if matches!(cli.command, Command::Open { .. }) {
+            if let Some(attach) = value.get("attach") {
+                if run_attach(attach) {
+                    return std::process::ExitCode::SUCCESS;
+                }
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
     print_command_output(&cli.command, &reply, json);
     std::process::ExitCode::from(exit_code(&reply))
+}
+
+fn run_attach(attach: &serde_json::Value) -> bool {
+    use std::io::IsTerminal;
+    use std::os::unix::process::CommandExt;
+    let Some(session) = attach.get("session").and_then(|s| s.as_str()) else {
+        eprintln!("den: open attach reply has no session");
+        return false;
+    };
+    let dir = attach.get("dir").and_then(|d| d.as_str());
+    let title = attach.get("title").and_then(|t| t.as_str());
+    let labels: Vec<&str> = attach
+        .get("labels")
+        .and_then(|l| l.as_array())
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let argv: Vec<String> = attach
+        .get("argv")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(title) = title {
+        if std::io::stdout().is_terminal() {
+            print!("\x1b]0;{title}\x07");
+            use std::io::Write;
+            let _ = std::io::stdout().flush();
+        }
+    }
+    let mut cmd = std::process::Command::new("zmx");
+    cmd.arg("attach");
+    if !labels.is_empty() {
+        cmd.arg("--labels").arg(labels.join(" "));
+    }
+    cmd.arg(session);
+    if !argv.is_empty() {
+        cmd.args(["den", "gate", "--"]);
+    }
+    cmd.args(argv);
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    cmd.env_remove("ZMX_SESSION");
+    let err = cmd.exec();
+    eprintln!("den: open: could not attach to {session}: {err}");
+    false
 }
 
 fn print_command_output(command: &Command, reply: &Reply, json: bool) {
@@ -513,7 +575,7 @@ fn session_has_client(session: &str) -> bool {
 
 fn build_request(command: &Command) -> Result<Option<Request>, String> {
     let request = match command {
-        Command::Open { dir, cmd } => {
+        Command::Open { dir, cmd, window } => {
             let dir = dir
                 .clone()
                 .or_else(|| {
@@ -525,6 +587,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             Request::Open {
                 dir: Some(dir),
                 cmd: cmd.clone(),
+                attach: !window && std::io::stdout().is_terminal(),
             }
         }
         Command::Env { session, key } => Request::Env {
