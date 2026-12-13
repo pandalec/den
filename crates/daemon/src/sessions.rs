@@ -250,6 +250,8 @@ impl Sessions for ZmxSessions {
         let command = tokio::process::Command::new(&argv[0])
             .args(&argv[1..])
             .envs(env.iter().cloned())
+            .env_remove("ZMX_SESSION")
+            .env_remove("GHOSTTY_SURFACE_ID")
             .current_dir(dir.unwrap_or(std::path::Path::new("/")))
             .output()
             .await

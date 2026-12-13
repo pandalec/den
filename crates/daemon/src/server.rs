@@ -137,6 +137,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 format!("project session {project} has no window — den open first"),
             )
         })?;
+        tracing::info!("tab target: project {project} surface {surface}");
         let labels = vec![
             ("kind".to_string(), "tool".to_string()),
             ("tool".to_string(), display.to_string()),
