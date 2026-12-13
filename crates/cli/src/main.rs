@@ -99,6 +99,11 @@ enum Command {
     },
     /// Pick a session with fzf and focus it
     Pick,
+    /// Hold until this zmx session has a client, then exec the command
+    Gate {
+        #[arg(last = true)]
+        cmd: Vec<String>,
+    },
     /// Start dend (for niri spawn-at-startup) or query its status
     Daemon {
         #[command(subcommand)]
@@ -131,6 +136,9 @@ fn main() -> std::process::ExitCode {
     } = &cli.command
     {
         return run_host_add(user_at_host);
+    }
+    if let Command::Gate { cmd } = &cli.command {
+        return run_gate(cmd);
     }
     let req = match build_request(&cli.command) {
         Ok(Some(request)) => request,
@@ -442,6 +450,67 @@ fn exec_dend() -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
+const GATE_FAST_POLLS: u32 = 100;
+const GATE_MAX_POLLS: u32 = 250;
+
+fn run_gate(cmd: &[String]) -> std::process::ExitCode {
+    use std::os::unix::process::CommandExt;
+    if cmd.is_empty() {
+        eprintln!("den: gate requires a command after --");
+        return std::process::ExitCode::FAILURE;
+    }
+    if let Ok(session) = std::env::var("ZMX_SESSION")
+        && !session.is_empty()
+    {
+        let mut polls = 0;
+        while !session_has_client(&session) {
+            polls += 1;
+            if polls > GATE_MAX_POLLS {
+                eprintln!("den: gate: no client attached to {session} within 60s");
+                return std::process::ExitCode::FAILURE;
+            }
+            let delay = if polls <= GATE_FAST_POLLS { 20 } else { 400 };
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
+    }
+    let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
+    eprintln!("den: gate: could not exec {}: {err}", cmd[0]);
+    std::process::ExitCode::FAILURE
+}
+
+// zmx session-socket IPC: 8-byte header (tag, protocol version, u16
+// reserved, u32 payload len). The daemon's Info reply subtracts the
+// probing connection itself, so clients_len is the real client count.
+const ZMX_TAG_INFO: u8 = 6;
+const ZMX_HEADER_LEN: usize = 8;
+
+fn session_has_client(session: &str) -> bool {
+    let dir = std::env::var_os("ZMX_DIR").map(std::path::PathBuf::from).or_else(|| {
+        std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("zmx"))
+    });
+    let Some(dir) = dir else {
+        return false;
+    };
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(std::path::Path::new(&dir).join(session)) else {
+        return false;
+    };
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1000)));
+    let request = [ZMX_TAG_INFO, 1u8, 0, 0, 0, 0, 0, 0];
+    if stream.write_all(&request).is_err() {
+        return false;
+    }
+    let mut header = [0u8; ZMX_HEADER_LEN];
+    if stream.read_exact(&mut header).is_err() || header[0] != ZMX_TAG_INFO {
+        return false;
+    }
+    let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    let mut payload = vec![0u8; len];
+    if len < 8 || stream.read_exact(&mut payload).is_err() {
+        return false;
+    }
+    u64::from_le_bytes(payload[0..8].try_into().unwrap()) > 0
+}
+
 fn build_request(command: &Command) -> Result<Option<Request>, String> {
     let request = match command {
         Command::Open { dir, cmd } => {
@@ -548,6 +617,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Pick => {
             return pick();
         }
+        Command::Gate { .. } => return Ok(None),
         Command::Daemon { command } => match command {
             Some(DaemonCommand::Status) => Request::DaemonStatus,
             None => return Ok(None),

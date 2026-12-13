@@ -207,9 +207,11 @@ creation.
 
 ### Session launching
 
-- All programs start through `zmx attach --labels ... <name> <argv>`; dend wraps
-  argv in the gate (today's `zmx-gate` logic moves into dend as a `--gate`
-  flag on attach: hold the command until the first client appears).
+- All programs start through `zmx attach --labels ... <name> den gate -- <argv>`;
+  dend wraps argv in the gate (the old `zmx-gate` logic, now a `den gate`
+  subcommand: hold the command until the first client appears, so terminal
+  startup queries - DSR/OSC 11/DECRPM 2026 - are answered by the real
+  terminal instead of being swallowed in the pre-attach window).
 - New windows get a title via `--title`; additionally the wrapper OSC-sets the
   title once the program starts (what `__zmx_resume`/`__ns_open` do today).
 - Context env injected at creation: `ZMX_SESSION` (zmx, existing),
@@ -301,7 +303,7 @@ lives in dend-design.md §5; this list is its CLI projection.
 | `n.fish`                       | becomes `den open` + fzf picker (keep `n`); picker moves to `den pick`                                                                                                                                             |
 | `ns.fish`                      | thin wrapper over `den pick`                                                                                                                                                                                        |
 | `__zmx_focus` / `__zmx_resume` | deleted; superseded by `den focus`/`den attach`                                                                                                                                                                    |
-| `zmx-gate`                     | logic absorbed into dend (`--gate`)                                                                                                                                                                                 |
+| `zmx-gate`                     | absorbed into dend (`den gate` wraps every local session command; polls the session's zmx socket over raw IPC until a client attaches)                                                                                                                                                                                 |
 | noctalia `shared.luau`         | `focusOrOpenCmd` -> `den focus <name>`; `launchSessionCmd` -> `den open <dir>`; one command each, still fire-and-forget shell (the no-callbacks lesson stands)                                                       |
 | noctalia `service.luau`        | consumes `den events` (watchdog + `den list -j` poll fallback); folder scan and remote hosts move behind `den` ops (`den dirs`, `den host add`)                                                                    |
 | nvim workspace plugin          | demoted to a client: keeps float mode, `M.send` (now via `den send`); tool tabs (`tabs.lua`) deleted and restore glue (`UIEnter` label + `den restore`) removed - den owns tool tabs and auto-restores a project's members when the project session attaches; owned-session kill moves to `den kill --project` |

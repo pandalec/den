@@ -389,7 +389,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let token = self.registry.launch(&address, &display).await;
         let title = crate::token::title_for(&token, &display);
         let attach = match &target.host {
-            None => zmx_attach_argv(session, &[], &[]),
+            None => zmx_attach_argv(session, &[], &[], false),
             Some(host) => ssh_attach_argv(host, session, &[], &[]),
         };
         let argv = ghostty_argv(&title, None, &attach);
@@ -535,7 +535,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         wrapped.extend(match &project.host {
-            None => zmx_attach_argv(tool_session, &labels, command),
+            None => zmx_attach_argv(tool_session, &labels, command, true),
             Some(host) => ssh_attach_argv(host, tool_session, &labels, command),
         });
         let attach = wrapped;
@@ -735,7 +735,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<(), ApiError> {
         let token = self.registry.launch(session, display).await;
         let title = crate::token::title_for(&token, display);
-        let attach = zmx_attach_argv(session, labels, argv);
+        let attach = zmx_attach_argv(session, labels, argv, true);
         let ghostty = ghostty_argv(&title, dir, &attach);
         self.sessions
             .launch(&title, dir, &env, &ghostty)
@@ -2597,7 +2597,12 @@ mod tests {
             .position(|a| *a == format!("{project}:shell"))
             .unwrap();
         assert_eq!(
-            argv[name_idx + 1],
+            &argv[name_idx + 1..name_idx + 4],
+            &["den".to_string(), "gate".to_string(), "--".to_string()],
+            "the gate wraps session commands"
+        );
+        assert_eq!(
+            argv[name_idx + 4],
             expected,
             "shell tool must exec $SHELL, not the literal name"
         );
@@ -3057,8 +3062,10 @@ mod tests {
             .iter()
             .position(|a| *a == format!("{project}:scooter"))
             .unwrap();
-        assert_eq!(argv[name_idx + 1], "scooter", "exec argv[0]");
-        assert_eq!(argv[name_idx + 2], "--hidden", "exec argv[1]");
+        assert_eq!(argv[name_idx + 1], "den", "gate wraps exec argv");
+        assert_eq!(argv[name_idx + 3], "--", "gate separator");
+        assert_eq!(argv[name_idx + 4], "scooter", "exec argv[0]");
+        assert_eq!(argv[name_idx + 5], "--hidden", "exec argv[1]");
         assert!(
             argv.contains(&"--files-to-exclude=build/**".to_string()),
             "exec argv[2]"

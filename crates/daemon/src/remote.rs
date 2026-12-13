@@ -99,7 +99,7 @@ pub fn ssh_attach_argv(
 ) -> Vec<String> {
     ssh_remote_argv(
         host,
-        &zmx_remote_command(&zmx_attach_argv(session, labels, cmd)),
+        &zmx_remote_command(&zmx_attach_argv(session, labels, cmd, false)),
     )
 }
 
@@ -115,7 +115,7 @@ pub fn ssh_open_argv(
         &format!(
             "cd {} && exec {}",
             sh_quote(dir),
-            zmx_remote_command(&zmx_attach_argv(session, labels, cmd))
+            zmx_remote_command(&zmx_attach_argv(session, labels, cmd, false))
         ),
     )
 }
@@ -494,6 +494,7 @@ mod tests {
                 ("dir".to_string(), "/home/p/my projects".to_string()),
             ],
             &["nvim".to_string()],
+            false,
         );
         assert_eq!(
             zmx_remote_command(&argv),

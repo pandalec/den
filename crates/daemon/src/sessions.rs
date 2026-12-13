@@ -132,13 +132,21 @@ pub fn labels_string(labels: &[(String, String)]) -> Option<String> {
     })
 }
 
-pub fn zmx_attach_argv(name: &str, labels: &[(String, String)], argv: &[String]) -> Vec<String> {
+pub fn zmx_attach_argv(
+    name: &str,
+    labels: &[(String, String)],
+    argv: &[String],
+    gate: bool,
+) -> Vec<String> {
     let mut out = vec!["zmx".to_string(), "attach".to_string()];
     if let Some(labels) = labels_string(labels) {
         out.push("--labels".to_string());
         out.push(labels);
     }
     out.push(name.to_string());
+    if gate && !argv.is_empty() {
+        out.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
+    }
     out.extend(argv.iter().cloned());
     out
 }
@@ -409,6 +417,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
             "ssh-pandale.de",
             &[("kind".to_string(), "ssh".to_string())],
             &["ssh".to_string(), "pandale.de".to_string()],
+            false,
         );
         assert_eq!(
             argv,
@@ -422,8 +431,16 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
                 "pandale.de",
             ]
         );
-        let hostile = zmx_attach_argv("n", &[], &["a b".to_string(), "$(x)".to_string()]);
-        assert_eq!(hostile, vec!["zmx", "attach", "n", "a b", "$(x)"]);
+        let hostile = zmx_attach_argv(
+            "n",
+            &[],
+            &["a b".to_string(), "$(x)".to_string()],
+            true,
+        );
+        assert_eq!(
+            hostile,
+            vec!["zmx", "attach", "n", "den", "gate", "--", "a b", "$(x)"]
+        );
     }
 
     #[test]
