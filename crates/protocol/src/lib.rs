@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -129,11 +129,40 @@ impl ApiError {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Ok(serde_json::Value),
     Err(ApiError),
+}
+
+impl Serialize for Reply {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let wire = match self {
+            Reply::Ok(value) => serde_json::json!({ "ok": value }),
+            Reply::Err(error) => serde_json::json!({ "err": error }),
+        };
+        wire.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Reply {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match &value {
+            serde_json::Value::Object(map) => {
+                if let Some(ok) = map.get("ok") {
+                    return Ok(Reply::Ok(ok.clone()));
+                }
+                if let Some(err) = map.get("err") {
+                    let error: ApiError =
+                        serde_json::from_value(err.clone()).map_err(serde::de::Error::custom)?;
+                    return Ok(Reply::Err(error));
+                }
+                Err(serde::de::Error::custom("reply needs an `ok` or `err` key"))
+            }
+            _ => Err(serde::de::Error::custom("reply must be an object")),
+        }
+    }
 }
 
 impl Reply {

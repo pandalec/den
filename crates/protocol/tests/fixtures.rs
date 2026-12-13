@@ -1,0 +1,64 @@
+use den_protocol::{Event, Reply, Request};
+use serde_json::Value;
+
+fn fixture(name: &str) -> Value {
+    let path = format!("tests/fixtures/{name}");
+    let raw = std::fs::read_to_string(&path).unwrap();
+    serde_json::from_str(&raw).unwrap()
+}
+
+fn wire(value: &impl serde::Serialize) -> Value {
+    serde_json::to_value(value).unwrap()
+}
+
+#[test]
+fn request_focus_wire_shape_is_stable() {
+    let request = Request::Focus {
+        session: "abcd1234-den".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("request-focus.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-focus.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn request_open_wire_shape_is_stable() {
+    let request = Request::Open {
+        dir: Some("/home/panda/Git/github.com/den".to_string()),
+        cmd: vec!["nvim".to_string()],
+    };
+    assert_eq!(wire(&request), fixture("request-open.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-open.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn reply_err_ambiguous_wire_shape_is_stable() {
+    let reply = Reply::Err(den_protocol::ApiError::ambiguous(vec![
+        "aaaa1111-lazygit".to_string(),
+        "bbbb2222-lazygit".to_string(),
+    ]));
+    assert_eq!(wire(&reply), fixture("reply-err-ambiguous.json"));
+    let parsed: Reply = serde_json::from_value(fixture("reply-err-ambiguous.json")).unwrap();
+    assert_eq!(parsed, reply);
+}
+
+#[test]
+fn reply_ok_wire_shape_is_stable() {
+    let reply = Reply::ok(serde_json::json!({ "session": "abcd1234-den" }));
+    assert_eq!(wire(&reply), fixture("reply-ok.json"));
+    let parsed: Reply = serde_json::from_value(fixture("reply-ok.json")).unwrap();
+    assert_eq!(parsed, reply);
+}
+
+#[test]
+fn event_gap_wire_shape_is_stable() {
+    let event = Event::Gap {
+        seq: 42,
+        last_contiguous: 41,
+    };
+    assert_eq!(wire(&event), fixture("event-gap.json"));
+    let parsed: Event = serde_json::from_value(fixture("event-gap.json")).unwrap();
+    assert_eq!(parsed, event);
+    assert_eq!(parsed.seq(), 42);
+}

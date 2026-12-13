@@ -77,6 +77,22 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    async fn expand_projects(&self, names: &[String]) -> Vec<String> {
+        let table = self.table.read().await;
+        let mut expanded: Vec<String> = Vec::new();
+        for name in names {
+            let root = name.split(':').next().unwrap_or(name);
+            for session in table.iter() {
+                let in_project =
+                    session.name == root || session.name.starts_with(&format!("{root}:"));
+                if in_project && !expanded.contains(&session.name) {
+                    expanded.push(session.name.clone());
+                }
+            }
+        }
+        expanded
+    }
+
     async fn exists(&self, name: &str) -> bool {
         self.table.read().await.iter().any(|s| s.name == name)
     }
@@ -258,10 +274,15 @@ impl<S: Sessions + 'static> Daemon<S> {
                     serde_json::json!({ "session": name, "existing": false }),
                 ))
             }
-            Request::Kill { sessions, .. } => {
+            Request::Kill {
+                sessions, project, ..
+            } => {
                 let mut names = Vec::new();
                 for session in &sessions {
                     names.push(self.resolve(session).await?);
+                }
+                if project {
+                    names = self.expand_projects(&names).await;
                 }
                 self.sessions
                     .kill(&names)
@@ -690,6 +711,34 @@ mod tests {
         assert!(matches!(reply, Reply::Ok(_)));
         let killed = daemon.sessions.kills.lock().unwrap();
         assert_eq!(*killed, vec!["abcd1234-den".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn kill_project_expands_to_tools() {
+        let daemon = test_daemon(
+            vec![
+                session("abcd1234-den", 1),
+                session("abcd1234-den:vibe", 1),
+                session("ffff9999-other", 0),
+            ],
+            Box::new(|_| {}),
+        )
+        .await;
+        let reply = ask(
+            &daemon,
+            Request::Kill {
+                sessions: vec!["abcd1234-den".to_string()],
+                project: true,
+                force: true,
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)));
+        let killed = daemon.sessions.kills.lock().unwrap();
+        assert_eq!(
+            *killed,
+            vec!["abcd1234-den".to_string(), "abcd1234-den:vibe".to_string()]
+        );
     }
 
     #[tokio::test]

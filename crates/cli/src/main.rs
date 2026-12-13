@@ -43,9 +43,11 @@ enum Command {
         #[arg(long)]
         host: Option<String>,
     },
-    /// Kill sessions
+    /// Kill sessions (with --project: the whole project incl. tools)
     Kill {
         sessions: Vec<String>,
+        #[arg(long)]
+        project: bool,
         #[arg(long)]
         force: bool,
     },
@@ -108,8 +110,68 @@ fn main() -> std::process::ExitCode {
     if matches!(cli.command, Command::Pick) {
         return std::process::ExitCode::from(exit_code(&reply));
     }
-    print_reply(&reply, json);
+    print_command_output(&cli.command, &reply, json);
     std::process::ExitCode::from(exit_code(&reply))
+}
+
+fn print_command_output(command: &Command, reply: &Reply, json: bool) {
+    if json || matches!(reply, Reply::Err(_)) {
+        print_reply(reply, json);
+        return;
+    }
+    let Reply::Ok(value) = reply else {
+        return;
+    };
+    match command {
+        Command::List { .. } => {
+            let infos: Vec<den_protocol::SessionInfo> =
+                serde_json::from_value(value.clone()).unwrap_or_default();
+            for info in &infos {
+                let state = if info.attached {
+                    "attached"
+                } else {
+                    "detached"
+                };
+                let window = match info.window_alive {
+                    Some(true) => "win",
+                    Some(false) => "-",
+                    None => "?",
+                };
+                println!(
+                    "{:<8} {:<9} {:<4} {:<24} {}",
+                    kind_str(&info.kind),
+                    state,
+                    window,
+                    info.display,
+                    info.name
+                );
+            }
+        }
+        Command::Dirs { .. } => {
+            if let Some(dirs) = value.get("dirs").and_then(|d| d.as_array()) {
+                for dir in dirs {
+                    if let Some(dir) = dir.as_str() {
+                        println!("{dir}");
+                    }
+                }
+            }
+        }
+        Command::Capture { .. } => {
+            if let Some(capture) = value.get("capture").and_then(|c| c.as_str()) {
+                print!("{capture}");
+            }
+        }
+        _ => print_reply(reply, json),
+    }
+}
+
+fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
+    match kind {
+        den_protocol::SessionKind::Project => "project",
+        den_protocol::SessionKind::Tool => "tool",
+        den_protocol::SessionKind::Ssh => "ssh",
+        den_protocol::SessionKind::Other => "other",
+    }
 }
 
 fn exec_dend() -> std::process::ExitCode {
@@ -149,9 +211,13 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             kind: kind.clone(),
             host: host.clone(),
         },
-        Command::Kill { sessions, force } => Request::Kill {
+        Command::Kill {
+            sessions,
+            project,
+            force,
+        } => Request::Kill {
             sessions: sessions.clone(),
-            project: false,
+            project: *project,
             force: *force,
         },
         Command::Send { session, text } => {
