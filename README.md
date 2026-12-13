@@ -4,6 +4,23 @@ Where the panda's sessions live while it's away — a niri-native session
 multiplexer over [zmx](https://github.com/neurosnap/zmx) + Ghostty.
 Stateless CLI client (`den`), state-owning daemon (`dend`).
 
+## What den is — and isn't
+
+den is an **integration layer, not a product**. It replaces nothing: zmx
+stays the PTY server, Ghostty stays the renderer, Neovim demotes to one
+launcher among many. Its scope is the one thing a terminal product
+structurally cannot have — **compositor-native control**: window focus
+verified by the compositor's focus event, per-project windows, WM-pluggable
+placement, and reliable session reopen fixed at the orchestration layer.
+
+Products like [Rex](https://www.superlogical.com/rex/docs/what-is-rex)
+(terminal + multiplexer + clients, cross-platform) must render their own
+everything and can never own window management. den is deliberately ~1% of
+that surface — orchestration only — in exchange for what Rex will never do
+on a Wayland tiling compositor. If your need is "my sessions everywhere,
+from any device", Rex already ships that; den serves "my sessions, *this
+compositor*, reliably".
+
 Design docs:
 
 - [docs/den-design.md](docs/den-design.md) — system overview:
