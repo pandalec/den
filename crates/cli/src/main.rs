@@ -24,6 +24,10 @@ enum Command {
         #[arg(last = true)]
         cmd: Vec<String>,
     },
+    /// Open a tool session as a tab in the project window
+    Tool { name: String, dir: Option<String> },
+    /// Reattach a project's window and all its tool tabs
+    Restore { project: Option<String> },
     /// ssh inside a zmx session that survives window close
     Ssh {
         host: String,
@@ -196,6 +200,17 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
                 cmd: cmd.clone(),
             }
         }
+        Command::Tool { name, dir } => Request::Tool {
+            name: name.clone(),
+            dir: Some(dir.clone().unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|d| d.display().to_string())
+                    .unwrap_or_default()
+            })),
+        },
+        Command::Restore { project } => Request::Restore {
+            project: project.clone(),
+        },
         Command::Ssh { host, args } => Request::Ssh {
             host: host.clone(),
             args: args.clone(),

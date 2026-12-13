@@ -87,6 +87,7 @@ fn split_field(field: &str) -> Option<(&str, &str)> {
 #[async_trait::async_trait]
 pub trait Sessions: Send + Sync {
     async fn list(&self) -> Result<Vec<ZmxSession>, String>;
+    async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, String>;
     async fn kill(&self, names: &[String]) -> Result<(), String>;
     async fn send(&self, session: &str, text: &str) -> Result<(), String>;
     async fn capture(
@@ -125,6 +126,18 @@ pub fn zmx_attach_argv(name: &str, labels: &[(String, String)], argv: &[String])
     out
 }
 
+pub fn ghostty_tab_argv(surface_id: &str, title: &str, command: &[String]) -> Vec<String> {
+    let mut out = vec![
+        "ghostty".to_string(),
+        "+new-tab".to_string(),
+        format!("--surface-id={surface_id}"),
+        format!("--title={title}"),
+    ];
+    out.push("-e".to_string());
+    out.extend(command.iter().cloned());
+    out
+}
+
 pub fn ghostty_argv(title: &str, dir: Option<&std::path::Path>, command: &[String]) -> Vec<String> {
     let mut out = vec![
         "ghostty".to_string(),
@@ -159,6 +172,22 @@ impl Sessions for ZmxSessions {
             return Err(String::from_utf8_lossy(&output.stderr).to_string());
         }
         Ok(parse_list(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, String> {
+        let output = self
+            .run(&[
+                "zmx".to_string(),
+                "print-env".to_string(),
+                session.to_string(),
+                key.to_string(),
+            ])
+            .await?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+        }
+        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        Ok((!value.is_empty()).then_some(value))
     }
 
     async fn kill(&self, names: &[String]) -> Result<(), String> {
@@ -374,6 +403,28 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         );
         assert_eq!(argv[4], "-e");
         assert_eq!(argv[5], "zmx");
+    }
+
+    #[test]
+    fn ghostty_tab_argv_targets_surface() {
+        let argv = ghostty_tab_argv(
+            "0x1a2b",
+            "lazygit",
+            &["zmx".to_string(), "attach".to_string(), "t".to_string()],
+        );
+        assert_eq!(
+            argv,
+            vec![
+                "ghostty",
+                "+new-tab",
+                "--surface-id=0x1a2b",
+                "--title=lazygit",
+                "-e",
+                "zmx",
+                "attach",
+                "t",
+            ]
+        );
     }
 
     #[test]
