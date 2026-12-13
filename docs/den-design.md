@@ -141,8 +141,8 @@ Backend notes (verify exact dispatch spellings when implementing):
 
 |              | niri                                     | Hyprland                                                                                                              | Sway                            |
 | ------------ | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| events       | `niri msg event-stream -j`               | socket2 (`$XDG_RUNTIME_DIR/hypr/$SIG/.socket2.sock`): `openwindow`, `closewindow`, `windowtitle`, `activewindowv2`    | i3 IPC `subscribe ["window"]`   |
-| snapshot     | `niri msg windows -j`                    | `hyprctl clients -j`                                                                                                  | `swaymsg -t get_tree` (flatten) |
+| events       | `niri msg --json event-stream` (JSON is a global flag in niri 26.04; dend speaks $NIRI_SOCKET directly anyway) | socket2 (`$XDG_RUNTIME_DIR/hypr/$SIG/.socket2.sock`): `openwindow`, `closewindow`, `windowtitle`, `activewindowv2`    | i3 IPC `subscribe ["window"]`   |
+| snapshot     | `niri msg --json windows`                | `hyprctl clients -j`                                                                                                  | `swaymsg -t get_tree` (flatten) |
 | focus        | `action focus-window --id N`             | `dispatch focuswindow address:0x…` / `id:`                                                                            | `[con_id=N] focus`              |
 | id stability | numeric `id`, stable                     | `address` changes on some ops (floating, split, output moves) → prefer `mapped_id`, fall back to token re-correlation | `id` / `con_id`, stable         |
 | placement    | `move-window-to-workspace`, column width | `movetoworkspacesilent`, windowrules                                                                                  | `move container to workspace`   |
