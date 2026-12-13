@@ -168,15 +168,14 @@ fn main() -> std::process::ExitCode {
     if matches!(cli.command, Command::Pick) {
         return std::process::ExitCode::from(exit_code(&reply));
     }
-    if let Reply::Ok(value) = &reply {
-        if matches!(cli.command, Command::Open { .. }) {
-            if let Some(attach) = value.get("attach") {
-                if run_attach(attach) {
-                    return std::process::ExitCode::SUCCESS;
-                }
-                return std::process::ExitCode::FAILURE;
-            }
+    if let Reply::Ok(value) = &reply
+        && matches!(cli.command, Command::Open { .. })
+        && let Some(attach) = value.get("attach")
+    {
+        if run_attach(attach) {
+            return std::process::ExitCode::SUCCESS;
         }
+        return std::process::ExitCode::FAILURE;
     }
     print_command_output(&cli.command, &reply, json);
     std::process::ExitCode::from(exit_code(&reply))
@@ -205,12 +204,12 @@ fn run_attach(attach: &serde_json::Value) -> bool {
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(title) = title {
-        if std::io::stdout().is_terminal() {
-            print!("\x1b]0;{title}\x07");
-            use std::io::Write;
-            let _ = std::io::stdout().flush();
-        }
+    if let Some(title) = title
+        && std::io::stdout().is_terminal()
+    {
+        print!("\x1b]0;{title}\x07");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
     }
     let mut cmd = std::process::Command::new("zmx");
     cmd.arg("attach");
@@ -298,12 +297,7 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             let restored = value
                 .get("restored")
                 .and_then(|r| r.as_array())
-                .map(|names| {
-                    names
-                        .iter()
-                        .filter_map(|n| n.as_str())
-                        .collect::<Vec<_>>()
-                });
+                .map(|names| names.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>());
             let errors = value
                 .get("errors")
                 .and_then(|e| e.as_array())
@@ -557,13 +551,17 @@ const ZMX_TAG_INFO: u8 = 6;
 const ZMX_HEADER_LEN: usize = 8;
 
 fn session_has_client(session: &str) -> bool {
-    let dir = std::env::var_os("ZMX_DIR").map(std::path::PathBuf::from).or_else(|| {
-        std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("zmx"))
-    });
+    let dir = std::env::var_os("ZMX_DIR")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("zmx"))
+        });
     let Some(dir) = dir else {
         return false;
     };
-    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(std::path::Path::new(&dir).join(session)) else {
+    let Ok(mut stream) =
+        std::os::unix::net::UnixStream::connect(std::path::Path::new(&dir).join(session))
+    else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1000)));

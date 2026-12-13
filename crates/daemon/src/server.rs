@@ -98,6 +98,15 @@ struct TabExtras {
     labels: Vec<(String, String)>,
 }
 
+struct ProjectSpawn<'a> {
+    session: &'a str,
+    tool_name: Option<&'a str>,
+    icon: Option<&'a str>,
+    dir: Option<&'a Path>,
+    argv: &'a [String],
+    extra: &'a TabExtras,
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
     pub fn new(
         coupler: Arc<dyn Coupler>,
@@ -282,11 +291,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Err(ApiError::ambiguous(local));
         }
         let prefix = format!("{wanted}:");
-        if table
-            .local
-            .iter()
-            .any(|s| s.labels.get("project").map(|p| p == wanted).unwrap_or(false))
-            || table.local.iter().any(|s| s.name.starts_with(&prefix))
+        if table.local.iter().any(|s| {
+            s.labels
+                .get("project")
+                .map(|p| p == wanted)
+                .unwrap_or(false)
+        }) || table.local.iter().any(|s| s.name.starts_with(&prefix))
         {
             return Ok(Target::local(wanted.to_string()));
         }
@@ -502,13 +512,16 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn spawn_project_window(
         &self,
         project: &str,
-        session: &str,
-        tool_name: Option<&str>,
-        icon: Option<&str>,
-        dir: Option<&Path>,
-        argv: &[String],
-        extra: &TabExtras,
+        spawn: &ProjectSpawn<'_>,
     ) -> Result<(), ApiError> {
+        let ProjectSpawn {
+            session,
+            tool_name,
+            icon,
+            dir,
+            argv,
+            extra,
+        } = *spawn;
         let display = project
             .split_once('-')
             .map(|(_, d)| d.to_string())
@@ -584,19 +597,17 @@ impl<S: Sessions + 'static> Daemon<S> {
             let table = self.table.read().await;
             self.project_members(&table, project)
         };
-        if let Some(member) = members.iter().find(|m| self.is_attached(m)) {
-            if self.present_tool_tab(&member.name).await {
-                return Ok((members.iter().map(|m| m.name.clone()).collect(), Vec::new()));
-            }
+        if let Some(member) = members.iter().find(|m| self.is_attached(m))
+            && self.present_tool_tab(&member.name).await
+        {
+            return Ok((members.iter().map(|m| m.name.clone()).collect(), Vec::new()));
         }
         let mut errors = Vec::new();
         match members.first() {
             Some(first) => {
                 let first_name = first.name.clone();
                 let tool = first.labels.get("tool").cloned();
-                let icon = tool
-                    .clone()
-                    .or_else(|| naming::program_of(&first.cmd));
+                let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
                 let argv = match &tool {
                     Some(t) => Self::tool_command(t),
                     None => Vec::new(),
@@ -608,12 +619,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 if let Err(e) = self
                     .spawn_project_window(
                         project,
-                        &first_name,
-                        tool.as_deref(),
-                        icon.as_deref(),
-                        cwd,
-                        &argv,
-                        &TabExtras::default(),
+                        &ProjectSpawn {
+                            session: &first_name,
+                            tool_name: tool.as_deref(),
+                            icon: icon.as_deref(),
+                            dir: cwd,
+                            argv: &argv,
+                            extra: &TabExtras::default(),
+                        },
                     )
                     .await
                 {
@@ -653,12 +666,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                         let argv = first.argv_for(dir.unwrap_or_else(|| Path::new(project)), &hash);
                         self.spawn_project_window(
                             project,
-                            &session,
-                            Some(&first.name),
-                            Some(&first.name),
-                            dir,
-                            &argv,
-                            &TabExtras::default(),
+                            &ProjectSpawn {
+                                session: &session,
+                                tool_name: Some(&first.name),
+                                icon: Some(&first.name),
+                                dir,
+                                argv: &argv,
+                                extra: &TabExtras::default(),
+                            },
                         )
                         .await?;
                         for tool in autostart.iter().skip(1) {
@@ -700,10 +715,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
             }
         }
-        Ok((
-            members.iter().map(|m| m.name.clone()).collect(),
-            errors,
-        ))
+        Ok((members.iter().map(|m| m.name.clone()).collect(), errors))
     }
 
     async fn member_attached(&self, host: Option<&str>, member: &ZmxSession) -> bool {
@@ -846,9 +858,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         (members, errors)
     }
 
-    async fn auto_restore_attached(&self, host: Option<&str>, old: &[ZmxSession], new: &[ZmxSession]) {
+    async fn auto_restore_attached(
+        &self,
+        host: Option<&str>,
+        old: &[ZmxSession],
+        new: &[ZmxSession],
+    ) {
         for session in new {
-            if naming::classify(&session.name, &session.labels, &session.cmd) != SessionKind::Project {
+            if naming::classify(&session.name, &session.labels, &session.cmd)
+                != SessionKind::Project
+            {
                 continue;
             }
             if !self.is_attached(session) {
@@ -942,9 +961,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .local
                         .iter()
                         .find(|s| s.name == target.session)
-                        .map(|s| {
-                            naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh
-                        })
+                        .map(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh)
                         .unwrap_or_else(|| target.session.starts_with("ssh-"))
                 } else {
                     true
@@ -958,9 +975,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let table = self.table.read().await;
                     let sessions: &[ZmxSession] = match &target.host {
                         None => &table.local,
-                        Some(host) => {
-                            table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[])
-                        }
+                        Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
                     };
                     sessions
                         .iter()
@@ -1226,12 +1241,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let table = self.table.read().await;
                     self.project_members(&table, &name)
                 };
-                if let Some(member) = members.iter().find(|m| self.is_attached(m)) {
-                    if self.present_tool_tab(&member.name).await {
-                        return Ok(Reply::ok(
-                            serde_json::json!({ "session": name, "existing": true }),
-                        ));
-                    }
+                if let Some(member) = members.iter().find(|m| self.is_attached(m))
+                    && self.present_tool_tab(&member.name).await
+                {
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": true }),
+                    ));
                 }
                 if attach {
                     let display = path
@@ -1266,11 +1281,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                                 ],
                                 tool.argv_for(&path, &hash),
                             ),
-                            None => (
-                                name.clone(),
-                                vec!["kind=project".to_string()],
-                                argv,
-                            ),
+                            None => (name.clone(), vec!["kind=project".to_string()], argv),
                         },
                     };
                     let token = self.registry.launch(&name, &display).await;
@@ -1689,8 +1700,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                     (Some(host), _) => {
                         self.focus_or_reopen(&root_target).await?;
-                        let (mut members, errors) =
-                            self.restore_members(Some(host), &root).await;
+                        let (mut members, errors) = self.restore_members(Some(host), &root).await;
                         for m in members.iter_mut() {
                             *m = format!("{host}/{m}");
                         }
@@ -2120,7 +2130,7 @@ mod tests {
         Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -2204,7 +2214,7 @@ mod tests {
         let daemon = Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -2503,7 +2513,7 @@ mod tests {
         assert!(argv.contains(&"nvim".to_string()), "autostart argv exec");
         assert!(
             argv.iter()
-                .any(|a| a.contains("{runtime}") == false && a.ends_with(".sock")),
+                .any(|a| !a.contains("{runtime}") && a.ends_with(".sock")),
             "hash and runtime substituted: {argv:?}"
         );
         let labels_idx = argv.iter().position(|a| *a == "--labels").unwrap();
@@ -2520,10 +2530,9 @@ mod tests {
         existing
             .labels
             .insert("tool".to_string(), "neovim".to_string());
-        existing.labels.insert(
-            "project".to_string(),
-            project.clone(),
-        );
+        existing
+            .labels
+            .insert("project".to_string(), project.clone());
         let daemon = tool_daemon(vec![existing], &project).await;
         let reply = ask(
             &daemon,
@@ -2745,7 +2754,7 @@ mod tests {
         let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -3251,7 +3260,7 @@ mod tests {
             Daemon::new(
                 Arc::new(FakeCoupler {
                     focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
+                    snap: Mutex::new(vec![]),
                     on_focus: Box::new(|_| {}),
                 }),
                 Arc::new(FakeSessions {
@@ -3293,7 +3302,7 @@ mod tests {
         let daemon = Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {
@@ -3568,7 +3577,9 @@ mod tests {
         assert!(kills.is_empty(), "same argv must not restart: {kills:?}");
         let launches = daemon.sessions.launches.lock().unwrap();
         assert!(
-            !launches.iter().any(|argv| argv.contains(&"+new-tab".to_string())),
+            !launches
+                .iter()
+                .any(|argv| argv.contains(&"+new-tab".to_string())),
             "attached tool is presented, not reattached as a new tab"
         );
     }
@@ -3581,12 +3592,7 @@ mod tests {
         let mut existing = session(&tool, 1);
         existing.args = naming::argv_hash(&["lazygit".to_string()]);
         let daemon = tool_daemon(vec![session(&project, 1), existing], &project).await;
-        daemon
-            .table
-            .write()
-            .await
-            .local
-            .retain(|s| s.name != tool);
+        daemon.table.write().await.local.retain(|s| s.name != tool);
         let reply = ask(
             &daemon,
             Request::Tool {
@@ -4098,7 +4104,7 @@ mod tests {
         let daemon = Arc::new(Daemon::new(
             Arc::new(FakeCoupler {
                 focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
             }),
             Arc::new(FakeSessions {

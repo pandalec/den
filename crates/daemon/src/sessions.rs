@@ -165,7 +165,11 @@ pub fn ghostty_tab_argv(surface_id: &str, title: Option<&str>, command: &[String
     out
 }
 
-pub fn ghostty_argv(title: Option<&str>, dir: Option<&std::path::Path>, command: &[String]) -> Vec<String> {
+pub fn ghostty_argv(
+    title: Option<&str>,
+    dir: Option<&std::path::Path>,
+    command: &[String],
+) -> Vec<String> {
     let mut out = vec!["ghostty".to_string(), "+new-window".to_string()];
     if let Some(title) = title {
         out.push(format!("--title={title}"));
@@ -430,12 +434,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
                 "pandale.de",
             ]
         );
-        let hostile = zmx_attach_argv(
-            "n",
-            &[],
-            &["a b".to_string(), "$(x)".to_string()],
-            true,
-        );
+        let hostile = zmx_attach_argv("n", &[], &["a b".to_string(), "$(x)".to_string()], true);
         assert_eq!(
             hostile,
             vec!["zmx", "attach", "n", "den", "gate", "--", "a b", "$(x)"]
