@@ -2017,7 +2017,6 @@ mod tests {
         async fn event_loop(
             &self,
             _tx: tokio::sync::mpsc::Sender<WmEvent>,
-            _on_disconnect: Box<dyn Fn() + Send + Sync>,
         ) -> Result<(), crate::coupler::CouplerError> {
             Err(crate::coupler::CouplerError::Unavailable(
                 "fake coupler has no event loop".into(),

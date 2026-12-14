@@ -19,11 +19,10 @@ pub trait Coupler: Send + Sync {
     fn backend(&self) -> &'static str;
     async fn snapshot(&self) -> Result<Vec<Window>, CouplerError>;
     async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
-    async fn event_loop(
-        &self,
-        tx: tokio::sync::mpsc::Sender<WmEvent>,
-        on_disconnect: Box<dyn Fn() + Send + Sync>,
-    ) -> Result<(), CouplerError>;
+    /// Streams window events into `tx` forever, reconnecting as needed.
+    /// Every (re)connection starts with a [`WmEvent::Snapshot`], so the
+    /// registry reconciles in order with the events that follow.
+    async fn event_loop(&self, tx: tokio::sync::mpsc::Sender<WmEvent>) -> Result<(), CouplerError>;
 }
 
 #[derive(Default)]
@@ -61,13 +60,11 @@ impl NiriState {
                     .collect();
                 None
             }
-            niri_ipc::Event::WindowsChanged { windows } => {
-                let focused = windows
-                    .iter()
-                    .find(|w| w.is_focused)
-                    .map(|w| WindowId(w.id));
-                Some(WmEvent::FocusChanged { id: focused })
-            }
+            // niri sends the full window list first on every event-stream
+            // connection (never for single-window changes).
+            niri_ipc::Event::WindowsChanged { windows } => Some(WmEvent::Snapshot(
+                windows.iter().map(|w| self.translate(w)).collect(),
+            )),
             _ => None,
         }
     }
@@ -181,7 +178,6 @@ impl NiriCoupler {
     pub async fn event_loop(
         &self,
         tx: tokio::sync::mpsc::Sender<WmEvent>,
-        on_disconnect: impl Fn() + Send + Sync,
     ) -> Result<(), CouplerError> {
         let mut delay = RECONNECT_MIN;
         let mut failures = 0u32;
@@ -195,7 +191,6 @@ impl NiriCoupler {
                 } else {
                     tracing::debug!("niri event stream still unavailable: {e}");
                 }
-                on_disconnect();
             }
             if connected {
                 delay = RECONNECT_MIN;
@@ -306,12 +301,8 @@ impl Coupler for NiriCoupler {
         NiriCoupler::focus(self, id).await
     }
 
-    async fn event_loop(
-        &self,
-        tx: tokio::sync::mpsc::Sender<WmEvent>,
-        on_disconnect: Box<dyn Fn() + Send + Sync>,
-    ) -> Result<(), CouplerError> {
-        NiriCoupler::event_loop(self, tx, on_disconnect).await
+    async fn event_loop(&self, tx: tokio::sync::mpsc::Sender<WmEvent>) -> Result<(), CouplerError> {
+        NiriCoupler::event_loop(self, tx).await
     }
 }
 
@@ -389,22 +380,19 @@ mod tests {
     }
 
     #[test]
-    fn full_state_seeds_current_focus() {
+    fn full_window_list_becomes_a_snapshot() {
         let mut state = NiriState::new();
         let mut focused = niri_window(9, Some("focused one"), None);
         focused.is_focused = true;
         let windows = vec![niri_window(1, Some("a"), None), focused];
-        assert_eq!(
-            state.apply(&Event::WindowsChanged { windows }),
-            Some(WmEvent::FocusChanged {
-                id: Some(WindowId(9))
-            })
-        );
-        let none: Vec<niri_ipc::Window> = vec![niri_window(2, Some("x"), None)];
-        assert_eq!(
-            state.apply(&Event::WindowsChanged { windows: none }),
-            Some(WmEvent::FocusChanged { id: None })
-        );
+        let Some(WmEvent::Snapshot(snapshot)) = state.apply(&Event::WindowsChanged { windows })
+        else {
+            panic!("expected a snapshot");
+        };
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(snapshot[1].id, WindowId(9));
+        assert!(snapshot[1].focused);
+        assert_eq!(snapshot[0].title, "a");
     }
 
     #[test]
@@ -531,8 +519,6 @@ mod tests {
 
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        let disconnects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let d2 = disconnects.clone();
         let coupler = NiriCoupler::new(&path);
 
         let server = tokio::spawn(async move {
@@ -567,19 +553,12 @@ mod tests {
                 .unwrap();
         });
 
-        let loop_task = tokio::spawn(async move {
-            coupler
-                .event_loop(tx, move || {
-                    d2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                })
-                .await
-        });
+        let loop_task = tokio::spawn(async move { coupler.event_loop(tx).await });
 
         let first = rx.recv().await.unwrap();
         assert!(matches!(first, WmEvent::Opened(ref w) if w.title == "first"));
         let second = rx.recv().await.unwrap();
-        assert_eq!(second, WmEvent::Closed(WindowId(1)));
-        assert!(disconnects.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert_eq!(second, WmEvent::Closed(WindowId(1)), "stream resumed");
         loop_task.abort();
         server.await.unwrap();
     }
@@ -616,17 +595,8 @@ mod tests {
         });
         let coupler = NiriCoupler::new(&path);
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        let disconnects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let d2 = disconnects.clone();
-        let loop_task = tokio::spawn(async move {
-            coupler
-                .event_loop(tx, move || {
-                    d2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                })
-                .await
-        });
+        let loop_task = tokio::spawn(async move { coupler.event_loop(tx).await });
         assert_eq!(rx.recv().await.unwrap(), WmEvent::Closed(WindowId(4)));
-        assert_eq!(disconnects.load(std::sync::atomic::Ordering::SeqCst), 0);
         loop_task.abort();
         server.abort();
     }

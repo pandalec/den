@@ -88,23 +88,8 @@ async fn run() -> Result<(), String> {
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let coupler_for_loop = coupler.clone();
-    let registry_for_disconnect = registry.clone();
-    let coupler_for_disconnect = coupler.clone();
     tokio::spawn(async move {
-        let _ = coupler_for_loop
-            .event_loop(
-                event_tx,
-                Box::new(move || {
-                    let registry = registry_for_disconnect.clone();
-                    let coupler = coupler_for_disconnect.clone();
-                    tokio::spawn(async move {
-                        if let Ok(windows) = coupler.snapshot().await {
-                            registry.reconcile(windows).await;
-                        }
-                    });
-                }),
-            )
-            .await;
+        let _ = coupler_for_loop.event_loop(event_tx).await;
     });
     let registry_for_events = registry.clone();
     tokio::spawn(async move {

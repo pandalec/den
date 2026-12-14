@@ -21,8 +21,16 @@ pub struct Window {
 pub enum WmEvent {
     Opened(Window),
     Closed(WindowId),
-    TitleChanged { id: WindowId, title: String },
-    FocusChanged { id: Option<WindowId> },
+    TitleChanged {
+        id: WindowId,
+        title: String,
+    },
+    FocusChanged {
+        id: Option<WindowId>,
+    },
+    /// The full window list, as the compositor sends it when an event
+    /// stream (re)connects: reconcile against it.
+    Snapshot(Vec<Window>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -206,6 +214,18 @@ impl Registry {
             WmEvent::FocusChanged { id } => {
                 self.focused = *id;
                 vec![CoreEvent::FocusChanged { id: *id }]
+            }
+            WmEvent::Snapshot(windows) => {
+                let summary = self.reconcile(windows);
+                tracing::info!(
+                    "reconciled against {} windows: {} correlated, {} late, {} lost",
+                    windows.len(),
+                    summary.correlated,
+                    summary.late_matched,
+                    summary.lost
+                );
+                self.focused = windows.iter().find(|w| w.focused).map(|w| w.id);
+                vec![CoreEvent::FocusChanged { id: self.focused }]
             }
         }
     }
@@ -490,6 +510,28 @@ mod tests {
         )));
         assert!(events.is_empty());
         assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+    }
+
+    #[test]
+    fn snapshot_event_reconciles_and_seeds_focus() {
+        let mut r = Registry::new();
+        let (_, title) = launched(&mut r, "abcd1234-proj");
+        let mut focused = window(8, &title);
+        focused.focused = true;
+        let events = r.on_event(&WmEvent::Snapshot(vec![window(2, "other"), focused]));
+        assert_eq!(
+            events,
+            vec![CoreEvent::FocusChanged {
+                id: Some(WindowId(8))
+            }]
+        );
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(8))
+        );
+        r.on_event(&WmEvent::Snapshot(vec![]));
+        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+        assert_eq!(r.focused(), None);
     }
 
     #[test]

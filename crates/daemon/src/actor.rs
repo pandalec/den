@@ -59,10 +59,11 @@ impl RegistryActor {
                 let mut persist = false;
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
-                        if let WmEvent::FocusChanged { id } = &event {
-                            let _ = focus_tx.send(*id);
+                        let cores = registry.on_event(&event);
+                        if matches!(event, WmEvent::FocusChanged { .. } | WmEvent::Snapshot(_)) {
+                            let _ = focus_tx.send(registry.focused());
                         }
-                        for core in registry.on_event(&event) {
+                        for core in cores {
                             match core {
                                 CoreEvent::WindowOpened { session, .. } => {
                                     bus.publish(|seq| Event::WindowOpened {
