@@ -58,6 +58,8 @@ pub struct IpcTailStream {
     buf: Vec<u8>,
     pending: VecDeque<Vec<u8>>,
     closed: bool,
+    /// Read buffer, allocated once (not zeroed on every poll).
+    scratch: Box<[u8]>,
     /// A decode error, reported once the output before it is consumed.
     error: Option<io::Error>,
 }
@@ -69,6 +71,7 @@ impl IpcTailStream {
             buf: Vec::new(),
             pending: VecDeque::new(),
             closed: false,
+            scratch: vec![0u8; 32 * 1024].into_boxed_slice(),
             error: None,
         }
     }
@@ -102,24 +105,24 @@ impl AsyncRead for IpcTailStream {
                     None => Ok(()),
                 });
             }
-            let mut scratch = [0u8; 32 * 1024];
-            let mut read_buf = ReadBuf::new(&mut scratch);
-            match Pin::new(&mut self.socket).poll_read(cx, &mut read_buf) {
+            let this = &mut *self;
+            let mut read_buf = ReadBuf::new(&mut this.scratch);
+            match Pin::new(&mut this.socket).poll_read(cx, &mut read_buf) {
                 Poll::Ready(Ok(())) => {
                     let n = read_buf.filled().len();
                     if n == 0 {
-                        self.closed = true;
+                        this.closed = true;
                         continue;
                     }
-                    self.buf.extend_from_slice(&scratch[..n]);
-                    let (frames, error) = decode_frames(&mut self.buf);
+                    this.buf.extend_from_slice(&this.scratch[..n]);
+                    let (frames, error) = decode_frames(&mut this.buf);
                     if error.is_some() {
-                        self.error = error;
-                        self.closed = true;
+                        this.error = error;
+                        this.closed = true;
                     }
                     for frame in frames {
                         if let Frame::Output(payload) = frame {
-                            self.pending.push_back(payload);
+                            this.pending.push_back(payload);
                         }
                     }
                 }
