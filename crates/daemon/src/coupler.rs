@@ -85,7 +85,13 @@ impl NiriState {
     }
 }
 
-const RECONNECT_DELAY_MS: u64 = 200;
+const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_millis(200);
+const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Next reconnect delay: doubles per failed attempt, capped.
+fn next_backoff(delay: std::time::Duration) -> std::time::Duration {
+    (delay * 2).min(RECONNECT_MAX)
+}
 
 impl NiriCoupler {
     pub fn from_env() -> Result<Self, CouplerError> {
@@ -177,18 +183,37 @@ impl NiriCoupler {
         tx: tokio::sync::mpsc::Sender<WmEvent>,
         on_disconnect: impl Fn() + Send + Sync,
     ) -> Result<(), CouplerError> {
+        let mut delay = RECONNECT_MIN;
+        let mut failures = 0u32;
         loop {
-            if let Err(e) = self.run_stream(&tx).await {
-                tracing::debug!("event stream died: {e}; reconnecting");
+            let mut connected = false;
+            if let Err(e) = self.run_stream(&tx, &mut connected).await {
+                if connected {
+                    tracing::warn!("niri event stream died: {e}; reconnecting");
+                } else if failures == 0 {
+                    tracing::warn!("niri event stream unavailable: {e}; retrying with backoff");
+                } else {
+                    tracing::debug!("niri event stream still unavailable: {e}");
+                }
                 on_disconnect();
             }
-            tokio::time::sleep(std::time::Duration::from_millis(RECONNECT_DELAY_MS)).await;
+            if connected {
+                delay = RECONNECT_MIN;
+                failures = 0;
+            } else {
+                failures = failures.saturating_add(1);
+            }
+            tokio::time::sleep(delay).await;
+            if !connected {
+                delay = next_backoff(delay);
+            }
         }
     }
 
     async fn run_stream(
         &self,
         tx: &tokio::sync::mpsc::Sender<WmEvent>,
+        connected: &mut bool,
     ) -> Result<(), CouplerError> {
         let stream = tokio::net::UnixStream::connect(&self.socket_path)
             .await
@@ -217,19 +242,31 @@ impl NiriCoupler {
             }
             Err(msg) => return Err(CouplerError::ActionFailed(msg)),
         }
+        *connected = true;
+        tracing::info!("niri event stream connected");
         let mut state = NiriState::new();
+        let mut skipped = 0u64;
         while let Some(line) = lines
             .next_line()
             .await
             .map_err(|e| CouplerError::Protocol(e.to_string()))?
         {
-            let event: niri_ipc::Event = serde_json::from_str(&line).map_err(|e| {
-                tracing::debug!(
-                    "event parse failed: {e}; line: {}",
-                    &line[..line.len().min(200)]
-                );
-                CouplerError::Protocol(e.to_string())
-            })?;
+            let event: niri_ipc::Event = match serde_json::from_str(&line) {
+                Ok(event) => event,
+                Err(e) => {
+                    // A newer niri may send events this niri-ipc version does
+                    // not know. Skipping them keeps the stream (and focus
+                    // tracking) alive instead of reconnecting forever.
+                    skipped += 1;
+                    if skipped.is_power_of_two() {
+                        tracing::warn!(
+                            "skipping niri event {} ({skipped} skipped so far): {e}",
+                            event_name(&line)
+                        );
+                    }
+                    continue;
+                }
+            };
             let variant = serde_json::to_value(&event)
                 .ok()
                 .and_then(|v| v.as_object().map(|o| o.keys().next().cloned()))
@@ -245,6 +282,14 @@ impl NiriCoupler {
         }
         Err(CouplerError::Protocol("event stream ended".into()))
     }
+}
+
+/// The variant name of a raw niri event line (`{"Name":{...}}`), for logs.
+fn event_name(line: &str) -> String {
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(line)
+        .ok()
+        .and_then(|map| map.keys().next().cloned())
+        .unwrap_or_else(|| "<unparsable>".to_string())
 }
 
 #[async_trait]
@@ -537,6 +582,53 @@ mod tests {
         assert!(disconnects.load(std::sync::atomic::Ordering::SeqCst) >= 1);
         loop_task.abort();
         server.await.unwrap();
+    }
+
+    #[test]
+    fn backoff_doubles_and_caps() {
+        assert_eq!(next_backoff(RECONNECT_MIN), RECONNECT_MIN * 2);
+        assert_eq!(next_backoff(RECONNECT_MAX), RECONNECT_MAX);
+        assert_eq!(event_name(r#"{"FutureEvent":{"x":1}}"#), "FutureEvent");
+    }
+
+    #[tokio::test]
+    async fn unknown_events_are_skipped_not_fatal() {
+        let dir = crate::testutil::unique_dir("unknown-event");
+        let path = dir.join("events.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (rd, mut wr) = stream.into_split();
+            let mut lines = BufReader::new(rd).lines();
+            lines.next_line().await.unwrap();
+            write_line(&mut wr, &Ok::<_, String>(niri_ipc::Response::Handled))
+                .await
+                .unwrap();
+            wr.write_all(b"{\"SomeFutureEvent\":{\"x\":1}}\n")
+                .await
+                .unwrap();
+            write_line(&mut wr, &Event::WindowClosed { id: 4 })
+                .await
+                .unwrap();
+            // Keep the stream open: the closed event must arrive without a
+            // reconnect.
+            let _ = lines.next_line().await;
+        });
+        let coupler = NiriCoupler::new(&path);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let disconnects = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let d2 = disconnects.clone();
+        let loop_task = tokio::spawn(async move {
+            coupler
+                .event_loop(tx, move || {
+                    d2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+                .await
+        });
+        assert_eq!(rx.recv().await.unwrap(), WmEvent::Closed(WindowId(4)));
+        assert_eq!(disconnects.load(std::sync::atomic::Ordering::SeqCst), 0);
+        loop_task.abort();
+        server.abort();
     }
 
     #[tokio::test]
