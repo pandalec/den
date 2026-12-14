@@ -126,20 +126,44 @@ pub struct ProvisionInfo {
     pub warnings: Vec<String>,
 }
 
+/// Quotes `s` as one shell word that means the same to every login shell
+/// ssh may run the command through: POSIX shells, zsh and fish. Single
+/// quotes alone are not enough: fish treats `\'` and `\\` inside them as
+/// escapes, so a quote is written as `'"'"'` and a backslash as `'"\\"'`
+/// (a double-quoted backslash is literal in all of them).
 pub fn sh_quote(s: &str) -> String {
     if s == "~" {
         return s.to_string();
     }
-    if s.starts_with("~/") {
-        return format!("~{}", sh_quote(&s[1..]));
+    // The tilde stays unquoted (and so is expanded by the remote shell); the
+    // slash must stay unquoted too, or bash does not expand it.
+    if let Some(rest) = s.strip_prefix("~/") {
+        return format!(
+            "~/{}",
+            if rest.is_empty() {
+                String::new()
+            } else {
+                sh_quote(rest)
+            }
+        );
     }
+    // A leading `=` is expanded by zsh (`=ls` is the path of ls).
     if !s.is_empty()
+        && !s.starts_with('=')
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-/:=@%+,".contains(&b))
     {
         return s.to_string();
     }
-    format!("'{}'", s.replace('\'', "'\\''"))
+    let mut escaped = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '\'' => escaped.push_str("'\"'\"'"),
+            '\\' => escaped.push_str("'\"\\\\\"'"),
+            c => escaped.push(c),
+        }
+    }
+    format!("'{escaped}'")
 }
 
 pub const REMOTE_ZMX: &str = "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\"";
@@ -639,6 +663,66 @@ impl Default for SshRemotes {
 mod tests {
     use super::*;
 
+    /// Every installed shell must read a quoted hostile string back as
+    /// exactly that string, and run nothing else.
+    #[test]
+    fn sh_quote_is_safe_in_every_installed_shell() {
+        let dir = crate::testutil::unique_dir("quote");
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("My Dir")).unwrap();
+        let hostile = [
+            "a\\",
+            "\\';touch PWNED;#",
+            "';touch PWNED;'",
+            "$(touch PWNED)",
+            "`touch PWNED`",
+            "a\nb",
+            "=ls",
+            "x y",
+            "it's",
+            "\\\\",
+            "tab\there",
+        ];
+        let mut ran = 0;
+        for shell in ["sh", "bash", "zsh", "fish", "dash"] {
+            for payload in hostile {
+                let script = format!("printf '%s' {}", sh_quote(payload));
+                let out = match std::process::Command::new(shell)
+                    .args(["-c", &script])
+                    .current_dir(&dir)
+                    .env("HOME", &home)
+                    .output()
+                {
+                    Ok(out) => out,
+                    Err(_) => break, // shell not installed
+                };
+                ran += 1;
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    payload,
+                    "{shell} misread {payload:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert!(!dir.join("PWNED").exists(), "{shell} ran {payload:?}");
+            }
+            // The tilde must still expand, whatever follows it.
+            let script = format!("printf '%s' {}", sh_quote("~/My Dir"));
+            if let Ok(out) = std::process::Command::new(shell)
+                .args(["-c", &script])
+                .env("HOME", &home)
+                .output()
+            {
+                assert_eq!(
+                    String::from_utf8_lossy(&out.stdout),
+                    format!("{}/My Dir", home.display()),
+                    "{shell} did not expand ~"
+                );
+            }
+        }
+        assert!(ran > 0, "no shell available to test with");
+    }
+
     #[test]
     fn sh_quote_safe_tokens_pass_through() {
         assert_eq!(sh_quote("pandale.de"), "pandale.de");
@@ -651,7 +735,7 @@ mod tests {
     fn sh_quote_hostile_strings_are_single_quoted() {
         assert_eq!(sh_quote("$(rm -rf)"), "'$(rm -rf)'");
         assert_eq!(sh_quote("a b"), "'a b'");
-        assert_eq!(sh_quote("it's"), "'it'\\''s'");
+        assert_eq!(sh_quote("it's"), "'it'\"'\"'s'");
         assert_eq!(sh_quote(""), "''");
         assert_eq!(sh_quote("`; exit"), "'`; exit'");
     }
@@ -660,7 +744,8 @@ mod tests {
     fn sh_quote_keeps_tilde_expansion() {
         assert_eq!(sh_quote("~/Git/den"), "~/Git/den");
         assert_eq!(sh_quote("~"), "~");
-        assert_eq!(sh_quote("~/my projects"), "~'/my projects'");
+        // The slash stays unquoted: bash does not expand a tilde before a quoted slash.
+        assert_eq!(sh_quote("~/my projects"), "~/'my projects'");
     }
 
     #[test]
