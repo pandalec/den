@@ -141,6 +141,15 @@ impl RegistryActor {
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
                         let cores = registry.on_event(&event);
+                        // Only a (re)correlation or a lost window changes
+                        // persisted state; focus and title changes do not.
+                        maybe_changed = matches!(event, WmEvent::Snapshot(_))
+                            || cores.iter().any(|c| {
+                                matches!(
+                                    c,
+                                    CoreEvent::WindowOpened { .. } | CoreEvent::WindowClosed { .. }
+                                )
+                            });
                         if matches!(event, WmEvent::Snapshot(_)) {
                             last_reconcile = Some(now_unix_ms() / 1000);
                         }
@@ -173,7 +182,6 @@ impl RegistryActor {
                                 | CoreEvent::PendingExpired { .. } => {}
                             }
                         }
-                        maybe_changed = true;
                     }
                     Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
