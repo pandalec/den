@@ -11,7 +11,7 @@ compositor.
 ## Why den exists
 
 den is what is left after three workarounds, each fixing the weakness of the
-one before. The dates come from the author's dotfiles history.
+one before. The dates come from my dotfiles history.
 
 1. **Neovim with toggleterm** (in the config since August 2025). The editor
    hosted its TUIs - lazygit, yazi, a shell - in terminal splits. Restarting
@@ -42,7 +42,7 @@ itself was never the weak part ([design doc, section 1](docs/den-design.md#1-pro
 den moves that control plane into one small daemon that owns the registry,
 watches the compositor (niri window IDs, not terminal pointers) and speaks
 one socket protocol. Editor, panel, scripts and agents are all just
-clients. Once den ran, the author's Neovim setup dropped
+clients. Once den ran, my Neovim setup dropped
 `tabs.lua`, `zmx.lua` and the start-up gate - 434 lines removed, 184 added -
 and became a thin den client. Neovim is one configurable launcher among
 others, so restarting it is boring again.
@@ -96,7 +96,7 @@ socket. No editor, file manager or git UI is hardwired; the terminal
 - one JSON API and event stream on a local socket: panel, editor,
   scripts and agents are all the same kind of client
 
-den is young: it works daily for its author, and the interfaces below are
+den is young: it works daily for me, and the interfaces below are
 the ones meant to stay stable. Known limits are listed under
 [Limits](#limits).
 
@@ -121,8 +121,8 @@ den tool lazygit
 ```
 
 Changing the launcher (for example to a plain shell: `command = "fish"`) or
-the tool tabs is a one-line change. The examples are the tools the author
-runs; any other program follows the same pattern. See the
+the tool tabs is a one-line change. The examples are the tools I
+run; any other program follows the same pattern. See the
 [how-to](docs/howto.md) for the complete configuration reference.
 
 ## Install & run

@@ -3,9 +3,9 @@
 den only starts programs and tells them which project they belong to
 (`DEN_SESSION`, `DEN_PROJECT`, `DEN_KIND`). It does not know how one tool
 asks another to do something: that stays in the tools, where it keeps
-working when dend is down. These files show the author's setup as a pattern
+working when dend is down. These files show my setup as a pattern
 you can copy. The tools are yazi, lazygit and scooter, all calling the same
-script. The author runs these setups daily; of them only `nvim-open` itself
+script. I run these setups daily; of them only `nvim-open` itself
 was exercised for this documentation (see below).
 
 | file | what it does |
@@ -46,5 +46,5 @@ any editor that can be reached over a socket.
 - The script was run against a real headless Neovim (socket derived from
   `DEN_PROJECT`, socket from `$NVIM`, split plus several files, a path with a
   space, a dead socket, no Neovim running). The yazi, lazygit and scooter
-  settings are copied from the author's own configuration and were not run
-  by the documentation's author.
+  settings are copied from my own configuration and I did not run
+  them end to end.

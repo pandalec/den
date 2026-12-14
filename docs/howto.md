@@ -183,7 +183,7 @@ cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
 | other tab icons | `[tab_title.icons]`, one line per tool name |
 
 The examples in this guide use neovim, yazi, lazygit, scooter, jitui, gratui
-and fish, the tools the author runs. den only starts the command you give it,
+and fish, the tools I run. den only starts the command you give it,
 so another editor or file manager follows the same pattern, but nothing else
 has been tried here.
 
@@ -335,8 +335,8 @@ Neovim (a Neovim you launch by hand has no project socket). The script tries
 `$NVIM` first (set when Neovim itself started the tool), then the socket
 derived from `DEN_PROJECT`, and otherwise starts a plain `nvim` when run in a
 terminal. Only neovim as the editor and yazi, lazygit and scooter as tools
-have been tried; their settings are copied from the author's configuration
-and were not run end to end by the documentation's author. See
+have been tried; their settings are copied from my configuration
+and I did not run them end to end. See
 [integrations/](../integrations/).
 
 ## Integrating a panel or editor
@@ -346,7 +346,7 @@ pattern for a panel: subscribe to `events`, call `list` once at start and on
 every `gap`, and call `list` on a timer as a fallback if the stream dies.
 Never assume a long-running child process stays alive.
 
-Examples from the author's own setup (none of it is required): the
+Examples from my own setup (none of it is required): the
 noctalia panel uses `den events` plus `den focus` / `den open`, and the
 fish wrappers `s` and `n` are one-liners around `den ssh` and `den open`.
 
