@@ -38,6 +38,24 @@ pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
 /// - `9;<text>` and `777;notify;...`: desktop notifications, which agents send
 ///   when they wait for the user: blocked
 pub fn status_from_osc(payload: &[u8]) -> Option<String> {
+    status_from_osc_raw(payload).map(clean_status)
+}
+
+/// Longest status kept, in characters.
+const MAX_STATUS_CHARS: usize = 64;
+
+/// Any program in a tool session can print this sequence, and the status
+/// is later written to other terminals (`den status`, `den events`): drop
+/// control characters and bound the length.
+fn clean_status(status: String) -> String {
+    status
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_STATUS_CHARS)
+        .collect()
+}
+
+fn status_from_osc_raw(payload: &[u8]) -> Option<String> {
     // Most OSCs (titles, cwd reports) are not status-bearing: reject them on
     // the raw bytes before any UTF-8 decoding or allocation.
     let sep = memchr::memchr(b';', payload)?;
@@ -342,6 +360,16 @@ mod tests {
             let _ = extract_statuses(&mut buf);
             assert!(buf.len() <= 2 * MAX_PAYLOAD, "buffer grew to {}", buf.len());
         }
+    }
+
+    #[test]
+    fn statuses_are_stripped_of_control_characters_and_bounded() {
+        let mut buf = b"\x1b]7501;wor\r\nk\x08ing\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec!["working".to_string()]);
+        let long = format!("\x1b]7501;{}\x07", "a".repeat(3000));
+        let mut buf = long.into_bytes();
+        let statuses = extract(&mut buf);
+        assert_eq!(statuses[0].chars().count(), MAX_STATUS_CHARS);
     }
 
     #[test]
