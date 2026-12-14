@@ -36,14 +36,17 @@ One repo, one package, three crates, two installed binaries:
 
 ```
 den/
-  crates/protocol/    # op/event types, serde, error taxonomy - no logic
+  crates/protocol/    # op/event types, serde, error taxonomy, shared
+                      # config parsing, socket location, zmx IPC framing
   crates/daemon/      # bin: dend
   crates/cli/         # bin: den (see den-cli-design.md)
 ```
 
-- `protocol` is dependency-only and logic-free: both binaries and future
-  third-party clients (noctalia speaks it via the socket anyway) agree on
-  shapes without linking daemon internals.
+- `protocol` holds what both binaries must agree on: shapes, plus the few
+  pure functions that must never diverge (config parsing for `den config
+  check`, the socket path and its ownership checks, directory
+  normalization, zmx's socket location and framing). No I/O beyond reading
+  files and checking ownership, no daemon internals.
 - One `cargo install` yields both binaries; `den daemon` re-execs `dend`
   (convenience, not a second code path).
 
@@ -66,9 +69,9 @@ second daemon/client family - extract `crates/protocol` then, not now.
 | `registry` | session <-> window map, pending-token correlation, persistence | single-writer (one task owns mutations); reconcile by token, never trust WM ids; pending launches expire after the grace window (default 5 s) and are swept - a token seen after expiry re-correlates via the snapshot sweep, which also scans live titles for expired-but-matching tokens |
 | `sessions` | zmx integration: poll `zmx list`, launch with gate, send/capture pass-throughs | labels set at creation only; slug whitelist on names |
 | `remote` | host registry, `host add` provisioning, per-host ssh polls, `tools = "local"` mounts | one hardened quoting fn for every remote command (§14.1.1); bounded ControlPersist |
-| `api` | unix socket server: request/reply + event subscribe | socket `0600` explicit; typed errors |
+| `api` | unix socket server: request/reply + event subscribe | socket `0600` in a private directory; peer uid checked per connection; typed errors |
 | `events` | event bus, NDJSON fan-out | metadata only - never session content (§14.1.6) |
-| `status` | OSC 7501 tailing for `kind=tool` sessions (M4) | tails die with sessions; restarted on reattach |
+| `status` | OSC status tailing for `kind=tool` sessions (M4): `7501;<state>` verbatim, OSC 9;4 progress (0 idle, 1/3 working, 2 error, 4 paused), OSC 9 / 777 notifications -> `blocked` | tails die with sessions; restarted on reattach; den's own tail is not counted as an attached client |
 | `config` | TOML load/validate, hot-reload via op | unknown keys are errors, not warnings; parsing lives in the shared protocol crate so the CLI's `config check` works with the daemon down |
 
 Each trait (`Coupler`, `Term`) gets a fake implementation for tests - the
@@ -80,18 +83,25 @@ environment, no compositor needed.
 Startup order (each step fails loudly to stderr/log and aborts if broken):
 
 1. load config; validate
-2. create `den.sock` (explicit `0600`; refuse if one already answers -
-   a second dend never silently takes over)
-3. detect coupler backend; connect; `snapshot()`; load registry.json;
-   reconcile (token match against snapshot titles; drop orphans)
+2. create `den.sock` in `$XDG_RUNTIME_DIR` (else a private
+   `<tmp>/den-<uid>`, created 0700 and refused if not owned by the user or
+   open to others); explicit `0600`; refuse if one already answers - a
+   second dend never silently takes over
+3. pick the coupler from `[wm] backend` (`auto` = detect); connect;
+   `snapshot()`; load registry.json (an unreadable file is moved aside to
+   `registry.json.corrupt-<time>`, never overwritten); reconcile (token
+   match against snapshot titles; drop orphans)
 4. start zmx poll + remote host polls (jittered)
 5. open for clients; emit `daemon-started`
 
-Shutdown (SIGTERM): persist registry, tear down `status` tails, close socket,
-leave zmx sessions running - dend's death must never cost sessions.
+Shutdown (SIGTERM): tear down `status` tails, flush pending registry
+writes, close socket, leave zmx sessions running - dend's death must never
+cost sessions.
 
-Crash recovery is startup: registry.json was persisted on every mutation,
-so a restarted dend reconciles and continues. Sessions and windows survive
+Crash recovery is startup: registry.json is written (atomically, off the
+async runtime) whenever the session <-> window mapping changes, coalesced
+to at most one write per 250 ms; focus and title changes are not persisted
+state. A restarted dend reconciles and continues. Sessions and windows survive
 regardless (zmx owns the PTYs; niri owns the windows); only the token<->id
 mapping is rebuilt.
 
@@ -113,8 +123,15 @@ mapping is rebuilt.
   **reattaches here** (a new Ghostty window running the ssh attach). No op
   ever pretends to control another machine's windows.
 - Replies: `ok` + payload, or `err` with a typed code: `ambiguous` (exit 3,
-  includes match list), `not-found`, `unreachable-host`, `spawn-failed`,
-  `no-session`, `not-provisioned`, `unsupported` (capability-gated).
+  includes match list), `not-found`, `unreachable-host` (exit 2),
+  `spawn-failed`, `no-session`, `not-provisioned`, `unsupported`
+  (capability-gated), `focus-unverified`, `invalid-argument` (relative
+  directory, option-shaped host name, broken config on reload),
+  `unconfirmed` (host-add scanned host keys nobody confirmed yet; `matches`
+  lists the fingerprints), `io`.
+- Directories: `open`/`tool` take absolute directories only and normalize
+  them lexically (`.`/`..`, trailing slashes) before hashing the project
+  name; the CLI resolves relative paths against its own cwd first.
 - Events: monotonic sequence numbers; a client may resubscribe with its last
   seen seq and receive everything it missed since daemon start (bounded
   ring buffer, e.g. 1024). At-least-once delivery, ordered per session.
@@ -132,7 +149,13 @@ mapping is rebuilt.
   `mpsc`); everything else reads snapshots. This kills the correlation race
   class by construction.
 - Coupler event loop is the only consumer of WM events; it feeds the
-  registry actor.
+  registry actor. Every (re)connected niri stream starts with the full
+  window list, which the actor reconciles in order with what follows;
+  reconnects back off from 200 ms to 10 s; unknown event types are skipped.
+- Table refreshes (`zmx list` + swap) are serialized; automatic tab
+  restores run on one background worker, never in the poll loop.
+- Every child process (zmx, ghostty, gdbus, ssh, scp) runs with a deadline
+  and is killed on timeout; niri requests time out after 5 s.
 - Remote polls are independent tasks with jittered intervals; a hung ssh
   (shouldn't happen with BatchMode + ConnectTimeout) never blocks others.
 
@@ -141,9 +164,9 @@ mapping is rebuilt.
 | Failure | Behavior |
 | --- | --- |
 | zmx down | sessions list empty + `no-session` errors; launches fail with `spawn-failed`; registry preserved |
-| niri gone (crash mid-session) | coupler reconnect loop; ops return `unsupported`-style error until back; registry reconciled on return |
+| niri gone (crash mid-session) | coupler reconnect loop with backoff; ops return an error until back; registry reconciled from the new stream's window list |
 | Ghostty gone | launches fail; focus of registry hits still works once Ghostty returns; attach deferred |
-| remote host down | host marked `unreachable` in session table; its group shows the error (as today's panel); local sessions unaffected |
+| remote host down | the host keeps its last known session list; `den daemon status` reports it unreachable with the last error and last successful poll; local sessions unaffected |
 | fzf missing | CLI-side concern; daemon never calls fzf |
 | socket busy (second dend) | abort with clear error - never silent takeover |
 
@@ -152,12 +175,14 @@ applied at every layer: every op either works, or returns a typed error.
 
 ## 8. Observability
 
-- `tracing` structured logs to `~/.local/state/den/logs/` (rotate at 5 MB).
+- `tracing` logs to stdout/stderr: the journal when dend runs under niri or
+  systemd. `RUST_LOG` filters (default `info`). No log files.
 - Never logged: session output, env values, key material (§14.1.6).
 - `den daemon status` (client op `daemon-status`): uptime, backend, host
-  health, registry size, last reconcile - the first debugging step.
-- Every spawn (ghostty, ssh, zmx) logged with argv - argv is the debug
-  interface for the coupler and remote modules.
+  health (reachable, last successful poll, last error), registry size, last
+  reconcile - the first debugging step.
+- Failed spawns report the command, exit status and stderr (e.g. "`zmx
+  kill` failed (exit status: 1): ..."), in replies and logs.
 
 ## 9. Testing strategy
 

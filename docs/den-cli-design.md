@@ -33,11 +33,11 @@ All commands map 1:1 to socket ops (§5 of dend-design.md).
 | `den list [-j] [--kind ...] [--host ...]` | `list` | merged local+remote session table |
 | `den restore [project]` | `restore` | reattach all sessions of a project |
 | `den kill <session...> [--project]` | `kill` | end sessions (asks only in TTY mode; `--force` skips) |
-| `den status [session]` | `status` | OSC 7501 states (M4) |
+| `den status [session]` | `status` | tool states from OSC 7501, 9;4 progress and 9/777 notifications (M4); explains an empty result |
 | `den send <session> [text...]` | `send` | text from argv or stdin; bracketed-paste safe |
 | `den capture <session> [--screen] [--vt\|--html]` | `capture` | scrollback/screen dump (explicit, as §14.1.6 requires) |
 | `den dirs` | `dirs` | folder scan (for pickers/launchers) |
-| `den host add <user@host>` | `host-add` | see §4 - the only interactive op |
+| `den host add <user@host> [--fingerprint SHA256:...]` | `host-add` | see §4 - confirms the host key interactively |
 | `den pick` | `list` + local fzf | picker UI (see §4) |
 | `den events [-j]` | `events` | stream NDJSON until Ctrl-C |
 | `den daemon [status]` | - / `daemon-status` | `den daemon` execs dend (for niri `spawn-at-startup`); `status` queries health |
@@ -47,7 +47,8 @@ The canonical op set (16 ops) lives in dend-design.md §5; this table is its
 CLI projection - the two must not drift apart.
 
 Ambiguity is exit 3 with the match list printed (Rex contract); unknown
-session = exit 1 `not-found`; unreachable host = exit 2 `unreachable-host`.
+session = exit 1 `not-found`; unreachable host = exit 2 `unreachable-host`;
+every other error code exits 1.
 Exit codes and `--json` output shapes are the script contract - stable
 across versions, covered by fixture tests in `protocol`.
 
@@ -68,12 +69,19 @@ across versions, covered by fixture tests in `protocol`.
   formatting (columns, age strings, glyphs) never carries information that
   `--json` lacks.
 
-## 4. Interactive flows (the only two)
+## 4. Interactive flows
 
-- `den host add`: connects (showing host key fingerprint for explicit
-  confirm), provisions zmx if missing, registers. Interactive confirmation
-  lives in the CLI; the daemon `host-add` op receives the *confirmed*
-  fingerprint and refuses a mismatch - the daemon itself never asks.
+- `den host add`: two round-trips. The first `host-add` (no fingerprint)
+  makes dend resolve the host as ssh will (`ssh -G`), scan its keys and
+  answer `unconfirmed` with the fingerprints; nothing is provisioned. The
+  CLI shows them and asks y/N at a terminal (ED25519 preferred), then sends
+  `host-add` again with the confirmed fingerprint; dend refuses a
+  mismatch, pins the key in known_hosts if ssh does not know the host yet,
+  provisions zmx if missing and registers. Without a terminal the CLI
+  refuses and prints the `--fingerprint` to pass after checking it out of
+  band. The CLI runs no ssh tools itself; the daemon never asks.
+- `den kill`: asks y/N when stdin and stderr are terminals; `--force`,
+  scripts and agents go straight through.
 - `den pick`: pipes `den list` rows into fzf; Enter = `den focus`; keys for
   kill/kill-project (absorbing today's `ns` bindings). Without fzf installed:
   plain numbered list prompt. Never a Lua callback anywhere near it (the

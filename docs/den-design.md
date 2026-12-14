@@ -1,7 +1,8 @@
 # den - a niri-native session multiplexer over zmx + Ghostty
 
 **den** - where the panda's sessions live while it's away. The daemon is
-`dend`. Design doc, v1 - reviewed; implementation not yet started.
+`dend`. Design doc, v1 - implemented. Where this text and the code
+disagree, the code is the reference and the doc is out of date.
 
 Document set: this file is the **system overview** (architecture, session
 model, coupler, remotes, security). It is specialized by two companions:
@@ -248,7 +249,7 @@ den focus <session>           focus-or-reattach
 den list [-j] [--kind ...]     sessions with window/liveness/status
 den restore [project]         reattach all of a project's sessions
 den kill <session...> [--project]
-den status [session]         OSC 7501 state (M4, see §8)
+den status [session]         OSC status: 7501, 9;4 progress, 9/777 (M4, see §8)
 den events [-j]               NDJSON stream from the daemon
 den host add <user@host>      register + self-provision a remote (absorbs zmx-push)
 den pick                      fzf picker (absorbs ns; fzf stays external, like fd/jq today)
@@ -289,7 +290,7 @@ lives in dend-design.md §5; this list is its CLI projection.
 | addressable targets + context env     | `DEN_SESSION/PROJECT/KIND` env; suffix resolution                                                                                                                                                                                                                                             |
 | `capture`                             | `zmx history --vt/--html --screen` already covers it                                                                                                                                                                                                                                           |
 | `run/send/wait`                       | `zmx run/send/wait` already covers it                                                                                                                                                                                                                                                          |
-| OSC 7501 status badges                | dend subscribes to `kind=tool` sessions only via zmx's session-socket IPC (`.Tail` subscribe, `.Output` frames carry the raw PTY stream), parses `\e]7501;...`, publishes `status-changed`; panel shows idle/working/blocked per session; Claude Code emits 7501 natively. Zero zmx modifications: the stock packaged binary serves this directly, and a zmx wire-format change degrades only this optional feature. **Verified live against stock zmx 1.0.2; wire format fixture-pinned from a real session socket** |
+| OSC 7501 status badges                | dend subscribes to `kind=tool` sessions only via zmx's session-socket IPC (`.Tail` subscribe, `.Output` frames carry the raw PTY stream), parses the status OSCs (below), publishes `status-changed`; panel shows idle/working/blocked per session. Recognized: `\e]7501;<state>` (den's own, verbatim), OSC 9;4 progress (0 idle, 1/3 working, 2 error, 4 paused) and OSC 9 / OSC 777 notifications (blocked: the tool wants attention). Claude Code emits OSC 9;4 progress and title spinners, not 7501 - status comes from 9;4. Zero zmx modifications: the stock packaged binary serves this directly, and a zmx wire-format change degrades only this optional feature. **Verified live against stock zmx 1.0.2; wire format fixture-pinned from a real session socket** |
 | OSC 7577 resume                       | later - PTY persistence already covers the running case (the program keeps running while you're away); 7577 would add crashed/exited recovery |
 | agent skill                           | later: `den skill` writing a vibe/claude skill that uses capture/run/wait                                                                                                                                                                                                                     |
 | self-describing JSON API              | keep the op set tiny instead; document in README                                                                                                                                                                                                                                               |
@@ -332,7 +333,7 @@ it switches, since naming and labels stay compatible.
   merge, project->host resolution, remote focus semantics (§13.1). M1's
   `den ssh` is the stateless form; this is registered remotes. Acceptance:
   from PC B, a PC A session lists and reopens after PC B's restart.
-- **M4 - status.** OSC 7501 tailing (tool sessions only) + panel badges +
+- **M4 - status.** OSC status tailing (7501, 9;4, 9/777; tool sessions only) + panel badges +
   attention pings (status-changed -> niri urgent / panel badge) - local
   first; remote tailing folds into Q5's single mechanism decision.
 - **M5 - shareable.** README, config docs, packaging, `den skill` sketch.
@@ -364,8 +365,8 @@ flows) - the failure reproduced today is checklist item one.
    later?
 4. Gate behavior for ssh sessions: not needed (no terminal queries) - confirm
    by testing `s` against a real host during M1.
-5. Status parsing: `zmx tail` per tool session for 7501 only, or a zmx feature
-   request upstream (OSC passthrough) if tailing is too chatty?
+5. ~~Status parsing~~ - resolved: zmx session-socket tail per tool session,
+   parsing 7501, 9;4 and 9/777 (§8).
 6. ~~Coupler scope~~ - resolved: niri only; a Hyprland backend is built when
    the switch actually happens (the coupler keeps it config, not code).
 
@@ -378,22 +379,24 @@ zmx is the declared dependency.
 
 **Hard runtime** (must be installed): `zmx` (data plane: attach/labels/list/
 send/history/print-env/gate), `ghostty` (Term backend), `niri` (coupler
-backend v1).
+backend v1), `gdbus` from glib2 (Ghostty's `present-surface` action).
 
 **Soft** (feature-gated, degrade gracefully): `fzf` (`den pick` only),
 `ssh`/`scp` (`den host add` provisioning, remote refresh).
 
 **Dropped vs today's stack:** `fish` (panel actions no longer shell out to
 `fish -c __zmx_resume`), `fd`+`jq` (folder scan goes native - the 36k-folder
-scan is what blew the Lua VM's CPU budget), `gdbus` (native D-Bus via zbus),
-systemd (niri `spawn-at-startup`), and nvim (one launcher among many).
+scan is what blew the Lua VM's CPU budget), systemd (niri
+`spawn-at-startup`), and nvim (one launcher among many). `gdbus` stays: a
+native zbus client was planned but not worth a D-Bus stack for one call.
 
 **Crates:** tokio (async), serde + serde_json (protocol, registry, zmx list
-parsing), clap (CLI), toml (config), zbus (Ghostty actions), niri-ipc (niri
-backend - the compositor's own event/action types, instead of spawning
-`niri msg` children and hand-parsing JSON), thiserror/anyhow (typed errors,
-ambiguity = exit 3), tracing + tracing-subscriber (daemon logs), jwalk
-(`den dirs` scan).
+parsing), clap (CLI), toml (config), niri-ipc (niri backend - the
+compositor's own event/action types, instead of spawning `niri msg`
+children and hand-parsing JSON; GPL-3.0-or-later, so dend binaries are
+distributed under the GPL's terms), thiserror (typed errors, ambiguity =
+exit 3), tracing + tracing-subscriber (daemon logs), jwalk (`den dirs`
+scan), sha2 + rand (project hashes, correlation tokens).
 
 Backends are modules in the single binary, not cargo features - a Hyprland
 backend later is code + config, no build matrix.
@@ -505,15 +508,22 @@ running as that user there. No second credential store exists to attack.
 2. host-key checking is never bypassed - `StrictHostKeyChecking no` /
    `UserKnownHostsFile /dev/null` shortcuts are banned in den's ssh
    invocations; a changed host key fails loudly (ssh default),
-3. `den host add` is trust-on-first-use with eyes open: the fingerprint is
-   shown for explicit confirmation; provisioning runs only in that
-   consenting step, never silently later,
+3. `den host add` is trust-on-first-use with eyes open: dend resolves the
+   host as ssh will (`ssh -G`: HostName, Port, HostKeyAlias, known_hosts
+   file), scans that address, and provisions nothing until the client
+   confirms a scanned fingerprint (the CLI asks at a terminal, otherwise
+   requires `--fingerprint SHA256:...`). The confirmed key is pinned in
+   known_hosts so later BatchMode connections trust exactly it;
+   provisioning runs only in that consenting step, never silently later,
 4. the host registry stores `user@host`, paths, and policy - never keys or
    passwords; key material stays in `~/.ssh` and the agent,
 5. the control channel is a fixed command set (`zmx list/kill/set/attach`),
    not arbitrary remote shell,
 6. local sockets (`den.sock`, ssh `ControlMaster`) live in `$XDG_RUNTIME_DIR`
-   - user-only, nothing network-exposed.
+   (without it: a private `<tmp>/den-<uid>`, 0700 and owner-checked, never a
+   shared name in /tmp) - user-only, nothing network-exposed. dend checks
+   each client's peer uid; the CLI checks the socket's owner before trusting
+   replies it may execute.
 
 **Inherited for free:** ed25519 / FIDO2 hardware keys, agent and passphrase
 policies, `ProxyJump` bastions, Tailscale as network layer, CA-based fleet

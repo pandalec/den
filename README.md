@@ -48,11 +48,18 @@ socket. Nothing is hardwired to a specific editor or terminal.
   your terminal
 - `den restore <project>`: everything a project owns, reattached in one
   command
+- `den status`: what each tool session is doing (idle / working /
+  blocked), read from the terminal escapes tools already emit - OSC 9;4
+  progress (Claude Code), OSC 9 / 777 notifications - or den's own OSC 7501
+- `den host add user@host`: register a remote; you confirm its host key,
+  den pins it and provisions zmx there
+- `den config check` / `den config reload`: validate den.toml without the
+  daemon, apply it without a restart
 - one JSON API and event stream on a local socket: panel, editor,
   scripts and agents are all the same kind of client
 
-Early development; the design docs in [docs/](docs/) describe the full
-plan ([overview](docs/den-design.md), [dend](docs/dend-design.md),
+Early but working; the design docs in [docs/](docs/) describe the design
+and its reasoning ([overview](docs/den-design.md), [dend](docs/dend-design.md),
 [CLI](docs/den-cli-design.md)).
 
 ## Install & run
