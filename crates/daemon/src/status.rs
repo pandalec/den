@@ -181,6 +181,8 @@ impl StatusTracker {
     pub async fn update_table(&self, tool_sessions: Vec<String>) {
         let inner = self.inner.clone();
         let _serialized = inner.updating.lock().await;
+        let wanted: std::collections::HashSet<&str> =
+            tool_sessions.iter().map(String::as_str).collect();
         for name in tool_sessions.iter() {
             if inner.tails.lock().expect("tails lock").contains_key(name) {
                 continue;
@@ -216,10 +218,10 @@ impl StatusTracker {
             .statuses
             .lock()
             .expect("statuses lock")
-            .retain(|name, _| tool_sessions.contains(name));
+            .retain(|name, _| wanted.contains(name.as_str()));
         let mut tails = inner.tails.lock().expect("tails lock");
         tails.retain(|name, tail| {
-            if tool_sessions.contains(name) {
+            if wanted.contains(name.as_str()) {
                 true
             } else {
                 tail.handle.abort();

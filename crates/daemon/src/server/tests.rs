@@ -2505,6 +2505,32 @@ async fn set_table_publishes_session_lifecycle_events() {
 }
 
 #[tokio::test]
+async fn set_host_table_publishes_only_real_changes() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    daemon
+        .set_host_table("box", vec![session("abcd1234-den", 0)])
+        .await;
+    daemon
+        .set_host_table("box", vec![session("abcd1234-den", 0)])
+        .await;
+    daemon.set_host_table("box", vec![]).await;
+    let events = daemon.bus.subscribe(Some(0));
+    let names: Vec<String> = events
+        .replay
+        .iter()
+        .map(|e| match e {
+            Event::SessionUpdated { session, .. } => format!("updated {session}"),
+            Event::SessionEnded { session, .. } => format!("ended {session}"),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        vec!["updated box/abcd1234-den", "ended box/abcd1234-den"]
+    );
+}
+
+#[tokio::test]
 async fn events_stream_replays_then_tails_over_socket() {
     let dir = crate::testutil::unique_dir("sock-events");
     std::fs::create_dir_all(&dir).unwrap();

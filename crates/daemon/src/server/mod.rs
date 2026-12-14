@@ -293,27 +293,18 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let old = {
             let mut current = self.table.write().await;
-            std::mem::replace(&mut current.local, table.clone())
+            if current.local == table {
+                None
+            } else {
+                Some(std::mem::replace(&mut current.local, table.clone()))
+            }
         };
-        for session in old.iter() {
-            if !table.iter().any(|s| s.name == session.name) {
-                self.bus.publish(|seq| Event::SessionEnded {
-                    seq,
-                    session: session.name.clone(),
-                });
-            }
-        }
-        for session in table.iter() {
-            let changed = old
-                .iter()
-                .find(|s| s.name == session.name)
-                .is_none_or(|s| s != session);
-            if changed {
-                self.bus.publish(|seq| Event::SessionUpdated {
-                    seq,
-                    session: session.name.clone(),
-                });
-            }
+        // An unchanged listing (the common case) skips the diff and restore
+        // checks; the tail update below still runs to retry failed tails.
+        let changed = old.is_some();
+        let old = old.unwrap_or_default();
+        if changed {
+            self.publish_table_diff(None, &old, &table);
         }
         let tools: Vec<String> = table
             .iter()
@@ -321,7 +312,38 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|s| s.name.clone())
             .collect();
         self.status.update_table(tools).await;
-        self.auto_restore_attached(None, &old, &table);
+        if changed {
+            self.auto_restore_attached(None, &old, &table);
+        }
+    }
+
+    /// Publishes `SessionEnded` / `SessionUpdated` for what differs between
+    /// two listings (one pass over each, by name).
+    fn publish_table_diff(&self, host: Option<&str>, old: &[ZmxSession], new: &[ZmxSession]) {
+        let address = |name: &str| match host {
+            Some(host) => format!("{host}/{name}"),
+            None => name.to_string(),
+        };
+        let old_by_name: std::collections::HashMap<&str, &ZmxSession> =
+            old.iter().map(|s| (s.name.as_str(), s)).collect();
+        let new_names: std::collections::HashSet<&str> =
+            new.iter().map(|s| s.name.as_str()).collect();
+        for session in old {
+            if !new_names.contains(session.name.as_str()) {
+                self.bus.publish(|seq| Event::SessionEnded {
+                    seq,
+                    session: address(&session.name),
+                });
+            }
+        }
+        for session in new {
+            if old_by_name.get(session.name.as_str()) != Some(&session) {
+                self.bus.publish(|seq| Event::SessionUpdated {
+                    seq,
+                    session: address(&session.name),
+                });
+            }
+        }
     }
 
     /// A successful poll of `host`.
@@ -363,31 +385,13 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
         let old = {
             let mut current = self.table.write().await;
-            std::mem::replace(
-                current.hosts.entry(host.to_string()).or_default(),
-                sessions.clone(),
-            )
+            let slot = current.hosts.entry(host.to_string()).or_default();
+            if *slot == sessions {
+                return;
+            }
+            std::mem::replace(slot, sessions.clone())
         };
-        for session in old.iter() {
-            if !sessions.iter().any(|s| s.name == session.name) {
-                self.bus.publish(|seq| Event::SessionEnded {
-                    seq,
-                    session: format!("{host}/{}", session.name),
-                });
-            }
-        }
-        for session in sessions.iter() {
-            let changed = old
-                .iter()
-                .find(|s| s.name == session.name)
-                .is_none_or(|s| s != session);
-            if changed {
-                self.bus.publish(|seq| Event::SessionUpdated {
-                    seq,
-                    session: format!("{host}/{}", session.name),
-                });
-            }
-        }
+        self.publish_table_diff(Some(host), &old, &sessions);
         self.auto_restore_attached(Some(host), &old, &sessions);
     }
 }
