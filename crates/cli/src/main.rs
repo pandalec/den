@@ -327,16 +327,25 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             if session.is_none()
                 && let Some(statuses) = value.as_object()
             {
+                if statuses.is_empty() {
+                    eprintln!("den: {NO_STATUS_HINT}");
+                }
                 for (name, status) in statuses {
                     println!("{:<32} {}", name, status.as_str().unwrap_or(""));
                 }
             } else if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
                 println!("{status}");
+            } else {
+                eprintln!("den: {NO_STATUS_HINT}");
             }
         }
         _ => print_reply(reply, json),
     }
 }
+
+const NO_STATUS_HINT: &str = "no status reported yet - tool sessions report one by emitting \
+     OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tool that \
+     is idle since dend started shows nothing)";
 
 fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
     match kind {
