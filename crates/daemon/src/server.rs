@@ -1282,6 +1282,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     _ => None,
                 });
                 let snapshot = self.table.read().await.snapshot();
+                let windows = self.registry.alive_all().await;
                 let mut infos = Vec::new();
                 for (host_key, session) in snapshot.iter() {
                     let address = Target {
@@ -1289,7 +1290,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         session: session.name.clone(),
                     }
                     .address();
-                    let alive = self.registry.alive_query(&address).await;
+                    let alive = windows.get(&address).copied();
                     infos.push(naming::session_info(session, alive, host_key.clone()));
                 }
                 let mut seen_projects: std::collections::HashSet<String> = infos
@@ -1309,7 +1310,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     if !seen_projects.insert(project.clone()) {
                         continue;
                     }
-                    let alive = self.registry.alive_query(&project).await;
+                    let alive = windows.get(&project).copied();
                     let created = snapshot
                         .iter()
                         .filter(|(_, s)| {

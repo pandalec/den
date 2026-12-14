@@ -23,6 +23,9 @@ pub enum RegistryCmd {
         session: String,
         reply: oneshot::Sender<Option<bool>>,
     },
+    AliveAll {
+        reply: oneshot::Sender<std::collections::HashMap<String, bool>>,
+    },
     #[cfg(test)]
     Count {
         reply: oneshot::Sender<usize>,
@@ -193,6 +196,14 @@ impl RegistryActor {
                     Some(RegistryCmd::AliveQuery { session, reply }) => {
                         let _ = reply.send(registry.entry(&session).map(|e| e.window.is_some()));
                     }
+                    Some(RegistryCmd::AliveAll { reply }) => {
+                        let _ = reply.send(
+                            registry
+                                .entries()
+                                .map(|e| (e.session.clone(), e.window.is_some()))
+                                .collect(),
+                        );
+                    }
                     #[cfg(test)]
                     Some(RegistryCmd::Count { reply }) => {
                         let _ = reply.send(registry.entries().count());
@@ -271,6 +282,15 @@ impl RegistryActor {
         .await
         .ok()
         .flatten()
+    }
+
+    /// Window liveness of every registered session in one round-trip
+    /// (`alive_query` per session for listings costs one each). Empty when
+    /// the registry stopped.
+    pub async fn alive_all(&self) -> std::collections::HashMap<String, bool> {
+        query(&self.cmd, |reply| RegistryCmd::AliveAll { reply })
+            .await
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
