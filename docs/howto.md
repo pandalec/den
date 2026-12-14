@@ -372,7 +372,7 @@ The pattern has three steps:
    ([config](../integrations/lazygit/config.yml)) and scooter
    ([config](../integrations/scooter/config.toml)).
 
-Know these limits. `nvim-open` needs the `den-workspace.nvim` plugin inside
+Know these limits. `nvim-open` needs the `den.nvim` plugin inside
 Neovim (published separately from den). The autostart entry must be the one
 that starts your Neovim (a Neovim that you launch by hand has no project
 socket). The script tries `$NVIM` first (set when Neovim itself started the

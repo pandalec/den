@@ -4,7 +4,7 @@
 # For tools started by den (yazi, lazygit, scooter, ...): they have no
 # handle on the editor, but den exports DEN_PROJECT into every tool, and the
 # project's Neovim listens on a socket derived from it (see below). This
-# script resolves that socket and asks den-workspace's `edit` to open the
+# script resolves that socket and asks den.nvim's `edit` to open the
 # files there.
 #
 # Usage: nvim-open [-s|-v|-t] [+LINE] FILE...
@@ -13,7 +13,7 @@
 #   from a terminal, otherwise (yazi `shell --orphan`) it reports the failure.
 #
 # Finding Neovim, first match wins:
-#   1. $NVIM, when it is a socket (den-workspace passes it with
+#   1. $NVIM, when it is a socket (den.nvim passes it with
 #      `den tool --env NVIM=...` for tools it starts itself)
 #   2. $XDG_RUNTIME_DIR/nvim/<hash>.sock, where <hash> is the part of
 #      $DEN_PROJECT before the first "-". This is the socket a project
@@ -22,7 +22,7 @@
 #        name = "neovim"
 #        cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
 #
-# Requires the den-workspace.nvim plugin in Neovim (its `edit` function).
+# Requires the den.nvim plugin in Neovim (its `edit` function).
 
 set -euo pipefail
 
@@ -68,7 +68,7 @@ for file in "$@"; do
   files+="'${file//\'/\'\'}',"
 done
 opts="{'cmd': '$cmd'${line:+, 'line': $line}}"
-expr="v:lua.require'den-workspace'.edit([${files%,}], $opts)"
+expr="v:lua.require'den'.edit([${files%,}], $opts)"
 
 # A crashed Neovim leaves its socket file behind: a candidate that exists but
 # does not answer must not stop the next one from being tried.
