@@ -94,14 +94,19 @@ pub struct AutostartTool {
 }
 
 impl AutostartTool {
+    /// The command line for project `dir`. The template is split into words
+    /// first and placeholders are filled in per word, so a directory with
+    /// spaces stays one argument.
     pub fn argv_for(&self, dir: &Path, hash: &str) -> Vec<String> {
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run".to_string());
+        let dir = dir.display().to_string();
         self.cmd
-            .replace("{dir}", &dir.display().to_string())
-            .replace("{hash}", hash)
-            .replace("{runtime}", &runtime)
             .split_whitespace()
-            .map(str::to_string)
+            .map(|word| {
+                word.replace("{dir}", &dir)
+                    .replace("{hash}", hash)
+                    .replace("{runtime}", &runtime)
+            })
             .collect()
     }
 }
@@ -171,6 +176,18 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn autostart_placeholders_never_split_arguments() {
+        let tool = AutostartTool {
+            name: "nvim".to_string(),
+            cmd: "nvim --listen {runtime}/nvim-{hash}.sock {dir}".to_string(),
+        };
+        let argv = tool.argv_for(Path::new("/home/p/My Proj"), "abcd1234");
+        assert_eq!(argv.len(), 4);
+        assert_eq!(argv[3], "/home/p/My Proj");
+        assert!(argv[2].ends_with("/nvim-abcd1234.sock"));
+    }
 
     #[test]
     fn missing_file_means_defaults() {
