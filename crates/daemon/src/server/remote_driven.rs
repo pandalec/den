@@ -620,7 +620,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         }
         let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
-        self.open_remote_project_window(host, project, &names).await?;
+        self.open_remote_project_window(host, project, &names)
+            .await?;
         Ok(Reply::ok(serde_json::json!({
             "session": format!("{host}/{project}"),
             "host": host,
