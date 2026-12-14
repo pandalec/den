@@ -8,6 +8,38 @@ you read and work. And D.E.N. stands for **Durable Environments for
 Niri**: sessions that survive whatever happens around them, native to the
 compositor.
 
+## Why den exists
+
+den is what is left after three workarounds, each fixing the weakness of the
+one before:
+
+1. **Neovim with toggleterm.** The editor hosted its TUIs (lazygit, yazi,
+   a shell) in terminal splits. Restarting Neovim killed every one of them.
+2. **Neovim in a terminal tab, TUIs in more tabs**, held together by shell
+   scripts. Better to navigate, but the TUIs still belonged to Neovim's
+   process tree: restart the editor and the sessions went with it.
+3. **zmx.** It keeps the PTYs alive on its own, so a session survives its
+   window, its terminal and Neovim. That fixed the dying sessions and
+   created new glue: shell functions to create, attach and focus, a Neovim
+   plugin to place tabs, and a panel (noctalia) that polled zmx and guessed
+   which window belonged to which session.
+
+By then the real problem was visible: the control plane lived in Neovim and
+in shell scripts. Every question - "which window is this session in", "is
+that tool still running", "reopen the project" - was answered by glue that
+only worked while the editor was alive. The first commit of this repository
+is the design document that lists those couplings (`n.fish`, `__zmx_resume`,
+`workspace/tabs.lua`, labels that encode which Neovim owns a tool) and two
+findings that made the case: Ghostty's `present-surface` reports success for
+any surface ID, so "focus the session" could silently focus nothing, and zmx
+itself was never the weak part ([design doc, section 1](docs/den-design.md#1-problem)).
+
+den moves that control plane into one small daemon that owns the registry,
+watches the compositor (niri window IDs, not terminal pointers) and speaks
+one socket protocol. Editor, panel, scripts and agents are all just
+clients. The glue is gone, and Neovim is one configurable launcher among
+others - so restarting it is boring again.
+
 ## What it is
 
 Not a terminal. Not a multiplexer. den replaces nothing:
