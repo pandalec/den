@@ -64,6 +64,7 @@ enum Command {
         sessions: Vec<String>,
         #[arg(long)]
         project: bool,
+        /// Do not ask for confirmation at a terminal
         #[arg(long)]
         force: bool,
     },
@@ -496,17 +497,22 @@ fn confirm_host_keys(user_at_host: &str, keys: &[String]) -> Result<String, Stri
              --fingerprint {confirmed}"
         ));
     }
-    print!("add {user_at_host} with host key {confirmed}? [y/N] ");
-    let _ = std::io::stdout().flush();
-    let mut answer = String::new();
-    std::io::stdin()
-        .read_line(&mut answer)
-        .map_err(|e| e.to_string())?;
-    if answer.trim().eq_ignore_ascii_case("y") {
+    if ask_yes_no(&format!("add {user_at_host} with host key {confirmed}?"))
+        .map_err(|e| e.to_string())?
+    {
         Ok(confirmed)
     } else {
         Err("aborted".to_string())
     }
+}
+
+/// Asks on stderr (stdout may be piped), defaulting to no.
+fn ask_yes_no(question: &str) -> std::io::Result<bool> {
+    eprint!("{question} [y/N] ");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "Yes"))
 }
 
 fn run_events(since: Option<u64>, json: bool) -> std::process::ExitCode {
@@ -701,11 +707,28 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             sessions,
             project,
             force,
-        } => Request::Kill {
-            sessions: sessions.clone(),
-            project: *project,
-            force: *force,
-        },
+        } => {
+            // Ask only a person at a terminal; scripts and agents (no TTY)
+            // and --force go straight through.
+            if !*force && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+                let what = sessions.join(", ");
+                let scope = if *project {
+                    " and every tool session of those projects"
+                } else {
+                    ""
+                };
+                if !ask_yes_no(&format!("kill {what}{scope}?"))
+                    .map_err(|e| format!("cannot read the answer: {e}"))?
+                {
+                    return Err("aborted".to_string());
+                }
+            }
+            Request::Kill {
+                sessions: sessions.clone(),
+                project: *project,
+                force: *force,
+            }
+        }
         Command::Send { session, text } => {
             let text = if text.is_empty() {
                 let mut buf = String::new();
