@@ -26,8 +26,10 @@ den read the [README](../README.md); for the wire format see
   the window, restart the daemon or the compositor: the programs keep running
   and `den focus` / `den restore` brings the window back.
 - Session names look like `<hash>-<dir>` (project) and `<hash>-<dir>:<tool>`
-  (tool). The hash is taken over the absolute directory path, so the same
-  path always maps to the same project. You rarely type names: any unique
+  (tool). The hash is taken over the directory's path relative to your home
+  (`~/Git/foo`), or over the absolute path for directories outside it, so the
+  same place always maps to the same project - also on another machine with
+  a different home directory. You rarely type names: any unique
   suffix of at least four characters works (`den focus lazygit`).
 - `dend` is the daemon that owns all state. `den` is a stateless client; if
   `dend` is down it says so and does nothing else.
@@ -252,9 +254,11 @@ prompt shows up as unreachable instead of hanging. Remote sessions show
 liveness but no working/blocked status.
 
 Using two PCs: run `den host add` on each side. Session names embed a hash of
-the absolute project path, so `den open proj` finds the other machine's
-session only if the project lives at the same absolute path on both. Otherwise
-address it explicitly (`den focus user@pcA/<session>`).
+the project path relative to the home directory (each machine uses its own
+home), so `den open ~/Git/proj` finds the other machine's session when the
+project sits at the same place below both homes. Projects outside the home
+directory hash their absolute path and must match exactly. Otherwise address
+the session explicitly (`den focus user@pcA/<session>`).
 
 ## Status badges for your tools
 
@@ -300,6 +304,19 @@ Examples from the author's own setup (none of it is required): the
 noctalia panel uses `den events` plus `den focus` / `den open`, and the
 fish wrappers `s` and `n` are one-liners around `den ssh` and `den open`.
 
+## Upgrading
+
+Always restart dend after installing new binaries: a running daemon keeps the
+old code. `den daemon status` shows its version.
+
+From 0.2.x to the next release the project hash changed (it is now taken over
+the path relative to `$HOME`, so two machines with different home directories
+agree on names). Sessions created before keep their old names and are not
+found by `den open` any more: opening the same directory creates a new
+project session next to the old one. Clean up once with `den list`, then
+`den kill <old-session>` (add `--project` for a project and its tools), or
+simply let the old ones end with their programs.
+
 ## Troubleshooting
 
 | symptom | check |
@@ -312,6 +329,7 @@ fish wrappers `s` and `n` are one-liners around `den ssh` and `den open`.
 | host shows unreachable | `ssh -o BatchMode=yes host true` must work without prompts; `den daemon status` lists the last error per host |
 | remote sessions disappear on logout | enable lingering on the host: `loginctl enable-linger $USER` |
 | after upgrading, odd behavior | restart dend: an old daemon keeps running after the binaries change |
+| after upgrading, a project opens twice | see [Upgrading](#upgrading) |
 
 Logs go to stderr (or the journal under systemd); `RUST_LOG` filters them
 (default `info`). Session output and environment values are never logged.

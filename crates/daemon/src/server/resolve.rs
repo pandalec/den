@@ -187,7 +187,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn parse_remote_dir(
         &self,
         dir: &str,
-    ) -> Result<Option<(String, String)>, ApiError> {
+    ) -> Result<Option<(String, String, Option<String>)>, ApiError> {
         let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
             return Ok(None);
         };
@@ -197,13 +197,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                 format!("host {host} is not registered - `den host add {host}` first"),
             ));
         }
-        let remote_path = self
+        let (remote_path, remote_home) = self
             .host_state
             .remotes
             .remote_path(host, path)
             .await
             .map_err(remote_error)?;
-        Ok(Some((host.to_string(), remote_path)))
+        Ok(Some((host.to_string(), remote_path, remote_home)))
     }
 
     pub(super) async fn find_remote_project(&self, name: &str) -> Result<Option<String>, ApiError> {

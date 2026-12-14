@@ -409,12 +409,26 @@ impl SshRemotes {
         Ok((!value.is_empty()).then_some(value))
     }
 
-    pub async fn remote_path(&self, host: &str, path: &str) -> Result<String, RemoteError> {
-        let command = format!("cd {} && pwd", sh_quote(path));
+    /// Resolves `path` on the host: its absolute form and the host user's
+    /// home directory (needed to name the project the way the host's own
+    /// machine would; `None` if the host did not report one).
+    pub async fn remote_path(
+        &self,
+        host: &str,
+        path: &str,
+    ) -> Result<(String, Option<String>), RemoteError> {
+        let command = format!("cd {} && pwd && printf '%s\\n' \"$HOME\"", sh_quote(path));
         let output = self
             .must_succeed(&self.remote(host, &command), None)
             .await?;
-        Ok(stdout_string(&output))
+        let text = stdout_string(&output);
+        let mut lines = text.lines();
+        let resolved = lines.next().unwrap_or_default().trim().to_string();
+        let home = lines
+            .next()
+            .map(|h| h.trim().to_string())
+            .filter(|h| h.starts_with('/'));
+        Ok((resolved, home))
     }
 
     /// Provisions a host after its key is confirmed. Without a confirmed

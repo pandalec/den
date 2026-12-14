@@ -122,8 +122,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 if let Some(target) = self.parse_remote_dir(&dir).await? {
                     let host = target.0;
                     let remote_path = target.1;
+                    let remote_home = target.2.map(PathBuf::from);
                     let path = PathBuf::from(&remote_path);
-                    let name = naming::project_name(&path);
+                    let name = naming::project_name_in(&path, remote_home.as_deref());
                     let target = Target {
                         host: Some(host.clone()),
                         session: name.clone(),

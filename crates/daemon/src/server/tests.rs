@@ -883,8 +883,8 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
 #[tokio::test]
 async fn open_with_host_path_creates_remote_project() {
     let daemon = remote_daemon(vec![(
-        "cd ~/Git/den && pwd",
-        ok_output("/home/panda/Git/den"),
+        "cd ~/Git/den && pwd && printf '%s\\n' \"$HOME\"",
+        ok_output("/home/panda/Git/den\n/home/panda\n"),
     )])
     .await;
     let reply = ask(
@@ -900,7 +900,16 @@ async fn open_with_host_path_creates_remote_project() {
         panic!("expected ok, got {reply:?}");
     };
     assert_eq!(value["existing"], false);
-    let expected = naming::project_name(Path::new("/home/panda/Git/den"));
+    // Named relative to the remote's home, so it matches a machine whose
+    // home is elsewhere.
+    let expected = naming::project_name_in(
+        Path::new("/home/panda/Git/den"),
+        Some(Path::new("/home/panda")),
+    );
+    assert_eq!(
+        expected,
+        naming::project_name_in(Path::new("/Users/p/Git/den"), Some(Path::new("/Users/p")))
+    );
     assert_eq!(value["session"], format!("testhost/{expected}"));
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);

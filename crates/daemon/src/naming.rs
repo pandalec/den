@@ -1,7 +1,7 @@
 use den_protocol::{SessionInfo, SessionKind};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn slug(s: &str) -> String {
     s.chars()
@@ -15,10 +15,37 @@ pub fn slug(s: &str) -> String {
         .collect()
 }
 
-pub fn dir_hash(dir: &Path) -> String {
-    let dir_str = dir.to_string_lossy();
-    let d = Sha256::digest(dir_str.as_bytes());
+/// The identity of a project directory, the input of its hash: `~/<rest>`
+/// for a directory below `home`, the absolute path for anything else. Two
+/// machines with different home directories therefore agree on the name of
+/// `~/Git/den`, which is what lets a project be found across hosts.
+pub fn dir_key(dir: &Path, home: Option<&Path>) -> String {
+    if let Some(home) = home.filter(|h| h.is_absolute() && h.parent().is_some())
+        && let Ok(rest) = dir.strip_prefix(home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", rest.to_string_lossy())
+        };
+    }
+    dir.to_string_lossy().to_string()
+}
+
+/// The running user's home directory, from `$HOME`.
+fn local_home() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())
+}
+
+pub fn dir_hash_in(dir: &Path, home: Option<&Path>) -> String {
+    let d = Sha256::digest(dir_key(dir, home).as_bytes());
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn dir_hash(dir: &Path) -> String {
+    dir_hash_in(dir, local_home().as_deref())
 }
 
 pub fn argv_hash(argv: &[String]) -> String {
@@ -28,12 +55,18 @@ pub fn argv_hash(argv: &[String]) -> String {
     hex[..8].to_string()
 }
 
-pub fn project_name(dir: &Path) -> String {
+/// The project name of `dir`, with `home` the home directory of the machine
+/// the directory lives on (the remote's for a remote project).
+pub fn project_name_in(dir: &Path, home: Option<&Path>) -> String {
     let base = Path::new(dir)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    format!("{}-{}", dir_hash(dir), slug(&base))
+    format!("{}-{}", dir_hash_in(dir, home), slug(&base))
+}
+
+pub fn project_name(dir: &Path) -> String {
+    project_name_in(dir, local_home().as_deref())
 }
 
 pub fn tool_name(project: &str, tool: &str) -> String {
@@ -182,6 +215,45 @@ mod tests {
         assert_eq!(a.len(), 8 + 1 + 3);
         assert!(a.ends_with("-den"));
         assert!(a[..8].bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn projects_under_home_hash_the_same_on_machines_with_different_homes() {
+        let a = project_name_in(
+            Path::new("/home/alice/Git/den"),
+            Some(Path::new("/home/alice")),
+        );
+        let b = project_name_in(
+            Path::new("/Users/bob/Git/den"),
+            Some(Path::new("/Users/bob")),
+        );
+        assert_eq!(a, b);
+        let other = project_name_in(
+            Path::new("/home/alice/Git/other"),
+            Some(Path::new("/home/alice")),
+        );
+        assert_ne!(a, other);
+    }
+
+    #[test]
+    fn projects_outside_home_hash_their_absolute_path() {
+        let home = Some(Path::new("/home/alice"));
+        assert_ne!(
+            project_name_in(Path::new("/srv/den"), home),
+            project_name_in(Path::new("/opt/den"), home)
+        );
+        assert_eq!(
+            project_name_in(Path::new("/srv/den"), home),
+            project_name_in(Path::new("/srv/den"), None)
+        );
+        // A sibling that merely starts with the home path is not inside it.
+        assert_ne!(
+            project_name_in(Path::new("/home/alice2/den"), home),
+            project_name_in(Path::new("/home/alice/den"), home)
+        );
+        assert_eq!(dir_key(Path::new("/home/alice/den"), home), "~/den");
+        assert_eq!(dir_key(Path::new("/home/alice"), home), "~");
+        assert_eq!(dir_key(Path::new("/srv/den"), home), "/srv/den");
     }
 
     #[test]

@@ -145,8 +145,11 @@ is in the [how-to](docs/howto.md).
   backend is a new implementation of that trait, but nothing selects one by
   config yet. A terminal must be able to open a tab in an existing window.
 - Remote sessions show liveness but no working/blocked status.
-- Project identity is a hash of the absolute path, so two machines find each
-  other's projects only when the path is the same on both.
+- Project identity is a hash of the path relative to `$HOME` (absolute
+  outside it), so two machines find each other's projects when the project
+  sits at the same place below each home directory. Upgrading from den
+  0.2.x renames projects: sessions created before keep their old names, see
+  [Upgrading](docs/howto.md#upgrading).
 - `den host add` copies your local zmx to the host: same CPU architecture
   only.
 - `den send` text is visible in the process list while the command runs.

@@ -483,12 +483,13 @@ memory:
   registry is a plain `~/.config/den/hosts.toml` - syncable via dotfiles;
   den does no syncing of its own (same as per-path launcher config).
 - **Project->host resolution is a table lookup**: session names embed a hash
-  of the *absolute* directory path, so the same project yields the same key
-  only when it lives at the same absolute path on both machines (same
-  username and home layout). With different paths the keys differ and
-  `den open proj` will not find the other machine's session; address it
-  explicitly instead (`den focus host/<session>`, `den open host:~/dir`). `den open proj` from PC B searches the merged session table,
-  finds proj running on PC A, and attaches - `den restore proj` reattaches
+  of the directory path relative to the home directory of the machine the
+  directory lives on (`~/Git/den`; the absolute path outside the home;
+  `dir_key` in `naming.rs`). The same project below two different homes
+  therefore yields the same key; for a remote project dend asks the host for
+  its `$HOME` when it resolves the path. A project outside the home must
+  sit at the same absolute path on both machines.
+  `den open proj` from PC B searches the merged session table, finds proj running on PC A, and attaches - `den restore proj` reattaches
   its remote sessions. No addresses typed from memory. Boundaries stated,
   not implied: resolution finds projects that *already have sessions*; a
   project that exists on PC A but was never opened is addressed explicitly

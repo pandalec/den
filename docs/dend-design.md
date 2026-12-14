@@ -133,7 +133,9 @@ mapping is rebuilt.
   lists the fingerprints), `io`.
 - Directories: `open`/`tool` take absolute directories only and normalize
   them lexically (`.`/`..`, trailing slashes) before hashing the project
-  name; the CLI resolves relative paths against its own cwd first.
+  name; the CLI resolves relative paths against its own cwd first. The hash
+  input is the path relative to `$HOME` (`~/Git/den`), or the absolute path
+  outside the home.
 - Events: monotonic sequence numbers; a client may resubscribe with its last
   seen seq and receive everything it missed since daemon start (bounded
   ring buffer, e.g. 1024). At-least-once delivery, ordered per session.
