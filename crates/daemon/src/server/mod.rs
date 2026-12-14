@@ -133,6 +133,9 @@ pub struct Daemon<S: Sessions> {
     restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
 }
 
+/// Upper bound of automatic restores queued by one table update.
+const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
+
 const RECENT_SPAWN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]

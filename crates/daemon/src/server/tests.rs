@@ -2552,6 +2552,30 @@ async fn list_synthesizes_tool_only_projects_with_their_oldest_member() {
 }
 
 #[tokio::test]
+async fn host_table_cannot_queue_unbounded_auto_restores() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let mut rx = daemon
+        .restore_rx
+        .lock()
+        .unwrap()
+        .take()
+        .expect("worker not started");
+    let hostile: Vec<ZmxSession> = (0..50)
+        .map(|i| {
+            let mut s = session(&format!("abcd{i:04}-den"), 1);
+            s.labels.insert("kind".to_string(), "project".to_string());
+            s
+        })
+        .collect();
+    daemon.set_host_table("box", hostile).await;
+    let mut queued = 0;
+    while rx.try_recv().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(queued, MAX_AUTO_RESTORES_PER_POLL);
+}
+
+#[tokio::test]
 async fn set_host_table_publishes_only_real_changes() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     daemon

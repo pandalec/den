@@ -49,6 +49,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Ok(Some(surface)) = self.sessions.env_var(session, "GHOSTTY_SURFACE_ID").await else {
             return false;
         };
+        if !crate::sessions::is_surface_id(&surface) {
+            return false;
+        }
         let class = "com.mitchellh.ghostty";
         let argv = vec![
             "gdbus".to_string(),
@@ -94,7 +97,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             names
         };
         for name in candidates {
-            if let Ok(Some(surface)) = self.sessions.env_var(&name, "GHOSTTY_SURFACE_ID").await {
+            if let Ok(Some(surface)) = self.sessions.env_var(&name, "GHOSTTY_SURFACE_ID").await
+                && crate::sessions::is_surface_id(&surface)
+            {
                 return Some(surface);
             }
         }
@@ -325,7 +330,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .map_err(|e| e.message().to_string()),
             };
             match attempt {
-                Ok(value) => surface = value,
+                Ok(value) => {
+                    // The id comes from the host: only a plain token may
+                    // reach the local ghostty command line.
+                    surface = value.filter(|v| crate::sessions::is_surface_id(v));
+                }
                 Err(e) => last_err = Some(e),
             }
             if surface.is_some() {
@@ -359,6 +368,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         ];
         labels.extend(extra_labels.iter().cloned());
         let mut wrapped = Vec::new();
+        // A remote project has no local directory to start in.
+        let dir = if project.host.is_none() { dir } else { None };
         if dir.is_some() || !extra_env.is_empty() {
             wrapped.push("env".to_string());
             if let Some(dir) = dir {
@@ -490,6 +501,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         old: &[ZmxSession],
         new: &[ZmxSession],
     ) {
+        let mut queued = 0;
         for session in new {
             if naming::classify(&session.name, &session.labels, &session.cmd)
                 != SessionKind::Project
@@ -506,6 +518,15 @@ impl<S: Sessions + 'static> Daemon<S> {
             if was_attached {
                 continue;
             }
+            // A host that reports many projects as newly attached must not
+            // make den open that many local tabs in one poll.
+            if queued >= MAX_AUTO_RESTORES_PER_POLL {
+                tracing::warn!(
+                    "auto-restore: more than {MAX_AUTO_RESTORES_PER_POLL} newly attached projects at once; skipping the rest"
+                );
+                break;
+            }
+            queued += 1;
             self.queue_restore(Target {
                 host: host.map(str::to_string),
                 session: session.name.clone(),
@@ -529,10 +550,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .iter()
                     .find(|s| s.name == target.session)
                     .is_some_and(|s| self.is_attached(s));
-                let cwd = sessions
-                    .iter()
-                    .find(|s| s.name == root)
-                    .and_then(crate::sessions::table_cwd_path);
+                // A host's session cwd is the host's say-so: never a local path.
+                let cwd = match &target.host {
+                    None => sessions
+                        .iter()
+                        .find(|s| s.name == root)
+                        .and_then(crate::sessions::table_cwd_path),
+                    Some(_) => None,
+                };
                 (attached, cwd)
             };
             if attached {

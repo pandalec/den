@@ -38,7 +38,29 @@ pub fn parse_list(output: &str) -> Vec<ZmxSession> {
         .collect()
 }
 
+/// Whether `line` holds a control character other than the tab that
+/// separates fields. Session names, labels and paths end up in the user's
+/// terminal (`den list`, events) and in other programs' arguments; a
+/// listing from a remote host is not trusted to leave escape sequences out.
+fn has_control_chars(line: &str) -> bool {
+    line.chars().any(|c| c.is_control() && c != '\t')
+}
+
+/// A ghostty surface id as reported by a session's environment: it becomes
+/// an argument of a local `ghostty` command, so only plain tokens pass.
+pub fn is_surface_id(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+}
+
 fn parse_line(line: &str) -> Option<ZmxSession> {
+    if has_control_chars(line) {
+        return None;
+    }
     let line = line
         .strip_prefix("→ ")
         .or_else(|| line.strip_prefix("→\t"))
@@ -561,6 +583,23 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
     fn ghostty_tab_argv_without_title_skips_the_flag() {
         let argv = ghostty_tab_argv("0x1", None, &["x".to_string()]);
         assert!(!argv.iter().any(|a| a.starts_with("--title")));
+    }
+
+    #[test]
+    fn lines_with_control_characters_are_dropped() {
+        let out = "name=evil\x1b]52;c;x\x07\tclients=0\tcreated=1\nname=ok\tclients=0\tcreated=1\nname=cr\rx\tclients=0\tcreated=1\n";
+        let sessions = parse_list(out);
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].name, "ok");
+    }
+
+    #[test]
+    fn surface_ids_are_plain_tokens() {
+        assert!(is_surface_id("0x5581a3f0"));
+        assert!(is_surface_id("abc-1_2.3"));
+        for bad in ["", "a b", "x;y", "--title=x", "-x", "a\nb", &"a".repeat(65)] {
+            assert!(!is_surface_id(bad), "{bad:?}");
+        }
     }
 
     #[test]
