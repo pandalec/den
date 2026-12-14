@@ -4,7 +4,7 @@ pub mod bus;
 pub use den_protocol::config;
 pub mod coupler;
 mod env;
-mod fsutil;
+pub mod fsutil;
 pub mod hosts;
 mod naming;
 mod process;

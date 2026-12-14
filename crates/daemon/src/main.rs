@@ -30,6 +30,11 @@ fn state_path() -> PathBuf {
 }
 
 async fn run() -> Result<(), String> {
+    // State, config and ssh sockets live under $HOME: without an absolute
+    // one they would land relative to whatever directory dend started in.
+    if std::env::var_os("HOME").is_none_or(|h| !std::path::Path::new(&h).is_absolute()) {
+        return Err("HOME is not set to an absolute path".to_string());
+    }
     let config = Config::load(&Config::path())
         .map_err(|e| format!("config {}: {e}", Config::path().display()))?;
     let socket = den_protocol::socket::socket_path().map_err(|e| format!("socket: {e}"))?;
@@ -119,7 +124,7 @@ async fn run() -> Result<(), String> {
         std::process::exit(0);
     });
 
-    std::fs::create_dir_all(den_daemon::remote::ssh_cache_dir()).ok();
+    den_daemon::fsutil::ensure_private_dir(&den_daemon::remote::ssh_cache_dir()).ok();
     let mut host_rx = host_rx;
     let daemon_for_hosts = daemon.clone();
     tokio::spawn(async move {

@@ -444,7 +444,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 fingerprint,
             } => {
                 check_host(&user_at_host)?;
-                std::fs::create_dir_all(crate::remote::ssh_cache_dir())
+                crate::fsutil::ensure_private_dir(&crate::remote::ssh_cache_dir())
                     .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
                 let info = self
                     .host_state
