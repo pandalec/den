@@ -126,6 +126,14 @@ cargo build --release
 install -Dm755 -t ~/.local/bin target/release/den target/release/dend
 ```
 
+Shell completion for bash and fish ships with the packages. For a source
+install, generate it yourself:
+
+```
+den completions bash > ~/.local/share/bash-completion/completions/den
+den completions fish > ~/.config/fish/completions/den.fish
+```
+
 Start the daemon from niri, next to your other `spawn-at-startup` entries:
 
 ```kdl

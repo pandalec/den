@@ -45,6 +45,8 @@ sha256sums=('${sum}')
 package() {
   install -Dm755 "den-${tag}-linux-${binarch}/den" "\$pkgdir/usr/bin/den"
   install -Dm755 "den-${tag}-linux-${binarch}/dend" "\$pkgdir/usr/bin/dend"
+  install -Dm644 "den-${tag}-linux-${binarch}/den.bash" "\$pkgdir/usr/share/bash-completion/completions/den"
+  install -Dm644 "den-${tag}-linux-${binarch}/den.fish" "\$pkgdir/usr/share/fish/vendor_completions.d/den.fish"
   install -Dm644 "den-${tag}-linux-${binarch}/LICENSE" "\$pkgdir/usr/share/licenses/den/LICENSE"
   install -Dm644 "den-${tag}-linux-${binarch}/README.md" "\$pkgdir/usr/share/doc/den/README.md"
   rm -rf "\$pkgdir/usr/src"

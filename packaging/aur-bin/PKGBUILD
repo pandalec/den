@@ -38,6 +38,8 @@ package() {
   cd "den-v$pkgver-linux-$_arch"
   install -Dm755 den "$pkgdir/usr/bin/den"
   install -Dm755 dend "$pkgdir/usr/bin/dend"
+  install -Dm644 den.bash "$pkgdir/usr/share/bash-completion/completions/den"
+  install -Dm644 den.fish "$pkgdir/usr/share/fish/vendor_completions.d/den.fish"
   install -Dm644 den.service "$pkgdir/usr/lib/systemd/user/den.service"
   install -Dm644 README.md "$pkgdir/usr/share/doc/den-session/README.md"
   install -Dm644 howto.md "$pkgdir/usr/share/doc/den-session/howto.md"
