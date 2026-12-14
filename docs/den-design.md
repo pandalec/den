@@ -393,8 +393,8 @@ native zbus client was planned but not worth a D-Bus stack for one call.
 **Crates:** tokio (async), serde + serde_json (protocol, registry, zmx list
 parsing), clap (CLI), toml (config), niri-ipc (niri backend - the
 compositor's own event/action types, instead of spawning `niri msg`
-children and hand-parsing JSON; GPL-3.0-or-later, so dend binaries are
-distributed under the GPL's terms), thiserror (typed errors, ambiguity =
+children and hand-parsing JSON; GPL-3.0-or-later, which is why den as a
+whole is GPL-3.0-or-later), thiserror (typed errors, ambiguity =
 exit 3), tracing + tracing-subscriber (daemon logs), jwalk (`den dirs`
 scan), sha2 + rand (project hashes, correlation tokens).
 

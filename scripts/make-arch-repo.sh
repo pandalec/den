@@ -28,7 +28,7 @@ pkgrel=1
 pkgdesc="Durable session environments for niri"
 arch=(${arch})
 url="https://github.com/pandalec/den"
-license=(MIT)
+license=(GPL-3.0-or-later)
 # Runtime tools den drives: zmx (sessions), niri (the only compositor
 # backend), ghostty (terminal), gdbus from glib2 (present-surface).
 # zmx comes from the AUR (zmx-bin provides it).

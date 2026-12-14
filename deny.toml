@@ -11,13 +11,8 @@ ignore = []
 [licenses]
 # Everything the dependency graph uses today; a new license needs a
 # conscious decision here.
-allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Unlicense"]
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Unlicense", "GPL-3.0-or-later"]
 confidence-threshold = 0.8
-exceptions = [
-    # niri's own IPC types. GPL-3.0-or-later: dend binaries that link it
-    # are distributed under the GPL's terms.
-    { allow = ["GPL-3.0-or-later"], crate = "niri-ipc" },
-]
 
 [licenses.private]
 # The workspace crates are not published.

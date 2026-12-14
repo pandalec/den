@@ -98,3 +98,9 @@ Optional: fzf (`den pick`), ssh/scp (remote hosts).
 
 Everything else is plain local sockets and env vars. No ports, no telemetry,
 no second credential store - remote security is your ssh config, unweakened.
+
+## License
+
+GPL-3.0-or-later, see [LICENSE](LICENSE). den links niri's own IPC crate
+(`niri-ipc`, GPL-3.0-or-later), so the project as a whole is GPL.
+Programs that merely talk to `dend` over its socket are not covered.
