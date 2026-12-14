@@ -22,7 +22,8 @@ den is the glue between them: a stateless CLI (`den`), a state-owning
 daemon (`dend`). The daemon owns the registry, polls zmx, watches the
 compositor, and speaks one small JSON protocol over a local socket. The
 panel, editors, scripts, agents - everyone is a client of the same
-socket. Nothing is hardwired to a specific editor or terminal.
+socket. No editor, file manager or git UI is hardwired; the terminal
+(Ghostty) and compositor (niri) are the two fixed parts today.
 
 ## What it should be
 
@@ -31,8 +32,6 @@ socket. Nothing is hardwired to a specific editor or terminal.
 - One window per project, tools as tabs in it, managed by the compositor.
 - ssh sessions that live on the server, not in my terminal. Close
   everything, come back later, everything is still there.
-- My two PCs know each other's sessions: `den open proj` finds the project
-  wherever it is running. No addresses from memory.
 - A panel that shows what needs me - which agent is working, which build
   is blocked - and pings me when that changes.
 
@@ -58,19 +57,48 @@ socket. Nothing is hardwired to a specific editor or terminal.
 - one JSON API and event stream on a local socket: panel, editor,
   scripts and agents are all the same kind of client
 
-Early but working; the design docs in [docs/](docs/) describe the design
-and its reasoning ([overview](docs/den-design.md), [dend](docs/dend-design.md),
-[CLI](docs/den-cli-design.md)).
+den is young: it works daily for its author, and the interfaces below are
+the ones meant to stay stable. Known limits are listed under
+[Limits](#limits).
+
+## Your tools, not mine
+
+den ships no opinion about your editor, file manager or git UI. They are
+commands in a config file:
+
+```toml
+# ~/.config/den/den.toml
+[launcher]
+command = "hx"                      # the editor for new project sessions
+
+[[project.autostart]]               # tools opened with every project
+name = "files"
+cmd = "nnn"
+```
+
+```
+den tool yazi          # any program is a tool tab
+den tool lazygit
+```
+
+Swapping neovim for helix or yazi for nnn is a one-line change. See the
+[how-to](docs/howto.md) for the complete configuration reference.
 
 ## Install & run
 
+Requirements: Linux, [niri](https://github.com/YaLTeR/niri),
+[Ghostty](https://ghostty.org), [zmx](https://github.com/neurosnap/zmx) and
+`gdbus` (glib2). Optional: `fzf` for `den pick`, `ssh`/`scp` for remote
+hosts.
+
+From source:
+
 ```
 cargo build --release
-cp target/release/den target/release/dend ~/.local/bin/
+install -Dm755 target/release/den target/release/dend ~/.local/bin/
 ```
 
-Run dend at login the designed way - one line in niri's config, next to
-your other `spawn-at-startup` entries:
+Start the daemon from niri, next to your other `spawn-at-startup` entries:
 
 ```kdl
 spawn-at-startup "den" "daemon"
@@ -78,26 +106,49 @@ spawn-at-startup "den" "daemon"
 
 dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
 `NIRI_SOCKET`, session bus), so it starts from niri, not from a bare
-systemd unit. If you prefer systemd supervision, use
-[dist/den.service](dist/den.service) *and* import the environment first:
+systemd unit. For systemd supervision use [dist/den.service](dist/den.service)
+*and* import the environment first:
 
 ```kdl
 spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
 ```
 
-## Dependencies
+Then:
 
-Hard: [zmx](https://github.com/neurosnap/zmx) (PTY server), ghostty
-(renderer), niri (coupler backend v1), gdbus from glib2 (focusing an
-existing Ghostty tab).
+```
+den daemon status
+den open ~/Git/some-project
+```
 
-The Arch packages from the pandale repo declare these (`zmx` is satisfied
-by the AUR's `zmx-bin`).
+Everything else - remote hosts, status badges, scripting, troubleshooting -
+is in the [how-to](docs/howto.md).
 
-Optional: fzf (`den pick`), ssh/scp (remote hosts).
+## Documentation
+
+- [docs/howto.md](docs/howto.md) - recipes and the `den.toml` reference
+- [docs/protocol.md](docs/protocol.md) - the socket protocol, for writing
+  clients (panels, editor plugins, scripts)
+- design: [overview](docs/den-design.md), [dend](docs/dend-design.md),
+  [CLI](docs/den-cli-design.md) - why it is built the way it is. Where a
+  design doc and the code disagree, the code is right; please report it.
+
+## Limits
+
+- One compositor (niri) and one terminal (Ghostty) are implemented. The
+  compositor sits behind a trait (`coupler.rs`); the terminal is not
+  abstracted yet.
+- Remote sessions show liveness but no working/blocked status.
+- Project identity is a hash of the absolute path, so two machines find each
+  other's projects only when the path is the same on both.
+- `den host add` copies your local zmx to the host: same CPU architecture
+  only.
+- `den send` text is visible in the process list while the command runs.
+
+## Dependencies and trust
 
 Everything else is plain local sockets and env vars. No ports, no telemetry,
 no second credential store - remote security is your ssh config, unweakened.
+Details in the security section of the [design overview](docs/den-design.md).
 
 ## License
 

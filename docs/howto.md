@@ -1,0 +1,299 @@
+# den how-to
+
+Practical recipes and the full `den.toml` reference. For the ideas behind
+den read the [README](../README.md); for the wire format see
+[protocol.md](protocol.md).
+
+- [Concepts in one minute](#concepts-in-one-minute)
+- [First run](#first-run)
+- [Everyday commands](#everyday-commands)
+- [Use your own editor and tools](#use-your-own-editor-and-tools)
+- [den.toml reference](#dentoml-reference)
+- [Remote hosts](#remote-hosts)
+- [Status badges for your tools](#status-badges-for-your-tools)
+- [Scripts and agents](#scripts-and-agents)
+- [Integrating a panel or editor](#integrating-a-panel-or-editor)
+- [Troubleshooting](#troubleshooting)
+
+## Concepts in one minute
+
+- A **project** is a directory. `den open ~/Git/foo` creates or refocuses the
+  project's window.
+- The window holds one **session** per tool: the project session runs your
+  launcher (an editor, a shell, anything), further **tool sessions** are tabs
+  in the same window (`den tool lazygit`).
+- Every session is a [zmx](https://github.com/neurosnap/zmx) session. Close
+  the window, restart the daemon or the compositor: the programs keep running
+  and `den focus` / `den restore` brings the window back.
+- Session names look like `<hash>-<dir>` (project) and `<hash>-<dir>:<tool>`
+  (tool). The hash is taken over the absolute directory path, so the same
+  path always maps to the same project. You rarely type names: any unique
+  suffix of at least four characters works (`den focus lazygit`).
+- `dend` is the daemon that owns all state. `den` is a stateless client; if
+  `dend` is down it says so and does nothing else.
+
+## First run
+
+1. Install den and its dependencies (see the README).
+2. Start the daemon from your niri session - add to
+   `~/.config/niri/config.kdl`:
+
+   ```kdl
+   spawn-at-startup "den" "daemon"
+   ```
+
+   dend needs the compositor's environment (`WAYLAND_DISPLAY`, `NIRI_SOCKET`),
+   so it must be started from niri, not from a bare systemd unit. To use
+   systemd supervision, install `dist/den.service` and import the environment
+   first:
+
+   ```kdl
+   spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
+   ```
+
+3. Check it runs: `den daemon status`.
+4. Open a project: `den open ~/Git/foo`.
+
+## Everyday commands
+
+| command | what it does |
+| --- | --- |
+| `den open [dir] [-- cmd...]` | focus or create the project window; `-- cmd` replaces the launcher for this session |
+| `den tool <name> [dir] [-- argv...]` | focus or create a tool tab; with no `-- argv` the tool name is the command |
+| `den focus <session>` | focus the window; reopen it if it is gone |
+| `den restore [project]` | reattach a project's window and all its tool tabs |
+| `den list [-j] [--kind k] [--host h]` | all sessions, local and remote |
+| `den pick` | fzf picker over the session list (needs `fzf`) |
+| `den kill <session...> [--project]` | end sessions; `--project` takes the tools too |
+| `den ssh <host>` | a shell on `host` that lives in the host's zmx |
+| `den send <session> [text...]` | type text into a session (argv or stdin) |
+| `den capture <session> [--screen] [--html]` | dump scrollback or the visible screen |
+| `den status [session]` | idle / working / blocked state of tool sessions |
+| `den events [-j]` | stream daemon events until Ctrl-C |
+| `den config check` | validate `den.toml` without the daemon |
+| `den config reload` | make the running daemon re-read `den.toml` |
+| `den daemon [status]` | start dend / show its health |
+
+Run from a terminal, `den open` attaches in that terminal; run from a panel or
+key binding (no terminal), it opens a new window. `--window` forces a window.
+
+`den kill` asks for confirmation when run interactively; `--force` skips it.
+Exit codes: 0 ok, 1 error, 2 host unreachable, 3 ambiguous address (the
+matches are printed).
+
+Inside a den-managed session `DEN_SESSION`, `DEN_PROJECT` and `DEN_KIND` are
+set, so a program there can call `den tool lazygit` without a directory and
+land in its own project's window.
+
+## Use your own editor and tools
+
+den does not assume an editor, a file manager or a git UI. Everything is a
+command you configure.
+
+### Pick the editor (the "launcher")
+
+The launcher is the program `den open` starts in a new project session. The
+default is `nvim`. Change it in `~/.config/den/den.toml`:
+
+```toml
+[launcher]
+command = "hx"        # helix
+```
+
+`command` is a single program name that must be on `PATH`; it is not split
+into arguments. If the editor needs arguments, use a wrapper script, or give
+the command per call:
+
+```
+den open ~/Git/foo -- hx --config ~/.config/helix/work.toml
+```
+
+### Pick the tools
+
+`den tool <name>` runs `<name>` as the command - so any program is a tool,
+with nothing to register:
+
+```
+den tool yazi          # file manager as a tab
+den tool nnn
+den tool lazygit
+den tool shell         # your $SHELL
+den tool build ~/Git/foo -- cargo watch -x test     # custom argv, tab named "build"
+```
+
+With `-- argv` the tab runs that command under the given name. Calling
+`den tool build ... -- <different argv>` again replaces the old command.
+
+### Open a set of tools with every project
+
+`[[project.autostart]]` lists the tools den starts whenever it opens a project
+that has no live sessions (`den open` without `-- cmd`, and `den restore`).
+The first entry becomes the window's first tab, the others follow as tabs.
+When autostart is configured it replaces `[launcher] command`; `den open dir
+-- cmd` always bypasses both.
+
+```toml
+[[project.autostart]]
+name = "editor"
+cmd = "hx"
+
+[[project.autostart]]
+name = "files"
+cmd = "nnn"
+```
+
+`cmd` is split on whitespace - there is no quoting, so an argument cannot
+contain spaces except through the placeholders below, which are substituted
+after splitting. Placeholders: `{dir}` (project directory), `{hash}` (the
+project's short hash), `{runtime}` (`$XDG_RUNTIME_DIR`).
+
+Example for neovim with a per-project server socket:
+
+```toml
+[[project.autostart]]
+name = "neovim"
+cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
+```
+
+### Switching from nvim + yazi to helix + nnn
+
+| you want | change |
+| --- | --- |
+| helix instead of neovim | `[launcher] command = "hx"` and/or the `autostart` entry |
+| nnn instead of yazi | `den tool nnn` - or rebind the key that runs `den tool yazi` |
+| other tab icons | `[tab_title.icons]`, one line per tool name |
+
+Run `den config check`, then `den config reload`. Sessions that are already
+running keep running their old program; new ones use the new settings.
+
+### Tab titles and icons
+
+```toml
+[tab_title]
+mode = "icon"        # keep | tool | icon
+
+[tab_title.icons]
+nvim = ""
+lazygit = ""
+yazi = ""
+```
+
+- `keep`: den never sets the tab title.
+- `tool` (default): the title is the tool or project name.
+- `icon`: `<icon>  <name>`, falling back to the plain name when the tool has
+  no icon. The icon is looked up by tool name, or by the program name for a
+  project session. Use a Nerd Font glyph (or any text).
+
+## den.toml reference
+
+Location: `$XDG_CONFIG_HOME/den/den.toml` (default `~/.config/den/den.toml`).
+A missing file means all defaults. Unknown keys are errors, so typos do not go
+unnoticed - run `den config check` after every edit.
+
+| key | default | meaning |
+| --- | --- | --- |
+| `[wm] backend` | `"auto"` | `auto` or `niri`; niri is the only compositor backend |
+| `[launcher] command` | `"nvim"` | program for new project sessions (one word) |
+| `[tab_title] mode` | `"tool"` | `keep`, `tool` or `icon` |
+| `[tab_title.icons]` | empty | map of tool name to icon text |
+| `[[project.autostart]] name, cmd` | none | tools started by `den restore` for an empty project |
+
+Other files den uses:
+
+| file | purpose |
+| --- | --- |
+| `~/.config/den/hosts.toml` | registered remote hosts, written by `den host add` (a plain `hosts = ["user@host"]` list; safe to sync via dotfiles) |
+| `~/.local/state/den/registry.json` | session-to-window mapping, so a restarted daemon picks up where it left off |
+| `$XDG_RUNTIME_DIR/den.sock` | the socket |
+
+## Remote hosts
+
+Everything runs over your normal `ssh` setup: keys, `ProxyJump`, `~/.ssh/config`.
+den adds no credentials and opens no ports.
+
+```
+den host add panda@server       # once per host
+den ssh panda@server            # a shell that lives in the server's zmx
+den open server:~/Git/proj      # a project on the server
+den list --host server
+den focus server/<session>
+```
+
+`den host add`:
+
+1. resolves the host the way ssh will (`ssh -G`) and scans its host keys,
+2. shows the fingerprints and asks you to confirm one (non-interactive:
+   `--fingerprint SHA256:...`), then pins that key in `known_hosts`,
+3. checks `loginctl enable-linger` and warns if sessions would die on
+   logout,
+4. copies your local `zmx` binary and the Ghostty terminfo to the host
+   (same CPU architecture only; otherwise install zmx there yourself).
+
+Daemon-side ssh calls use `BatchMode=yes`: a host that needs a password
+prompt shows up as unreachable instead of hanging. Remote sessions show
+liveness but no working/blocked status.
+
+Using two PCs: run `den host add` on each side. Session names embed a hash of
+the absolute project path, so `den open proj` finds the other machine's
+session only if the project lives at the same absolute path on both. Otherwise
+address it explicitly (`den focus pcA/<session>`).
+
+## Status badges for your tools
+
+dend watches the terminal output of tool sessions for status sequences, so
+`den status` and `den events` can tell what needs you. Recognized:
+
+| tool prints | status |
+| --- | --- |
+| `printf '\e]7501;building\a'` | `building` (any text; empty clears) |
+| OSC 9;4 progress (Claude Code does this) | working / idle / error / paused |
+| OSC 9 or OSC 777 notification | blocked |
+
+```
+den status                       # all tool sessions
+den events -j | jq 'select(.type=="status-changed")'
+```
+
+Only tool sessions (`den tool ...`) are watched, only the changes after dend
+started are seen, and only locally.
+
+## Scripts and agents
+
+```
+den open proj -- make test                 # runs as a tracked session
+den send proj:build "cargo test"           # type into a session
+den capture proj:build --screen | tail -20
+den list -j | jq '.[] | select(.kind=="tool")'
+den events -j | jq 'select(.type=="status-changed")'
+```
+
+Every `--json` output and exit code is part of the stable script contract.
+`den send` passes its text as a process argument, so it is visible in the
+process list for a moment - do not send secrets on a shared machine.
+
+## Integrating a panel or editor
+
+Talk to the socket directly; see [protocol.md](protocol.md). The usual
+pattern for a panel: subscribe to `events`, call `list` once at start and on
+every `gap`, and call `list` on a timer as a fallback if the stream dies.
+Never assume a long-running child process stays alive.
+
+Examples from the author's own setup (none of it is required): the
+noctalia panel uses `den events` plus `den focus` / `den open`, and the
+fish wrappers `s` and `n` are one-liners around `den ssh` and `den open`.
+
+## Troubleshooting
+
+| symptom | check |
+| --- | --- |
+| `dend not running` | start it: `den daemon` (from niri), then `den daemon status` |
+| `no supported compositor detected` | dend was started outside the niri session: it needs `NIRI_SOCKET`; start it from niri or import the environment (see First run) |
+| `den open` does nothing visible | `RUST_LOG=debug den daemon` in a terminal, watch the log; check that `ghostty` and `zmx` are on `PATH` |
+| `focus-unverified` | the compositor accepted the focus action but never reported the focus change; check `den daemon status` and the dend log, and report it with your niri version |
+| config problems | `den config check` prints the exact error; the daemon keeps the previous config when a reload fails |
+| host shows unreachable | `ssh -o BatchMode=yes host true` must work without prompts; `den daemon status` lists the last error per host |
+| remote sessions disappear on logout | enable lingering on the host: `loginctl enable-linger $USER` |
+| after upgrading, odd behavior | restart dend: an old daemon keeps running after the binaries change |
+
+Logs go to stderr (or the journal under systemd); `RUST_LOG` filters them
+(default `info`). Session output and environment values are never logged.
