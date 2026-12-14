@@ -777,6 +777,45 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
     );
 }
 
+fn two_autostart_tools() -> Config {
+    let mut config = Config::default();
+    config.project.autostart = ["editor", "files"]
+        .iter()
+        .map(|name| crate::config::AutostartTool {
+            name: (*name).to_string(),
+            cmd: (*name).into(),
+        })
+        .collect();
+    config
+}
+
+#[tokio::test]
+async fn open_in_a_terminal_hands_back_only_the_first_autostart_tool() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(Path::new(dir));
+    let daemon = tool_daemon_with_config(vec![], &project, two_autostart_tools()).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+            attach: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(
+        value["attach"]["session"].as_str().unwrap(),
+        format!("{project}:editor")
+    );
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "the client hosts the first tool itself; the others are not started"
+    );
+}
+
 #[tokio::test]
 async fn open_roams_to_remote_project_when_local_is_absent() {
     let daemon = remote_daemon(vec![]).await;

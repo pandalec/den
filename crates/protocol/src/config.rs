@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// A program and its arguments, written in den.toml either as one string
 /// (split on whitespace, no quoting) or as an array (exact, spaces allowed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, expecting = "a string or an array of strings")]
 pub enum CommandLine {
     Line(String),
     Argv(Vec<String>),
@@ -343,5 +343,14 @@ mod tests {
             let err = Config::parse(bad).unwrap_err();
             assert!(matches!(err, ConfigError::Parse(_)), "{bad}: {err:?}");
         }
+    }
+
+    #[test]
+    fn a_wrong_command_type_says_what_is_expected() {
+        let err = Config::parse("[launcher]\ncommand = 42\n").unwrap_err();
+        assert!(
+            err.to_string().contains("a string or an array"),
+            "unhelpful message: {err}"
+        );
     }
 }

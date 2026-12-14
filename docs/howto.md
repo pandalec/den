@@ -127,7 +127,8 @@ den tool build ~/Git/foo -- cargo watch -x test     # custom argv, tab named "bu
 ```
 
 With `-- argv` the tab runs that command under the given name. Calling
-`den tool build ... -- <different argv>` again replaces the old command.
+`den tool build ... -- <different argv>` again kills the running `build`
+session and starts the new command: whatever ran in the old one is lost.
 
 ### Open a set of tools with every project
 
