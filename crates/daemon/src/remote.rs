@@ -289,7 +289,23 @@ pub fn ssh_tab_argv(host: &str, session: &str, route: Option<&RouteForward>) -> 
     if let Some(route) = route {
         argv.push("-R".to_string());
         argv.push(format!("{}:{}", route.remote_sock, route.local_sock));
-        command = format!("DEN_ROUTE={} {command}", sh_quote(&route.remote_sock));
+        // DEN_CLIENT names this screen in the host's listings.
+        let client = std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .map(|h| h.trim().to_string())
+            .unwrap_or_default();
+        let client = if !client.is_empty()
+            && client
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            format!(" DEN_CLIENT={client}")
+        } else {
+            String::new()
+        };
+        command = format!(
+            "DEN_ROUTE={}{client} {command}",
+            sh_quote(&route.remote_sock)
+        );
     }
     argv.push("--".to_string());
     argv.push(host.to_string());

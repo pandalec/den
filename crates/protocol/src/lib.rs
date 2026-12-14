@@ -67,6 +67,10 @@ pub enum Request {
         /// comes from; bound to the session so window actions go there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         route: Option<String>,
+        /// Name of the client machine (its hostname), shown as where the
+        /// session is viewed from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
     },
     /// The ssh argv one tab of a remote project runs (`den remote-attach`
     /// asks for it on every (re)connect). Registers the tab's local surface.
@@ -194,6 +198,9 @@ pub enum ErrorCode {
     /// `matches` lists their fingerprints.
     Unconfirmed,
     Io,
+    /// The project was taken over on this host: a client screen that still
+    /// shows it must not attach again until it is opened afresh.
+    TakenOver,
     /// A code this version does not know (a newer dend). Treated like `Io`.
     #[serde(other)]
     Unknown,
@@ -294,6 +301,11 @@ pub struct SessionInfo {
     pub name: String,
     pub kind: SessionKind,
     pub attached: bool,
+    /// The screen that shows this session when that is not this machine:
+    /// the name of the client that drives it over `den ssh`. Absent when it
+    /// is viewed here, or not at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub viewed_from: Option<String>,
     pub created: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,

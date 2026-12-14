@@ -44,7 +44,7 @@ marked optional.
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
 | `ping`          | -                                                                         | protocol version, den version, compositor yes/no (what `den ssh` asks a host) |
-| `attach-session`| `session`, `route`?                                                       | create or attach a session by name on this machine (see Remote-driven mode) |
+| `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
 | `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote project; registers the tab's surface |
 | `remote-tab-gone` | `host`, `session`                                                       | a remote tab ended                                                    |
 | `open-remote-project` | `host`, `project`, `surface`?                                       | open a project of a den host: the caller is the first tab             |
@@ -103,7 +103,11 @@ learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
 Session object (`list`): `name`, `kind` (`project`, `tool`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
-`project`, `window_alive`, `labels`.
+`project`, `window_alive`, `labels`, `viewed_from`. `viewed_from` is the name
+of the client machine that shows the session over `den ssh`, set on the host
+while the session has clients and that connection lives (a project shows it
+when one of its tools does). A session with `viewed_from` is attached, but
+not on this machine's screen; `den list` prints `on <client>`.
 
 Payloads can get new fields. Ignore the keys you do not know.
 
@@ -124,6 +128,7 @@ also decode as `unknown`).
 | `unsupported`      | the op does not apply (for example a remote `env` read)                                              | 1        |
 | `focus-unverified` | the compositor accepted the focus but no focus event followed                                        | 1        |
 | `invalid-argument` | bad directory, host name or config                                                                   | 1        |
+| `taken-over`       | `attach-session` with a route for a project that was opened on this host since (see Remote-driven mode) | 1        |
 | `unconfirmed`      | `host-add` scanned host keys nobody confirmed (`matches` = fingerprints)                             | 1        |
 | `io`               | everything else, including malformed requests                                                        | 1        |
 
@@ -214,7 +219,16 @@ and tabs are drawn here. The host dend decides, this dend draws
   `ssh -R` forwards a fresh socket `<host runtime dir>/den-client-<nonce>.sock`
   to this machine's per-host client socket
   (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
-  `attach-session`, which binds it to the session.
+  `attach-session`, which binds it to the session. `DEN_CLIENT` (the
+  client's hostname) names the screen in listings (`client`).
+- Taking a project back (opened on the host again): the host ends the
+  `zmx attach` processes the client screens hold (it records the pid of each
+  `attach-session` connection and checks `/proc/<pid>/cmdline` first), asks
+  the client to close with a 2 s limit, and remembers the take-over. A tab
+  that reconnects later gets error code `taken-over` (exit 1, so its wrapper
+  ends instead of retrying) until the client opens the project afresh
+  (`claim`). Nothing depends on the client answering: a sleeping notebook
+  cannot block the host.
 - `routed` carries `DEN_SESSION` of the asking shell. If that session has a
   live route, `open`, `tool` and `focus` are drawn on the client's screen
   (the host dend sends it the client requests below); otherwise, or when

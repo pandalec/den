@@ -140,6 +140,12 @@ pub struct Daemon<S: Sessions> {
     >,
     /// Display route (unix socket path) per session attached from a client.
     routes: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Who views each session that a client screen attached: the connection
+    /// the host can end, and the client's name for listings.
+    viewers: tokio::sync::Mutex<std::collections::HashMap<String, remote_driven::Viewer>>,
+    /// Projects taken over here since their client screen last opened them:
+    /// that screen's tabs must not reattach by themselves.
+    taken_back: tokio::sync::Mutex<std::collections::HashSet<String>>,
     /// Sessions created on behalf of a routed request: what the next
     /// `attach-session` of that name starts (only names cross the route).
     pending: std::sync::Mutex<std::collections::HashMap<String, remote_driven::PendingSpec>>,
@@ -214,6 +220,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
             probes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            viewers: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            taken_back: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             pending: std::sync::Mutex::new(std::collections::HashMap::new()),
             opened: std::sync::Mutex::new(std::collections::HashSet::new()),
             client_sockets: std::sync::Mutex::new(std::collections::HashMap::new()),

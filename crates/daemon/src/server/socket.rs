@@ -40,8 +40,8 @@ pub async fn serve<S: Sessions + 'static>(
         };
         // Requests can open windows and run commands: only this user may
         // talk to the daemon, whatever the socket's file mode says.
-        match stream.peer_cred() {
-            Ok(cred) if cred.uid() == uid => {}
+        let peer_pid: Option<u32> = match stream.peer_cred() {
+            Ok(cred) if cred.uid() == uid => cred.pid().and_then(|p| u32::try_from(p).ok()),
             Ok(cred) => {
                 tracing::warn!("refused a connection from uid {}", cred.uid());
                 continue;
@@ -50,7 +50,7 @@ pub async fn serve<S: Sessions + 'static>(
                 tracing::warn!("refused a connection without peer credentials: {e}");
                 continue;
             }
-        }
+        };
         let daemon = daemon.clone();
         tokio::spawn(async move {
             let (rd, mut wr) = stream.into_split();
@@ -61,6 +61,19 @@ pub async fn serve<S: Sessions + 'static>(
                         stream_events(daemon.bus.clone(), since, wr).await;
                         return;
                     }
+                    // The connection is the `den attach-session` that becomes
+                    // the `zmx attach`: its pid is how the host can end it.
+                    Ok(Request::AttachSession {
+                        session,
+                        route,
+                        client,
+                    }) => match daemon
+                        .attach_session(&session, route, client, peer_pid)
+                        .await
+                    {
+                        Ok(reply) => reply,
+                        Err(error) => Reply::Err(error),
+                    },
                     Ok(request) => daemon.handle(request).await,
                     Err(e) => Reply::Err(ApiError::new(
                         ErrorCode::Io,

@@ -125,6 +125,7 @@ fn request_attach_session_wire_shape_is_stable() {
     let request = Request::AttachSession {
         session: "abcd1234-den:lazygit".to_string(),
         route: None,
+        client: None,
     };
     assert_eq!(wire(&request), fixture("request-attach-session.json"));
     let parsed: Request = serde_json::from_value(fixture("request-attach-session.json")).unwrap();

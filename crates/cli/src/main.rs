@@ -339,11 +339,23 @@ fn routed(request: Request, from: Option<&str>) -> Request {
 
 /// `den attach-session <name>`: what a remote tab runs on the host. The
 /// host's own dend turns the name into the session (and its command).
+/// `attached`, `detached`, or `on laptop` when another screen shows the
+/// session over `den ssh` (it has no window on this machine).
+fn state_label(info: &den_protocol::SessionInfo) -> String {
+    match &info.viewed_from {
+        Some(client) => format!("on {client}"),
+        None if info.attached => "attached".to_string(),
+        None => "detached".to_string(),
+    }
+}
+
 fn run_attach_session(session: &str) -> std::process::ExitCode {
     let route = std::env::var("DEN_ROUTE").ok().filter(|r| !r.is_empty());
+    let client = std::env::var("DEN_CLIENT").ok().filter(|c| !c.is_empty());
     let reply = match request(Request::AttachSession {
         session: session.to_string(),
         route,
+        client,
     }) {
         Ok(reply) => reply,
         Err(down) => {
@@ -622,11 +634,7 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             let infos: Vec<den_protocol::SessionInfo> =
                 serde_json::from_value(value.clone()).unwrap_or_default();
             for info in &infos {
-                let state = if info.attached {
-                    "attached"
-                } else {
-                    "detached"
-                };
+                let state = state_label(info);
                 let window = match info.window_alive {
                     Some(true) => "win",
                     Some(false) => "-",
@@ -1232,11 +1240,7 @@ fn pick() -> Result<Option<Request>, String> {
     {
         let stdin = fzf.stdin.as_mut().expect("fzf stdin");
         for info in &infos {
-            let state = if info.attached {
-                "attached"
-            } else {
-                "detached"
-            };
+            let state = state_label(info);
             let _ = writeln!(stdin, "{}\t{}\t{}", info.name, info.display, state);
         }
     }

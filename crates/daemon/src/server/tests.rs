@@ -75,12 +75,29 @@ struct FakeSessions {
     kills: Mutex<Vec<String>>,
     surface: Mutex<std::collections::HashMap<String, String>>,
     env_var_errors: Mutex<Vec<String>>,
+    /// After this many listings every client has detached (a client screen
+    /// whose tabs are closing).
+    detach_after: Mutex<Option<usize>>,
+    lists: Mutex<usize>,
 }
 
 #[async_trait]
 impl Sessions for FakeSessions {
     async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
-        Ok(self.table.clone())
+        let mut table = self.table.clone();
+        let mut lists = self.lists.lock().unwrap();
+        *lists += 1;
+        if self
+            .detach_after
+            .lock()
+            .unwrap()
+            .is_some_and(|n| *lists > n)
+        {
+            for s in &mut table {
+                s.clients = 0;
+            }
+        }
+        Ok(table)
     }
 
     async fn env_var(
@@ -161,6 +178,8 @@ async fn test_daemon(
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -230,6 +249,8 @@ async fn remote_daemon(
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -396,6 +417,8 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         RegistryActor::spawn(
             {
@@ -1224,6 +1247,8 @@ async fn host_add_unreachable_host_is_exit_two() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -1329,6 +1354,8 @@ async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -1428,6 +1455,8 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -1659,6 +1688,8 @@ async fn tool_daemon_with_config(
                 .collect(),
         ),
         env_var_errors: Mutex::new(vec![]),
+        detach_after: Mutex::new(None),
+        lists: Mutex::new(0),
     });
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let dir2 = crate::testutil::unique_dir("tool-hosts");
@@ -1771,6 +1802,8 @@ async fn tailed_daemon(
                         .collect(),
                 ),
                 env_var_errors: Mutex::new(vec![]),
+                detach_after: Mutex::new(None),
+                lists: Mutex::new(0),
             }),
             registry,
             Config::default(),
@@ -1809,6 +1842,8 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -1931,6 +1966,8 @@ async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry.clone(),
         Config::default(),
@@ -2316,6 +2353,8 @@ async fn focus_attached_tool_presents_its_tab() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(surfaces),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -2783,6 +2822,8 @@ async fn events_gap_on_ring_overflow_over_socket() {
             kills: Mutex::new(vec![]),
             surface: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
         }),
         registry,
         Config::default(),
@@ -3003,6 +3044,7 @@ async fn attach_session_of_an_existing_session_carries_the_den_env() {
         Request::AttachSession {
             session: tool.clone(),
             route: None,
+            client: None,
         },
     )
     .await
@@ -3038,6 +3080,7 @@ async fn attach_session_creates_a_missing_tool_from_the_hosts_own_config() {
         Request::AttachSession {
             session: tool.clone(),
             route: None,
+            client: None,
         },
     )
     .await
@@ -3068,6 +3111,7 @@ async fn attach_session_refuses_what_it_cannot_derive_from_a_name() {
             Request::AttachSession {
                 session: bad.to_string(),
                 route: None,
+                client: None,
             },
         )
         .await;
@@ -3551,6 +3595,7 @@ async fn a_routed_tool_is_drawn_on_the_client_screen_not_here() {
         Request::AttachSession {
             session: format!("{project}:lazygit"),
             route: None,
+            client: None,
         },
     )
     .await
@@ -3646,6 +3691,7 @@ async fn a_routed_open_of_a_new_project_plans_its_sessions_and_hands_them_to_the
         Request::AttachSession {
             session: members[0].clone(),
             route: None,
+            client: None,
         },
     )
     .await
@@ -3677,6 +3723,214 @@ async fn opening_a_project_here_takes_it_back_from_the_client_screen() {
     assert!(daemon.routes.lock().await.is_empty());
 }
 
+/// A process whose command line is `<sh> <dir>/zmx attach <session> ...`:
+/// what the host sees of a client screen's attach.
+fn fake_zmx_attach(session: &str) -> std::process::Child {
+    let dir = crate::testutil::unique_dir("fake-zmx");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("zmx");
+    std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    std::process::Command::new("sh")
+        .arg(&script)
+        .args(["attach", session, "den", "gate", "--", "x"])
+        .spawn()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = format!("{project}:lazygit");
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master, session(&tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(&tool);
+    let (route, _seen) = fake_route("route-end").await;
+    daemon
+        .attach_session(
+            &tool,
+            Some(route),
+            Some("notebook".to_string()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    // While the client views it, listings say where from.
+    let viewed = daemon.viewed_from(&daemon.table.read().await.local).await;
+    assert_eq!(viewed.get(&tool).map(String::as_str), Some("notebook"));
+
+    daemon.take_back(&project).await;
+
+    // The host ended the attach itself, with the client never answering.
+    let status = attach.wait().unwrap();
+    assert!(!status.success(), "the attach should have been signalled");
+    assert!(daemon.viewers.lock().await.is_empty());
+    assert!(
+        daemon
+            .viewed_from(&daemon.table.read().await.local)
+            .await
+            .is_empty()
+    );
+    // A tab of that screen that reconnects by itself is refused, with a
+    // code the wrapper does not retry.
+    let (again, _s) = fake_route("route-again").await;
+    let refused = daemon
+        .attach_session(&tool, Some(again.clone()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::TakenOver);
+    assert_ne!(refused.exit_code(), 255);
+    // Opening the project afresh on that screen (its claim) lifts it.
+    let reply = ask(
+        &daemon,
+        Request::Claim {
+            project: project.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert!(
+        daemon
+            .attach_session(&tool, Some(again), None, None)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn tools_are_restored_here_right_after_a_take_over() {
+    // The client's attaches end asynchronously. The host must see its tool
+    // sessions free before it restores the project, or it skips every tool
+    // as "attached" and opens a single tab.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    *daemon.sessions.detach_after.lock().unwrap() = Some(0);
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-restore").await;
+    daemon
+        .attach_session(tool, Some(route), None, Some(attach.id()))
+        .await
+        .unwrap();
+    daemon.take_back("abcd1234-den").await;
+    let _ = attach.wait();
+    let (restored, errors) = daemon.restore_members(None, "abcd1234-den").await;
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(
+        restored.iter().any(|m| m == tool),
+        "the tool tab was not opened: {restored:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_the_host_draws_again_lifts_the_take_over() {
+    // After a take-over, `n` or `den tool` on the client screen makes the
+    // host open tabs there: those must not be refused.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = naming::tool_name(&project, "lazygit");
+    let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
+    daemon.taken_back.lock().await.insert(project.clone());
+    let (route, _seen) = fake_route("route-lift").await;
+    daemon
+        .send_route(
+            &route,
+            &den_protocol::ClientRequest::EnsureTab {
+                project: project.clone(),
+                session: tool.clone(),
+            },
+        )
+        .await
+        .ok();
+    assert!(daemon.taken_back.lock().await.is_empty());
+    assert!(
+        daemon
+            .attach_session(&tool, Some("/run/x/r.sock".to_string()), None, None)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn take_back_signals_only_a_real_zmx_attach() {
+    // Pids are reused: a recorded pid that is some other process is left alone.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = format!("{project}:lazygit");
+    let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
+    let mut bystander = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let (route, _seen) = fake_route("route-bystander").await;
+    daemon
+        .attach_session(&tool, Some(route), None, Some(bystander.id()))
+        .await
+        .unwrap();
+    daemon.take_back(&project).await;
+    assert!(
+        bystander.try_wait().unwrap().is_none(),
+        "bystander was killed"
+    );
+    bystander.kill().unwrap();
+    let _ = bystander.wait();
+}
+
+#[tokio::test]
+async fn list_names_the_screen_that_views_a_session() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = format!("{project}:lazygit");
+    let mut member = session(&tool, 1);
+    member.labels.insert("project".to_string(), project.clone());
+    member.labels.insert("kind".to_string(), "tool".to_string());
+    let daemon = test_daemon(vec![member], Box::new(|_| {})).await;
+    let (route, _seen) = fake_route("route-list").await;
+    let mut attach = fake_zmx_attach(&tool);
+    daemon
+        .attach_session(
+            &tool,
+            Some(route),
+            Some("notebook".to_string()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let Reply::Ok(list) = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await
+    else {
+        panic!("list failed");
+    };
+    let infos: Vec<den_protocol::SessionInfo> = serde_json::from_value(list).unwrap();
+    let by_name = |n: &str| infos.iter().find(|i| i.name == n).unwrap().clone();
+    assert_eq!(by_name(&tool).viewed_from.as_deref(), Some("notebook"));
+    // The project has no window here, but is shown as living on the notebook.
+    let project_info = by_name(&project);
+    assert_eq!(project_info.viewed_from.as_deref(), Some("notebook"));
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
+#[test]
+fn client_names_are_plain_host_names() {
+    use super::remote_driven::clean_client;
+    assert_eq!(
+        clean_client(Some("notebook".into())).as_deref(),
+        Some("notebook")
+    );
+    assert_eq!(clean_client(Some("a b".into())), None);
+    assert_eq!(clean_client(Some("x;rm".into())), None);
+    assert_eq!(clean_client(Some(String::new())), None);
+    assert_eq!(clean_client(Some("x".repeat(65))), None);
+    assert_eq!(clean_client(None), None);
+}
+
 #[tokio::test]
 async fn claim_closes_only_a_window_this_machine_has() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
@@ -3706,6 +3960,7 @@ async fn attach_session_makes_the_landing_shell_of_a_host() {
         Request::AttachSession {
             session: "ssh-laptop".to_string(),
             route: None,
+            client: None,
         },
     )
     .await

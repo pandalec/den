@@ -22,6 +22,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 });
                 let windows = self.registry.alive_all().await;
                 let table = self.table.read().await;
+                let viewed_from = self.viewed_from(&table.local).await;
                 let mut infos = Vec::new();
                 for (host_key, session) in table.iter() {
                     let alive = match host_key {
@@ -29,11 +30,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                         None => windows.get(&session.name),
                     }
                     .copied();
-                    infos.push(naming::session_info(
-                        session,
-                        alive,
-                        host_key.map(str::to_string),
-                    ));
+                    let mut info =
+                        naming::session_info(session, alive, host_key.map(str::to_string));
+                    if host_key.is_none() {
+                        info.viewed_from = viewed_from.get(&session.name).cloned();
+                    }
+                    infos.push(info);
                 }
                 let mut seen_projects: std::collections::HashSet<&str> = infos
                     .iter()
@@ -72,6 +74,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                         name: project.to_string(),
                         kind: SessionKind::Project,
                         attached: alive == Some(true),
+                        viewed_from: viewed_from
+                            .iter()
+                            .filter(|(s, _)| remote_driven::member_name(s, project))
+                            .map(|(_, c)| c.clone())
+                            .min(),
                         created: if created == u64::MAX { 0 } else { created },
                         cwd: None,
                         host: None,
@@ -289,7 +296,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             Request::Ping => Ok(self.ping()),
-            Request::AttachSession { session, route } => self.attach_session(&session, route).await,
+            // The socket loop passes the connection's pid; a request that
+            // arrives some other way has none.
+            Request::AttachSession {
+                session,
+                route,
+                client,
+            } => self.attach_session(&session, route, client, None).await,
             Request::RemoteArgv {
                 host,
                 session,
@@ -302,6 +315,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::Routed { from, request } => self.handle_routed(&from, *request).await,
             Request::Claim { project } => {
                 remote_driven::check_session_name(&project)?;
+                // A fresh open on the client screen: its tabs may attach again.
+                self.taken_back.lock().await.remove(&project);
                 self.claim_local_window(&project).await;
                 Ok(Reply::ok(serde_json::json!({ "claimed": project })))
             }

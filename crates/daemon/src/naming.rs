@@ -164,6 +164,7 @@ pub fn session_info(
         name: name.to_string(),
         kind,
         attached: session.clients > 0,
+        viewed_from: None,
         created: session.created,
         cwd: session.cwd.clone(),
         display,

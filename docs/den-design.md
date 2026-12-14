@@ -656,7 +656,7 @@ window.
 
 **To verify before building:** `zmx detach` semantics for another client
 (help says "Detach all clients", takes no session name, so take-over by R
-closing its own window is the plan); whether `den-workspace.nvim`'s `edit`
+closing its own window is the plan); whether `den.nvim`'s `edit`
 already calls `den focus` after opening (decides if step 11's tab switch
 exists today as a local-only action).
 
@@ -710,6 +710,16 @@ sockets, `-R` route with nonce, routed `open`/`tool`/`focus`,
 `ensure-tab`/`focus-tab`/`open-project`/`close`, take-over both ways
 (`den claim`, `take_back`).
 
+Take-over, hardened (2026-12-14, after the first real run): `take_back` no
+longer relies on the client screen. The host records the pid of each
+route-bound `attach-session` (it becomes the `zmx attach`), ends those
+processes itself when the project is opened on the host, and refuses a
+reconnect (`taken-over`) until a fresh claim. Without it a closed-lid client
+left clients attached for ever, the host restored only the project tab (its
+tools looked attached), and a returning link took the session back. Sessions
+viewed from a client carry `viewed_from` (listings, `den list`: `on <client>`)
+and a `session-updated` event when it changes.
+
 Not built: slice 6 (compositor-less dend); 13.3 (bare hosts); cleaning up
 stale `den-client-*.sock` files on the host. Known limits: from a panel or
 key binding (no terminal) `den ssh` opens the plain session in a new
@@ -721,7 +731,7 @@ during a reconnect, the tab reconnects without a route and later actions
 fall back to the host screen.
 
 Switching to the nvim tab after yazi: today this is not a den action (the
-`nvim-open`/`den-workspace` flow never calls `den focus`; yazi quitting
+`nvim-open`/den.nvim flow never calls `den focus`; yazi quitting
 closes its tab and the terminal shows a neighbour). Remote-driven mode
 keeps exactly that parity. An explicit switch would be a `den focus` from
 the plugin: it is a routed `focus` already and needs nothing more here.
