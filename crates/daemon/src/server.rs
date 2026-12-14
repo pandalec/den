@@ -204,6 +204,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// Where `config-reload` reads from (default: Config::path()).
+    #[cfg(test)]
     pub fn with_config_path(mut self, path: PathBuf) -> Self {
         self.config_path = path;
         self
@@ -238,6 +239,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(notes)
     }
 
+    #[cfg(test)]
     pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
         self.status = status;
         self
@@ -259,6 +261,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// Swaps in a local table listed just now.
+    #[cfg(test)]
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
         self.set_listed_table(table, std::time::Instant::now())
             .await;
@@ -569,7 +572,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| session.to_string());
         let address = target.address();
-        let token = self.registry.launch(&address, &display).await;
+        let token = self.registry.launch(&address).await;
         let title = crate::token::title_for(&token, &display);
         let attach = match &target.host {
             None => zmx_attach_argv(session, &[], &[], false),
@@ -593,7 +596,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         cmd: &[String],
     ) -> Result<(), ApiError> {
         let address = format!("{host}/{session}");
-        let token = self.registry.launch(&address, display).await;
+        let token = self.registry.launch(&address).await;
         let title = crate::token::title_for(&token, display);
         let attach = match dir {
             None => ssh_attach_argv(host, session, labels, cmd),
@@ -686,7 +689,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .split_once('-')
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| project.to_string());
-        let token = self.registry.launch(project, &display).await;
+        let token = self.registry.launch(project).await;
         let tab = match icon {
             Some(icon) => self
                 .config()
@@ -1228,7 +1231,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         env: Vec<(String, String)>,
         argv: &[String],
     ) -> Result<(), ApiError> {
-        let token = self.registry.launch(session, display).await;
+        let token = self.registry.launch(session).await;
         let program = argv
             .first()
             .map(|a| {
@@ -1467,7 +1470,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             None => (name.clone(), vec!["kind=project".to_string()], argv),
                         },
                     };
-                    let token = self.registry.launch(&name, &display).await;
+                    let token = self.registry.launch(&name).await;
                     let icon = match members.first() {
                         Some(first) => first
                             .labels
@@ -3437,7 +3440,7 @@ mod tests {
             },
         ));
 
-        let token = daemon.registry.launch("abcd1234-den", "den").await;
+        let token = daemon.registry.launch("abcd1234-den").await;
         let title = crate::token::title_for(&token, "den");
         daemon
             .registry
@@ -3467,7 +3470,7 @@ mod tests {
     #[tokio::test]
     async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
         let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
-        let token = daemon.registry.launch("abcd1234-den", "den").await;
+        let token = daemon.registry.launch("abcd1234-den").await;
         let title = crate::token::title_for(&token, "den");
         daemon
             .registry
@@ -3535,7 +3538,7 @@ mod tests {
                 host_watch: host_tx,
             },
         ));
-        let token = daemon.registry.launch("abcd1234-den", "den").await;
+        let token = daemon.registry.launch("abcd1234-den").await;
         let title = crate::token::title_for(&token, "den");
         daemon
             .registry
@@ -3998,7 +4001,7 @@ mod tests {
                 host_watch: host_tx,
             },
         ));
-        let token = daemon.registry.launch(&project, "proj").await;
+        let token = daemon.registry.launch(&project).await;
         let title = crate::token::title_for(&token, "proj");
         daemon
             .registry
@@ -4374,7 +4377,7 @@ mod tests {
                 host_watch: host_tx,
             },
         ));
-        let token = daemon.registry.launch(&project, "proj").await;
+        let token = daemon.registry.launch(&project).await;
         let title = crate::token::title_for(&token, "proj");
         daemon
             .registry

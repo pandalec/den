@@ -11,7 +11,6 @@ pub enum RegistryCmd {
     Wm(WmEvent),
     Launch {
         session: String,
-        display: String,
         reply: oneshot::Sender<Token>,
     },
     Sweep,
@@ -24,6 +23,7 @@ pub enum RegistryCmd {
         session: String,
         reply: oneshot::Sender<Option<bool>>,
     },
+    #[cfg(test)]
     Count {
         reply: oneshot::Sender<usize>,
     },
@@ -172,13 +172,9 @@ impl RegistryActor {
                         }
                         maybe_changed = true;
                     }
-                    Some(RegistryCmd::Launch {
-                        session,
-                        display,
-                        reply,
-                    }) => {
+                    Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
-                        registry.register_launch(&session, token, &display, now_unix_ms());
+                        registry.register_launch(&session, token, now_unix_ms());
                         let _ = reply.send(token);
                         maybe_changed = true;
                     }
@@ -197,6 +193,7 @@ impl RegistryActor {
                     Some(RegistryCmd::AliveQuery { session, reply }) => {
                         let _ = reply.send(registry.entry(&session).map(|e| e.window.is_some()));
                     }
+                    #[cfg(test)]
                     Some(RegistryCmd::Count { reply }) => {
                         let _ = reply.send(registry.entries().count());
                     }
@@ -239,12 +236,11 @@ impl RegistryActor {
         let _ = self.cmd.send(RegistryCmd::Wm(event)).await;
     }
 
-    pub async fn launch(&self, session: &str, display: &str) -> Token {
+    pub async fn launch(&self, session: &str) -> Token {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd
             .send(RegistryCmd::Launch {
                 session: session.to_string(),
-                display: display.to_string(),
                 reply: reply_tx,
             })
             .await
@@ -256,6 +252,7 @@ impl RegistryActor {
         let _ = self.cmd.send(RegistryCmd::Reconcile(windows)).await;
     }
 
+    #[cfg(test)]
     pub async fn sweep(&self) {
         let _ = self.cmd.send(RegistryCmd::Sweep).await;
     }
@@ -276,6 +273,7 @@ impl RegistryActor {
         .await
     }
 
+    #[cfg(test)]
     pub async fn count(&self) -> usize {
         query(&self.cmd, |reply| RegistryCmd::Count { reply }).await
     }
@@ -340,7 +338,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den", "den").await;
+        let token = actor.launch("abcd1234-den").await;
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -373,7 +371,7 @@ mod tests {
 
         let bus = EventBus::default();
         let actor = RegistryActor::spawn(state, bus.clone()).await;
-        let token = actor.launch("abcd1234-den", "den").await;
+        let token = actor.launch("abcd1234-den").await;
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -457,7 +455,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den", "den").await;
+        let token = actor.launch("abcd1234-den").await;
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -496,7 +494,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("writes.json");
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den", "den").await;
+        let token = actor.launch("abcd1234-den").await;
         actor
             .wm_event(WmEvent::Opened(Window {
                 id: WindowId(3),
@@ -511,10 +509,13 @@ mod tests {
         let inode = std::fs::metadata(&state).unwrap().ino();
         for i in 0..50 {
             actor
-                .wm_event(WmEvent::TitleChanged {
+                .wm_event(WmEvent::Opened(Window {
                     id: WindowId(3),
                     title: format!("spinner {i}"),
-                })
+                    app_id: None,
+                    workspace: None,
+                    focused: false,
+                }))
                 .await;
             actor
                 .wm_event(WmEvent::FocusChanged {
@@ -541,7 +542,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den", "den").await;
+        let token = actor.launch("abcd1234-den").await;
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -568,7 +569,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        actor.launch("abcd1234-den", "den").await;
+        actor.launch("abcd1234-den").await;
         actor.sweep().await;
         assert_eq!(
             actor.focus_query("abcd1234-den").await,

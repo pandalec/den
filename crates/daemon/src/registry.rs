@@ -19,12 +19,9 @@ pub struct Window {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WmEvent {
+    /// A window opened or changed (niri reports title changes this way).
     Opened(Window),
     Closed(WindowId),
-    TitleChanged {
-        id: WindowId,
-        title: String,
-    },
     FocusChanged {
         id: Option<WindowId>,
     },
@@ -37,10 +34,7 @@ pub enum WmEvent {
 pub struct Entry {
     pub session: String,
     pub token: Token,
-    pub backend: String,
     pub window: Option<WindowId>,
-    #[allow(dead_code)]
-    pub display: String,
     #[serde(default)]
     pub launched_at: u64,
 }
@@ -85,6 +79,7 @@ pub struct Registry {
 }
 
 impl Registry {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
@@ -119,10 +114,6 @@ impl Registry {
                 Self::default()
             }
         }
-    }
-
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::fsutil::write_atomic(path, &self.to_json()?)
     }
 
     /// The persisted form (entries only; pending launches and focus are
@@ -160,7 +151,7 @@ impl Registry {
     /// pending for [`GRACE_WINDOW_MS`]. A relaunch supersedes earlier tokens
     /// of the same session, so a late window from an abandoned launch can
     /// never take the session over.
-    pub fn register_launch(&mut self, session: &str, token: Token, display: &str, now: u64) {
+    pub fn register_launch(&mut self, session: &str, token: Token, now: u64) {
         self.pending.retain(|_, p| p.session != session);
         self.expired.retain(|_, p| p.session != session);
         self.pending.insert(
@@ -175,9 +166,7 @@ impl Registry {
             Entry {
                 session: session.to_string(),
                 token,
-                backend: String::new(),
                 window: None,
-                display: display.to_string(),
                 launched_at: now,
             },
         );
@@ -187,10 +176,6 @@ impl Registry {
         match event {
             WmEvent::Opened(w) => match self.correlate(w.id, &w.title) {
                 Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
-                None => Vec::new(),
-            },
-            WmEvent::TitleChanged { id, title } => match self.correlate(*id, title) {
-                Some(session) => vec![CoreEvent::WindowOpened { session, id: *id }],
                 None => Vec::new(),
             },
             WmEvent::Closed(id) => {
@@ -331,7 +316,7 @@ mod tests {
     fn launched(registry: &mut Registry, session: &str) -> (Token, String) {
         let token = Token::generate();
         let display = "proj";
-        registry.register_launch(session, token, display, NOW);
+        registry.register_launch(session, token, NOW);
         (token, title_for(&token, display))
     }
 
@@ -361,10 +346,7 @@ mod tests {
     fn correlation_via_title_changed_inside_grace() {
         let mut r = Registry::new();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&WmEvent::TitleChanged {
-            id: WindowId(9),
-            title: title.clone(),
-        });
+        let events = r.on_event(&WmEvent::Opened(window(9, &title)));
         assert_eq!(
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(9))
@@ -378,10 +360,7 @@ mod tests {
         let (_, title) = launched(&mut r, "abcd1234-proj");
         let expired = r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
         assert_eq!(expired.len(), 1);
-        let events = r.on_event(&WmEvent::TitleChanged {
-            id: WindowId(3),
-            title: title.clone(),
-        });
+        let events = r.on_event(&WmEvent::Opened(window(3, &title)));
         assert_eq!(events.len(), 1);
         assert_eq!(
             r.focus("abcd1234-proj"),
@@ -455,10 +434,7 @@ mod tests {
         let mut r = Registry::new();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
-        r.on_event(&WmEvent::TitleChanged {
-            id: WindowId(5),
-            title: "fish".to_string(),
-        });
+        r.on_event(&WmEvent::Opened(window(5, "fish")));
         assert_eq!(
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))

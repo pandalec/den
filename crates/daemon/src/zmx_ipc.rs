@@ -3,7 +3,7 @@ use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::net::UnixStream;
 
 pub const PROTOCOL_VERSION: u8 = 1;
@@ -161,34 +161,35 @@ pub async fn subscribe_tail(session: &str) -> Option<IpcTailStream> {
     Some(IpcTailStream::new(socket))
 }
 
-pub async fn read_all_timeout(mut stream: IpcTailStream, timeout: std::time::Duration) -> Vec<u8> {
-    let mut raw = [0u8; 8192];
-    let mut out = Vec::new();
-    let deadline = tokio::time::Instant::now() + timeout;
-    loop {
-        match tokio::time::timeout_at(deadline, stream.read(&mut raw)).await {
-            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
-            Ok(Ok(n)) => out.extend_from_slice(&raw[..n]),
-        }
-    }
-    out
-}
-
-pub async fn read_all(mut stream: IpcTailStream) -> Vec<u8> {
-    let mut raw = [0u8; 8192];
-    let mut out = Vec::new();
-    loop {
-        match stream.read(&mut raw).await {
-            Ok(0) | Err(_) => break,
-            Ok(n) => out.extend_from_slice(&raw[..n]),
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+
+    async fn read_all_timeout(mut stream: IpcTailStream, timeout: std::time::Duration) -> Vec<u8> {
+        let mut raw = [0u8; 8192];
+        let mut out = Vec::new();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            match tokio::time::timeout_at(deadline, stream.read(&mut raw)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+                Ok(Ok(n)) => out.extend_from_slice(&raw[..n]),
+            }
+        }
+        out
+    }
+
+    async fn read_all(mut stream: IpcTailStream) -> Vec<u8> {
+        let mut raw = [0u8; 8192];
+        let mut out = Vec::new();
+        loop {
+            match stream.read(&mut raw).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => out.extend_from_slice(&raw[..n]),
+            }
+        }
+        out
+    }
 
     fn fixture() -> Vec<u8> {
         let raw = std::fs::read("tests/fixtures/zmx-ipc-output.bin").unwrap();

@@ -238,6 +238,7 @@ impl StatusTracker {
             .is_some_and(|tail| tail.connected_at <= listed_at)
     }
 
+    #[cfg(test)]
     pub fn tail_count(&self) -> usize {
         self.inner.tails.lock().expect("tails lock").len()
     }

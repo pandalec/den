@@ -1,4 +1,3 @@
-use crate::hosts::hosts_path;
 use crate::sessions::{ZmxSession, parse_list, zmx_attach_argv};
 use den_protocol::CaptureFormat;
 use std::path::PathBuf;
@@ -289,6 +288,7 @@ impl SshRemotes {
         }
     }
 
+    #[cfg(test)]
     pub fn with_runner(runner: Arc<dyn Runner>) -> Self {
         Self { runner }
     }
@@ -629,10 +629,6 @@ impl Default for SshRemotes {
     fn default() -> Self {
         Self::new()
     }
-}
-
-pub fn default_hosts_path() -> PathBuf {
-    hosts_path()
 }
 
 #[cfg(test)]

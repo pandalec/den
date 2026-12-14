@@ -67,6 +67,7 @@ impl EventBus {
         self.inner.live.subscribe()
     }
 
+    #[cfg(test)]
     pub fn latest_seq(&self) -> u64 {
         self.inner.state.lock().expect("bus lock").next_seq - 1
     }
