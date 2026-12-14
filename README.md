@@ -134,9 +134,10 @@ is in the [how-to](docs/howto.md).
 
 ## Limits
 
-- One compositor (niri) and one terminal (Ghostty) are implemented. The
-  compositor sits behind a trait (`coupler.rs`); the terminal is not
-  abstracted yet.
+- One compositor (niri) and one terminal (Ghostty) are implemented. Each
+  sits behind a small trait (`coupler.rs`, `terminal.rs`), so another
+  backend is a new implementation of that trait, but nothing selects one by
+  config yet. A terminal must be able to open a tab in an existing window.
 - Remote sessions show liveness but no working/blocked status.
 - Project identity is a hash of the absolute path, so two machines find each
   other's projects only when the path is the same on both.

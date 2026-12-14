@@ -13,7 +13,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => zmx_attach_argv(session, &[], &[], false),
             Some(host) => ssh_attach_argv(host, session, &[], &[]),
         };
-        let argv = ghostty_argv(Some(&title), None, &attach);
+        let argv = crate::terminal::current().new_window_argv(Some(&title), None, &attach);
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
@@ -37,7 +37,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => ssh_attach_argv(host, session, labels, cmd),
             Some(dir) => ssh_open_argv(host, dir, session, labels, cmd),
         };
-        let argv = ghostty_argv(Some(&title), None, &attach);
+        let argv = crate::terminal::current().new_window_argv(Some(&title), None, &attach);
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
@@ -46,27 +46,20 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn present_tool_tab(&self, session: &str) -> bool {
-        let Ok(Some(surface)) = self.sessions.env_var(session, "GHOSTTY_SURFACE_ID").await else {
+        let terminal = crate::terminal::current();
+        let Ok(Some(surface)) = self
+            .sessions
+            .env_var(session, terminal.surface_env_var())
+            .await
+        else {
             return false;
         };
-        if !crate::sessions::is_surface_id(&surface) {
+        if !crate::terminal::is_surface_id(&surface) {
             return false;
         }
-        let class = "com.mitchellh.ghostty";
-        let argv = vec![
-            "gdbus".to_string(),
-            "call".to_string(),
-            "--session".to_string(),
-            "--dest".to_string(),
-            class.to_string(),
-            "--object-path".to_string(),
-            format!("/{}", class.replace('.', "/")),
-            "--method".to_string(),
-            "org.gtk.Actions.Activate".to_string(),
-            "present-surface".to_string(),
-            format!("[<uint64 {surface}>]"),
-            "{}".to_string(),
-        ];
+        let Some(argv) = terminal.present_argv(&surface) else {
+            return false;
+        };
         self.sessions.launch("", None, &[], &argv).await.is_ok()
     }
 
@@ -97,8 +90,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             names
         };
         for name in candidates {
-            if let Ok(Some(surface)) = self.sessions.env_var(&name, "GHOSTTY_SURFACE_ID").await
-                && crate::sessions::is_surface_id(&surface)
+            if let Ok(Some(surface)) = self
+                .sessions
+                .env_var(&name, crate::terminal::current().surface_env_var())
+                .await
+                && crate::terminal::is_surface_id(&surface)
             {
                 return Some(surface);
             }
@@ -153,7 +149,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             wrapped.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
         }
         wrapped.extend(attach);
-        let argv = ghostty_argv(None, dir, &wrapped);
+        let argv = crate::terminal::current().new_window_argv(None, dir, &wrapped);
         let env = env_for(session, Some(project), SessionKind::Tool);
         self.sessions
             .launch(&title, dir, &env, &argv)
@@ -330,7 +326,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Some(host) => self
                     .host_state
                     .remotes
-                    .env_var(host, project_name, "GHOSTTY_SURFACE_ID")
+                    .env_var(
+                        host,
+                        project_name,
+                        crate::terminal::current().surface_env_var(),
+                    )
                     .await
                     .map_err(|e| e.message().to_string()),
             };
@@ -338,7 +338,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Ok(value) => {
                     // The id comes from the host: only a plain token may
                     // reach the local ghostty command line.
-                    surface = value.filter(|v| crate::sessions::is_surface_id(v));
+                    surface = value.filter(|v| crate::terminal::is_surface_id(v));
                 }
                 Err(e) => last_err = Some(e),
             }
@@ -403,7 +403,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .title_for(display)
             .map(|t| crate::token::sanitize(&t));
-        let argv = ghostty_tab_argv(&surface, title.as_deref(), &attach);
+        let argv = crate::terminal::current().new_tab_argv(&surface, title.as_deref(), &attach);
         let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
         {
             // Only the launch itself is serialized: two concurrent
@@ -717,7 +717,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
         wrapped.extend(env_args(&env));
         wrapped.extend(attach);
-        let ghostty = ghostty_argv(None, dir, &wrapped);
+        let ghostty = crate::terminal::current().new_window_argv(None, dir, &wrapped);
         self.sessions
             .launch(&title, dir, &env, &ghostty)
             .await

@@ -622,21 +622,20 @@ impl SshRemotes {
     }
 
     async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> bool {
+        let Some(name) = crate::terminal::current().terminfo() else {
+            return false;
+        };
         let terminfo = match self
             .runner
             .run(
-                &[
-                    "infocmp".to_string(),
-                    "-x".to_string(),
-                    "xterm-ghostty".to_string(),
-                ],
+                &["infocmp".to_string(), "-x".to_string(), name.to_string()],
                 None,
             )
             .await
         {
             Ok(output) if output.status.success() => output.stdout,
             _ => {
-                warnings.push("xterm-ghostty terminfo not found locally; skipped".to_string());
+                warnings.push(format!("{name} terminfo not found locally; skipped"));
                 return false;
             }
         };

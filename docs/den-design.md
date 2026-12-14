@@ -54,8 +54,8 @@ Two verified reliability findings (tested this session):
   sessions as its tabs - owned by den, placed by the compositor.
 - One Rust binary: `den` CLI + `dend` service. Shareable: anyone on a
   supported compositor + terminal + zmx can use it. Compositor and terminal
-  are pluggable behind the coupler (§4.1); switching niri -> Hyprland is
-  config, not code.
+  sit behind small traits (§4.1), so a new backend is one implementation of
+  a trait, not a rewrite of the registry or focus logic.
 - Rex-inspired where it pays: server-owned state, addressable sessions, event
   stream, OSC 7501 status, agent-friendly surface.
 
@@ -64,9 +64,8 @@ Two verified reliability findings (tested this session):
 - Not a replacement for zmx (it stays the PTY/scrollback server).
 - Not a terminal emulator.
 - v1 implements exactly one coupler backend (niri) and one terminal
-  (Ghostty). The coupler contract is small and defined (§4.1); the terminal
-  contract is still to be extracted from the Ghostty-specific code. Other
-  compositors and terminals are not built until someone needs them.
+  (Ghostty). Both sit behind small traits (§4.1: `Coupler`, `Terminal`).
+  Other compositors and terminals are not built until someone needs them.
 - No tmux emulation, no port forwarding, no Tailscale - plain ssh covers
   remotes (§13).
 
@@ -125,6 +124,17 @@ enum WmEvent {
 
 Only the niri backend exists. `[wm] backend` accepts `auto` and `niri`; any
 other value is rejected when the config is parsed.
+
+The terminal sits behind a second trait, `Terminal`
+(`crates/daemon/src/terminal.rs`): it builds the argv for a new window, a new
+tab next to an existing surface, and a best-effort "present this tab" call,
+and names the environment variable that carries a session's surface id and
+the terminfo entry remote hosts need. Ghostty is the only implementation and
+`terminal::current()` returns it; there is no config key to choose another
+yet. The contract assumes the terminal can add a tab to an existing window -
+den's tools-as-tabs model needs that. A terminal without tab IPC would need a
+tools-in-own-window mode, which changes focus and liveness semantics and is
+not designed yet.
 
 **Identity is the title token, not the WM id.** The `den:<token>` launch title
 is the one thing every compositor exposes; WM ids differ in stability and are
@@ -379,7 +389,7 @@ zmx is the declared dependency.
 ## 12. Dependencies
 
 **Hard runtime** (must be installed): `zmx` (data plane: attach/labels/list/
-send/history/print-env/gate), `ghostty` (Term backend), `niri` (coupler
+send/history/print-env/gate), `ghostty` (the `Terminal` implementation), `niri` (coupler
 backend v1), `gdbus` from glib2 (Ghostty's `present-surface` action).
 
 **Soft** (feature-gated, degrade gracefully): `fzf` (`den pick` only),

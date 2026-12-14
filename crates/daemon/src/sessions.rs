@@ -46,17 +46,6 @@ fn has_control_chars(line: &str) -> bool {
     line.chars().any(|c| c.is_control() && c != '\t')
 }
 
-/// A ghostty surface id as reported by a session's environment: it becomes
-/// an argument of a local `ghostty` command, so only plain tokens pass.
-pub fn is_surface_id(value: &str) -> bool {
-    !value.is_empty()
-        && !value.starts_with('-')
-        && value.len() <= 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-}
-
 fn parse_line(line: &str) -> Option<ZmxSession> {
     if has_control_chars(line) {
         return None;
@@ -227,37 +216,6 @@ pub fn ensure_socket_parents(argv: &[String]) {
     }
 }
 
-pub fn ghostty_tab_argv(surface_id: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
-    let mut out = vec![
-        "ghostty".to_string(),
-        "+new-tab".to_string(),
-        format!("--surface-id={surface_id}"),
-    ];
-    if let Some(title) = title {
-        out.push(format!("--title={title}"));
-    }
-    out.push("-e".to_string());
-    out.extend(command.iter().cloned());
-    out
-}
-
-pub fn ghostty_argv(
-    title: Option<&str>,
-    dir: Option<&std::path::Path>,
-    command: &[String],
-) -> Vec<String> {
-    let mut out = vec!["ghostty".to_string(), "+new-window".to_string()];
-    if let Some(title) = title {
-        out.push(format!("--title={title}"));
-    }
-    if let Some(dir) = dir {
-        out.push(format!("--working-directory={}", dir.display()));
-    }
-    out.push("-e".to_string());
-    out.extend(command.iter().cloned());
-    out
-}
-
 pub struct ZmxSessions;
 
 impl ZmxSessions {
@@ -345,7 +303,7 @@ impl Sessions for ZmxSessions {
         command
             .envs(env.iter().cloned())
             .env_remove("ZMX_SESSION")
-            .env_remove("GHOSTTY_SURFACE_ID")
+            .env_remove(crate::terminal::current().surface_env_var())
             .current_dir(dir.unwrap_or(std::path::Path::new("/")));
         let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT)
             .await
@@ -547,59 +505,11 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
     }
 
     #[test]
-    fn ghostty_argv_carries_title_and_command() {
-        let title = "den:0123456789abcdef0123456789abcdef proj";
-        let argv = ghostty_argv(
-            Some(title),
-            Some(std::path::Path::new("/home/panda/Git/github.com/den")),
-            &["zmx".to_string(), "attach".to_string(), "n".to_string()],
-        );
-        assert_eq!(argv[0], "ghostty");
-        assert_eq!(argv[1], "+new-window");
-        assert_eq!(argv[2], format!("--title={title}"));
-        assert_eq!(
-            argv[3],
-            "--working-directory=/home/panda/Git/github.com/den"
-        );
-        assert_eq!(argv[4], "-e");
-        assert_eq!(argv[5], "zmx");
-    }
-
-    #[test]
-    fn ghostty_argv_without_title_skips_the_flag() {
-        let argv = ghostty_argv(None, None, &["x".to_string()]);
-        assert!(!argv.iter().any(|a| a.starts_with("--title")));
-    }
-
-    #[test]
-    fn ghostty_tab_argv_targets_surface() {
-        let argv = ghostty_tab_argv("0x1", Some("t"), &["x".to_string()]);
-        assert_eq!(argv[0], "ghostty");
-        assert!(argv.contains(&"--surface-id=0x1".to_string()));
-        assert!(argv.contains(&"--title=t".to_string()));
-    }
-
-    #[test]
-    fn ghostty_tab_argv_without_title_skips_the_flag() {
-        let argv = ghostty_tab_argv("0x1", None, &["x".to_string()]);
-        assert!(!argv.iter().any(|a| a.starts_with("--title")));
-    }
-
-    #[test]
     fn lines_with_control_characters_are_dropped() {
         let out = "name=evil\x1b]52;c;x\x07\tclients=0\tcreated=1\nname=ok\tclients=0\tcreated=1\nname=cr\rx\tclients=0\tcreated=1\n";
         let sessions = parse_list(out);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].name, "ok");
-    }
-
-    #[test]
-    fn surface_ids_are_plain_tokens() {
-        assert!(is_surface_id("0x5581a3f0"));
-        assert!(is_surface_id("abc-1_2.3"));
-        for bad in ["", "a b", "x;y", "--title=x", "-x", "a\nb", &"a".repeat(65)] {
-            assert!(!is_surface_id(bad), "{bad:?}");
-        }
     }
 
     #[test]

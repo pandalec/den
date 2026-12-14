@@ -14,6 +14,7 @@ pub mod server;
 pub mod sessions;
 mod status;
 mod sync;
+pub mod terminal;
 mod token;
 mod zmx_ipc;
 
