@@ -90,6 +90,9 @@ pub struct Daemon<S: Sessions> {
     pub host_state: HostState,
     pub status: StatusTracker,
     tab_launch: tokio::sync::Mutex<()>,
+    /// Held across `zmx list` and the table swap, so an older listing can
+    /// never overwrite a newer one.
+    refreshing: tokio::sync::Mutex<()>,
     tool_creating: tokio::sync::Mutex<std::collections::HashSet<String>>,
     spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
@@ -133,6 +136,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
             tab_launch: tokio::sync::Mutex::new(()),
+            refreshing: tokio::sync::Mutex::new(()),
             tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }
@@ -145,6 +149,15 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub async fn shutdown(&self) {
         self.status.update_table(Vec::new()).await;
+    }
+
+    /// Re-lists local zmx sessions and swaps the table in. Every refresh
+    /// (poll loop, request handlers) goes through here.
+    pub async fn refresh_local(&self) -> Result<(), String> {
+        let _serialized = self.refreshing.lock().await;
+        let table = self.sessions.list().await?;
+        self.set_table(table).await;
+        Ok(())
     }
 
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
@@ -216,9 +229,8 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
         match self.resolve_from_table(wanted).await {
             Err(e) if e.code == ErrorCode::NotFound => {
-                match self.sessions.list().await {
-                    Ok(table) => self.set_table(table).await,
-                    Err(err) => tracing::warn!("resolve refresh failed: {err}"),
+                if let Err(err) = self.refresh_local().await {
+                    tracing::warn!("resolve refresh failed: {err}");
                 }
                 self.resolve_from_table(wanted).await
             }
@@ -1599,9 +1611,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let args_label = (!argv.is_empty()).then(|| naming::argv_hash(&argv));
                 let mut session_exists = self.exists(&tool_session).await;
                 if !session_exists {
-                    match self.sessions.list().await {
-                        Ok(live) => self.set_table(live).await,
-                        Err(err) => tracing::warn!("tool existence refresh failed: {err}"),
+                    if let Err(err) = self.refresh_local().await {
+                        tracing::warn!("tool existence refresh failed: {err}");
                     }
                     session_exists = self.exists(&tool_session).await;
                 }

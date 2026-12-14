@@ -139,7 +139,16 @@ struct Inner {
     bus: EventBus,
     spawner: Arc<dyn TailSpawner>,
     statuses: Mutex<HashMap<String, String>>,
-    tails: Mutex<HashMap<String, JoinHandle<()>>>,
+    tails: Mutex<HashMap<String, Tail>>,
+    /// Serializes `update_table`: concurrent table refreshes must not both
+    /// see a session untailed and spawn two tails for it.
+    updating: tokio::sync::Mutex<()>,
+    next_tail_id: std::sync::atomic::AtomicU64,
+}
+
+struct Tail {
+    id: u64,
+    handle: JoinHandle<()>,
 }
 
 impl StatusTracker {
@@ -150,12 +159,15 @@ impl StatusTracker {
                 spawner,
                 statuses: Mutex::new(HashMap::new()),
                 tails: Mutex::new(HashMap::new()),
+                updating: tokio::sync::Mutex::new(()),
+                next_tail_id: std::sync::atomic::AtomicU64::new(0),
             }),
         }
     }
 
     pub async fn update_table(&self, tool_sessions: Vec<String>) {
         let inner = self.inner.clone();
+        let _serialized = inner.updating.lock().await;
         for name in tool_sessions.iter() {
             if inner.tails.lock().expect("tails lock").contains_key(name) {
                 continue;
@@ -163,13 +175,25 @@ impl StatusTracker {
             let Some(stream) = inner.spawner.spawn(name).await else {
                 continue;
             };
+            let id = inner
+                .next_tail_id
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // The tail starts only once it is registered, so a stream that
+            // ends at once still finds (and removes) its own entry.
+            let (registered, wait_registered) = tokio::sync::oneshot::channel::<()>();
             let task_inner = inner.clone();
             let task_name = name.clone();
             let handle = tokio::spawn(async move {
-                StatusTracker::tail_loop(task_inner, stream, &task_name).await;
+                if wait_registered.await.is_ok() {
+                    StatusTracker::tail_loop(task_inner, stream, &task_name, id).await;
+                }
             });
-            let mut tails = inner.tails.lock().expect("tails lock");
-            tails.entry(name.clone()).or_insert(handle);
+            inner
+                .tails
+                .lock()
+                .expect("tails lock")
+                .insert(name.clone(), Tail { id, handle });
+            let _ = registered.send(());
         }
         inner
             .statuses
@@ -177,11 +201,11 @@ impl StatusTracker {
             .expect("statuses lock")
             .retain(|name, _| tool_sessions.contains(name));
         let mut tails = inner.tails.lock().expect("tails lock");
-        tails.retain(|name, handle| {
+        tails.retain(|name, tail| {
             if tool_sessions.contains(name) {
                 true
             } else {
-                handle.abort();
+                tail.handle.abort();
                 false
             }
         });
@@ -222,6 +246,7 @@ impl StatusTracker {
         inner: Arc<Inner>,
         mut stream: Pin<Box<dyn AsyncRead + Send>>,
         session: &str,
+        id: u64,
     ) {
         use tokio::io::AsyncReadExt;
         let mut raw = [0u8; 4096];
@@ -254,7 +279,11 @@ impl StatusTracker {
                 }
             }
         }
-        inner.tails.lock().expect("tails lock").remove(session);
+        let mut tails = inner.tails.lock().expect("tails lock");
+        // Only remove our own entry: a newer tail may have replaced it.
+        if tails.get(session).is_some_and(|t| t.id == id) {
+            tails.remove(session);
+        }
     }
 }
 
@@ -486,6 +515,66 @@ mod tests {
             2,
             "dead tail is respawned"
         );
+    }
+
+    /// Yields inside `spawn`, which is where concurrent updates interleave.
+    /// Its streams end at once (`ends`) or stay open without data.
+    struct YieldingSpawner {
+        calls: std::sync::atomic::AtomicUsize,
+        ends: bool,
+    }
+
+    struct Silent;
+
+    impl AsyncRead for Silent {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            Poll::Pending
+        }
+    }
+
+    #[async_trait]
+    impl TailSpawner for YieldingSpawner {
+        async fn spawn(&self, _session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            if self.ends {
+                Some(Box::pin(tokio::io::empty()))
+            } else {
+                Some(Box::pin(Silent))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_updates_spawn_one_tail_per_session() {
+        let spawner = Arc::new(YieldingSpawner {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            ends: false,
+        });
+        let tracker = StatusTracker::new(EventBus::new(8, 8), spawner.clone());
+        let names = vec!["abcd1234-den:vibe".to_string()];
+        tokio::join!(
+            tracker.update_table(names.clone()),
+            tracker.update_table(names.clone())
+        );
+        assert_eq!(spawner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn instantly_ended_stream_leaves_no_stale_tail() {
+        let spawner = Arc::new(YieldingSpawner {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            ends: true,
+        });
+        let tracker = StatusTracker::new(EventBus::new(8, 8), spawner);
+        tracker
+            .update_table(vec!["abcd1234-den:vibe".to_string()])
+            .await;
+        crate::testutil::eventually("ended tail is removed", || tracker.tail_count() == 0).await;
     }
 
     #[tokio::test]

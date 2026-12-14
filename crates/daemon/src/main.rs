@@ -101,9 +101,8 @@ async fn run() -> Result<(), String> {
     let daemon_for_poll = daemon.clone();
     tokio::spawn(async move {
         loop {
-            match sessions.list().await {
-                Ok(table) => daemon_for_poll.set_table(table).await,
-                Err(e) => tracing::warn!("zmx poll failed: {e}"),
+            if let Err(e) = daemon_for_poll.refresh_local().await {
+                tracing::warn!("zmx poll failed: {e}");
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
