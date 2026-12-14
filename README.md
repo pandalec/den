@@ -81,7 +81,11 @@ spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NI
 ## Dependencies
 
 Hard: [zmx](https://github.com/neurosnap/zmx) (PTY server), ghostty
-(renderer), niri (coupler backend v1).
+(renderer), niri (coupler backend v1), gdbus from glib2 (focusing an
+existing Ghostty tab).
+
+The Arch packages from the pandale repo declare these (`zmx` is satisfied
+by the AUR's `zmx-bin`).
 
 Optional: fzf (`den pick`), ssh/scp (remote hosts).
 
