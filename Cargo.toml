@@ -6,6 +6,8 @@ members = ["crates/protocol", "crates/daemon", "crates/cli"]
 version = "0.1.1"
 edition = "2024"
 license = "MIT"
+# Built and shipped as binaries; never published to crates.io.
+publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
