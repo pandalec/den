@@ -8,6 +8,12 @@ use std::sync::Arc;
 pub enum RemoteError {
     Unreachable(String),
     FingerprintMismatch(String),
+    /// Host keys were scanned but no fingerprint was confirmed yet; carries
+    /// the scanned `ssh-keygen -l` lines for the user to check.
+    Unconfirmed {
+        message: String,
+        fingerprints: Vec<String>,
+    },
     Failed(String),
 }
 
@@ -16,8 +22,96 @@ impl RemoteError {
         match self {
             RemoteError::Unreachable(m)
             | RemoteError::FingerprintMismatch(m)
+            | RemoteError::Unconfirmed { message: m, .. }
             | RemoteError::Failed(m) => m,
         }
+    }
+}
+
+/// Where ssh actually connects for a host, after ~/.ssh/config: what
+/// ssh-keyscan must scan and under which name known_hosts records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshTarget {
+    pub hostname: String,
+    pub port: u16,
+    pub host_key_alias: Option<String>,
+    pub known_hosts: PathBuf,
+    pub hash_known_hosts: bool,
+}
+
+impl SshTarget {
+    /// Parses `ssh -G` output; `None` when it lacks a hostname.
+    pub fn from_ssh_g(output: &str) -> Option<Self> {
+        let mut target = Self::fallback("");
+        let mut hostname = None;
+        for line in output.lines() {
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            let value = value.trim();
+            match key {
+                "hostname" => hostname = Some(value.to_string()),
+                "port" => target.port = value.parse().unwrap_or(22),
+                "hostkeyalias" if value != "none" => {
+                    target.host_key_alias = Some(value.to_string());
+                }
+                "userknownhostsfile" => {
+                    if let Some(first) = value.split_whitespace().next() {
+                        target.known_hosts = expand_home(first);
+                    }
+                }
+                "hashknownhosts" => target.hash_known_hosts = value == "yes",
+                _ => {}
+            }
+        }
+        target.hostname = hostname?;
+        Some(target)
+    }
+
+    /// Best effort without ssh config: `user@host` connects to `host:22`.
+    pub fn fallback(host: &str) -> Self {
+        Self {
+            hostname: host.rsplit_once('@').map_or(host, |(_, h)| h).to_string(),
+            port: 22,
+            host_key_alias: None,
+            known_hosts: expand_home("~/.ssh/known_hosts"),
+            hash_known_hosts: false,
+        }
+    }
+
+    /// The name ssh looks the host key up under.
+    pub fn known_hosts_name(&self) -> String {
+        match (&self.host_key_alias, self.port) {
+            (Some(alias), _) => alias.clone(),
+            (None, 22) => self.hostname.clone(),
+            (None, port) => format!("[{}]:{port}", self.hostname),
+        }
+    }
+}
+
+fn expand_home(path: &str) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(rest),
+        None => PathBuf::from(path),
+    }
+}
+
+/// One scanned host key: its known_hosts line and its fingerprint line
+/// (`256 SHA256:... host (ED25519)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKey {
+    pub known_hosts_line: String,
+    pub fingerprint_line: String,
+}
+
+impl HostKey {
+    pub fn fingerprint(&self) -> Option<&str> {
+        self.fingerprint_line
+            .split_whitespace()
+            .find(|t| t.starts_with("SHA256:"))
     }
 }
 
@@ -159,6 +253,27 @@ impl Runner for ProcessRunner {
     }
 }
 
+/// Appends a confirmed host key to the user's known_hosts (creating
+/// `~/.ssh` 0700 and the file 0600 when missing), so BatchMode connections
+/// trust exactly the key the user confirmed.
+fn pin_host_key(target: &SshTarget, key: &HostKey) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    if let Some(dir) = target.known_hosts.parent() {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&target.known_hosts)?;
+    writeln!(file, "{}", key.known_hosts_line)?;
+    file.sync_all()
+}
+
 fn stdout_string(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
@@ -279,14 +394,40 @@ impl SshRemotes {
         Ok(stdout_string(&output))
     }
 
+    /// Provisions a host after its key is confirmed. Without a confirmed
+    /// fingerprint nothing is touched: the scanned fingerprints come back
+    /// as [`RemoteError::Unconfirmed`] for the user to check. With one, the
+    /// matching key is pinned in known_hosts (unless ssh already knows the
+    /// host, in which case ssh itself verifies it on every connection).
     pub async fn provision(
         &self,
         host: &str,
         fingerprint: Option<&str>,
     ) -> Result<ProvisionInfo, RemoteError> {
         let mut warnings = Vec::new();
-        if let Some(confirmed) = fingerprint {
-            self.verify_fingerprint(host, confirmed).await?;
+        let target = self.resolve(host).await;
+        let keys = self.scan_host_keys(&target).await?;
+        let Some(confirmed) = fingerprint else {
+            return Err(RemoteError::Unconfirmed {
+                message: format!(
+                    "confirm the host key of {host} (den host add asks interactively, \
+                     or pass --fingerprint)"
+                ),
+                fingerprints: keys.iter().map(|k| k.fingerprint_line.clone()).collect(),
+            });
+        };
+        let Some(key) = keys.iter().find(|k| k.fingerprint() == Some(confirmed)) else {
+            return Err(RemoteError::FingerprintMismatch(format!(
+                "host keys of {host} do not match the confirmed fingerprint {confirmed}"
+            )));
+        };
+        if !self.host_key_known(&target).await {
+            pin_host_key(&target, key).map_err(|e| {
+                RemoteError::Failed(format!(
+                    "cannot record the host key in {}: {e}",
+                    target.known_hosts.display()
+                ))
+            })?;
         }
         self.must_succeed(&self.remote(host, "true"), None)
             .await
@@ -331,45 +472,83 @@ impl SshRemotes {
         })
     }
 
-    async fn verify_fingerprint(&self, host: &str, confirmed: &str) -> Result<(), RemoteError> {
-        let keys = self
+    /// `ssh -G` resolves aliases, HostName, Port and known_hosts settings
+    /// exactly as the later connections will; without it, fall back to the
+    /// literal host.
+    async fn resolve(&self, host: &str) -> SshTarget {
+        let argv = ["ssh", "-G", "--", host].map(str::to_string);
+        match self.runner.run(&argv, None).await {
+            Ok(output) if output.status.success() => {
+                SshTarget::from_ssh_g(&String::from_utf8_lossy(&output.stdout))
+                    .unwrap_or_else(|| SshTarget::fallback(host))
+            }
+            _ => SshTarget::fallback(host),
+        }
+    }
+
+    async fn scan_host_keys(&self, target: &SshTarget) -> Result<Vec<HostKey>, RemoteError> {
+        let mut argv = vec!["ssh-keyscan".to_string(), "-T".to_string(), "5".to_string()];
+        if target.hash_known_hosts && target.host_key_alias.is_none() {
+            argv.push("-H".to_string());
+        }
+        argv.extend([
+            "-p".to_string(),
+            target.port.to_string(),
+            "--".to_string(),
+            target.hostname.clone(),
+        ]);
+        let scanned = self
             .runner
-            .run(
-                &[
-                    "ssh-keyscan".to_string(),
-                    "-T".to_string(),
-                    "5".to_string(),
-                    "--".to_string(),
-                    host.to_string(),
-                ],
-                None,
-            )
+            .run(&argv, None)
             .await
             .map_err(|e| RemoteError::Unreachable(format!("keyscan failed: {e}")))?;
-        if !keys.status.success() || keys.stdout.is_empty() {
+        let mut keys = Vec::new();
+        for line in String::from_utf8_lossy(&scanned.stdout).lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let known_hosts_line = match &target.host_key_alias {
+                Some(alias) => match line.split_once(' ') {
+                    Some((_, key)) => format!("{alias} {key}"),
+                    None => continue,
+                },
+                None => line.to_string(),
+            };
+            let fingerprint = self
+                .runner
+                .run(
+                    &["ssh-keygen", "-lf", "-"].map(str::to_string),
+                    Some(format!("{known_hosts_line}\n").into_bytes()),
+                )
+                .await
+                .map_err(|e| RemoteError::Failed(format!("ssh-keygen failed: {e}")))?;
+            if let Some(fingerprint_line) = String::from_utf8_lossy(&fingerprint.stdout)
+                .lines()
+                .next()
+                .filter(|l| l.contains("SHA256:"))
+            {
+                keys.push(HostKey {
+                    known_hosts_line,
+                    fingerprint_line: fingerprint_line.to_string(),
+                });
+            }
+        }
+        if keys.is_empty() {
             return Err(RemoteError::Unreachable(format!(
-                "cannot scan host keys of {host}"
+                "cannot scan host keys of {}:{}",
+                target.hostname, target.port
             )));
         }
-        let fingerprints = self
-            .runner
-            .run(
-                &["ssh-keygen".to_string(), "-lf".to_string(), "-".to_string()],
-                Some(keys.stdout.clone()),
-            )
-            .await
-            .map_err(|e| RemoteError::Unreachable(format!("fingerprint parse failed: {e}")))?;
-        let found: Vec<String> = String::from_utf8_lossy(&fingerprints.stdout)
-            .split_whitespace()
-            .filter(|t| t.starts_with("SHA256:"))
-            .map(str::to_string)
-            .collect();
-        if !found.iter().any(|f| f == confirmed) {
-            return Err(RemoteError::FingerprintMismatch(format!(
-                "host keys of {host} do not match the confirmed fingerprint {confirmed}"
-            )));
-        }
-        Ok(())
+        Ok(keys)
+    }
+
+    async fn host_key_known(&self, target: &SshTarget) -> bool {
+        let mut argv = vec!["ssh-keygen".to_string(), "-F".to_string()];
+        argv.push(target.known_hosts_name());
+        argv.push("-f".to_string());
+        argv.push(target.known_hosts.display().to_string());
+        matches!(self.runner.run(&argv, None).await, Ok(o) if o.status.success())
     }
 
     async fn push_zmx(&self, host: &str) -> Result<bool, RemoteError> {
@@ -540,6 +719,24 @@ mod tests {
         assert_eq!(
             *open.last().unwrap(),
             "cd ~/Git/den && exec \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den nvim"
+        );
+    }
+
+    #[test]
+    fn ssh_g_output_resolves_the_connection_target() {
+        let out = "user panda\nhostname 10.0.0.5\nport 2222\nhashknownhosts yes\n\
+                   userknownhostsfile /k/known_hosts /k/known_hosts2\nhostkeyalias none\n";
+        let target = SshTarget::from_ssh_g(out).unwrap();
+        assert_eq!(target.hostname, "10.0.0.5");
+        assert_eq!(target.port, 2222);
+        assert!(target.hash_known_hosts);
+        assert_eq!(target.known_hosts, PathBuf::from("/k/known_hosts"));
+        assert_eq!(target.known_hosts_name(), "[10.0.0.5]:2222");
+        let aliased = SshTarget::from_ssh_g("hostname h\nport 22\nhostkeyalias box\n").unwrap();
+        assert_eq!(aliased.known_hosts_name(), "box");
+        assert_eq!(
+            SshTarget::fallback("panda@pandale.de").hostname,
+            "pandale.de"
         );
     }
 

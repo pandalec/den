@@ -106,6 +106,9 @@ pub enum ErrorCode {
     Unsupported,
     FocusUnverified,
     InvalidArgument,
+    /// host-add scanned host keys that the client has not confirmed yet;
+    /// `matches` lists their fingerprints.
+    Unconfirmed,
     Io,
 }
 

@@ -2,7 +2,7 @@ mod client;
 
 use clap::{Parser, Subcommand};
 use client::{daemon_down_message, events_stream, exit_code, print_reply, request};
-use den_protocol::{CaptureFormat, Reply, Request};
+use den_protocol::{CaptureFormat, ErrorCode, Reply, Request};
 use std::io::{IsTerminal, Read, Write};
 
 #[derive(Parser)]
@@ -117,7 +117,13 @@ enum Command {
 #[derive(Subcommand)]
 enum HostCommand {
     /// Connect, provision zmx, and register a remote host
-    Add { user_at_host: String },
+    Add {
+        user_at_host: String,
+        /// Accept this host key (SHA256:...) without asking; required when
+        /// stdin is not a terminal
+        #[arg(long)]
+        fingerprint: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -135,10 +141,13 @@ fn main() -> std::process::ExitCode {
         return run_events(since, json);
     }
     if let Command::Host {
-        command: HostCommand::Add { user_at_host },
+        command: HostCommand::Add {
+            user_at_host,
+            fingerprint,
+        },
     } = &cli.command
     {
-        return run_host_add(user_at_host);
+        return run_host_add(user_at_host, fingerprint.as_deref());
     }
     if let Command::Gate { cmd } = &cli.command {
         return run_gate(cmd);
@@ -356,25 +365,45 @@ fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
     }
 }
 
-fn run_host_add(user_at_host: &str) -> std::process::ExitCode {
-    let fingerprint = match confirm_host_keys(user_at_host) {
-        Ok(fingerprint) => fingerprint,
-        Err(message) => {
-            eprintln!("den: {message}");
-            return std::process::ExitCode::FAILURE;
-        }
+fn run_host_add(user_at_host: &str, fingerprint: Option<&str>) -> std::process::ExitCode {
+    let send = |fingerprint: Option<String>| {
+        request(Request::HostAdd {
+            user_at_host: user_at_host.to_string(),
+            fingerprint,
+        })
     };
-    let reply = match request(Request::HostAdd {
-        user_at_host: user_at_host.to_string(),
-        fingerprint,
-    }) {
-        Ok(reply) => reply,
+    let fingerprint = match fingerprint {
+        Some(fingerprint) => fingerprint.to_string(),
+        // Without a fingerprint the daemon only scans the host keys (as ssh
+        // will connect: ~/.ssh/config applies) and returns them unconfirmed.
+        None => match send(None) {
+            Err(_) => {
+                eprintln!("den: {}", daemon_down_message());
+                return std::process::ExitCode::FAILURE;
+            }
+            Ok(Reply::Err(error)) if error.code == ErrorCode::Unconfirmed => {
+                match confirm_host_keys(user_at_host, &error.matches) {
+                    Ok(fingerprint) => fingerprint,
+                    Err(message) => {
+                        eprintln!("den: {message}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                }
+            }
+            Ok(reply) => return print_host_add(user_at_host, &reply),
+        },
+    };
+    match send(Some(fingerprint)) {
+        Ok(reply) => print_host_add(user_at_host, &reply),
         Err(_) => {
             eprintln!("den: {}", daemon_down_message());
-            return std::process::ExitCode::FAILURE;
+            std::process::ExitCode::FAILURE
         }
-    };
-    match &reply {
+    }
+}
+
+fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
+    match reply {
         Reply::Ok(value) => {
             println!(
                 "host {} registered",
@@ -383,63 +412,40 @@ fn run_host_add(user_at_host: &str) -> std::process::ExitCode {
             if value["zmx_pushed"].as_bool() == Some(true) {
                 println!("  zmx binary pushed and verified");
             }
-            for warning in value["warnings"].as_array().unwrap_or(&vec![]) {
+            for warning in value["warnings"].as_array().into_iter().flatten() {
                 if let Some(warning) = warning.as_str() {
                     eprintln!("  warning: {warning}");
                 }
             }
+            std::process::ExitCode::SUCCESS
         }
         Reply::Err(error) => {
             eprintln!("den: {}", error.message);
-            return std::process::ExitCode::from(error.exit_code());
+            std::process::ExitCode::from(error.exit_code())
         }
     }
-    std::process::ExitCode::SUCCESS
 }
 
-fn confirm_host_keys(user_at_host: &str) -> Result<Option<String>, String> {
-    let target = user_at_host
-        .split_once('@')
-        .map(|(_, host)| host)
-        .unwrap_or(user_at_host);
-    let keys = std::process::Command::new("ssh-keyscan")
-        .args(["-T", "5", target])
-        .output()
-        .map_err(|e| format!("ssh-keyscan failed: {e}"))?;
-    if keys.stdout.is_empty() {
-        return Err(format!(
-            "{target} does not answer — cannot confirm host keys"
-        ));
-    }
-    let fingerprints = std::process::Command::new("ssh-keygen")
-        .args(["-lf", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(&keys.stdout)?;
-            }
-            child.wait_with_output()
-        })
-        .map_err(|e| format!("ssh-keygen failed: {e}"))?;
-    let fingerprint_text = String::from_utf8_lossy(&fingerprints.stdout).to_string();
-    let lines: Vec<&str> = fingerprint_text.lines().collect();
-    if lines.is_empty() {
-        return Err(format!("cannot parse host keys of {target}"));
-    }
-    for line in &lines {
+/// Shows the scanned host keys and returns the fingerprint the user
+/// accepts (ED25519 preferred). Refuses when nobody can be asked.
+fn confirm_host_keys(user_at_host: &str, keys: &[String]) -> Result<String, String> {
+    let confirmed = keys
+        .iter()
+        .find(|line| line.contains("(ED25519)"))
+        .or_else(|| keys.first())
+        .and_then(|line| line.split_whitespace().find(|t| t.starts_with("SHA256:")))
+        .ok_or_else(|| format!("no host keys scanned for {user_at_host}"))?
+        .to_string();
+    for line in keys {
         println!("  {line}");
     }
-    let confirmed = lines
-        .iter()
-        .find_map(|line| line.split_whitespace().find(|t| t.starts_with("SHA256:")))
-        .map(str::to_string);
     if !std::io::stdin().is_terminal() {
-        return Ok(None);
+        return Err(format!(
+            "not a terminal - verify the key out of band, then re-run with \
+             --fingerprint {confirmed}"
+        ));
     }
-    print!("add {user_at_host} with these host keys? [y/N] ");
+    print!("add {user_at_host} with host key {confirmed}? [y/N] ");
     let _ = std::io::stdout().flush();
     let mut answer = String::new();
     std::io::stdin()
@@ -678,10 +684,14 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         },
         Command::Events { since, .. } => Request::Events { since: *since },
         Command::Host {
-            command: HostCommand::Add { user_at_host },
+            command:
+                HostCommand::Add {
+                    user_at_host,
+                    fingerprint,
+                },
         } => Request::HostAdd {
             user_at_host: user_at_host.clone(),
-            fingerprint: None,
+            fingerprint: fingerprint.clone(),
         },
         Command::Pick => {
             return pick();

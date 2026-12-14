@@ -1760,6 +1760,14 @@ fn remote_error(error: RemoteError) -> ApiError {
         RemoteError::FingerprintMismatch(message) => {
             ApiError::new(ErrorCode::NotProvisioned, message)
         }
+        RemoteError::Unconfirmed {
+            message,
+            fingerprints,
+        } => ApiError {
+            code: ErrorCode::Unconfirmed,
+            message,
+            matches: fingerprints,
+        },
         RemoteError::Failed(message) => ApiError::new(ErrorCode::Io, message),
     }
 }
@@ -2189,6 +2197,38 @@ mod tests {
                 host_watch: host_tx,
             },
         ))
+    }
+
+    const TEST_FP: &str = "SHA256:testkey";
+
+    /// Canned ssh -G / ssh-keyscan / ssh-keygen answers for host-add.
+    /// `known_hosts`: None = ssh already knows the host (nothing is pinned).
+    fn host_key_responses(known_hosts: Option<&Path>) -> Vec<(&'static str, std::process::Output)> {
+        let file = known_hosts.map_or_else(
+            || "/nonexistent/den-test/known_hosts".to_string(),
+            |p| p.display().to_string(),
+        );
+        vec![
+            (
+                "ssh -G",
+                ok_output(&format!(
+                    "hostname newhost.de\nport 22\nuserknownhostsfile {file}\n"
+                )),
+            ),
+            ("ssh-keyscan", ok_output("newhost.de ssh-ed25519 AAAAkey\n")),
+            (
+                "ssh-keygen -lf",
+                ok_output("256 SHA256:testkey newhost.de (ED25519)\n"),
+            ),
+            (
+                "ssh-keygen -F",
+                if known_hosts.is_none() {
+                    ok_output("# Host newhost.de found: line 1\n")
+                } else {
+                    fail_output("")
+                },
+            ),
+        ]
     }
 
     struct ScriptedSpawner {
@@ -2720,16 +2760,17 @@ mod tests {
 
     #[tokio::test]
     async fn host_add_provisions_and_registers() {
-        let daemon = remote_daemon(vec![
+        let mut responses = host_key_responses(None);
+        responses.extend([
             ("loginctl", ok_output("Linger=yes")),
             ("command -v zmx", ok_output("/usr/bin/zmx")),
-        ])
-        .await;
+        ]);
+        let daemon = remote_daemon(responses).await;
         let reply = ask(
             &daemon,
             Request::HostAdd {
                 user_at_host: "panda@newhost.de".to_string(),
-                fingerprint: None,
+                fingerprint: Some(TEST_FP.to_string()),
             },
         )
         .await;
@@ -2753,17 +2794,18 @@ mod tests {
 
     #[tokio::test]
     async fn host_add_refuses_to_overwrite_an_unparsable_hosts_file() {
-        let daemon = remote_daemon(vec![
+        let mut responses = host_key_responses(None);
+        responses.extend([
             ("loginctl", ok_output("Linger=yes")),
             ("command -v zmx", ok_output("/usr/bin/zmx")),
-        ])
-        .await;
+        ]);
+        let daemon = remote_daemon(responses).await;
         std::fs::write(&daemon.host_state.hosts_file, "hosts = [\"keep.me\"").unwrap();
         let reply = ask(
             &daemon,
             Request::HostAdd {
                 user_at_host: "newhost.de".to_string(),
-                fingerprint: None,
+                fingerprint: Some(TEST_FP.to_string()),
             },
         )
         .await;
@@ -2780,17 +2822,18 @@ mod tests {
 
     #[tokio::test]
     async fn host_add_keeps_hosts_added_to_the_file_since_startup() {
-        let daemon = remote_daemon(vec![
+        let mut responses = host_key_responses(None);
+        responses.extend([
             ("loginctl", ok_output("Linger=yes")),
             ("command -v zmx", ok_output("/usr/bin/zmx")),
-        ])
-        .await;
+        ]);
+        let daemon = remote_daemon(responses).await;
         std::fs::write(&daemon.host_state.hosts_file, "hosts = [\"edited.in\"]").unwrap();
         let reply = ask(
             &daemon,
             Request::HostAdd {
                 user_at_host: "newhost.de".to_string(),
-                fingerprint: None,
+                fingerprint: Some(TEST_FP.to_string()),
             },
         )
         .await;
@@ -2822,17 +2865,18 @@ mod tests {
 
     #[tokio::test]
     async fn host_add_pushes_zmx_when_absent_and_verifies() {
-        let responses: Vec<(&'static str, std::process::Output)> = vec![
-            ("testhost command -v zmx", ok_output("")),
+        let mut responses = host_key_responses(None);
+        responses.extend([
+            ("newhost.de command -v zmx", ok_output("")),
             ("sh -c command -v zmx", ok_output("/usr/bin/zmx")),
             ("uname -m", ok_output("x86_64")),
-        ];
+        ]);
         let daemon = remote_daemon(responses).await;
         let reply = ask(
             &daemon,
             Request::HostAdd {
                 user_at_host: "newhost.de".to_string(),
-                fingerprint: None,
+                fingerprint: Some(TEST_FP.to_string()),
             },
         )
         .await;
@@ -2843,12 +2887,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn host_add_refuses_fingerprint_mismatch() {
-        let daemon = remote_daemon(vec![(
-            "ssh-keyscan",
-            ok_output("ssh-ed25519 AAAAC3Nza host\n"),
-        )])
+    async fn host_add_without_confirmation_returns_scanned_keys_only() {
+        let daemon = remote_daemon(host_key_responses(None)).await;
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "panda@newhost.de".to_string(),
+                fingerprint: None,
+            },
+        )
         .await;
+        let Reply::Err(error) = reply else {
+            panic!("unconfirmed host key must not provision, got {reply:?}");
+        };
+        assert_eq!(error.code, ErrorCode::Unconfirmed);
+        assert_eq!(
+            error.matches,
+            vec!["256 SHA256:testkey newhost.de (ED25519)".to_string()]
+        );
+        assert!(
+            !daemon
+                .host_state
+                .hosts
+                .read()
+                .await
+                .contains("panda@newhost.de")
+        );
+    }
+
+    #[tokio::test]
+    async fn host_add_pins_the_confirmed_key_of_an_unknown_host() {
+        let known_hosts = crate::testutil::unique_dir("known-hosts").join("known_hosts");
+        let mut responses = host_key_responses(Some(&known_hosts));
+        responses.extend([
+            ("loginctl", ok_output("Linger=yes")),
+            ("command -v zmx", ok_output("/usr/bin/zmx")),
+        ]);
+        let daemon = remote_daemon(responses).await;
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "panda@newhost.de".to_string(),
+                fingerprint: Some(TEST_FP.to_string()),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+        assert_eq!(
+            std::fs::read_to_string(&known_hosts).unwrap(),
+            "newhost.de ssh-ed25519 AAAAkey\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn host_add_refuses_fingerprint_mismatch() {
+        let daemon = remote_daemon(host_key_responses(None)).await;
         let reply = ask(
             &daemon,
             Request::HostAdd {
