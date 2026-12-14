@@ -325,15 +325,19 @@ The pattern, in three steps:
    [integrations/nvim/nvim-open](../integrations/nvim/nvim-open) does exactly
    that, and [integrations/yazi/keymap.toml](../integrations/yazi/keymap.toml)
    binds it in yazi: Enter or `e` opens the selection in the project's
-   Neovim, `v` and `s` open a split.
+   Neovim, `v` and `s` open a split. The same script serves lazygit
+   ([config](../integrations/lazygit/config.yml)) and scooter
+   ([config](../integrations/scooter/config.toml)).
 
 Limits to know: `nvim-open` needs the `den-workspace.nvim` plugin inside
 Neovim (published separately from den), the autostart entry must be the one that starts your
 Neovim (a Neovim you launch by hand has no project socket). The script tries
 `$NVIM` first (set when Neovim itself started the tool), then the socket
 derived from `DEN_PROJECT`, and otherwise starts a plain `nvim` when run in a
-terminal. Only neovim and yazi have been tried, and the yazi key bindings
-have not been run end to end by the documentation's author. See [integrations/](../integrations/).
+terminal. Only neovim as the editor and yazi, lazygit and scooter as tools
+have been tried; their settings are copied from the author's configuration
+and were not run end to end by the documentation's author. See
+[integrations/](../integrations/).
 
 ## Integrating a panel or editor
 

@@ -4,12 +4,16 @@ den only starts programs and tells them which project they belong to
 (`DEN_SESSION`, `DEN_PROJECT`, `DEN_KIND`). It does not know how one tool
 asks another to do something: that stays in the tools, where it keeps
 working when dend is down. These files show the author's setup as a pattern
-you can copy. Everything here is tested against neovim and yazi only.
+you can copy. The tools are yazi, lazygit and scooter, all calling the same
+script. The author runs these setups daily; of them only `nvim-open` itself
+was exercised for this documentation (see below).
 
 | file | what it does |
 | --- | --- |
 | [nvim/nvim-open](nvim/nvim-open) | opens files in the project's running Neovim; resolves the Neovim socket from `$NVIM` or from `$DEN_PROJECT` |
 | [yazi/keymap.toml](yazi/keymap.toml) | yazi key bindings that call `nvim-open` |
+| [lazygit/config.yml](lazygit/config.yml) | lazygit's `os.edit` settings, so editing a file or a hunk's line goes to Neovim |
+| [scooter/config.toml](scooter/config.toml) | scooter's `[editor_open]` command, so a search hit opens at its line in Neovim |
 
 ## The pattern
 
@@ -41,5 +45,6 @@ any editor that can be reached over a socket.
   Neovim) is skipped in favour of the next candidate.
 - The script was run against a real headless Neovim (socket derived from
   `DEN_PROJECT`, socket from `$NVIM`, split plus several files, a path with a
-  space, no Neovim running). The yazi bindings are the author's own
-  configuration.
+  space, a dead socket, no Neovim running). The yazi, lazygit and scooter
+  settings are copied from the author's own configuration and were not run
+  by the documentation's author.
