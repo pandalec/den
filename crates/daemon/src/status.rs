@@ -20,6 +20,7 @@ pub fn extract_osc7501(buf: &mut Vec<u8>) -> Vec<String> {
         };
         let from = start + START.len();
         let mut terminator = None;
+        let mut aborted = None;
         let mut j = from;
         while j < buf.len() {
             match buf[j] {
@@ -27,13 +28,23 @@ pub fn extract_osc7501(buf: &mut Vec<u8>) -> Vec<String> {
                     terminator = Some((j, 1));
                     break;
                 }
-                0x1b if j + 1 < buf.len() && buf[j + 1] == b'\\' => {
+                // A trailing ESC may be the first half of ST: wait for more bytes.
+                0x1b if j + 1 == buf.len() => break,
+                0x1b if buf[j + 1] == b'\\' => {
                     terminator = Some((j, 2));
                     break;
                 }
-                0x1b => break,
+                // Any other escape cancels the OSC; the escape starts new output.
+                0x1b => {
+                    aborted = Some(j);
+                    break;
+                }
                 _ => j += 1,
             }
+        }
+        if let Some(at) = aborted {
+            buf.drain(..at);
+            continue;
         }
         match terminator {
             Some((end, len)) => {
@@ -266,6 +277,20 @@ mod tests {
         buf.extend(vec![b'x'; MAX_PAYLOAD + 100]);
         assert_eq!(extract(&mut buf), Vec::<String>::new());
         assert!(buf.len() <= MAX_PAYLOAD + 100);
+    }
+
+    #[test]
+    fn aborted_sequence_does_not_hide_the_next_status() {
+        let mut buf = b"\x1b]7501;abc\x1b[0m plain output \x1b]7501;idle\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec!["idle".to_string()]);
+    }
+
+    #[test]
+    fn trailing_escape_waits_for_string_terminator() {
+        let mut buf = b"\x1b]7501;blocked\x1b".to_vec();
+        assert_eq!(extract(&mut buf), Vec::<String>::new());
+        buf.extend_from_slice(b"\\");
+        assert_eq!(extract(&mut buf), vec!["blocked".to_string()]);
     }
 
     #[test]
