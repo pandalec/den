@@ -155,11 +155,14 @@ pub fn local_path_from_cwd(uri: &str, hostname: &str) -> Option<std::path::PathB
 }
 
 pub fn table_cwd_path(session: &ZmxSession) -> Option<std::path::PathBuf> {
-    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    local_path_from_cwd(session.cwd.as_deref()?, &hostname)
+    static HOSTNAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    let hostname = HOSTNAME.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    });
+    local_path_from_cwd(session.cwd.as_deref()?, hostname)
 }
 
 pub fn labels_string(labels: &[(String, String)]) -> Option<String> {
