@@ -156,6 +156,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 let path = local_dir(&dir)?;
                 let name = naming::project_name(&path);
+                self.take_back(&name).await;
                 let roaming = self.find_remote_project(&name).await?;
                 if let Some(host) = roaming {
                     let target = Target {
@@ -287,10 +288,43 @@ impl<S: Sessions + 'static> Daemon<S> {
                     serde_json::json!({ "session": name, "existing": existing }),
                 ))
             }
-            Request::Ssh { host, args } => {
+            Request::Ping => Ok(self.ping()),
+            Request::AttachSession { session, route } => self.attach_session(&session, route).await,
+            Request::RemoteArgv {
+                host,
+                session,
+                surface,
+                pid,
+            } => {
+                self.remote_argv(&host, &session, surface.as_deref(), pid)
+                    .await
+            }
+            Request::Routed { from, request } => self.handle_routed(&from, *request).await,
+            Request::Claim { project } => {
+                remote_driven::check_session_name(&project)?;
+                self.claim_local_window(&project).await;
+                Ok(Reply::ok(serde_json::json!({ "claimed": project })))
+            }
+            Request::RemoteTabGone { host, session } => {
+                check_host(&host)?;
+                self.forget_remote_tab(&host, &session);
+                Ok(Reply::ok(serde_json::json!({ "forgot": true })))
+            }
+            Request::OpenRemoteProject {
+                host,
+                project,
+                surface,
+            } => {
+                self.open_remote_project(&host, &project, surface.as_deref())
+                    .await
+            }
+            Request::Ssh { host, args, plain } => {
                 check_host(&host)?;
                 let name = naming::ssh_name(&host);
                 if self.host_state.hosts.read().await.contains(&host) {
+                    if !plain && let Some(reply) = self.den_mode_reply(&host).await {
+                        return Ok(reply);
+                    }
                     let target = Target {
                         host: Some(host.clone()),
                         session: name.clone(),
@@ -330,9 +364,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ];
                 self.launch_session(&name, &host_label, None, &labels, env, &argv)
                     .await?;
-                Ok(Reply::ok(
-                    serde_json::json!({ "session": name, "existing": false }),
-                ))
+                // Only a registered host can be driven; say how to get there.
+                Ok(Reply::ok(serde_json::json!({
+                    "session": name,
+                    "existing": false,
+                    "hint": format!(
+                        "{host} is not registered: `den host add {host}` enables projects and tabs on this screen when it runs den"
+                    ),
+                })))
             }
             Request::Kill {
                 sessions, project, ..
@@ -657,6 +696,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .next()
                     .unwrap_or(&target.session)
                     .to_string();
+                if target.host.is_none() {
+                    self.take_back(&root).await;
+                }
                 let root_target = Target {
                     host: target.host.clone(),
                     session: root.clone(),

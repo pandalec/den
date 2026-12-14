@@ -24,6 +24,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{RwLock, watch};
 
 mod handle;
+mod remote_driven;
 mod resolve;
 mod socket;
 mod windows;
@@ -130,6 +131,30 @@ pub struct Daemon<S: Sessions> {
     /// background worker, off the poll loop and never two at a time.
     restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
     restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
+    /// Local surfaces of the tabs of remote projects (see `remote_driven`).
+    remote_tabs:
+        std::sync::Mutex<std::collections::HashMap<(String, String), remote_driven::RemoteTab>>,
+    /// Whether a registered host runs den, by host, with the time of asking.
+    probes: tokio::sync::Mutex<
+        std::collections::HashMap<String, (std::time::Instant, Option<crate::remote::DenProbe>)>,
+    >,
+    /// Display route (unix socket path) per session attached from a client.
+    routes: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Sessions created on behalf of a routed request: what the next
+    /// `attach-session` of that name starts (only names cross the route).
+    pending: std::sync::Mutex<std::collections::HashMap<String, remote_driven::PendingSpec>>,
+    /// (host, project) pairs this dend opened: the only ones a host may
+    /// add tabs to through its route.
+    opened: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+    /// The per-host client socket paths already bound.
+    client_sockets: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
+    /// When each host last opened tabs here (see `spend_client_budget`).
+    client_budget: std::sync::Mutex<
+        std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>,
+    >,
+    client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
+    client_rx:
+        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
 }
 
 /// Upper bound of automatic restores queued by one table update.
@@ -163,6 +188,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         host_state: HostState,
     ) -> Self {
         let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (client_tx, client_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             coupler,
             sessions,
@@ -185,11 +211,32 @@ impl<S: Sessions + 'static> Daemon<S> {
             restoring: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             restore_tx,
             restore_rx: std::sync::Mutex::new(Some(restore_rx)),
+            remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
+            probes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            pending: std::sync::Mutex::new(std::collections::HashMap::new()),
+            opened: std::sync::Mutex::new(std::collections::HashSet::new()),
+            client_sockets: std::sync::Mutex::new(std::collections::HashMap::new()),
+            client_budget: std::sync::Mutex::new(std::collections::HashMap::new()),
+            client_tx,
+            client_rx: std::sync::Mutex::new(Some(client_rx)),
         }
     }
 
     /// Starts the background restore worker (once; later calls are no-ops).
     pub fn start_background(self: &Arc<Self>) {
+        if let Some(mut clients) = self.client_rx.lock_or_recover().take() {
+            let daemon = Arc::clone(self);
+            tokio::spawn(async move {
+                while let Some((host, listener)) = clients.recv().await {
+                    tokio::spawn(remote_driven::serve_client_socket(
+                        Arc::clone(&daemon),
+                        host,
+                        listener,
+                    ));
+                }
+            });
+        }
         let Some(mut rx) = self.restore_rx.lock_or_recover().take() else {
             return;
         };

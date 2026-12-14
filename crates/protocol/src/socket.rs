@@ -22,6 +22,13 @@ pub fn socket_path() -> io::Result<PathBuf> {
     }
 }
 
+/// The socket one host's reverse route ends at, next to `den.sock`. `key`
+/// is one plain token per host (a hash): the host is never part of a path.
+pub fn client_socket_path(key: &str) -> io::Result<PathBuf> {
+    let socket = socket_path()?;
+    Ok(parent(&socket)?.join(format!("client-{key}.sock")))
+}
+
 /// The real user id of this process (Linux: the owner of /proc/self).
 pub fn current_uid() -> io::Result<u32> {
     Ok(std::fs::metadata("/proc/self")?.uid())

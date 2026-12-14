@@ -1,4 +1,4 @@
-use den_protocol::{Event, Reply, Request};
+use den_protocol::{ClientRequest, Event, Reply, Request};
 use serde_json::Value;
 
 fn fixture(name: &str) -> Value {
@@ -101,4 +101,55 @@ fn unknown_error_codes_decode_instead_of_failing() {
     assert_eq!(error.code, den_protocol::ErrorCode::Unknown);
     assert_eq!(error.message, "x");
     assert_eq!(error.exit_code(), 1);
+}
+
+#[test]
+fn request_routed_tool_wire_shape_is_stable() {
+    let request = Request::Routed {
+        from: "abcd1234-den".to_string(),
+        request: Box::new(Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some("/home/panda/Git/github.com/den".to_string()),
+            project: Some("abcd1234-den".to_string()),
+            argv: vec![],
+            env: vec![],
+        }),
+    };
+    assert_eq!(wire(&request), fixture("request-routed-tool.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-routed-tool.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn request_attach_session_wire_shape_is_stable() {
+    let request = Request::AttachSession {
+        session: "abcd1234-den:lazygit".to_string(),
+        route: None,
+    };
+    assert_eq!(wire(&request), fixture("request-attach-session.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-attach-session.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn client_request_ensure_tab_wire_shape_is_stable() {
+    let request = ClientRequest::EnsureTab {
+        project: "abcd1234-den".to_string(),
+        session: "abcd1234-den:lazygit".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("client-request-ensure-tab.json"));
+    let parsed: ClientRequest =
+        serde_json::from_value(fixture("client-request-ensure-tab.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn a_client_request_cannot_say_anything_but_the_four_client_ops() {
+    for op in ["list", "kill", "send", "open", "tool", "host-add", "events"] {
+        let line = serde_json::json!({ "op": op, "session": "x", "project": "p" });
+        assert!(
+            serde_json::from_value::<ClientRequest>(line).is_err(),
+            "{op} must not parse as a client request"
+        );
+    }
 }

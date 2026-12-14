@@ -19,6 +19,13 @@ pub trait Coupler: Send + Sync {
     fn backend(&self) -> &'static str;
     async fn snapshot(&self) -> Result<Vec<Window>, CouplerError>;
     async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
+    /// Closes a window (another screen takes its project over). Backends
+    /// that cannot say so.
+    async fn close(&self, _id: WindowId) -> Result<(), CouplerError> {
+        Err(CouplerError::ActionFailed(
+            "this backend cannot close windows".into(),
+        ))
+    }
     /// Streams window events into `tx` forever, reconnecting as needed.
     /// Every (re)connection starts with a [`WmEvent::Snapshot`], so the
     /// registry reconciles in order with the events that follow.
@@ -213,6 +220,20 @@ impl NiriCoupler {
         }
     }
 
+    pub async fn close(&self, id: WindowId) -> Result<(), CouplerError> {
+        match self
+            .request(niri_ipc::Request::Action(niri_ipc::Action::CloseWindow {
+                id: Some(id.0),
+            }))
+            .await?
+        {
+            niri_ipc::Response::Handled => Ok(()),
+            other => Err(CouplerError::Protocol(format!(
+                "unexpected reply to CloseWindow: {other:?}"
+            ))),
+        }
+    }
+
     pub async fn event_loop(
         &self,
         tx: tokio::sync::mpsc::Sender<WmEvent>,
@@ -327,6 +348,10 @@ impl Coupler for NiriCoupler {
 
     async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
         NiriCoupler::snapshot(self).await
+    }
+
+    async fn close(&self, id: WindowId) -> Result<(), CouplerError> {
+        NiriCoupler::close(self, id).await
     }
 
     async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {

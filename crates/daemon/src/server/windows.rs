@@ -451,6 +451,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             session: root.to_string(),
         }
         .address();
+        // A project drawn on another screen (a client's, or this dend's own
+        // view of a host) is not ours to restore: the tabs would land on
+        // the wrong screen.
+        if self.remote_owned(host, root).await {
+            tracing::debug!("restore of {project} skipped: it lives on another screen");
+            return (Vec::new(), Vec::new());
+        }
         if !self.restoring.lock().await.insert(project.clone()) {
             tracing::debug!("restore of {project} already in flight");
             return (Vec::new(), Vec::new());

@@ -264,6 +264,38 @@ Daemon-side ssh calls use `BatchMode=yes`. A host that needs a password
 prompt shows up as unreachable and does not hang. Remote sessions show
 liveness but no working/blocked status.
 
+### Use a den host from here
+
+If the host runs den (a dend inside its niri session), `den ssh` does more
+than start a shell. Run it in a **fresh terminal**, not inside a den
+project: inside one it refuses, like tmux does for nested sessions.
+
+```
+den ssh panda@desktop     # pick a project; this terminal becomes its window
+```
+
+- You pick one of the host's projects. This terminal becomes the project's
+  first tab, and its other tools open as tabs beside it. Every tab runs on
+  the host; the windows are on your screen.
+- `den tool lazygit`, `den open`, `den focus` and `n` in those tabs work as
+  on the host, but open their tabs and windows here.
+- If you close a tool with `q`, the host session ends. If you close only
+  the tab (Ctrl+W), the session keeps running and `den tool lazygit`
+  reattaches it.
+- If the connection drops, each tab shows "reconnecting" and retries. A
+  link that never connected (wrong key, changed host key) is not retried.
+- With no projects on the host you land in a shell on the host. `n` there
+  starts a project on your screen.
+- Opening a project from here closes the host's own window of it, and
+  opening it on the host closes the tabs here: the last opener owns it.
+- A host without den (or without a compositor) gets the plain remote
+  session described above.
+
+The host's den reaches your screen through a socket that ssh forwards
+(`ssh -R`). Anything running as you on the host, and root there, can ask
+your den to open a tab for a session of a project that you opened from that
+host. It cannot run commands or name another host.
+
 To use two PCs, run `den host add` on each side. Session names contain a hash
 of the project path relative to the home directory (each machine uses its own
 home). So `den open ~/Git/proj` finds the other machine's session when the
@@ -358,8 +390,21 @@ fish wrappers `s` and `n` are one-liners around `den ssh` and `den open`.
 
 ## Upgrading
 
-Always restart dend after you install new binaries. A running daemon keeps the
-old code. `den daemon status` shows its version.
+A running daemon keeps the old code until it restarts. `den daemon status`
+shows its version.
+
+The Arch packages restart dend for you when they upgrade it. The package
+checks how each running dend was started:
+
+- as the `den.service` user unit: it restarts that unit;
+- from niri (`spawn-at-startup "den" "daemon"`) or by hand: it stops dend and
+  starts the new `/usr/bin/dend` as the same user with the same environment,
+  so it still finds niri.
+
+Your sessions and windows stay: they live in zmx and in the registry file. A
+dend that does not run `/usr/bin/dend` (for example one built into
+`~/.local/bin`) is left alone; restart that one yourself. If the automatic
+restart fails, the package prints a note and you run `den daemon`.
 
 From 0.2.x to the next release, the project hash changed. It now comes from
 the path relative to `$HOME`, so two machines with different home directories

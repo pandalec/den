@@ -51,6 +51,58 @@ pub enum Request {
         host: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
+        /// Force the plain remote shell even on a host that runs den.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        plain: bool,
+    },
+    /// Liveness and capability probe: protocol version, den version, whether
+    /// a compositor backend runs. What `den ssh` asks a host before it
+    /// decides between remote-driven mode and a plain session.
+    Ping,
+    /// Create-or-attach a session by name on this machine; the reply carries
+    /// the `attach` description the CLI execs (`den attach-session`).
+    AttachSession {
+        session: String,
+        /// Display route (a unix socket path) of the client this attach
+        /// comes from; bound to the session so window actions go there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<String>,
+    },
+    /// The ssh argv one tab of a remote project runs (`den remote-attach`
+    /// asks for it on every (re)connect). Registers the tab's local surface.
+    RemoteArgv {
+        host: String,
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
+        /// The wrapper's own pid, so a take-over can close its tab.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+    },
+    /// The tab of a remote session ended; forget its surface.
+    RemoteTabGone {
+        host: String,
+        session: String,
+    },
+    /// A request made from inside session `from` (its `DEN_SESSION`). When
+    /// that session was attached from a client screen, window actions
+    /// (open, tool, focus) are drawn there; otherwise it is `request`.
+    Routed {
+        from: String,
+        request: Box<Request>,
+    },
+    /// Close this machine's own window of a project: another screen takes
+    /// it over (`den claim`, run on the host over ssh).
+    Claim {
+        project: String,
+    },
+    /// Open a project of a registered den host: the calling terminal (when
+    /// it has a surface) becomes the master tab, the rest open as tabs.
+    OpenRemoteProject {
+        host: String,
+        project: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        surface: Option<String>,
     },
     Attach {
         session: String,
@@ -94,6 +146,28 @@ pub enum Request {
     },
     ConfigReload,
     DaemonStatus,
+}
+
+/// What a host may ask of the machine whose screen it is drawn on, through
+/// the reverse route socket. A type of its own, not a subset check on
+/// [`Request`]: whatever is not listed here cannot be said. Names only -
+/// never a command line, a surface id or a host (the local dend knows the
+/// host from which socket the request came in on).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum ClientRequest {
+    /// Open a project of the host: its first member as a window, the rest
+    /// as tabs of it.
+    OpenProject {
+        project: String,
+        members: Vec<String>,
+    },
+    /// A tab for `session` (a member of an opened project).
+    EnsureTab { project: String, session: String },
+    /// Bring the tab of `session` forward.
+    FocusTab { session: String },
+    /// Close the tabs of `project` here: it is open on another screen now.
+    Close { project: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

@@ -30,7 +30,7 @@ marked optional.
 | `focus`         | `session`                                                                 | focus the session's window, or reattach it                            |
 | `open`          | `dir`?, `cmd`? (array), `attach`? (bool)                                  | project session for `dir` (absolute, or `host:path`): focus or create |
 | `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tool session as a tab of the project window                           |
-| `ssh`           | `host`, `args`? (array)                                                   | ssh session living in the remote zmx                                  |
+| `ssh`           | `host`, `args`? (array), `plain`? (bool)                                  | ssh session living in the remote zmx; on a den host: project picker   |
 | `attach`        | `session`                                                                 | force a new window or tab for the session                             |
 | `restore`       | `project`?                                                                | reattach all sessions of a project                                    |
 | `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |
@@ -43,6 +43,13 @@ marked optional.
 | `config-reload` | -                                                                         | re-read `den.toml`                                                    |
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
+| `ping`          | -                                                                         | protocol version, den version, compositor yes/no (what `den ssh` asks a host) |
+| `attach-session`| `session`, `route`?                                                       | create or attach a session by name on this machine (see Remote-driven mode) |
+| `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote project; registers the tab's surface |
+| `remote-tab-gone` | `host`, `session`                                                       | a remote tab ended                                                    |
+| `open-remote-project` | `host`, `project`, `surface`?                                       | open a project of a den host: the caller is the first tab             |
+| `routed`        | `from`, `request`                                                         | `request`, made inside session `from` (draws on the screen it was attached from) |
+| `claim`         | `project`                                                                 | close this machine's own window of a project                          |
 
 Directories must be absolute. dend normalizes them lexically (`.`, `..`,
 duplicate and trailing slashes) before it hashes the project name. No op runs
@@ -78,6 +85,11 @@ The payload of `ok` depends on the op:
 | `config-reload`       | `{"path", "notes": [...]}`                                                                                                         |
 | `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`    |
 | `env`                 | `{"value"}`                                                                                                                        |
+| `ping`                | `{"protocol_version", "version", "backend", "compositor", "runtime_dir"?}`                                                         |
+| `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
+| `remote-argv`         | `{"argv": [...]}`                                                                                                                  |
+| `open-remote-project` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
+| `ssh` on a den host   | `{"mode": "den", "host", "projects": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-project` |
 
 The `attach` object: `open` with `"attach": true` means "the client is a
 terminal and hosts the session itself". When the project has no live window,
@@ -85,7 +97,9 @@ dend does not start one. It returns
 `{"session", "existing", "attach": {"session", "dir", "labels", "argv", "title"}}`
 and the client runs `zmx attach [--labels <labels>] <session> den gate -- <argv>`
 in `dir`, in its own terminal (the CLI does exactly that). A client that wants
-dend to open a window sends `"attach": false`.
+dend to open a window sends `"attach": false`. `attach` may also carry `env`
+(an array of `KEY=VALUE` the client sets for `zmx attach`, so the session
+learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
 Session object (`list`): `name`, `kind` (`project`, `tool`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
@@ -180,6 +194,45 @@ A shell session with `socat`:
 $ echo '{"op":"daemon-status"}' | socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/den.sock
 $ socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/den.sock <<< '{"op":"events"}'
 ```
+
+## Remote-driven mode
+
+A registered host that runs den can be used from this machine; its windows
+and tabs are drawn here. The host dend decides, this dend draws
+(docs/den-design.md, 13.2).
+
+- `den ssh <host>` asks the host `ping`. A compatible den with a compositor
+  answers; `ssh` then returns `"mode": "den"` and the client picks a
+  project (or, with none, goes on with `shell`) and sends
+  `open-remote-project`. The CLI then runs `den remote-attach <host>
+  <session>` in the terminal: it asks `remote-argv` for the ssh argv on
+  every (re)connect, registers its own surface (`GHOSTTY_SURFACE_ID`) and
+  pid, and reconnects after a dropped link (ssh exit 255; never for a link
+  that did not connect once).
+- The tab's ssh runs `den attach-session <name>` on the host. Only the name
+  crosses: the host's own dend builds the command from its own config.
+  `ssh -R` forwards a fresh socket `<host runtime dir>/den-client-<nonce>.sock`
+  to this machine's per-host client socket
+  (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
+  `attach-session`, which binds it to the session.
+- `routed` carries `DEN_SESSION` of the asking shell. If that session has a
+  live route, `open`, `tool` and `focus` are drawn on the client's screen
+  (the host dend sends it the client requests below); otherwise, or when
+  the route is dead, they are handled normally.
+
+### Client socket
+
+The client socket speaks only `ClientRequest` (`crates/protocol`), a type of
+its own, not a subset of the ops above. Which host a request comes from is
+which socket it arrived on; the request never names a host. Names only -
+never a command line or a surface id.
+
+| op             | fields                | does                                                              |
+| -------------- | --------------------- | ----------------------------------------------------------------- |
+| `open-project` | `project`, `members`  | first member as a window, the others as tabs                      |
+| `ensure-tab`   | `project`, `session`  | a tab for a member of a project opened from that host             |
+| `focus-tab`    | `session`             | bring the tab of a session forward                                |
+| `close`        | `project`             | close the tabs of a project here (it is open elsewhere now)       |
 
 ## Environment for tools
 

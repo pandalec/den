@@ -256,6 +256,12 @@ launcher for the directory (default nvim, overridable per-path or via
 den open [dir] [-- cmd...]      project session: focus or create (+ new window)
 den tool <name> [dir]         tool session as a tab in the project window
 den ssh <host> [args...]        ssh session (s.fish becomes a wrapper)
+                              on a den host (13.2): project picker, then the project
+                              opens as tabs of this terminal's window
+den ping [--json]             protocol version and capabilities (what den ssh probes)
+den attach-session <name>     create/attach a session by name (what remote tabs run)
+den remote-attach <host> <s>  the process of one remote tab: reconnects, registers its surface
+den claim <project>           close this machine's own window of a project
 den attach <session>          reattach in a new Ghostty window (correlates)
 den focus <session>           focus-or-reattach
 den list [-j] [--kind ...]     sessions with window/liveness/status
@@ -415,8 +421,8 @@ backend later is code + config, no build matrix.
 
 ## 13. Remote hosts - first-class, one command each
 
-Transport is **plain ssh** (keys are the auth; no ports, no extra trust
-surface, no native protocol in v1) - but the user never types ssh. The
+Transport is **plain ssh** (keys are the auth; no ports, no native
+protocol in v1; the one added trust edge is the reverse socket of 13.2, see 14) - but the user never types ssh. The
 backend provisions, merges, mounts, and attaches.
 
 **UX surface (all a user ever runs):**
@@ -506,11 +512,276 @@ memory:
 Not in v1: Rex-style native transports (socket/Tailscale device pairing).
 ssh covers control + data; revisit only if latency measurably hurts.
 
+### 13.2 Remote-driven mode - the remote den uses my screen
+
+Goal: a host that has den installed behaves exactly as if I sat in front of
+it, except that its windows appear on my local compositor. Everything I do
+in the connected terminal (`n`, `den open`, `den tool lazygit`, `den focus`)
+does what it would do on the host: same sessions, same names, same registry.
+The only difference is where the window is drawn.
+
+Two host kinds, told apart by probing over ssh on connect (a `den`/`dend`
+binary of a compatible protocol version on the remote; no flag, no config):
+
+| Host | Probe result | Behaviour                                         |
+| ---- | ------------ | ------------------------------------------------- |
+| den  | den found    | remote-driven mode (this section)                  |
+| bare | no den       | plain remote zmx session (13), local tools: 13.3  |
+
+**`den ssh` entry:**
+
+- Bare host (probe finds no den): a plain remote zmx session, as in 13.
+- Den host: a project picker, not a shell (see the trace below). The
+  picker shows projects only (like the panel's PROJECTS tree: project,
+  attached/detached, age). With no projects it ends in a plain remote shell
+  with a display route, where `n` starts a project whose window appears
+  here.
+- Inside a den session (`DEN_SESSION` set) it refuses, like tmux does for
+  nesting: `den: already inside a den project (<name>); open a fresh
+  terminal and run den ssh there` (exit 1, nothing is changed). Picking a
+  remote project from inside den belongs to a later "my den sessions"
+  view, not to `den ssh`.
+- From a fresh terminal (no `DEN_SESSION`, a plain Ghostty window) that
+  window becomes the project window; the trace says how. From no terminal
+  at all (panel, key binding) a new window opens.
+
+**Display routing (den hosts):**
+
+- The session lives in the remote zmx and in the remote dend's registry. It
+  has no window on the host while a laptop owns it (take-over, 13.2.2).
+  The local window is a zmx client of the same session.
+- **Reverse channel.** The interactive `ssh` process that `den ssh` runs
+  carries `-R <remote-dir>/client-<nonce>.sock:<local den-client.sock>`;
+  it is a reverse unix socket over the same connection, no port. The
+  `-R` forward belongs to the process that requests it, so it must not
+  go through a shared ControlMaster that could outlive the terminal; den
+  runs this ssh with `ControlPath=none`. `StreamLocalBindUnlink` is an
+  *sshd* option (default no) that den cannot set from the client, so a
+  stale socket blocks a fixed path. Hence a fresh random nonce per
+  connection (`<host runtime dir>/den-client-<nonce>.sock`; the runtime
+  directory comes from the host's `den ping`).
+- **Binding.** The ssh command sets `DEN_ROUTE=<that socket>` for
+  `den attach-session`, which sends it to the host dend; the dend binds it
+  to that session. Two local PCs attached to the same host work: each
+  connection has its own nonce socket; the most recent binding of a session
+  wins. A dead route (connect fails) is dropped on first use and the
+  action falls back to the host screen. Stale `den-client-*.sock` files of
+  dead connections are not cleaned up yet (sshd normally removes its own).
+- **Route inheritance.** A window action carries the *requesting* session
+  (`DEN_SESSION` of the calling shell). The remote dend resolves that
+  session's route and applies it to the action and to any session the
+  action creates (`n`, `den open`, `den tool`). A new session therefore
+  inherits the caller's route and is never sent to the host niri by
+  accident. Only a caller without a route (a shell on the host itself)
+  uses the host compositor.
+- The remote dend decides per window action where it is drawn: route if
+  the caller has a live one, else the host compositor, else headless. When
+  the forwarded socket dies the route disappears and the dend falls back;
+  nothing is stuck pointing at a dead client. The route lives in the dend,
+  not in the shell environment, because a session outlives its ssh
+  connection and may be re-attached from another machine.
+- **Split of duties.** The remote dend is the brain: projects, tool
+  sessions, config, autostart, restore order. The local dend is the
+  hands: it owns every Ghostty window, tab and surface id of a remote
+  project and reports back what exists. The remote side never sends a
+  surface id, and the local side never reads one from a remote session's
+  environment (that is how local sessions work today, `windows.rs`
+  `present_tool_tab`/`project_surface`, and it is wrong for remote
+  sessions: the value is absent, or after a take-over the desktop's stale
+  id).
+- **Client protocol** (`ClientRequest` in `crates/protocol`, a type of its
+  own, spoken only on a per-host socket `$XDG_RUNTIME_DIR/client-<hash of
+  host>.sock`; names only, never argv, surface ids or a host):
+  `open-project {project, members[]}`, `ensure-tab {project, session}`,
+  `focus-tab {session}`, `close {project}`. Which host a request comes from
+  is which socket it arrived on: a compromised host cannot speak for
+  another registered host. The local dend accepts `ensure-tab` only for a
+  session that is a member (name shape `<project>:<tool>`) of a project it
+  opened from that host. It does not require the session to be in
+  its polled `zmx list`: after a tool quit the session does not exist until
+  `attach-session` creates it, and the poll is up to 2 s stale. It builds
+  every local command itself.
+- **Channel directions.** R -> L is only the reverse socket. L -> R is
+  always `ssh host den <subcommand>` (`ping`, `list`, `claim`,
+  `attach-session`): fixed subcommands, every argument through `sh_quote`,
+  `BatchMode=yes`, no host-key bypass, covered by `ssh_argv_shapes`.
+- **Registration.** `den ssh` uses remote-driven mode only for a host added
+  with `den host add` (fingerprint pinned once, section 14). An
+  unregistered host gets the plain stateless session of section 13 and a
+  hint to run `den host add`.
+- Window liveness stays local (niri); focus events stay local (13.1).
+  Routed actions never touch the host compositor, so the "accepted the
+  focus action but no focus event followed" warning cannot come from them.
+
+### 13.2.1 Scenario trace - open a project on the desktop from the laptop
+
+Actors: CLI (local `den`), L (local dend), R (remote dend), W (the
+`den remote-attach` wrapper that runs in every remote tab). Status: **old** =
+works with existing code, **new** = to build.
+
+| #  | Step                                  | Who -> message                                                                                                    | Status |
+| -- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------ |
+| 1  | `den ssh desktop`: probe              | CLI -> L `ssh`; L runs `ssh desktop den ping --json` -> `{proto, compositor}`; protocol mismatch is a clear error | new    |
+| 2  | project picker                        | CLI runs `ssh desktop den list --json`, groups by project, shows one row per project (fzf)                        | new (`den pick` is a flat session list today) |
+| 3  | no projects                           | picker ends in a remote shell with a route; `n` there goes R -> L `open-project`                                  | new    |
+| 4  | pick `xy`                             | CLI -> L `open-remote-project {desktop, xy, surface}`; L takes the member list (master first) from its polled table of the host | new    |
+| 5  | build the window                      | the fresh terminal is not a den session, so there is nothing to kill: the CLI `exec`s W for the master in its own tab, L adds the other members with `+new-tab --surface-id=<calling terminal>`, each running W. Without `GHOSTTY_SURFACE_ID` (not Ghostty) a new window opens instead. The window and its place survive | new (new-tab, tokens: old) |
+| 6  | tab wrapper W                         | W reads its own `GHOSTTY_SURFACE_ID`, registers `{host, session, surface}` with L, then loops `ssh -t host den attach-session <name>` with `-R` route socket, `ServerAliveInterval=5`, `ServerAliveCountMax=3` | new |
+| 7  | take-over                             | L -> R over ssh: `den claim <project>`; R closes its own window for the project (niri) and tells other routes to `close`. Last opener owns | new (R closing its niri window: old) |
+| 8  | quit lazygit (`q`)                    | session ends, ssh exits 0, W exits, tab closes; R sees the session gone in its poll                               | old poll, new W |
+| 9  | close the tab (Ctrl+W)                | tab closes, ssh dies, session keeps running, `clients=0`                                                          | old    |
+| 10 | reopen lazygit                        | shell in a tab: `den tool lazygit` -> R. Caller has a route, so R sends L `ensure-tab {xy, xy:lazygit}` on that route. L resolves the surface of `desktop/xy` from its own table and opens a tab running W. After step 8 the session is created fresh by `den attach-session` on the host; after step 9 it is reattached | new |
+| 11 | yazi -> nvim                          | `nvim-open` finds the nvim socket under the host's `$XDG_RUNTIME_DIR` via `$DEN_PROJECT`: purely remote, **works unchanged**. Then R -> L `focus-tab {xy:nvim}`; L finds the surface W registered and runs `present-surface` | open works (old); tab switch new |
+| 12 | connection drop                       | ssh exits 255: W shows "reconnecting...", retries with backoff, then reattaches. Any other exit code ends the tab. Retries are capped, and 255 before the first successful attach (auth failure, host-key mismatch) stops at once with the ssh error. A drop never reopens the host window | new |
+
+Rules this trace makes explicit:
+
+- **Names, not argv.** W runs `den attach-session <name>` on the host, so the
+  host's own den builds the command line from its own config. The route
+  never carries a command. This needs `den` on the PATH of a non-interactive
+  ssh on the host (to verify; fall back to an absolute path in the host
+  registry).
+- **Tab close vs. tool quit** differ on purpose: Ctrl+W detaches (session
+  stays, `den tool lazygit` reattaches), `q` ends the session (it is
+  created fresh).
+- **Take-over is symmetric.** Opening on the desktop later closes the
+  laptop tabs through the route. Last opener owns the project window.
+- **Acceptance test:** steps 8 -> 10 -> 11 exactly as described by the user
+  (close lazygit, reopen it, three tabs again, yazi opens the file in the
+  nvim tab and the view switches to it).
+
+**Refused case:** `den ssh` from inside a den session errors out (see the
+entry rules above). There is no mixing of local and remote tabs in one
+window.
+
+**To verify before building:** `zmx detach` semantics for another client
+(help says "Detach all clients", takes no session name, so take-over by R
+closing its own window is the plan); whether `den-workspace.nvim`'s `edit`
+already calls `den focus` after opening (decides if step 11's tab switch
+exists today as a local-only action).
+
+### 13.2.2 Decisions (2026-12-14)
+
+1. **Refuse inside den, fresh terminal becomes the window.** No nesting,
+   no mixed local/remote tabs, no thin-window swap.
+2. **Compositor required on the host, for now.** Remote-driven mode needs
+   a running dend (niri session) on the host; otherwise `den ssh` degrades
+   to a plain remote zmx session. The target includes displayless
+   servers, so the next step is a compositor-less dend started on demand
+   over ssh (`dend --headless`, exits with the last client, lock/socket
+   check against a niri-started dend). Nothing in 13.2 may assume a
+   compositor on the host; routing and the client protocol are
+   compositor-independent.
+3. **Picker only.** Connecting opens nothing but the picked project;
+   other sessions are listed.
+4. **Reverse socket accepted**, trust edge and mitigations as in 14.
+5. **Brain on the host.** Remote dend decides, local dend draws.
+6. **Take-over.** Opening a project on the laptop closes the host's window
+   for it; the last opener owns it.
+7. **Auto-reconnect** in the tab wrapper, capped (see trace step 12).
+
+### 13.2.3 Build order
+
+Each slice ends end-to-end testable against the real desktop (`ssh
+localhost` is no test: both dends would share one `XDG_RUNTIME_DIR`).
+
+1. `den ssh`: refuse inside den; human output instead of raw JSON.
+2. Host side: `den ping --json`, `den attach-session <name>`; check
+   `den` is on a non-interactive PATH.
+3. `den remote-attach` (W: surface registration, capped reconnect, no `-R`
+   yet), projects-only picker, open the project's tabs (trace 1, 2, 4,
+   5, 6, 8, 9, 12).
+4. `den-client.sock`, `-R` with a nonce, `ensure-tab`, `focus-tab` (trace
+   3, 10, 11 = acceptance test).
+5. Take-over (trace 7).
+6. Headless dend.
+
+CLI list (section 6) and `docs/protocol.md` get every new command and
+`den-client.sock` in the same slice that adds them (`--json` and exit
+codes are a stable contract).
+
+### 13.2.4 Implementation status (2026-12-14)
+
+Built and unit-tested with fakes (no real niri, Ghostty or second machine
+was involved yet): build-order slices 1 to 5. That is the refusal inside
+den, `den ping`, `den attach-session`, `den remote-attach` (surface
+registration, capped reconnect), the projects-only picker, per-host client
+sockets, `-R` route with nonce, routed `open`/`tool`/`focus`,
+`ensure-tab`/`focus-tab`/`open-project`/`close`, take-over both ways
+(`den claim`, `take_back`).
+
+Not built: slice 6 (compositor-less dend); 13.3 (bare hosts); cleaning up
+stale `den-client-*.sock` files on the host. Known limits: from a panel or
+key binding (no terminal) `den ssh` opens the plain session in a new
+window, not the project picker; a panel click or `den focus host/xy` on a
+remote project still goes through the old `attach_window` path (a raw,
+unrouted window); the fresh terminal's window is not registered in the
+window registry, so the registry does not know it; if the probe fails
+during a reconnect, the tab reconnects without a route and later actions
+fall back to the host screen.
+
+Switching to the nvim tab after yazi: today this is not a den action (the
+`nvim-open`/`den-workspace` flow never calls `den focus`; yazi quitting
+closes its tab and the terminal shows a neighbour). Remote-driven mode
+keeps exactly that parity. An explicit switch would be a `den focus` from
+the plugin: it is a routed `focus` already and needs nothing more here.
+
+Remote commands now use `env "$(command -v den ...)"`, also for `zmx`
+(`REMOTE_ZMX`): fish, a common login shell, refuses a command
+substitution in command position, which the previous form used.
+
+Acceptance (trace steps 8, 10, 11) needs a real run against the desktop:
+close lazygit, reopen it with `den tool lazygit`, three tabs again, yazi
+opens the file in the nvim tab and the view switches to it.
+
+### 13.3 Hosts without den (bare hosts) - open
+
+I want my own tools on hosts that lack them (nvim with my config first).
+What counts as "my tools" and how they reach the host is not decided.
+Candidates, cheapest first:
+
+1. `den edit host:path`: local nvim with local config on remote files via
+   sshfs (existing `tools = "local"` idea); terminal stays remote.
+2. A named tool list shimmed on the remote to run locally over a channel.
+3. Bootstrap den and the config into the host home (then it is a den host).
+
+No implementation until one of these is chosen. Bare hosts keep working as
+in section 13 meanwhile.
+
 ## 14. Security model
 
 den invents no crypto and opens no ports: every remote channel is a plain
-outbound `ssh`/`scp` call, so the security model is "your ssh config, never
+`ssh`/`scp` call (plus, in remote-driven mode 13.2, one reverse unix socket
+over the same connection), so the security model is "your ssh config, never
 weakened."
+
+**New trust edge (13.2):** the reverse socket lets any process running as
+your user on the host - and root there - send requests to a socket of your
+local dend. This is more than "whoever can log in as you gets the
+sessions": a compromised host can now ask your screen to open tabs.
+What limits it, all implemented:
+
+- the socket speaks `ClientRequest` only (`open-project`, `ensure-tab`,
+  `focus-tab`, `close`), a type of its own; every other op fails to parse;
+- requests carry session *names*, never argv, surface ids or a host. The
+  local dend builds every command itself (`den remote-attach <host>
+  <name>`, which runs `ssh ... den attach-session <name>`); the command a
+  session runs is decided by the host's own config on the host;
+- the host is the socket, not a field: each registered host has its own
+  local socket `$XDG_RUNTIME_DIR/client-<hash>.sock`, and a host's
+  connection only reaches that socket, so a compromised host cannot act
+  for another registered host;
+- `ensure-tab` works only for a session of a project this dend opened from
+  that host (name shape `<project>:<tool>`); `open-project` needs member
+  names of that project, at most 32;
+- a host may open at most 60 tabs or windows per minute;
+- the per-host local sockets are owned by the user (0600, private dir) and
+  live as long as dend does; the remote end of a route exists only while
+  its ssh connection does.
+
+What it does not limit: a compromised host can still open up to 60 tabs a
+minute showing sessions of its own, and it can read and write those
+sessions (it owns them anyway).
 
 **Trust:** whoever can log in as you on a server gets its sessions - the same
 trust as Rex's SSH transport. The remote zmx socket lives in the remote user's
@@ -561,7 +832,8 @@ are advisory routing, not authority: dend re-validates the name (one plain
 session name, no `:`, no control characters), requires that the project
 already has sessions, and fails closed otherwise - a project is never created
 from env. The uid check on `den.sock` stays the only trust boundary. The
-variables are not forwarded over ssh.
+variables are not forwarded over ssh; the remote dend sets them itself for
+sessions it creates on the host.
 
 ### 14.1 Flaws to prevent
 

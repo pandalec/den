@@ -99,6 +99,17 @@ enum Command {
     },
     /// Pick a session with fzf and focus it
     Pick,
+    /// Report protocol version and capabilities (`den ssh` asks this of a host)
+    Ping {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create or attach a session by name (what remote tabs run on the host)
+    AttachSession { session: String },
+    /// Keep one tab of a remote project attached; reconnects when ssh drops
+    RemoteAttach { host: String, session: String },
+    /// Close this machine's own window of a project (another screen took it)
+    Claim { project: String },
     /// Hold until this zmx session has a client, then exec the command
     Gate {
         #[arg(last = true)]
@@ -165,11 +176,23 @@ fn main() -> std::process::ExitCode {
     if let Command::Gate { cmd } = &cli.command {
         return run_gate(cmd);
     }
+    if let Command::RemoteAttach { host, session } = &cli.command {
+        return run_remote_attach(host, session);
+    }
+    if let Command::AttachSession { session } = &cli.command {
+        return run_attach_session(session);
+    }
     if let Command::Config {
         command: ConfigCommand::Check { path },
     } = &cli.command
     {
         return run_config_check(path.as_deref());
+    }
+    if matches!(cli.command, Command::Ssh { .. })
+        && let Some(message) = nested_ssh_error(std::env::var("DEN_SESSION").ok().as_deref())
+    {
+        eprintln!("den: {message}");
+        return std::process::ExitCode::FAILURE;
     }
     let req = match build_request(&cli.command) {
         Ok(Some(request)) => request,
@@ -183,10 +206,11 @@ fn main() -> std::process::ExitCode {
     let json = matches!(
         cli.command,
         Command::List { json: true, .. }
+            | Command::Ping { json: true }
             | Command::Dirs { json: true }
             | Command::Status { json: true, .. }
     );
-    let reply = match request(req) {
+    let reply = match request_with_skew_fallback(req) {
         Ok(reply) => reply,
         Err(down) => {
             eprintln!("den: {down}");
@@ -195,6 +219,12 @@ fn main() -> std::process::ExitCode {
     };
     if matches!(cli.command, Command::Pick) {
         return std::process::ExitCode::from(exit_code(&reply));
+    }
+    if let Reply::Ok(value) = &reply
+        && matches!(cli.command, Command::Ssh { .. })
+        && value.get("mode").and_then(|m| m.as_str()) == Some("den")
+    {
+        return run_ssh_den(value);
     }
     if let Reply::Ok(value) = &reply
         && matches!(cli.command, Command::Open { .. })
@@ -253,9 +283,316 @@ fn run_attach(attach: &serde_json::Value) -> bool {
         cmd.current_dir(dir);
     }
     cmd.env_remove("ZMX_SESSION");
+    // The route is a fact about this connection, not about the session:
+    // the session must not carry it into later attaches.
+    cmd.env_remove("DEN_ROUTE");
+    if let Some(vars) = attach.get("env").and_then(|e| e.as_array()) {
+        for var in vars.iter().filter_map(|v| v.as_str()) {
+            if let Some((key, value)) = var.split_once('=') {
+                cmd.env(key, value);
+            }
+        }
+    }
     let err = cmd.exec();
     eprintln!("den: open: could not attach to {session}: {err}");
     false
+}
+
+/// Sends `request`, wrapped as `routed` when it is made inside a den
+/// session. A dend that still runs the previous build does not know that
+/// wrapper (it answers "malformed request"): then the plain request goes,
+/// so `n`, `den tool` and the editor keys keep working until dend restarts.
+fn request_with_skew_fallback(plain: Request) -> Result<Reply, client::DaemonDown> {
+    let wrapped = routed(plain.clone(), std::env::var("DEN_SESSION").ok().as_deref());
+    if wrapped == plain {
+        return request(plain);
+    }
+    match request(wrapped)? {
+        Reply::Err(error) if is_unknown_request(&error) => request(plain),
+        reply => Ok(reply),
+    }
+}
+
+/// The daemon could not parse the request: it is older than this CLI.
+fn is_unknown_request(error: &den_protocol::ApiError) -> bool {
+    error.code == den_protocol::ErrorCode::Io && error.message.starts_with("malformed request")
+}
+
+/// Window actions made inside a den session say which session asked, so a
+/// session attached from another screen draws on that screen.
+fn routed(request: Request, from: Option<&str>) -> Request {
+    match (request, from.filter(|f| !f.is_empty())) {
+        (
+            request @ (Request::Open { .. } | Request::Tool { .. } | Request::Focus { .. }),
+            Some(from),
+        ) => Request::Routed {
+            from: from.to_string(),
+            request: Box::new(request),
+        },
+        (request, _) => request,
+    }
+}
+
+/// `den attach-session <name>`: what a remote tab runs on the host. The
+/// host's own dend turns the name into the session (and its command).
+fn run_attach_session(session: &str) -> std::process::ExitCode {
+    let route = std::env::var("DEN_ROUTE").ok().filter(|r| !r.is_empty());
+    let reply = match request(Request::AttachSession {
+        session: session.to_string(),
+        route,
+    }) {
+        Ok(reply) => reply,
+        Err(down) => {
+            eprintln!("den: {down}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    match &reply {
+        Reply::Ok(value) => match value.get("attach") {
+            Some(attach) if run_attach(attach) => std::process::ExitCode::SUCCESS,
+            _ => std::process::ExitCode::FAILURE,
+        },
+        Reply::Err(_) => {
+            print_reply(&reply, false);
+            std::process::ExitCode::from(exit_code(&reply))
+        }
+    }
+}
+
+/// How a `den remote-attach` run ended, and what to do about it.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// The session ended or was detached: close the tab.
+    Done,
+    Retry(std::time::Duration),
+    /// Give up; ssh has printed why.
+    Fail,
+}
+
+/// A run shorter than this never got as far as an attached session
+/// (ConnectTimeout is 5 s), so its 255 is a failure to connect.
+const CONNECTED_AFTER: std::time::Duration = std::time::Duration::from_secs(7);
+const MAX_QUICK_FAILURES: u32 = 12;
+
+#[derive(Default)]
+struct Reconnect {
+    connected_once: bool,
+    quick_failures: u32,
+}
+
+impl Reconnect {
+    /// ssh exits 255 for every connection-level failure: a dropped link, but
+    /// also a rejected key or a changed host key. Only a link that carried a
+    /// session before is retried; one that never did stops at once, so a
+    /// wrong key is not hammered forever. Any other exit code is the remote
+    /// command's own: the session ended.
+    fn next(&mut self, code: Option<i32>, ran: std::time::Duration) -> Step {
+        if code != Some(255) {
+            return Step::Done;
+        }
+        if ran >= CONNECTED_AFTER {
+            self.connected_once = true;
+            self.quick_failures = 0;
+        } else {
+            self.quick_failures += 1;
+        }
+        if !self.connected_once || self.quick_failures >= MAX_QUICK_FAILURES {
+            return Step::Fail;
+        }
+        let secs = 1u64 << self.quick_failures.min(4);
+        Step::Retry(std::time::Duration::from_secs(secs))
+    }
+}
+
+/// `den remote-attach <host> <session>`: the process of every tab of a
+/// remote project. It registers this tab's own surface with the local dend,
+/// then runs the ssh the dend hands out, again after a dropped connection.
+fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
+    let surface = std::env::var("GHOSTTY_SURFACE_ID")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let mut state = Reconnect::default();
+    let mut code = std::process::ExitCode::SUCCESS;
+    loop {
+        let reply = match request(Request::RemoteArgv {
+            host: host.to_string(),
+            session: session.to_string(),
+            surface: surface.clone(),
+            pid: Some(std::process::id()),
+        }) {
+            Ok(reply) => reply,
+            Err(down) => {
+                eprintln!("den: {down}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let argv: Vec<String> = match &reply {
+            Reply::Ok(value) => value
+                .get("argv")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Reply::Err(_) => {
+                print_reply(&reply, false);
+                return std::process::ExitCode::from(exit_code(&reply));
+            }
+        };
+        let Some((program, args)) = argv.split_first() else {
+            eprintln!("den: the daemon sent no ssh command");
+            return std::process::ExitCode::FAILURE;
+        };
+        let started = std::time::Instant::now();
+        let status = std::process::Command::new(program).args(args).status();
+        let exit = match &status {
+            Ok(status) => status.code(),
+            Err(e) => {
+                eprintln!("den: cannot run {program}: {e}");
+                code = std::process::ExitCode::FAILURE;
+                break;
+            }
+        };
+        match state.next(exit, started.elapsed()) {
+            Step::Done => break,
+            Step::Fail => {
+                code = std::process::ExitCode::FAILURE;
+                break;
+            }
+            Step::Retry(wait) => {
+                eprintln!(
+                    "\r\nden: connection to {host} lost, reconnecting in {}s ...",
+                    wait.as_secs()
+                );
+                std::thread::sleep(wait);
+            }
+        }
+    }
+    let _ = request(Request::RemoteTabGone {
+        host: host.to_string(),
+        session: session.to_string(),
+    });
+    code
+}
+
+/// The project picker of `den ssh` on a host that runs den: projects only.
+fn pick_project(projects: &[serde_json::Value]) -> Result<Option<String>, String> {
+    let mut fzf = std::process::Command::new("fzf")
+        .args([
+            "--delimiter",
+            "\t",
+            "--with-nth",
+            "2..",
+            "--layout",
+            "reverse",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|_| "den ssh: fzf not installed (needed to pick a project)".to_string())?;
+    {
+        let stdin = fzf.stdin.as_mut().expect("fzf stdin");
+        for project in projects {
+            let name = project["name"].as_str().unwrap_or_default();
+            let state = if project["attached"].as_bool() == Some(true) {
+                "attached"
+            } else {
+                "detached"
+            };
+            let _ = writeln!(
+                stdin,
+                "{name}\t{}\t{state}\t{} sessions",
+                project["display"].as_str().unwrap_or(name),
+                project["sessions"].as_u64().unwrap_or(0)
+            );
+        }
+    }
+    fzf.stdin = None;
+    let output = fzf.wait_with_output().map_err(|e| e.to_string())?;
+    let choice = String::from_utf8_lossy(&output.stdout);
+    Ok(choice
+        .lines()
+        .next()
+        .and_then(|line| line.split('\t').next())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string))
+}
+
+/// `den ssh <host>` on a host that runs den: pick a project, then this
+/// terminal becomes the project's first tab and the rest open beside it.
+fn run_ssh_den(value: &serde_json::Value) -> std::process::ExitCode {
+    use std::io::IsTerminal;
+    use std::os::unix::process::CommandExt;
+    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+        eprintln!("den: den ssh needs a terminal to pick a project");
+        return std::process::ExitCode::FAILURE;
+    }
+    let host = value["host"].as_str().unwrap_or_default();
+    let projects = value["projects"].as_array().cloned().unwrap_or_default();
+    if projects.is_empty() {
+        // Nothing to pick: a shell on the host (with a route, so `n` works).
+        let shell = value["shell"].as_str().unwrap_or_default();
+        let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
+        let err = std::process::Command::new(program)
+            .args(["remote-attach", host, shell])
+            .exec();
+        eprintln!("den: cannot start the tab wrapper: {err}");
+        return std::process::ExitCode::FAILURE;
+    }
+    let project = match pick_project(&projects) {
+        Ok(Some(project)) => project,
+        Ok(None) => return std::process::ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("den: {message}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let reply = match request(Request::OpenRemoteProject {
+        host: host.to_string(),
+        project,
+        surface: std::env::var("GHOSTTY_SURFACE_ID")
+            .ok()
+            .filter(|s| !s.is_empty()),
+    }) {
+        Ok(reply) => reply,
+        Err(down) => {
+            eprintln!("den: {down}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let Reply::Ok(value) = &reply else {
+        print_reply(&reply, false);
+        return std::process::ExitCode::from(exit_code(&reply));
+    };
+    for error in value["errors"].as_array().into_iter().flatten() {
+        if let Some(error) = error.as_str() {
+            eprintln!("den: {error}");
+        }
+    }
+    let argv: Vec<&str> = value["attach"]["argv"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
+    let Some((_, args)) = argv.split_first() else {
+        eprintln!("den: the daemon sent no attach command");
+        return std::process::ExitCode::FAILURE;
+    };
+    // This binary, not whatever `den` PATH resolves to.
+    let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
+    let err = std::process::Command::new(program).args(args).exec();
+    eprintln!("den: cannot start the tab wrapper: {err}");
+    std::process::ExitCode::FAILURE
+}
+
+/// `den ssh` from inside a den session would nest one session in another
+/// (like tmux in tmux), so it refuses; a fresh terminal has no `DEN_SESSION`.
+fn nested_ssh_error(den_session: Option<&str>) -> Option<String> {
+    let session = den_session.filter(|s| !s.is_empty())?;
+    Some(format!(
+        "already inside a den project ({session}); open a fresh terminal and run den ssh there"
+    ))
 }
 
 fn print_command_output(command: &Command, reply: &Reply, json: bool) {
@@ -316,6 +653,30 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             }
         }
         Command::Open { .. } => {
+            let session = value.get("session").and_then(|s| s.as_str());
+            let existing = value.get("existing").and_then(|e| e.as_bool());
+            match (session, existing) {
+                (Some(session), Some(true)) => println!("{session} already open"),
+                (Some(session), Some(false)) => println!("opened {session}"),
+                _ => print_reply(reply, json),
+            }
+        }
+        Command::Ping { .. } => {
+            println!(
+                "protocol {} - den {} - compositor {}",
+                value["protocol_version"],
+                value["version"].as_str().unwrap_or("?"),
+                if value["compositor"].as_bool() == Some(true) {
+                    "yes"
+                } else {
+                    "no"
+                }
+            );
+        }
+        Command::Ssh { .. } => {
+            if let Some(hint) = value.get("hint").and_then(|h| h.as_str()) {
+                eprintln!("den: {hint}");
+            }
             let session = value.get("session").and_then(|s| s.as_str());
             let existing = value.get("existing").and_then(|e| e.as_bool());
             match (session, existing) {
@@ -696,6 +1057,9 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Ssh { host, args } => Request::Ssh {
             host: host.clone(),
             args: args.clone(),
+            // The project picker needs a terminal; from a panel or a key
+            // binding the plain session (in a new window) is what it was.
+            plain: !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()),
         },
         Command::Focus { session } => Request::Focus {
             session: session.clone(),
@@ -782,7 +1146,13 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Pick => {
             return pick();
         }
-        Command::Gate { .. } => return Ok(None),
+        Command::Gate { .. } | Command::AttachSession { .. } | Command::RemoteAttach { .. } => {
+            return Ok(None);
+        }
+        Command::Ping { .. } => Request::Ping,
+        Command::Claim { project } => Request::Claim {
+            project: project.clone(),
+        },
         Command::Config {
             command: ConfigCommand::Reload,
         } => Request::ConfigReload,
@@ -884,6 +1254,112 @@ fn pick() -> Result<Option<Request>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_parse_failure_counts_as_an_older_daemon() {
+        use den_protocol::{ApiError, ErrorCode};
+        assert!(super::is_unknown_request(&ApiError::new(
+            ErrorCode::Io,
+            "malformed request: unknown variant `routed`"
+        )));
+        assert!(!super::is_unknown_request(&ApiError::new(
+            ErrorCode::Io,
+            "tool requires a directory"
+        )));
+        assert!(!super::is_unknown_request(&ApiError::new(
+            ErrorCode::NotFound,
+            "malformed request"
+        )));
+    }
+
+    #[test]
+    fn window_actions_name_the_asking_session_and_nothing_else_does() {
+        let open = || den_protocol::Request::Open {
+            dir: Some("/p".to_string()),
+            cmd: vec![],
+            attach: false,
+        };
+        match super::routed(open(), Some("abcd1234-den")) {
+            den_protocol::Request::Routed { from, request } => {
+                assert_eq!(from, "abcd1234-den");
+                assert_eq!(*request, open());
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(super::routed(open(), None), open());
+        assert_eq!(super::routed(open(), Some("")), open());
+        assert_eq!(
+            super::routed(den_protocol::Request::Ping, Some("x")),
+            den_protocol::Request::Ping
+        );
+    }
+
+    use std::time::Duration;
+
+    #[test]
+    fn reconnect_never_retries_a_link_that_never_attached() {
+        let mut state = super::Reconnect::default();
+        assert_eq!(
+            state.next(Some(255), Duration::from_millis(300)),
+            super::Step::Fail
+        );
+    }
+
+    #[test]
+    fn reconnect_retries_a_dropped_link_with_backoff_and_gives_up() {
+        let mut state = super::Reconnect::default();
+        // A long-lived connection drops: retry.
+        assert_eq!(
+            state.next(Some(255), Duration::from_secs(60)),
+            super::Step::Retry(Duration::from_secs(1))
+        );
+        // The host stays away: quick failures back off, then stop.
+        let mut waits = Vec::new();
+        let mut last = super::Step::Done;
+        for _ in 0..20 {
+            last = state.next(Some(255), Duration::from_secs(1));
+            match &last {
+                super::Step::Retry(wait) => waits.push(wait.as_secs()),
+                _ => break,
+            }
+        }
+        assert_eq!(last, super::Step::Fail);
+        // 2, 4, 8, then 16 s apart: about three minutes in all, enough for
+        // wifi to come back after a resume.
+        assert_eq!(waits.len(), 11);
+        assert_eq!(waits[..4], [2, 4, 8, 16]);
+        assert!(waits[3..].iter().all(|w| *w == 16));
+    }
+
+    #[test]
+    fn reconnect_treats_any_other_exit_as_the_session_ending() {
+        let mut state = super::Reconnect {
+            connected_once: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            state.next(Some(0), Duration::from_secs(5)),
+            super::Step::Done
+        );
+        assert_eq!(
+            state.next(Some(1), Duration::from_secs(5)),
+            super::Step::Done
+        );
+        assert_eq!(state.next(None, Duration::from_secs(5)), super::Step::Done);
+    }
+
+    #[test]
+    fn ssh_refuses_inside_a_den_session() {
+        let message = super::nested_ssh_error(Some("abc12345-den")).expect("refused");
+        assert!(message.contains("abc12345-den"), "{message}");
+        assert!(message.contains("fresh terminal"), "{message}");
+    }
+
+    #[test]
+    fn ssh_is_allowed_outside_a_den_session() {
+        assert_eq!(super::nested_ssh_error(None), None);
+        assert_eq!(super::nested_ssh_error(Some("")), None);
+    }
+
     use super::{event_line, osc_title, resolve_dir};
 
     #[test]

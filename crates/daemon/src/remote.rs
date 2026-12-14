@@ -166,7 +166,9 @@ pub fn sh_quote(s: &str) -> String {
     format!("'{escaped}'")
 }
 
-pub const REMOTE_ZMX: &str = "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\"";
+/// `env` carries the substitution as an argument: fish (a login shell ssh
+/// runs the command through) refuses `"$(...)"` in command position.
+pub const REMOTE_ZMX: &str = "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\"";
 
 pub fn zmx_remote_command(argv: &[String]) -> String {
     let mut parts: Vec<String> = argv.iter().map(|a| sh_quote(a)).collect();
@@ -246,6 +248,78 @@ pub fn ssh_open_argv(
             zmx_remote_command(&zmx_attach_argv(session, labels, cmd, false))
         ),
     )
+}
+
+/// Where a remote `den` lives: on PATH, else the user's local bin (a
+/// non-interactive ssh often has a short PATH).
+pub const REMOTE_DEN: &str = "env \"$(command -v den || echo $HOME/.local/bin/den)\"";
+
+/// `den <args>` as one remote command string; every argument is quoted.
+pub fn den_remote_command(args: &[&str]) -> String {
+    let quoted: Vec<String> = args.iter().map(|a| sh_quote(a)).collect();
+    format!("{REMOTE_DEN} {}", quoted.join(" "))
+}
+
+/// A reverse unix-socket forward carrying the display route: connections to
+/// `remote_sock` on the host reach `local_sock` here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteForward {
+    pub remote_sock: String,
+    pub local_sock: String,
+}
+
+/// The interactive ssh one tab of a remote project runs: a forced tty, no
+/// ControlMaster (a `-R` forward registered on a shared master would
+/// outlive the tab), host keys checked as always. The host's own den builds
+/// the session command from its own config (`attach-session`), so no
+/// command line crosses the wire - only a session name.
+pub fn ssh_tab_argv(host: &str, session: &str, route: Option<&RouteForward>) -> Vec<String> {
+    let mut argv = vec!["ssh".to_string(), "-t".to_string()];
+    for opt in [
+        "BatchMode=yes",
+        "ConnectTimeout=5",
+        "ServerAliveInterval=5",
+        "ServerAliveCountMax=3",
+        "ControlPath=none",
+    ] {
+        argv.push("-o".to_string());
+        argv.push(opt.to_string());
+    }
+    let mut command = den_remote_command(&["attach-session", session]);
+    if let Some(route) = route {
+        argv.push("-R".to_string());
+        argv.push(format!("{}:{}", route.remote_sock, route.local_sock));
+        command = format!("DEN_ROUTE={} {command}", sh_quote(&route.remote_sock));
+    }
+    argv.push("--".to_string());
+    argv.push(host.to_string());
+    argv.push(command);
+    argv
+}
+
+/// What `den ping --json` on a host reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DenProbe {
+    pub protocol_version: u32,
+    pub compositor: bool,
+    /// The host dend's runtime directory (`XDG_RUNTIME_DIR` there), where
+    /// the reverse route socket goes.
+    pub runtime_dir: Option<String>,
+}
+
+/// Parses `den ping --json` output; `None` for anything else, so a host
+/// without den (or with an unrelated `den`) is never mistaken for one.
+pub fn parse_ping(output: &str) -> Option<DenProbe> {
+    let value: serde_json::Value = serde_json::from_str(output.trim()).ok()?;
+    Some(DenProbe {
+        protocol_version: u32::try_from(value.get("protocol_version")?.as_u64()?).ok()?,
+        compositor: value.get("compositor")?.as_bool()?,
+        runtime_dir: value
+            .get("runtime_dir")
+            .and_then(|v| v.as_str())
+            .filter(|d| d.starts_with('/') && !d.chars().any(char::is_control))
+            .map(str::to_string),
+    })
 }
 
 #[async_trait::async_trait]
@@ -344,6 +418,32 @@ impl SshRemotes {
     pub async fn list(&self, host: &str) -> Result<Vec<ZmxSession>, RemoteError> {
         let output = self.must_succeed(&ssh_list_argv(host), None).await?;
         Ok(parse_list(&stdout_string(&output)))
+    }
+
+    /// Asks the host's den (`den ping --json`). `Ok(None)`: the host is
+    /// reachable but runs no (compatible) den; `Err`: ssh itself failed.
+    pub async fn probe(&self, host: &str) -> Result<Option<DenProbe>, RemoteError> {
+        let argv = self.remote(host, &den_remote_command(&["ping", "--json"]));
+        let output = self
+            .runner
+            .run(&argv, None)
+            .await
+            .map_err(RemoteError::Unreachable)?;
+        if output.status.code() == Some(255) {
+            return Err(RemoteError::Unreachable(stderr_string(&output)));
+        }
+        if !output.status.success() {
+            return Ok(None);
+        }
+        Ok(parse_ping(&stdout_string(&output)))
+    }
+
+    /// Asks the host's den to close its own window of `project`.
+    pub async fn claim(&self, host: &str, project: &str) -> Result<(), RemoteError> {
+        let command = den_remote_command(&["claim", project]);
+        self.must_succeed(&self.remote(host, &command), None)
+            .await?;
+        Ok(())
     }
 
     pub async fn kill(&self, host: &str, names: &[String]) -> Result<(), RemoteError> {
@@ -774,7 +874,7 @@ mod tests {
         );
         assert_eq!(
             zmx_remote_command(&argv),
-            "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels 'kind=project dir=/home/p/my projects' abcd1234-den nvim"
+            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels 'kind=project dir=/home/p/my projects' abcd1234-den nvim"
         );
     }
 
@@ -786,7 +886,7 @@ mod tests {
         assert!(list.contains(&"ControlPersist=600".to_string()));
         assert_eq!(
             *list.last().unwrap(),
-            "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\" list".to_string()
+            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" list".to_string()
         );
 
         let attach = ssh_attach_argv(
@@ -798,7 +898,7 @@ mod tests {
         assert_eq!(attach[0], "ssh");
         assert_eq!(
             *attach.last().unwrap(),
-            "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels kind=ssh ssh-pandale.de"
+            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels kind=ssh ssh-pandale.de"
                 .to_string()
         );
 
@@ -811,8 +911,66 @@ mod tests {
         );
         assert_eq!(
             *open.last().unwrap(),
-            "cd ~/Git/den && exec \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den nvim"
+            "cd ~/Git/den && exec env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den nvim"
         );
+    }
+
+    #[test]
+    fn tab_argv_has_a_tty_no_shared_master_and_only_a_session_name() {
+        let argv = ssh_tab_argv("p@desktop", "abcd1234-den:lazygit", None);
+        assert_eq!(argv[0], "ssh");
+        assert!(argv.contains(&"-t".to_string()));
+        assert!(argv.contains(&"BatchMode=yes".to_string()));
+        assert!(argv.contains(&"ControlPath=none".to_string()));
+        assert!(
+            !argv
+                .iter()
+                .any(|a| a.contains("StrictHostKeyChecking") || a.contains("UserKnownHostsFile"))
+        );
+        let dash = argv.iter().position(|a| a == "--").unwrap();
+        assert_eq!(argv[dash + 1], "p@desktop");
+        assert_eq!(
+            argv.last().unwrap(),
+            "env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den:lazygit"
+        );
+    }
+
+    #[test]
+    fn tab_argv_forwards_the_route_and_quotes_hostile_names() {
+        let route = RouteForward {
+            remote_sock: "/run/user/1000/den/client-ab12.sock".to_string(),
+            local_sock: "/run/user/1000/den-client.sock".to_string(),
+        };
+        let argv = ssh_tab_argv("p@desktop", "x; rm -rf ~", Some(&route));
+        let r = argv.iter().position(|a| a == "-R").unwrap();
+        assert_eq!(
+            argv[r + 1],
+            "/run/user/1000/den/client-ab12.sock:/run/user/1000/den-client.sock"
+        );
+        let command = argv.last().unwrap();
+        assert!(command.starts_with("DEN_ROUTE=/run/user/1000/den/client-ab12.sock "));
+        assert!(
+            command.ends_with("attach-session 'x; rm -rf ~'"),
+            "{command}"
+        );
+    }
+
+    #[test]
+    fn ping_output_is_parsed_strictly() {
+        let ok = parse_ping(
+            "{\"protocol_version\":1,\"compositor\":true,\"runtime_dir\":\"/run/user/1000\"}\n",
+        )
+        .unwrap();
+        assert_eq!(ok.protocol_version, 1);
+        assert!(ok.compositor);
+        assert_eq!(ok.runtime_dir.as_deref(), Some("/run/user/1000"));
+        assert_eq!(parse_ping("den: command not found"), None);
+        assert_eq!(parse_ping("{\"protocol_version\":1}"), None);
+        let bad_dir = parse_ping(
+            "{\"protocol_version\":1,\"compositor\":false,\"runtime_dir\":\"rel\\u0007\"}",
+        )
+        .unwrap();
+        assert_eq!(bad_dir.runtime_dir, None);
     }
 
     #[test]
@@ -852,7 +1010,7 @@ mod tests {
         );
         assert_eq!(
             *open.last().unwrap(),
-            "cd '/srv/my projects; rm -rf' && exec \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den nvim"
+            "cd '/srv/my projects; rm -rf' && exec env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den nvim"
         );
     }
 }

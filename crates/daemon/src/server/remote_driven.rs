@@ -1,0 +1,1148 @@
+//! Remote-driven mode: a host that runs den is used from this machine. The
+//! host dend decides (projects, tools, config); this dend only draws the
+//! windows and tabs (see docs/den-design.md, 13.2).
+//!
+//! Local surfaces of remote tabs are never read from a remote session's
+//! environment (that value is absent, or a stale id of another screen): the
+//! tab wrapper `den remote-attach` registers its own.
+
+use super::*;
+use crate::remote::{DenProbe, RouteForward, ssh_tab_argv};
+use den_protocol::ClientRequest;
+
+const PROBE_TTL: Duration = Duration::from_secs(30);
+const PENDING_TTL: Duration = Duration::from_secs(60);
+/// More members than this in one request is not a project.
+const MAX_MEMBERS: usize = 32;
+/// Tabs and windows one host may open here per minute.
+const CLIENT_BUDGET: usize = 60;
+
+/// The local surface of one tab of a remote project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemoteTab {
+    pub project: String,
+    pub surface: String,
+    pub pid: Option<u32>,
+}
+
+/// What the next `attach-session` of a name starts: the host's own answer
+/// to a routed `den tool` / `den open`, so only the name crosses the route.
+pub(super) struct PendingSpec {
+    dir: Option<PathBuf>,
+    argv: Vec<String>,
+    labels: Vec<String>,
+    env: Vec<(String, String)>,
+    at: std::time::Instant,
+}
+
+/// Why a routed action could not be drawn on the client screen.
+enum RouteFail {
+    /// The route is dead (ssh gone): fall back to this machine's screen.
+    Down(String),
+    /// Not a routable request after all (a remote path, say).
+    Local,
+    Api(ApiError),
+}
+
+impl From<ApiError> for RouteFail {
+    fn from(error: ApiError) -> Self {
+        RouteFail::Api(error)
+    }
+}
+
+/// Whether `session` is the project session or one of its `project:tool`
+/// sessions, judged by name alone (the only thing a route carries).
+fn member_name(session: &str, project: &str) -> bool {
+    session == project
+        || session
+            .strip_prefix(project)
+            .is_some_and(|rest| rest.starts_with(':') && rest.len() > 1)
+}
+
+/// One session name, nothing that could reach a path, option or terminal.
+pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
+    if den_protocol::zmx::session_socket(name).is_none()
+        || name.starts_with('-')
+        || name.len() > 200
+        || name.chars().any(|c| c.is_control())
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid session name {name:?}"),
+        ));
+    }
+    Ok(())
+}
+
+/// The project a session belongs to: its `project` label, the part before
+/// the tool colon, or the session itself.
+pub(super) fn project_of(session: &ZmxSession) -> String {
+    session
+        .labels
+        .get("project")
+        .cloned()
+        .or_else(|| naming::project_of_tool(&session.name).map(str::to_string))
+        .unwrap_or_else(|| session.name.clone())
+}
+
+impl<S: Sessions + 'static> Daemon<S> {
+    pub(super) fn ping(&self) -> Reply {
+        Reply::ok(serde_json::json!({
+            "protocol_version": PROTOCOL_VERSION,
+            "version": env!("CARGO_PKG_VERSION"),
+            "backend": self.coupler.backend(),
+            "compositor": self.coupler.backend() != "none",
+            "runtime_dir": std::env::var("XDG_RUNTIME_DIR").ok(),
+        }))
+    }
+
+    /// Whether `host` runs a compatible den, cached for a short while so a
+    /// burst of requests does not become a burst of ssh connections.
+    pub(super) async fn probe_host(&self, host: &str) -> Result<Option<DenProbe>, ApiError> {
+        if let Some((at, probe)) = self.probes.lock().await.get(host)
+            && at.elapsed() < PROBE_TTL
+        {
+            return Ok(probe.clone());
+        }
+        let probe = self
+            .host_state
+            .remotes
+            .probe(host)
+            .await
+            .map_err(remote_error)?;
+        self.probes
+            .lock()
+            .await
+            .insert(host.to_string(), (std::time::Instant::now(), probe.clone()));
+        Ok(probe)
+    }
+
+    /// A host this dend may drive: registered (its key was pinned by
+    /// `den host add`), never an arbitrary name from a request.
+    pub(super) async fn registered_host(&self, host: &str) -> Result<(), ApiError> {
+        check_host(host)?;
+        if !self.host_state.hosts.read().await.contains(host) {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("host {host} is not registered - `den host add {host}` first"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The projects of `host` as seen in the polled table, oldest first:
+    /// `(project, attached, sessions)`.
+    pub(super) async fn host_projects(&self, host: &str) -> Vec<(String, bool, usize)> {
+        let table = self.table.read().await;
+        let Some(sessions) = table.host_table(host) else {
+            return Vec::new();
+        };
+        let mut projects: BTreeMap<String, (u64, bool, usize)> = BTreeMap::new();
+        for session in sessions {
+            match naming::classify(&session.name, &session.labels, &session.cmd) {
+                SessionKind::Project | SessionKind::Tool => {}
+                SessionKind::Ssh | SessionKind::Other => continue,
+            }
+            let entry = projects
+                .entry(project_of(session))
+                .or_insert((u64::MAX, false, 0));
+            entry.0 = entry.0.min(session.created);
+            entry.1 |= session.clients > 0;
+            entry.2 += 1;
+        }
+        let mut out: Vec<(String, (u64, bool, usize))> = projects.into_iter().collect();
+        out.sort_by_key(|(name, (created, _, _))| (*created, name.clone()));
+        out.into_iter()
+            .map(|(name, (_, attached, count))| (name, attached, count))
+            .collect()
+    }
+
+    /// The members of `project` on `host`, master first (the project
+    /// session itself, else the oldest), then the tools in creation order.
+    pub(super) async fn host_members(&self, host: &str, project: &str) -> Vec<ZmxSession> {
+        let table = self.table.read().await;
+        let mut members: Vec<ZmxSession> = table
+            .host_table(host)
+            .into_iter()
+            .flatten()
+            .filter(|s| naming::is_member(s, project))
+            .cloned()
+            .collect();
+        members.sort_by_key(|s| (s.name != project, s.created));
+        members
+    }
+
+    /// `den ssh <host>` on a registered host that runs den: the projects to
+    /// pick from. `None` means "use the plain session".
+    pub(super) async fn den_mode_reply(&self, host: &str) -> Option<Reply> {
+        let probe = match self.probe_host(host).await {
+            Ok(Some(probe)) => probe,
+            Ok(None) => return None,
+            Err(e) => {
+                tracing::debug!("probe {host}: {}", e.message);
+                return None;
+            }
+        };
+        if !probe.compositor || probe.protocol_version != PROTOCOL_VERSION {
+            tracing::info!(
+                "{host}: den without compositor or protocol {} (want {PROTOCOL_VERSION}); plain session",
+                probe.protocol_version
+            );
+            return None;
+        }
+        let projects = self.host_projects(host).await;
+        let projects: Vec<serde_json::Value> = projects
+            .into_iter()
+            .map(|(name, attached, sessions)| {
+                serde_json::json!({
+                    "name": name,
+                    "display": naming::project_display(&name),
+                    "attached": attached,
+                    "sessions": sessions,
+                })
+            })
+            .collect();
+        // With no project to pick, the terminal becomes a shell on the host
+        // that still has a route, so `n` there opens a project on this screen.
+        Some(Reply::ok(serde_json::json!({
+            "mode": "den",
+            "host": host,
+            "projects": projects,
+            "shell": naming::ssh_name(host),
+        })))
+    }
+
+    /// Create-or-attach by name, on this (the host) side. The command of a
+    /// new tool session comes from this machine's own config; nothing but a
+    /// name arrives from the client.
+    pub(super) async fn attach_session(
+        &self,
+        session: &str,
+        route: Option<String>,
+    ) -> Result<Reply, ApiError> {
+        check_session_name(session)?;
+        if let Some(route) = route {
+            self.bind_route(session, route).await;
+        }
+        if !self.exists(session).await
+            && let Err(err) = self.refresh_local().await
+        {
+            tracing::warn!("attach-session refresh failed: {err}");
+        }
+        let existing = {
+            let table = self.table.read().await;
+            table.local.iter().find(|s| s.name == session).cloned()
+        };
+        if existing.is_none()
+            && let Some(spec) = self.take_pending(session)
+        {
+            return Ok(Reply::ok(serde_json::json!({
+                "session": session,
+                "existing": false,
+                "attach": {
+                    "session": session,
+                    "dir": spec.dir.as_ref().map(|d| d.display().to_string()),
+                    "labels": spec.labels,
+                    "argv": spec.argv,
+                    "env": env_args(&spec.env),
+                },
+            })));
+        }
+        if let Some(found) = existing {
+            let project = project_of(&found);
+            let kind = naming::classify(&found.name, &found.labels, &found.cmd);
+            let env = env_for(session, Some(&project), kind);
+            return Ok(Reply::ok(serde_json::json!({
+                "session": session,
+                "existing": true,
+                "attach": {
+                    "session": session,
+                    "labels": Vec::<String>::new(),
+                    "argv": Vec::<String>::new(),
+                    "env": env_args(&env),
+                },
+            })));
+        }
+        if session.starts_with("ssh-") {
+            // A plain shell on this machine (the `den ssh` landing session
+            // of a host with no project yet): a shell, nothing else.
+            let shell = std::env::var("SHELL")
+                .ok()
+                .filter(|s| s.starts_with('/'))
+                .unwrap_or_else(|| "/bin/sh".to_string());
+            let env = env_for(session, None, SessionKind::Ssh);
+            return Ok(Reply::ok(serde_json::json!({
+                "session": session,
+                "existing": false,
+                "attach": {
+                    "session": session,
+                    "labels": ["kind=ssh"],
+                    "argv": [shell],
+                    "env": env_args(&env),
+                },
+            })));
+        }
+        let Some((project, tool)) = session.rsplit_once(':') else {
+            return Err(ApiError::new(
+                ErrorCode::NoSession,
+                format!("no session {session} here, and only tool sessions are created by name"),
+            ));
+        };
+        let project = self.known_project(project).await?;
+        let members = {
+            let table = self.table.read().await;
+            self.project_members(&table, &project)
+        };
+        let dir = members
+            .iter()
+            .find_map(crate::sessions::table_cwd_path)
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("project {project} has no known directory"),
+                )
+            })?;
+        let hash = project.split('-').next().unwrap_or_default().to_string();
+        let config = self.config();
+        let argv = match config.project.autostart.iter().find(|t| t.name == tool) {
+            Some(autostart) => autostart.argv_for(&dir, &hash),
+            None => Self::tool_command(tool),
+        };
+        ensure_socket_parents(&argv);
+        let labels = vec![
+            "kind=tool".to_string(),
+            format!("tool={tool}"),
+            format!("project={project}"),
+        ];
+        let env = env_for(session, Some(&project), SessionKind::Tool);
+        Ok(Reply::ok(serde_json::json!({
+            "session": session,
+            "existing": false,
+            "attach": {
+                "session": session,
+                "dir": dir.display().to_string(),
+                "labels": labels,
+                "argv": argv,
+                "env": env_args(&env),
+            },
+        })))
+    }
+
+    /// Records the local surface of a remote tab (from `den remote-attach`).
+    pub(super) async fn register_remote_tab(
+        &self,
+        host: &str,
+        session: &str,
+        surface: &str,
+        pid: Option<u32>,
+    ) {
+        let project = {
+            let table = self.table.read().await;
+            table
+                .host_table(host)
+                .and_then(|sessions| sessions.iter().find(|s| s.name == session))
+                .map(project_of)
+        }
+        .unwrap_or_else(|| {
+            naming::project_of_tool(session)
+                .unwrap_or(session)
+                .to_string()
+        });
+        // A tab that registers belongs to a project this dend shows: it
+        // stays addressable even after a dend restart lost the set.
+        self.opened
+            .lock_or_recover()
+            .insert((host.to_string(), project.clone()));
+        self.remote_tabs.lock_or_recover().insert(
+            (host.to_string(), session.to_string()),
+            RemoteTab {
+                project,
+                surface: surface.to_string(),
+                pid,
+            },
+        );
+    }
+
+    pub(super) fn forget_remote_tab(&self, host: &str, session: &str) {
+        self.remote_tabs
+            .lock_or_recover()
+            .remove(&(host.to_string(), session.to_string()));
+    }
+
+    /// A local surface of any tab of `project` on `host`: `+new-tab` on it
+    /// reaches the window all of them share.
+    pub(super) fn remote_project_surface(&self, host: &str, project: &str) -> Option<String> {
+        self.remote_tabs
+            .lock_or_recover()
+            .iter()
+            .find(|((h, _), tab)| h == host && tab.project == project)
+            .map(|(_, tab)| tab.surface.clone())
+    }
+
+    pub(super) fn remote_session_surface(&self, host: &str, session: &str) -> Option<String> {
+        self.remote_tabs
+            .lock_or_recover()
+            .get(&(host.to_string(), session.to_string()))
+            .map(|tab| tab.surface.clone())
+    }
+
+    /// The ssh argv for one tab wrapper run; registers the tab's surface.
+    pub(super) async fn remote_argv(
+        &self,
+        host: &str,
+        session: &str,
+        surface: Option<&str>,
+        pid: Option<u32>,
+    ) -> Result<Reply, ApiError> {
+        self.registered_host(host).await?;
+        check_session_name(session)?;
+        if let Some(surface) = surface {
+            if !crate::terminal::is_surface_id(surface) {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "invalid surface id",
+                ));
+            }
+            self.register_remote_tab(host, session, surface, pid).await;
+        }
+        let route = self.route_forward(host).await;
+        let argv = ssh_tab_argv(host, session, route.as_ref());
+        Ok(Reply::ok(serde_json::json!({ "argv": argv })))
+    }
+
+    /// The master of the project becomes the calling terminal; the other
+    /// members open as tabs of its window (or as windows, without a
+    /// surface to add tabs to).
+    pub(super) async fn open_remote_project(
+        &self,
+        host: &str,
+        project: &str,
+        surface: Option<&str>,
+    ) -> Result<Reply, ApiError> {
+        self.registered_host(host).await?;
+        let members = self.host_members(host, project).await;
+        let Some(master) = members.first() else {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("project {project} has no sessions on {host}"),
+            ));
+        };
+        let master_name = master.name.clone();
+        if let Some(surface) = surface {
+            if !crate::terminal::is_surface_id(surface) {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "invalid surface id",
+                ));
+            }
+            self.register_remote_tab(host, &master_name, surface, None)
+                .await;
+        }
+        self.opened
+            .lock_or_recover()
+            .insert((host.to_string(), project.to_string()));
+        // The project now lives on this screen: the host closes its own
+        // window of it (last opener owns). Best effort.
+        if let Err(e) = self.host_state.remotes.claim(host, project).await {
+            tracing::warn!("claim {project} on {host}: {}", e.message());
+        }
+        let mut errors = Vec::new();
+        for member in members.iter().skip(1) {
+            if let Err(e) = self.open_remote_tab(host, project, &member.name).await {
+                errors.push(format!("{}: {}", member.name, e.message));
+            }
+        }
+        Ok(Reply::ok(serde_json::json!({
+            "session": format!("{host}/{master_name}"),
+            "attach": {
+                "argv": ["den", "remote-attach", host, master_name],
+            },
+            "tabs": members.iter().skip(1).map(|m| m.name.clone()).collect::<Vec<_>>(),
+            "errors": errors,
+        })))
+    }
+
+    /// One more tab (or window) running the wrapper for `member`.
+    pub(super) async fn open_remote_tab(
+        &self,
+        host: &str,
+        project: &str,
+        member: &str,
+    ) -> Result<(), ApiError> {
+        let display = match member.rsplit_once(':') {
+            Some((_, tool)) if !tool.is_empty() => tool.to_string(),
+            _ => naming::project_display(member).to_string(),
+        };
+        // The host's poll lags: a tab opened now must not look detached.
+        self.mark_spawned(&format!("{host}/{member}")).await;
+        let wrapper = vec![
+            "den".to_string(),
+            "remote-attach".to_string(),
+            host.to_string(),
+            member.to_string(),
+        ];
+        let terminal = crate::terminal::current();
+        let title = self
+            .config()
+            .tab_title
+            .title_for(&display)
+            .map(|t| crate::token::sanitize(&t));
+        match self.remote_project_surface(host, project) {
+            Some(surface) => {
+                let argv = terminal.new_tab_argv(&surface, title.as_deref(), &wrapper);
+                // Two concurrent `+new-tab` calls race and one tab is lost.
+                let _serialized = self.tab_launch.lock().await;
+                self.sessions
+                    .launch("", None, &[], &argv)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+            }
+            None => {
+                let address = format!("{host}/{member}");
+                let token = self.registry.launch(&address).await?;
+                let window_title = crate::token::title_for(&token, &display);
+                let argv = terminal.new_window_argv(Some(&window_title), None, &wrapper);
+                self.sessions
+                    .launch(&window_title, None, &[], &argv)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+            }
+        }
+    }
+
+    /// The reverse forward for one connection to `host`: a fresh socket
+    /// name on the host (a stale file would block a fixed one, and the
+    /// sshd option that unlinks it is not ours to set) pointing at this
+    /// machine's client socket for that host. `None` when the host's den
+    /// did not say where its runtime directory is.
+    pub(super) async fn route_forward(&self, host: &str) -> Option<RouteForward> {
+        let probe = self.probe_host(host).await.ok().flatten()?;
+        let runtime = probe.runtime_dir?;
+        let local = self.client_socket(host)?;
+        let nonce = format!("{:016x}", rand::random::<u64>());
+        Some(RouteForward {
+            remote_sock: format!("{runtime}/den-client-{nonce}.sock"),
+            local_sock: local.display().to_string(),
+        })
+    }
+
+    /// This host's client socket, bound on first use. One socket per host:
+    /// which host a request comes from is which socket it came in on, never
+    /// what the request says.
+    fn client_socket(&self, host: &str) -> Option<PathBuf> {
+        let mut sockets = self.client_sockets.lock_or_recover();
+        if let Some(path) = sockets.get(host) {
+            return Some(path.clone());
+        }
+        let key = naming::argv_hash(&[host.to_string()]);
+        let path = den_protocol::socket::client_socket_path(&key).ok()?;
+        let _ = std::fs::remove_file(&path);
+        let listener = match UnixListener::bind(&path) {
+            Ok(listener) => listener,
+            Err(e) => {
+                tracing::warn!("client socket {}: {e}", path.display());
+                return None;
+            }
+        };
+        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
+            tracing::warn!("client socket {}: {e}", path.display());
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+        self.client_tx.send((host.to_string(), listener)).ok()?;
+        sockets.insert(host.to_string(), path.clone());
+        Some(path)
+    }
+
+    /// Whether `project` is drawn on another screen: on the client side,
+    /// one this dend opened from the host; on the host side, one with a
+    /// bound route. Automatic restores leave those alone.
+    pub(super) async fn remote_owned(&self, host: Option<&str>, project: &str) -> bool {
+        match host {
+            Some(host) => self
+                .opened
+                .lock_or_recover()
+                .contains(&(host.to_string(), project.to_string())),
+            None => self
+                .routes
+                .lock()
+                .await
+                .keys()
+                .any(|session| member_name(session, project)),
+        }
+    }
+
+    /// At most [`CLIENT_BUDGET`] tabs or windows per host per minute: a
+    /// compromised host cannot flood this screen.
+    fn spend_client_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
+        let mut budgets = self.client_budget.lock_or_recover();
+        let spent = budgets.entry(host.to_string()).or_default();
+        let now = std::time::Instant::now();
+        while spent
+            .front()
+            .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
+        {
+            spent.pop_front();
+        }
+        if spent.len() + cost > CLIENT_BUDGET {
+            return Err(ApiError::new(
+                ErrorCode::Io,
+                format!("{host} asked for too many windows; try again in a minute"),
+            ));
+        }
+        spent.extend(std::iter::repeat_n(now, cost));
+        Ok(())
+    }
+
+    /// Binds the display route a session was attached through.
+    pub(super) async fn bind_route(&self, session: &str, route: String) {
+        self.routes.lock().await.insert(session.to_string(), route);
+    }
+
+    async fn drop_route(&self, route: &str) {
+        self.routes.lock().await.retain(|_, r| r != route);
+    }
+
+    /// What a host's request means on this (the client) screen.
+    pub(super) async fn handle_client(
+        &self,
+        host: &str,
+        request: ClientRequest,
+    ) -> Result<Reply, ApiError> {
+        self.registered_host(host).await?;
+        match request {
+            ClientRequest::OpenProject { project, members } => {
+                check_session_name(&project)?;
+                if project.contains(':')
+                    || members.is_empty()
+                    || members.len() > MAX_MEMBERS
+                    || members.iter().any(|m| !member_name(m, &project))
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidArgument,
+                        "a project and its members, by name",
+                    ));
+                }
+                for member in &members {
+                    check_session_name(member)?;
+                }
+                self.spend_client_budget(host, members.len())?;
+                self.opened
+                    .lock_or_recover()
+                    .insert((host.to_string(), project.clone()));
+                // A fresh window: forget what an older one registered.
+                self.remote_tabs
+                    .lock_or_recover()
+                    .retain(|(h, _), tab| !(h == host && tab.project == project));
+                self.open_remote_project_window(host, &project, &members)
+                    .await?;
+                Ok(Reply::ok(serde_json::json!({ "opened": members })))
+            }
+            ClientRequest::EnsureTab { project, session } => {
+                self.require_opened(host, &project, &session)?;
+                self.spend_client_budget(host, 1)?;
+                self.open_remote_tab(host, &project, &session).await?;
+                Ok(Reply::ok(serde_json::json!({ "tab": session })))
+            }
+            ClientRequest::FocusTab { session } => {
+                check_session_name(&session)?;
+                let Some(surface) = self.remote_session_surface(host, &session) else {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        format!("no tab of {session} here"),
+                    ));
+                };
+                let Some(argv) = crate::terminal::current().present_argv(&surface) else {
+                    return Err(ApiError::new(
+                        ErrorCode::Unsupported,
+                        "this terminal cannot bring a tab forward",
+                    ));
+                };
+                self.sessions
+                    .launch("", None, &[], &argv)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+                Ok(Reply::ok(serde_json::json!({ "focused": session })))
+            }
+            ClientRequest::Close { project } => {
+                check_session_name(&project)?;
+                if !self
+                    .opened
+                    .lock_or_recover()
+                    .contains(&(host.to_string(), project.clone()))
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        format!("project {project} is not open here"),
+                    ));
+                }
+                let tabs: Vec<(String, u32)> = {
+                    let mut tabs = self.remote_tabs.lock_or_recover();
+                    let mine: Vec<(String, u32)> = tabs
+                        .iter()
+                        .filter(|((h, _), tab)| h == host && tab.project == project)
+                        .filter_map(|((_, session), tab)| Some((session.clone(), tab.pid?)))
+                        .collect();
+                    tabs.retain(|(h, _), tab| !(h == host && tab.project == project));
+                    mine
+                };
+                self.opened
+                    .lock_or_recover()
+                    .remove(&(host.to_string(), project));
+                for (session, pid) in &tabs {
+                    close_wrapper(pid, host, session).await;
+                }
+                Ok(Reply::ok(serde_json::json!({ "closed": tabs.len() })))
+            }
+        }
+    }
+
+    /// A request may add a tab only to a project this dend opened from that
+    /// host, and only for one of that project's own sessions.
+    fn require_opened(&self, host: &str, project: &str, session: &str) -> Result<(), ApiError> {
+        check_session_name(project)?;
+        check_session_name(session)?;
+        if !member_name(session, project)
+            || !self
+                .opened
+                .lock_or_recover()
+                .contains(&(host.to_string(), project.to_string()))
+        {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("project {project} is not open from {host} here"),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The first member as a window, the rest as tabs once that window's
+    /// wrapper has reported its surface.
+    async fn open_remote_project_window(
+        &self,
+        host: &str,
+        project: &str,
+        members: &[String],
+    ) -> Result<(), ApiError> {
+        let Some((first, rest)) = members.split_first() else {
+            return Ok(());
+        };
+        self.open_remote_tab(host, project, first).await?;
+        for _ in 0..40 {
+            if self.remote_project_surface(host, project).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        for member in rest {
+            if let Err(e) = self.open_remote_tab(host, project, member).await {
+                tracing::warn!("{host}/{member}: {}", e.message);
+            }
+        }
+        Ok(())
+    }
+
+    // ---- the host side: draw on the screen a session was attached from ----
+
+    async fn route_for(&self, session: &str) -> Option<String> {
+        self.routes.lock().await.get(session).cloned()
+    }
+
+    async fn send_route(&self, route: &str, request: &ClientRequest) -> Result<Reply, RouteFail> {
+        let down = |what: String| RouteFail::Down(what);
+        let stream =
+            match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(route)).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(e)) => return Err(down(e.to_string())),
+                Err(_) => return Err(down("connect timed out".to_string())),
+            };
+        let (rd, mut wr) = stream.into_split();
+        let mut line = serde_json::to_string(request).expect("client request serializes");
+        line.push('\n');
+        wr.write_all(line.as_bytes())
+            .await
+            .map_err(|e| down(e.to_string()))?;
+        let mut lines = BufReader::new(rd).lines();
+        let reply = match tokio::time::timeout(Duration::from_secs(20), lines.next_line()).await {
+            Ok(Ok(Some(reply))) => reply,
+            Ok(Ok(None)) => return Err(down("route closed".to_string())),
+            Ok(Err(e)) => return Err(down(e.to_string())),
+            Err(_) => return Err(down("route timed out".to_string())),
+        };
+        match serde_json::from_str::<Reply>(&reply) {
+            Ok(Reply::Err(error)) => Err(RouteFail::Api(error)),
+            Ok(reply) => Ok(reply),
+            Err(e) => Err(down(format!("bad reply: {e}"))),
+        }
+    }
+
+    /// A request made inside session `from`: drawn on the screen that
+    /// session was attached from, if there is a live route to it.
+    pub(super) async fn handle_routed(
+        &self,
+        from: &str,
+        request: Request,
+    ) -> Result<Reply, ApiError> {
+        let Some(route) = self.route_for(from).await else {
+            return Box::pin(self.try_handle(request)).await;
+        };
+        let routed = match request.clone() {
+            Request::Tool {
+                name,
+                dir,
+                project,
+                argv,
+                env,
+            } => {
+                self.routed_tool(&route, name, dir, project, argv, env)
+                    .await
+            }
+            Request::Focus { session } => self.routed_focus(&route, &session).await,
+            Request::Open { dir, cmd, .. } => self.routed_open(&route, dir, cmd).await,
+            _ => Err(RouteFail::Local),
+        };
+        match routed {
+            Ok(reply) => Ok(reply),
+            Err(RouteFail::Api(error)) => Err(error),
+            Err(RouteFail::Down(why)) => {
+                tracing::warn!("route {route} is down ({why}); drawing on this screen");
+                self.drop_route(&route).await;
+                Box::pin(self.try_handle(request)).await
+            }
+            Err(RouteFail::Local) => Box::pin(self.try_handle(request)).await,
+        }
+    }
+
+    fn add_pending(&self, session: &str, spec: PendingSpec) {
+        let mut pending = self.pending.lock_or_recover();
+        pending.retain(|_, p| p.at.elapsed() < PENDING_TTL);
+        pending.insert(session.to_string(), spec);
+    }
+
+    fn take_pending(&self, session: &str) -> Option<PendingSpec> {
+        let mut pending = self.pending.lock_or_recover();
+        pending.retain(|_, p| p.at.elapsed() < PENDING_TTL);
+        pending.remove(session)
+    }
+
+    async fn local_session(&self, name: &str) -> Option<ZmxSession> {
+        if !self.exists(name).await
+            && let Err(err) = self.refresh_local().await
+        {
+            tracing::warn!("routed refresh failed: {err}");
+        }
+        self.table
+            .read()
+            .await
+            .local
+            .iter()
+            .find(|s| s.name == name)
+            .cloned()
+    }
+
+    async fn routed_tool(
+        &self,
+        route: &str,
+        name: String,
+        dir: Option<String>,
+        project: Option<String>,
+        argv: Vec<String>,
+        env: Vec<String>,
+    ) -> Result<Reply, RouteFail> {
+        let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
+        let path = local_dir(&dir)?;
+        let project = match project {
+            Some(project) => self.known_project(&project).await?,
+            None => naming::project_name(&path),
+        };
+        let session = naming::tool_name(&project, &name);
+        let found = self.local_session(&session).await;
+        let attached = found.as_ref().is_some_and(|s| self.is_attached(s));
+        if attached {
+            self.send_route(
+                route,
+                &ClientRequest::FocusTab {
+                    session: session.clone(),
+                },
+            )
+            .await?;
+        } else {
+            if found.is_none() {
+                let command = if argv.is_empty() {
+                    Self::tool_command(&name)
+                } else {
+                    argv
+                };
+                ensure_socket_parents(&command);
+                let mut vars = env_for(&session, Some(&project), SessionKind::Tool);
+                vars.extend(
+                    env.iter()
+                        .filter_map(|e| e.split_once('='))
+                        .map(|(k, v)| (k.to_string(), v.to_string())),
+                );
+                self.add_pending(
+                    &session,
+                    PendingSpec {
+                        dir: Some(path),
+                        argv: command,
+                        labels: vec![
+                            "kind=tool".to_string(),
+                            format!("tool={name}"),
+                            format!("project={project}"),
+                        ],
+                        env: vars,
+                        at: std::time::Instant::now(),
+                    },
+                );
+            }
+            self.send_route(
+                route,
+                &ClientRequest::EnsureTab {
+                    project: project.clone(),
+                    session: session.clone(),
+                },
+            )
+            .await?;
+        }
+        Ok(Reply::ok(
+            serde_json::json!({ "session": session, "existing": found.is_some() }),
+        ))
+    }
+
+    async fn routed_focus(&self, route: &str, wanted: &str) -> Result<Reply, RouteFail> {
+        let target = self.resolve(wanted).await?;
+        if target.host.is_some() {
+            return Err(RouteFail::Local);
+        }
+        let Some(found) = self.local_session(&target.session).await else {
+            return Err(RouteFail::Local);
+        };
+        let project = project_of(&found);
+        if self.is_attached(&found) {
+            self.send_route(
+                route,
+                &ClientRequest::FocusTab {
+                    session: found.name.clone(),
+                },
+            )
+            .await?;
+        } else {
+            self.send_route(
+                route,
+                &ClientRequest::EnsureTab {
+                    project,
+                    session: found.name.clone(),
+                },
+            )
+            .await?;
+        }
+        Ok(Reply::ok(
+            serde_json::json!({ "session": found.name, "host": serde_json::Value::Null }),
+        ))
+    }
+
+    async fn routed_open(
+        &self,
+        route: &str,
+        dir: Option<String>,
+        cmd: Vec<String>,
+    ) -> Result<Reply, RouteFail> {
+        let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "open requires a directory"))?;
+        if self.parse_remote_dir(&dir).await?.is_some() {
+            return Err(RouteFail::Local);
+        }
+        let path = local_dir(&dir)?;
+        let name = naming::project_name(&path);
+        let existing: Vec<String> = {
+            let table = self.table.read().await;
+            let mut members = self.project_members(&table, &name);
+            members.sort_by_key(|s| (s.name != name, s.created));
+            members.into_iter().map(|s| s.name).collect()
+        };
+        let members = if existing.is_empty() {
+            self.plan_new_project(&name, &path, &cmd)
+        } else {
+            existing.clone()
+        };
+        // The project moves to the client's screen: this one lets go.
+        self.claim_local_window(&name).await;
+        self.send_route(
+            route,
+            &ClientRequest::OpenProject {
+                project: name.clone(),
+                members,
+            },
+        )
+        .await?;
+        Ok(Reply::ok(
+            serde_json::json!({ "session": name, "existing": !existing.is_empty() }),
+        ))
+    }
+
+    /// The sessions a new project starts with and the specs `attach-session`
+    /// will create them from: the autostart tools, or the launcher.
+    fn plan_new_project(&self, project: &str, path: &Path, cmd: &[String]) -> Vec<String> {
+        let config = self.config();
+        let hash = naming::dir_hash(path);
+        let mut plan: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
+        if !cmd.is_empty() {
+            plan.push((project.to_string(), None, cmd.to_vec()));
+        } else if config.project.autostart.is_empty() {
+            plan.push((project.to_string(), None, config.launcher.command.words()));
+        } else {
+            for tool in &config.project.autostart {
+                plan.push((
+                    naming::tool_name(project, &tool.name),
+                    Some(tool.name.clone()),
+                    tool.argv_for(path, &hash),
+                ));
+            }
+        }
+        let mut names = Vec::new();
+        for (session, tool, argv) in plan {
+            ensure_socket_parents(&argv);
+            let (kind, labels) = match &tool {
+                Some(tool) => (
+                    SessionKind::Tool,
+                    vec![
+                        "kind=tool".to_string(),
+                        format!("tool={tool}"),
+                        format!("project={project}"),
+                    ],
+                ),
+                None => (SessionKind::Project, vec!["kind=project".to_string()]),
+            };
+            self.add_pending(
+                &session,
+                PendingSpec {
+                    dir: Some(path.to_path_buf()),
+                    argv,
+                    labels,
+                    env: env_for(&session, Some(project), kind),
+                    at: std::time::Instant::now(),
+                },
+            );
+            names.push(session);
+        }
+        names
+    }
+
+    /// Closes this machine's own window of `project` (a client screen
+    /// takes it over). Best effort: no window is fine.
+    pub(super) async fn claim_local_window(&self, project: &str) {
+        if let Ok(FocusDecision::FocusWindow(id)) = self.registry.focus_query(project).await {
+            match self.coupler.close(id).await {
+                Ok(()) => tracing::info!("closed own window of {project} for a client screen"),
+                Err(e) => tracing::warn!("cannot close own window of {project}: {e}"),
+            }
+        }
+    }
+
+    /// The project is being used on this machine again: the client screens
+    /// that had it lose their tabs, and their routes go. Last opener owns.
+    pub(super) async fn take_back(&self, project: &str) {
+        let routes: Vec<String> = {
+            let routes = self.routes.lock().await;
+            let mut found: Vec<String> = routes
+                .iter()
+                .filter(|(session, _)| member_name(session, project))
+                .map(|(_, route)| route.clone())
+                .collect();
+            found.sort();
+            found.dedup();
+            found
+        };
+        for route in routes {
+            let request = ClientRequest::Close {
+                project: project.to_string(),
+            };
+            if let Err(RouteFail::Down(why)) = self.send_route(&route, &request).await {
+                tracing::debug!("take back {project}: route {route}: {why}");
+            }
+            self.drop_route(&route).await;
+        }
+    }
+}
+
+/// Ends a tab wrapper so its tab closes, after checking the pid still is
+/// that wrapper (pids are reused). `kill` is a command, not an FFI call.
+async fn close_wrapper(pid: &u32, host: &str, session: &str) {
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+        return;
+    };
+    let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+    let is_wrapper = args.len() >= 4
+        && args[args.len() - 4..args.len() - 1]
+            == [
+                b"remote-attach".as_slice(),
+                host.as_bytes(),
+                session.as_bytes(),
+            ];
+    if !is_wrapper {
+        return;
+    }
+    let _ = tokio::process::Command::new("kill")
+        .args(["-HUP", &pid.to_string()])
+        .status()
+        .await;
+}
+
+/// Serves one host's client socket. Only [`ClientRequest`] is spoken here;
+/// the host is the socket, not a field.
+pub(super) async fn serve_client_socket<S: Sessions + 'static>(
+    daemon: Arc<Daemon<S>>,
+    host: String,
+    listener: UnixListener,
+) {
+    let Ok(uid) = den_protocol::socket::current_uid() else {
+        return;
+    };
+    loop {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                tracing::warn!("client accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        if !matches!(stream.peer_cred(), Ok(cred) if cred.uid() == uid) {
+            continue;
+        }
+        let (daemon, host) = (daemon.clone(), host.clone());
+        tokio::spawn(async move {
+            let (rd, mut wr) = stream.into_split();
+            let mut lines = BufReader::new(rd).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let reply = match serde_json::from_str::<ClientRequest>(&line) {
+                    Ok(request) => match daemon.handle_client(&host, request).await {
+                        Ok(reply) => reply,
+                        Err(error) => Reply::Err(error),
+                    },
+                    Err(e) => Reply::Err(ApiError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("not a client request: {e}"),
+                    )),
+                };
+                let mut out = serde_json::to_string(&reply).expect("reply serializes");
+                out.push('\n');
+                if wr.write_all(out.as_bytes()).await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_names_are_one_plain_token() {
+        assert!(check_session_name("abcd1234-den:lazygit").is_ok());
+        for bad in ["", "..", "a/b", "-rf", "a\nb", "a\u{1b}[31m"] {
+            assert!(check_session_name(bad).is_err(), "{bad:?}");
+        }
+    }
+}
