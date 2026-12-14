@@ -262,12 +262,6 @@ impl NiriCoupler {
                     continue;
                 }
             };
-            let variant = serde_json::to_value(&event)
-                .ok()
-                .and_then(|v| v.as_object().map(|o| o.keys().next().cloned()))
-                .flatten()
-                .unwrap_or_default();
-            tracing::debug!("event received: {variant}");
             if let Some(wm_event) = state.apply(&event) {
                 tracing::debug!("wm event translated: {wm_event:?}");
                 tx.send(wm_event)
