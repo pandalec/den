@@ -226,7 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_all_timeout_returns_partial_data_without_eof() {
-        let dir = std::env::temp_dir().join(format!("den-zmx-ipc-noeof-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("zmx-ipc-noeof");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("fake.sock");
         let _ = std::fs::remove_file(&path);
@@ -237,9 +237,10 @@ mod tests {
             let (mut conn, _) = listener.accept().await.unwrap();
             let mut header = [0u8; 8];
             conn.read_exact(&mut header).await.unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             conn.write_all(&fixture).await.unwrap();
-            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            // Hold the connection open (no EOF) until the client gives up.
+            let mut rest = Vec::new();
+            let _ = conn.read_to_end(&mut rest).await;
         });
 
         let connected = tokio::net::UnixStream::connect(&path).await.unwrap();
@@ -252,7 +253,7 @@ mod tests {
             pending: VecDeque::new(),
             closed: false,
         };
-        let raw = read_all_timeout(stream, std::time::Duration::from_millis(400)).await;
+        let raw = read_all_timeout(stream, std::time::Duration::from_millis(300)).await;
         let expected: Vec<u8> = [
             b"\x1b]7501;ipc-2\x07FRAME-2\r\n".as_ref(),
             b"\x1b]7501;ipc-3\x07FRAME-3\r\n".as_ref(),
@@ -266,7 +267,7 @@ mod tests {
 
     #[tokio::test]
     async fn stream_yields_only_output_payload_bytes_from_a_fake_socket() {
-        let dir = std::env::temp_dir().join(format!("den-zmx-ipc-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("zmx-ipc");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("fake.sock");
         let _ = std::fs::remove_file(&path);
@@ -278,7 +279,6 @@ mod tests {
             let mut header = [0u8; 8];
             conn.read_exact(&mut header).await.unwrap();
             assert_eq!(header, tail_subscribe_header());
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             conn.write_all(&fixture).await.unwrap();
             conn.shutdown().await.unwrap();
         });

@@ -2057,7 +2057,7 @@ mod tests {
         table: Vec<ZmxSession>,
         on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
     ) -> Arc<Daemon<FakeSessions>> {
-        let dir = std::env::temp_dir().join(format!("den-server-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("server");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -2123,7 +2123,7 @@ mod tests {
     async fn remote_daemon(
         responses: Vec<(&'static str, std::process::Output)>,
     ) -> Arc<Daemon<FakeSessions>> {
-        let dir = std::env::temp_dir().join(format!("den-remote-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("remote");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -2233,8 +2233,7 @@ mod tests {
             }),
             RegistryActor::spawn(
                 {
-                    let dir =
-                        std::env::temp_dir().join(format!("den-status-{}", std::process::id()));
+                    let dir = crate::testutil::unique_dir("status");
                     std::fs::create_dir_all(&dir).unwrap();
                     let state = dir.join("registry.json");
                     std::fs::remove_file(&state).ok();
@@ -2249,7 +2248,7 @@ mod tests {
             HostState {
                 remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
                 hosts: RwLock::new(Hosts::default()),
-                hosts_file: std::env::temp_dir().join("den-status-hosts.toml"),
+                hosts_file: crate::testutil::unique_dir("status-hosts").join("hosts.toml"),
                 host_watch: watch::channel(Vec::<String>::new()).0,
             },
         )
@@ -2261,12 +2260,15 @@ mod tests {
                 tool_session("abcd1234-den:vibe"),
             ])
             .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             spawner.calls.lock().unwrap().clone(),
             vec!["abcd1234-den:vibe".to_string()],
             "only tool sessions get tails"
         );
+        crate::testutil::eventually("tail reports working", || {
+            daemon.status.get("abcd1234-den:vibe").as_deref() == Some("working")
+        })
+        .await;
 
         let reply = ask(&daemon, Request::Status { session: None }).await;
         let Reply::Ok(value) = reply else {
@@ -2302,7 +2304,6 @@ mod tests {
                 tool_session("abcd1234-den:vibe"),
             ])
             .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(!spawner.calls.lock().unwrap().is_empty());
         daemon.shutdown().await;
         assert!(
@@ -2685,11 +2686,7 @@ mod tests {
                 .await
                 .contains("panda@newhost.de")
         );
-        let saved = crate::hosts::Hosts::load(
-            &std::env::temp_dir()
-                .join(format!("den-remote-{}", std::process::id()))
-                .join("hosts.toml"),
-        );
+        let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file);
         assert!(saved.contains("panda@newhost.de"));
     }
 
@@ -2751,7 +2748,7 @@ mod tests {
                 Ok(fail_output("ssh: connect to host: No route to host"))
             }
         }
-        let dir = std::env::temp_dir().join(format!("den-remote-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("remote");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry2.json");
         std::fs::remove_file(&state).ok();
@@ -2849,7 +2846,7 @@ mod tests {
 
     #[tokio::test]
     async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
-        let dir = std::env::temp_dir().join(format!("den-focus-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("focus");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -2883,8 +2880,7 @@ mod tests {
             HostState {
                 remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
                 hosts: RwLock::new(Hosts::default()),
-                hosts_file: std::env::temp_dir()
-                    .join(format!("den-focus-hosts-{}.toml", std::process::id())),
+                hosts_file: crate::testutil::unique_dir("focus-hosts").join("hosts.toml"),
                 host_watch: host_tx,
             },
         ));
@@ -2949,7 +2945,7 @@ mod tests {
 
     #[tokio::test]
     async fn focus_verification_falls_back_to_compositor_snapshot() {
-        let dir = std::env::temp_dir().join(format!("den-snap-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("snap");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -2983,8 +2979,7 @@ mod tests {
             HostState {
                 remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
                 hosts: RwLock::new(Hosts::default()),
-                hosts_file: std::env::temp_dir()
-                    .join(format!("den-snap-hosts-{}.toml", std::process::id())),
+                hosts_file: crate::testutil::unique_dir("snap-hosts").join("hosts.toml"),
                 host_watch: host_tx,
             },
         ));
@@ -3141,7 +3136,7 @@ mod tests {
         surface_of: &str,
         config: Config,
     ) -> Arc<Daemon<FakeSessions>> {
-        let dir = std::env::temp_dir().join(format!("den-tool-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("tool");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -3170,7 +3165,7 @@ mod tests {
             env_var_errors: Mutex::new(vec![]),
         });
         let (host_tx, _) = watch::channel(Vec::<String>::new());
-        let dir2 = std::env::temp_dir().join(format!("den-tool-hosts-{}", std::process::id()));
+        let dir2 = crate::testutil::unique_dir("tool-hosts");
         std::fs::create_dir_all(&dir2).unwrap();
         Arc::new(Daemon::new(
             coupler,
@@ -3251,8 +3246,7 @@ mod tests {
         table: Vec<ZmxSession>,
         surface_of: &str,
     ) -> (Arc<Daemon<FakeSessions>>, Arc<HeldSpawner>) {
-        let sdir =
-            std::env::temp_dir().join(format!("den-tail-{}-{}", std::process::id(), table.len()));
+        let sdir = crate::testutil::unique_dir("tail");
         std::fs::create_dir_all(&sdir).unwrap();
         let state = sdir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -3299,7 +3293,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
-        let sdir = std::env::temp_dir().join(format!("den-resolve-{}", std::process::id()));
+        let sdir = crate::testutil::unique_dir("resolve");
         std::fs::create_dir_all(&sdir).unwrap();
         let state = sdir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -3408,7 +3402,7 @@ mod tests {
         let project = naming::project_name(std::path::Path::new(dir));
         let tool = format!("{project}:shell");
         let table = vec![session(&project, 1), session(&tool, 2)];
-        let sdir = std::env::temp_dir().join(format!("den-tool-focus-{}", std::process::id()));
+        let sdir = crate::testutil::unique_dir("tool-focus");
         std::fs::create_dir_all(&sdir).unwrap();
         let state = sdir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -3781,7 +3775,7 @@ mod tests {
         let project = naming::project_name(std::path::Path::new(dir));
         let tool = format!("{project}:shell");
         let table = vec![session(&project, 1), session(&tool, 2)];
-        let sdir = std::env::temp_dir().join(format!("den-present-{}", std::process::id()));
+        let sdir = crate::testutil::unique_dir("present");
         std::fs::create_dir_all(&sdir).unwrap();
         let state = sdir.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -4053,7 +4047,7 @@ mod tests {
 
     #[tokio::test]
     async fn events_stream_replays_then_tails_over_socket() {
-        let dir = std::env::temp_dir().join(format!("den-sock-events-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("sock-events");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("den.sock");
         std::fs::remove_file(&path).ok();
@@ -4063,9 +4057,9 @@ mod tests {
             session: "abcd1234-den".to_string(),
         });
         let server = tokio::spawn(serve(path.clone(), daemon.clone()));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(crate::testutil::connect(&path).await);
 
-        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut stream = crate::testutil::connect(&path).await;
         let request = serde_json::to_string(&Request::Events { since: Some(0) }).unwrap();
         stream
             .write_all(format!("{request}\n").as_bytes())
@@ -4097,12 +4091,12 @@ mod tests {
 
     #[tokio::test]
     async fn events_gap_on_ring_overflow_over_socket() {
-        let dir = std::env::temp_dir().join(format!("den-sock-gap-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("sock-gap");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("den.sock");
         std::fs::remove_file(&path).ok();
         let bus = crate::bus::EventBus::new(2, 64);
-        let dir2 = std::env::temp_dir().join(format!("den-gap-actor-{}", std::process::id()));
+        let dir2 = crate::testutil::unique_dir("gap-actor");
         std::fs::create_dir_all(&dir2).unwrap();
         let state = dir2.join("registry.json");
         std::fs::remove_file(&state).ok();
@@ -4133,7 +4127,7 @@ mod tests {
             },
         ));
         let server = tokio::spawn(serve(path.clone(), daemon.clone()));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(crate::testutil::connect(&path).await);
 
         for i in 0..3 {
             daemon.bus.publish(|seq| Event::StatusChanged {
@@ -4143,7 +4137,7 @@ mod tests {
             });
         }
 
-        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut stream = crate::testutil::connect(&path).await;
         let request = serde_json::to_string(&Request::Events { since: Some(0) }).unwrap();
         stream
             .write_all(format!("{request}\n").as_bytes())
@@ -4172,18 +4166,14 @@ mod tests {
 
     #[tokio::test]
     async fn socket_round_trip_and_permissions() {
-        let dir = std::env::temp_dir().join(format!("den-sock-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("sock");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("den.sock");
         std::fs::remove_file(&path).ok();
         let daemon = test_daemon(vec![session("abcd1234-den", 0)], Box::new(|_| {})).await;
         let server = tokio::spawn(serve(path.clone(), daemon.clone()));
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-
-        let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+        let mut stream = crate::testutil::connect(&path).await;
         let request = serde_json::to_string(&Request::DaemonStatus).unwrap();
         stream
             .write_all(format!("{request}\n").as_bytes())
@@ -4197,18 +4187,21 @@ mod tests {
             .unwrap();
         let reply: Reply = serde_json::from_str(&reply_line).unwrap();
         assert!(matches!(reply, Reply::Ok(_)));
+        // A reply means the accept loop runs, so the chmod after bind is done.
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
         server.abort();
     }
 
     #[tokio::test]
     async fn second_daemon_refuses_takeover() {
-        let dir = std::env::temp_dir().join(format!("den-take-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("take");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("den.sock");
         std::fs::remove_file(&path).ok();
         let daemon = test_daemon(vec![], Box::new(|_| {})).await;
         let server = tokio::spawn(serve(path.clone(), daemon.clone()));
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(crate::testutil::connect(&path).await);
 
         let daemon2 = test_daemon(vec![], Box::new(|_| {})).await;
         let result = serve(path.clone(), daemon2).await;

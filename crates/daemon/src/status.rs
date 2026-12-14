@@ -357,7 +357,7 @@ mod tests {
         tracker
             .update_table(vec!["abcd1234-den:vibe".to_string()])
             .await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        crate::testutil::eventually("tail ends", || tracker.tail_count() == 0).await;
         assert_eq!(
             fake.calls.lock().unwrap().clone(),
             vec!["abcd1234-den:vibe".to_string()]
@@ -396,17 +396,14 @@ mod tests {
         tracker
             .update_table(vec!["abcd1234-den:vibe".to_string()])
             .await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(fake.calls.lock().unwrap().len(), 1);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(
-            tracker.inner.tails.lock().unwrap().is_empty(),
-            "tail self-removes when the stream ends"
-        );
+        crate::testutil::eventually("tail self-removes when the stream ends", || {
+            tracker.inner.tails.lock().unwrap().is_empty()
+        })
+        .await;
         tracker
             .update_table(vec!["abcd1234-den:vibe".to_string()])
             .await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         assert_eq!(
             fake.calls.lock().unwrap().len(),
             2,
@@ -426,8 +423,10 @@ mod tests {
         tracker
             .update_table(vec!["abcd1234-den:vibe".to_string()])
             .await;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(tracker.get("abcd1234-den:vibe").is_some());
+        crate::testutil::eventually("status arrives", || {
+            tracker.get("abcd1234-den:vibe").is_some()
+        })
+        .await;
         tracker.update_table(vec![]).await;
         assert!(tracker.get("abcd1234-den:vibe").is_none());
         assert!(tracker.inner.tails.lock().unwrap().is_empty());

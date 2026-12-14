@@ -50,11 +50,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("den-hosts-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("hosts.toml");
-        std::fs::remove_file(&path).ok();
-        path
+        crate::testutil::unique_dir(&format!("hosts-{name}")).join("hosts.toml")
     }
 
     #[test]

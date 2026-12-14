@@ -106,6 +106,7 @@ mod tests {
         let stream = UnixStream::connect(&path).unwrap();
         let reply = request_on(stream, Request::DaemonStatus).unwrap();
         assert!(matches!(reply, Reply::Ok(_)));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

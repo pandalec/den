@@ -274,7 +274,6 @@ impl Coupler for NiriCoupler {
 mod tests {
     use super::*;
     use niri_ipc::{Event, WindowLayout};
-    use std::time::Duration;
     use tokio::io::{AsyncBufReadExt, BufReader};
     use tokio::net::UnixListener;
 
@@ -447,7 +446,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_over_wire() {
-        let dir = std::env::temp_dir().join(format!("den-test-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("test");
         let path = dir.join("snapshot.sock");
         std::fs::remove_file(&path).ok();
         std::fs::create_dir_all(&dir).unwrap();
@@ -467,7 +466,7 @@ mod tests {
 
     #[tokio::test]
     async fn focus_over_wire() {
-        let dir = std::env::temp_dir().join(format!("den-test-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("test");
         let path = dir.join("focus.sock");
         std::fs::remove_file(&path).ok();
         std::fs::create_dir_all(&dir).unwrap();
@@ -480,7 +479,7 @@ mod tests {
 
     #[tokio::test]
     async fn event_loop_translates_and_recovers_from_disconnect() {
-        let dir = std::env::temp_dir().join(format!("den-test-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("test");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("events.sock");
         std::fs::remove_file(&path).ok();
@@ -545,6 +544,5 @@ mod tests {
         let coupler = NiriCoupler::new("/nonexistent/den-test-missing.sock");
         let err = coupler.snapshot().await.unwrap_err();
         assert!(matches!(err, CouplerError::Unavailable(_)));
-        let _ = Duration::from_millis(1);
     }
 }

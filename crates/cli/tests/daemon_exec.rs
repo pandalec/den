@@ -27,6 +27,7 @@ fn den_daemon_execs_dend_from_path() {
         marker.exists(),
         "den daemon must exec dend (marker file was not created)"
     );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]

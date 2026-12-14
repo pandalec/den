@@ -1,0 +1,82 @@
+//! Test helpers: per-test scratch directories and deterministic waits.
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+const ROOT_PREFIX: &str = "den-test-";
+
+/// Per-process scratch root. Roots left behind by earlier test processes
+/// that are no longer alive are removed on first use, so test runs do not
+/// accumulate directories in the system temp dir.
+fn root() -> &'static Path {
+    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let tmp = std::env::temp_dir();
+        sweep_stale_roots(&tmp);
+        let root = tmp.join(format!("{ROOT_PREFIX}{}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create test root");
+        root
+    })
+}
+
+fn sweep_stale_roots(tmp: &Path) {
+    let Ok(entries) = std::fs::read_dir(tmp) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(ROOT_PREFIX))
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// A fresh, empty directory that no other test shares.
+pub(crate) fn unique_dir(tag: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = root().join(format!("{tag}-{n}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create test dir");
+    dir
+}
+
+/// Polls `check` until it holds, failing the test after a generous timeout.
+/// Replaces fixed sleeps, which are both slow and flaky under load.
+pub(crate) async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !check() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Connects to a unix socket, retrying until the listener is up.
+pub(crate) async fn connect(path: &Path) -> tokio::net::UnixStream {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::net::UnixStream::connect(path).await {
+            Ok(stream) => return stream,
+            Err(e) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "socket {} never came up: {e}",
+                    path.display()
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+    }
+}

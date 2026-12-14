@@ -218,7 +218,6 @@ async fn query<T>(
 mod tests {
     use super::*;
     use crate::token::title_for;
-    use std::time::Duration;
 
     async fn actor_with(state: &std::path::Path) -> RegistryActor {
         RegistryActor::spawn(state.to_path_buf(), EventBus::default()).await
@@ -226,7 +225,7 @@ mod tests {
 
     #[tokio::test]
     async fn launch_then_open_correlates_and_persists() {
-        let dir = std::env::temp_dir().join(format!("den-actor-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("launch.json");
         std::fs::remove_file(&state).ok();
@@ -243,7 +242,6 @@ mod tests {
                 focused: false,
             }))
             .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
 
         assert_eq!(
             actor.focus_query("abcd1234-den").await,
@@ -258,7 +256,7 @@ mod tests {
 
     #[tokio::test]
     async fn wm_events_publish_window_and_focus_events() {
-        let dir = std::env::temp_dir().join(format!("den-actor-bus-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("actor-bus");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("bus.json");
         std::fs::remove_file(&state).ok();
@@ -282,7 +280,7 @@ mod tests {
             })
             .await;
         actor.wm_event(WmEvent::Closed(WindowId(11))).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        actor.count().await; // barrier: every command above is processed
 
         let events = bus.subscribe(None);
         let names: Vec<String> = events
@@ -314,7 +312,7 @@ mod tests {
 
     #[tokio::test]
     async fn focus_watch_tracks_focus_events() {
-        let dir = std::env::temp_dir().join(format!("den-actor-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("watch.json");
         std::fs::remove_file(&state).ok();
@@ -343,7 +341,7 @@ mod tests {
 
     #[tokio::test]
     async fn state_reloads_across_actor_restarts() {
-        let dir = std::env::temp_dir().join(format!("den-actor-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("reload.json");
         std::fs::remove_file(&state).ok();
@@ -360,7 +358,7 @@ mod tests {
                 focused: false,
             }))
             .await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        actor.count().await; // barrier: the open is processed and persisted
 
         let actor2 = actor_with(&state).await;
         assert_eq!(
@@ -371,7 +369,7 @@ mod tests {
 
     #[tokio::test]
     async fn closed_window_reconciles_via_snapshot() {
-        let dir = std::env::temp_dir().join(format!("den-actor-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("reconcile.json");
         std::fs::remove_file(&state).ok();
@@ -389,7 +387,6 @@ mod tests {
             }))
             .await;
         actor.reconcile(vec![]).await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(false));
         assert_eq!(
             actor.focus_query("abcd1234-den").await,
@@ -399,7 +396,7 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_after_grace_and_drop_session() {
-        let dir = std::env::temp_dir().join(format!("den-actor-{}", std::process::id()));
+        let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("sweep.json");
         std::fs::remove_file(&state).ok();
@@ -407,15 +404,12 @@ mod tests {
         let actor = actor_with(&state).await;
         actor.launch("abcd1234-den", "den").await;
         actor.sweep().await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             actor.focus_query("abcd1234-den").await,
             FocusDecision::Reattach
         );
 
         actor.drop_session("abcd1234-den").await;
-        tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(actor.count().await, 0);
-        let _ = GRACE_WINDOW_MS;
     }
 }

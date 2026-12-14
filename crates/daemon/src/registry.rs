@@ -303,20 +303,19 @@ mod tests {
     #[test]
     fn correlation_via_opened_with_title() {
         let mut r = Registry::new();
-        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let (_, title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(7, &title)), NOW + 10);
         assert_eq!(
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(7))
         );
         assert_eq!(events.len(), 1);
-        let _ = token;
     }
 
     #[test]
     fn correlation_via_title_changed_inside_grace() {
         let mut r = Registry::new();
-        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let (_, title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(
             &WmEvent::TitleChanged {
                 id: WindowId(9),
@@ -329,13 +328,12 @@ mod tests {
             FocusDecision::FocusWindow(WindowId(9))
         );
         assert_eq!(events.len(), 1);
-        let _ = token;
     }
 
     #[test]
     fn correlation_after_grace_via_identity_not_deadline() {
         let mut r = Registry::new();
-        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let (_, title) = launched(&mut r, "abcd1234-proj");
         let expired = r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
         assert_eq!(expired.len(), 1);
         let events = r.on_event(
@@ -350,13 +348,12 @@ mod tests {
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(3))
         );
-        let _ = token;
     }
 
     #[test]
     fn window_after_grace_without_events_caught_by_snapshot_sweep() {
         let mut r = Registry::new();
-        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let (_, title) = launched(&mut r, "abcd1234-proj");
         r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
         let summary = r.reconcile(&[window(3, &title)]);
         assert_eq!(summary.late_matched, 1);
@@ -364,7 +361,6 @@ mod tests {
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(3))
         );
-        let _ = token;
     }
 
     #[test]
@@ -470,7 +466,7 @@ mod tests {
     #[test]
     fn opened_again_after_correlation_updates_title() {
         let mut r = Registry::new();
-        let (token, title) = launched(&mut r, "abcd1234-proj");
+        let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)), NOW);
         let new_title = format!("{title} [build]");
         r.on_event(&WmEvent::Opened(window(5, &new_title)), NOW + 5);
@@ -479,7 +475,6 @@ mod tests {
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
-        let _ = token;
     }
 
     #[test]

@@ -427,7 +427,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
 
     #[test]
     fn ensure_socket_parents_creates_missing_parents_and_skips_non_sockets() {
-        let base = std::env::temp_dir().join(format!("den-sock-test-{}", std::process::id()));
+        let base = crate::testutil::unique_dir("sock-test");
         let _ = std::fs::remove_dir_all(&base);
         let sock = base.join("nested").join("x.sock");
         let argv = vec![
