@@ -89,6 +89,7 @@ pub struct Daemon<S: Sessions> {
     pub bus: EventBus,
     pub host_state: HostState,
     pub status: StatusTracker,
+    /// Serializes `ghostty +new-tab` launches (see `create_tab`).
     tab_launch: tokio::sync::Mutex<()>,
     /// Held across `zmx list` and the table swap, so an older listing can
     /// never overwrite a newer one.
@@ -810,7 +811,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         if project.host.is_none() {
             ensure_socket_parents(command);
         }
-        let _serialized = self.tab_launch.lock().await;
         let project_name = &project.session;
         let mut surface = None;
         let mut last_err = None;
@@ -877,10 +877,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         let title = self.config.tab_title.title_for(display);
         let argv = ghostty_tab_argv(&surface, title.as_deref(), &attach);
         let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
-        self.sessions
-            .launch("", dir, &env, &argv)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+        {
+            // Only the launch itself is serialized: two concurrent
+            // `ghostty +new-tab` calls race and one tab is lost. The surface
+            // lookup above (retries, ssh) runs outside, so one slow host no
+            // longer stalls every other tab.
+            let _serialized = self.tab_launch.lock().await;
+            self.sessions
+                .launch("", dir, &env, &argv)
+                .await
+                .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+        }
         self.mark_spawned(
             &Target {
                 host: project.host.clone(),
