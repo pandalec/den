@@ -92,14 +92,15 @@ Requirements: Linux, [niri](https://github.com/YaLTeR/niri),
 hosts.
 
 Arch Linux: [packaging/aur](packaging/aur/) holds the PKGBUILD for the
-package `den-mux` (the AUR's `den` is an unrelated tool that installs the
-same `/usr/bin/den`, so the package conflicts with it and has another name).
+package `den-mux` (not yet published to the AUR; the AUR's `den` is an
+unrelated tool that installs the same `/usr/bin/den`, so the package
+conflicts with it and has another name).
 
 From source (Rust 1.88 or newer):
 
 ```
 cargo build --release
-install -Dm755 target/release/den target/release/dend ~/.local/bin/
+install -Dm755 -t ~/.local/bin target/release/den target/release/dend
 ```
 
 Start the daemon from niri, next to your other `spawn-at-startup` entries:

@@ -137,10 +137,14 @@ that has no live sessions. The first entry becomes the window's first tab,
 the others follow as tabs. When autostart is configured it replaces
 `[launcher] command`; `den open dir -- cmd` always bypasses both.
 
-Which entries start depends on how you ask: `den restore` and `den open`
-from a panel or key binding (no terminal) start every entry. `den open` run
-inside a terminal attaches only the first entry in that terminal; the other
-tools are opened later with `den tool` or `den restore`.
+Which entries start depends on how you ask. `den restore` and `den open` from
+a panel or key binding (no terminal) open the window with the first entry and
+then try to add the others as tabs. Adding a tab needs dend to have seen the
+window's tab id, which it learns from its two-second session poll, and it
+waits only about two seconds for it; if that is missed, the failure is only
+written to the dend log and `den open` still reports success. Open a missing
+tab afterwards with `den tool <name>`. `den open` run inside a terminal
+attaches only the first entry in that terminal and starts no others.
 
 ```toml
 [[project.autostart]]

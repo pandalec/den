@@ -347,11 +347,11 @@ it switches, since naming and labels stay compatible.
 - **M4 - status.** OSC status tailing (7501, 9;4, 9/777; tool sessions only) + panel badges +
   attention pings (status-changed -> niri urgent / panel badge) - local
   first; remote tailing folds into Q5's single mechanism decision.
-- **M5 - shareable.** README, config docs, packaging, `den skill` sketch.
-  Package names: `den` is taken on crates.io (an unrelated 2022 rsync-diff
-  lib) and on the AUR (an unrelated Python notes CLI, 2026) - publish as
-  `den-mux` (crates.io / AUR, `den-mux-git`) with the binaries `den` and
-  `dend` unchanged; `dend` itself is free in both registries.
+- **M5 - shareable.** README, config docs, packaging. `den` is taken on the
+  AUR (an unrelated Python tool that installs the same `/usr/bin/den`), so
+  the AUR package is named `den-mux` with `conflicts=(den)`; the binaries
+  stay `den` and `dend`. The crates are not published (`publish = false`);
+  releases are binary tarballs plus the PKGBUILD in `packaging/aur`.
 
 **Post-v1 backlog (designed, deliberately unscheduled):**
 `tools = "local"` sshfs mounts (§13) - the most fragile feature in the doc
