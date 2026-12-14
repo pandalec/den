@@ -47,7 +47,6 @@ impl RegistryActor {
             cmd: cmd_tx,
             focus_watch: focus_rx,
         };
-        let mut clock = now_unix_ms();
         tokio::spawn(async move {
             let mut ticker =
                 tokio::time::interval(std::time::Duration::from_millis(GRACE_WINDOW_MS / 2));
@@ -60,11 +59,10 @@ impl RegistryActor {
                 let mut persist = false;
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
-                        clock += 1;
                         if let WmEvent::FocusChanged { id } = &event {
                             let _ = focus_tx.send(*id);
                         }
-                        for core in registry.on_event(&event, clock) {
+                        for core in registry.on_event(&event) {
                             match core {
                                 CoreEvent::WindowOpened { session, .. } => {
                                     bus.publish(|seq| Event::WindowOpened {
@@ -97,15 +95,13 @@ impl RegistryActor {
                         display,
                         reply,
                     }) => {
-                        clock += 1;
                         let token = Token::generate();
-                        registry.register_launch(&session, token, &display, clock);
+                        registry.register_launch(&session, token, &display, now_unix_ms());
                         let _ = reply.send(token);
                         persist = true;
                     }
                     Some(RegistryCmd::Sweep) => {
-                        clock += 1;
-                        if !registry.sweep_expired(clock).is_empty() {
+                        if !registry.sweep_expired(now_unix_ms()).is_empty() {
                             persist = true;
                         }
                     }
