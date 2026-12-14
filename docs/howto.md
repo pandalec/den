@@ -327,11 +327,13 @@ The pattern, in three steps:
    binds it in yazi: Enter or `e` opens the selection in the project's
    Neovim, `v` and `s` open a split.
 
-Limits to know: `nvim-open` needs the `den-workspace` plugin inside Neovim
-(not published yet), the autostart entry must be the one that starts your
-Neovim (a Neovim you launch by hand has no project socket; the script then
-falls back to `$NVIM`, or starts a plain `nvim` in a terminal), and only
-neovim and yazi have been tried. See [integrations/](../integrations/).
+Limits to know: `nvim-open` needs the `den-workspace.nvim` plugin inside
+Neovim (published separately from den), the autostart entry must be the one that starts your
+Neovim (a Neovim you launch by hand has no project socket). The script tries
+`$NVIM` first (set when Neovim itself started the tool), then the socket
+derived from `DEN_PROJECT`, and otherwise starts a plain `nvim` when run in a
+terminal. Only neovim and yazi have been tried, and the yazi key bindings
+have not been run end to end by the documentation's author. See [integrations/](../integrations/).
 
 ## Integrating a panel or editor
 

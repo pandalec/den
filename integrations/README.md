@@ -34,8 +34,11 @@ any editor that can be reached over a socket.
 
 - `nvim-open` calls `require("den-workspace").edit(...)` inside Neovim
   (hides floating tools, brings the Neovim tab forward, handles splits and
-  line numbers). The `den-workspace` plugin is the author's and is not
-  published yet; without it `nvim-open` reports a Lua error and exits 1.
+  line numbers). That function comes from the `den-workspace.nvim` plugin,
+  which is published separately from den (the plugin's module is still
+  called `den-workspace`). Without it `nvim-open` reports a Lua error and
+  exits 1. A project socket that exists but does not answer (a crashed
+  Neovim) is skipped in favour of the next candidate.
 - The script was run against a real headless Neovim (socket derived from
   `DEN_PROJECT`, socket from `$NVIM`, split plus several files, a path with a
   space, no Neovim running). The yazi bindings are the author's own

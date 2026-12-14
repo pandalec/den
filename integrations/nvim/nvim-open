@@ -22,7 +22,7 @@
 #        name = "neovim"
 #        cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
 #
-# Requires the den-workspace plugin in Neovim (its `edit` function).
+# Requires the den-workspace.nvim plugin in Neovim (its `edit` function).
 
 set -euo pipefail
 
@@ -61,23 +61,24 @@ if [[ -n ${DEN_PROJECT:-} ]]; then
   fi
 fi
 
-server=
-for candidate in "${candidates[@]}"; do
-  if [[ -S $candidate ]]; then
-    server=$candidate
-    break
-  fi
-done
-[[ -n $server ]] || fallback "no Neovim to open ${args[0]} in"
-
 files=
 for file in "$@"; do
   # The tool's cwd is not Neovim's, so resolve here (keeping symlinks)
   file=$(realpath -ms -- "$file")
   files+="'${file//\'/\'\'}',"
 done
-
 opts="{'cmd': '$cmd'${line:+, 'line': $line}}"
-# No tty on stdin: the client would print vim.NIL to the pty and wait ~1s
-out=$(nvim --server "$server" --remote-expr "v:lua.require'den-workspace'.edit([${files%,}], $opts)" </dev/null 2>&1) ||
-  fallback "${out:-$server did not answer}"
+expr="v:lua.require'den-workspace'.edit([${files%,}], $opts)"
+
+# A crashed Neovim leaves its socket file behind: a candidate that exists but
+# does not answer must not stop the next one from being tried.
+last_error=
+for candidate in "${candidates[@]}"; do
+  [[ -S $candidate ]] || continue
+  # No tty on stdin: the client would print vim.NIL to the pty and wait ~1s
+  if out=$(nvim --server "$candidate" --remote-expr "$expr" </dev/null 2>&1); then
+    exit 0
+  fi
+  last_error=${out:-$candidate did not answer}
+done
+fallback "${last_error:-no Neovim to open ${args[0]} in}"
