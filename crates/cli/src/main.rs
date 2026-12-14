@@ -327,7 +327,10 @@ fn is_unknown_request(error: &den_protocol::ApiError) -> bool {
 fn routed(request: Request, from: Option<&str>) -> Request {
     match (request, from.filter(|f| !f.is_empty())) {
         (
-            request @ (Request::Open { .. } | Request::Tool { .. } | Request::Focus { .. }),
+            request @ (Request::Open { .. }
+            | Request::Tool { .. }
+            | Request::Focus { .. }
+            | Request::Restore { .. }),
             Some(from),
         ) => Request::Routed {
             from: from.to_string(),

@@ -3723,6 +3723,20 @@ async fn opening_a_project_here_takes_it_back_from_the_client_screen() {
     assert!(daemon.routes.lock().await.is_empty());
 }
 
+/// The local sessions that have clients, as a list does before asking who
+/// views them.
+async fn attached_names(daemon: &Daemon<FakeSessions>) -> Vec<String> {
+    daemon
+        .table
+        .read()
+        .await
+        .local
+        .iter()
+        .filter(|s| s.clients > 0)
+        .map(|s| s.name.clone())
+        .collect()
+}
+
 /// A process whose command line is `<sh> <dir>/zmx attach <session> ...`:
 /// what the host sees of a client screen's attach.
 fn fake_zmx_attach(session: &str) -> std::process::Child {
@@ -3782,7 +3796,7 @@ async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
         .await
         .unwrap();
     // While the client views it, listings say where from.
-    let viewed = daemon.viewed_from(&daemon.table.read().await.local).await;
+    let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
     assert_eq!(viewed.get(&tool).map(String::as_str), Some("notebook"));
 
     daemon.take_back(&project).await;
@@ -3793,7 +3807,7 @@ async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
     assert!(daemon.viewers.lock().await.is_empty());
     assert!(
         daemon
-            .viewed_from(&daemon.table.read().await.local)
+            .viewed_from(&attached_names(&daemon).await)
             .await
             .is_empty()
     );
@@ -3930,13 +3944,114 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
         )
         .await
         .unwrap();
-    let local = daemon.table.read().await.local.clone();
+    let local = attached_names(&daemon).await;
     assert_eq!(daemon.viewed_from(&local).await.len(), 1);
     attach.kill().unwrap();
     let _ = attach.wait();
     assert!(daemon.viewed_from(&local).await.is_empty());
     assert!(daemon.viewers.lock().await.is_empty());
     assert!(daemon.routes.lock().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
+    // `den focus` runs inside a tab shown on a client screen (den.nvim does
+    // it on every edit). A hiccup on that screen's route must neither draw
+    // on this screen nor take the project back from the screen asking.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    let mut attach = fake_zmx_attach(tool);
+    let dead = crate::testutil::unique_dir("dead-route").join("nobody.sock");
+    daemon
+        .attach_session(
+            tool,
+            Some(dead.display().to_string()),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    for request in [
+        Request::Focus {
+            session: tool.to_string(),
+        },
+        Request::Restore {
+            project: Some("abcd1234-den".to_string()),
+        },
+    ] {
+        let reply = ask(
+            &daemon,
+            Request::Routed {
+                from: tool.to_string(),
+                request: Box::new(request),
+            },
+        )
+        .await;
+        if let Reply::Err(error) = &reply {
+            assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
+        }
+    }
+    assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
+    assert!(daemon.taken_back.lock().await.is_empty());
+    assert!(
+        daemon.has_viewers("abcd1234-den").await,
+        "the viewer was dropped"
+    );
+    assert!(
+        daemon.routes.lock().await.contains_key(tool),
+        "the route was dropped"
+    );
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_reused_pid_is_not_signalled() {
+    // The recorded pid now belongs to another process (here: the viewer's
+    // start time no longer matches): it is not a viewer and is left alone.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-reuse").await;
+    daemon
+        .attach_session(tool, Some(route), None, Some(attach.id()))
+        .await
+        .unwrap();
+    daemon.viewers.lock().await.get_mut(tool).unwrap().start = Some(1);
+    daemon.take_back("abcd1234-den").await;
+    assert!(
+        attach.try_wait().unwrap().is_none(),
+        "a reused pid was signalled"
+    );
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_failed_open_keeps_the_take_over_mark() {
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    daemon
+        .taken_back
+        .lock()
+        .await
+        .insert("abcd1234-den".to_string());
+    let dead = crate::testutil::unique_dir("dead-open").join("nobody.sock");
+    let sent = daemon
+        .send_route(
+            &dead.display().to_string(),
+            &den_protocol::ClientRequest::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: tool.to_string(),
+            },
+        )
+        .await;
+    assert!(sent.is_err());
+    assert!(daemon.taken_back.lock().await.contains("abcd1234-den"));
 }
 
 #[tokio::test]

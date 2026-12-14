@@ -11,6 +11,16 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn try_handle(&self, request: Request) -> Result<Reply, ApiError> {
+        self.try_handle_as(request, true).await
+    }
+
+    /// `takeover` is false for a request made from a session that a client
+    /// screen shows: it must not take its own project away from that screen.
+    pub(super) async fn try_handle_as(
+        &self,
+        request: Request,
+        takeover: bool,
+    ) -> Result<Reply, ApiError> {
         match request {
             Request::List { kind, host } => {
                 let want_kind = kind.as_deref().and_then(|k| match k {
@@ -20,9 +30,18 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "other" => Some(SessionKind::Other),
                     _ => None,
                 });
+                let attached_local: Vec<String> = self
+                    .table
+                    .read()
+                    .await
+                    .local
+                    .iter()
+                    .filter(|s| s.clients > 0)
+                    .map(|s| s.name.clone())
+                    .collect();
+                let viewed_from = self.viewed_from(&attached_local).await;
                 let windows = self.registry.alive_all().await;
                 let table = self.table.read().await;
-                let viewed_from = self.viewed_from(&table.local).await;
                 let mut infos = Vec::new();
                 for (host_key, session) in table.iter() {
                     let alive = match host_key {
@@ -104,7 +123,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             Request::Focus { session } => {
                 let target = self.resolve(&session).await?;
-                if target.host.is_none() {
+                if takeover && target.host.is_none() {
                     // Showing a session here that a client screen views is
                     // opening it here: last opener owns.
                     let root = target.session.split(':').next().unwrap_or(&target.session);
@@ -171,7 +190,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 let path = local_dir(&dir)?;
                 let name = naming::project_name(&path);
-                self.take_back(&name).await;
+                if takeover {
+                    self.take_back(&name).await;
+                }
                 let roaming = self.find_remote_project(&name).await?;
                 if let Some(host) = roaming {
                     let target = Target {
@@ -719,7 +740,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .next()
                     .unwrap_or(&target.session)
                     .to_string();
-                if target.host.is_none() {
+                if takeover && target.host.is_none() {
                     self.take_back(&root).await;
                 }
                 let root_target = Target {

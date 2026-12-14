@@ -28,6 +28,34 @@ pub(crate) struct Viewer {
     /// When it was recorded: until the attach-session process has exec'd
     /// into `zmx attach`, its command line says otherwise.
     pub since: std::time::Instant,
+    /// Start time of that process (`/proc/<pid>/stat` field 22): a reused
+    /// pid is a different process.
+    pub start: Option<u64>,
+}
+
+impl Viewer {
+    /// Whether the recorded process still is this session's `zmx attach`.
+    fn is_live(&self, session: &str) -> bool {
+        match (self.pid, self.start) {
+            (Some(pid), Some(start)) => {
+                proc_start(pid) == Some(start) && is_zmx_attach(pid, session)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The start time of `pid` in clock ticks since boot.
+fn proc_start(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The command name may hold spaces and parentheses: fields start after
+    // the last ')'. Field 22 is the 20th after the state (field 3).
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
 }
 
 /// A client name is shown in listings: keep it to plain host-name characters.
@@ -260,7 +288,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     ),
                 ));
             }
-            self.prune_viewers().await;
+            self.viewed_from(&[]).await;
             if self.viewers.lock().await.len() >= MAX_VIEWERS {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
@@ -275,6 +303,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     client: clean_client(client),
                     pid: peer_pid,
                     since: std::time::Instant::now(),
+                    start: peer_pid.and_then(proc_start),
                 },
             );
             self.publish_session_updated(session);
@@ -656,66 +685,58 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// Binds the display route a session was attached through.
-    /// Which client screen views each local session right now. A viewer
-    /// counts only while the session has clients and its connection lives:
-    /// one that detached on its own leaves no stale label.
+    /// Which client screen views each of the `attached` local sessions
+    /// right now, and a sweep of the table: a viewer whose attach is gone
+    /// (the client detached, closed the tab or lost the link) is forgotten
+    /// with its route, and listeners hear of it. One pass over `/proc`, no
+    /// lock held while reading it.
     pub(super) async fn viewed_from(
         &self,
-        local: &[crate::sessions::ZmxSession],
+        attached: &[String],
     ) -> std::collections::HashMap<String, String> {
-        self.prune_viewers().await;
-        self.viewers
-            .lock()
-            .await
-            .iter()
-            .filter(|(session, viewer)| {
-                local.iter().any(|s| s.name == **session && s.clients > 0)
-                    && viewer.pid.is_some_and(|pid| is_zmx_attach(pid, session))
-            })
-            .map(|(session, viewer)| {
-                (
-                    session.clone(),
-                    viewer
-                        .client
-                        .clone()
-                        .unwrap_or_else(|| "remote".to_string()),
-                )
-            })
-            .collect()
-    }
-
-    /// Forgets viewers whose attach is gone (the client detached, closed the
-    /// tab or lost the link), with their routes, and says so: a session that
-    /// nobody views any more is news for listeners. Keeps the maps from
-    /// growing for as long as dend runs.
-    async fn prune_viewers(&self) {
-        let gone: Vec<(String, String)> = self
+        let snapshot: Vec<(String, Viewer)> = self
             .viewers
             .lock()
             .await
             .iter()
-            .filter(|(session, viewer)| {
-                viewer.since.elapsed() > VIEWER_GRACE
-                    && !viewer.pid.is_some_and(|pid| is_zmx_attach(pid, session))
-            })
-            .map(|(session, viewer)| (session.clone(), viewer.route.clone()))
+            .map(|(session, viewer)| (session.clone(), viewer.clone()))
             .collect();
-        if gone.is_empty() {
-            return;
-        }
-        {
-            let mut viewers = self.viewers.lock().await;
-            let mut routes = self.routes.lock().await;
-            for (session, route) in &gone {
-                viewers.remove(session);
-                if routes.get(session) == Some(route) {
-                    routes.remove(session);
+        let mut viewed = std::collections::HashMap::new();
+        let mut gone = Vec::new();
+        for (session, viewer) in snapshot {
+            if viewer.is_live(&session) {
+                if attached.contains(&session) {
+                    viewed.insert(
+                        session,
+                        viewer.client.unwrap_or_else(|| "remote".to_string()),
+                    );
                 }
+            } else if viewer.since.elapsed() > VIEWER_GRACE {
+                gone.push((session, viewer.route));
             }
         }
-        for (session, _) in &gone {
-            self.publish_session_updated(session);
+        if !gone.is_empty() {
+            {
+                let mut viewers = self.viewers.lock().await;
+                let mut routes = self.routes.lock().await;
+                for (session, route) in &gone {
+                    viewers.remove(session);
+                    if routes.get(session) == Some(route) {
+                        routes.remove(session);
+                    }
+                }
+            }
+            for (session, _) in &gone {
+                self.publish_session_updated(session);
+            }
         }
+        viewed
+    }
+
+    /// Whether `session` is shown on a client screen right now.
+    async fn is_viewed(&self, session: &str) -> bool {
+        let viewer = self.viewers.lock().await.get(session).cloned();
+        viewer.is_some_and(|v| v.is_live(session))
     }
 
     /// Whether a client screen views any session of `project`.
@@ -913,12 +934,31 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, RouteFail> {
         // The host itself draws this project on a client screen (a new
         // project, a tool, a restored tab): that screen owns it again, so
-        // its tabs may attach.
-        if let ClientRequest::OpenProject { project, .. }
-        | ClientRequest::EnsureTab { project, .. } = request
-        {
-            self.taken_back.lock().await.remove(project);
+        // its tabs may attach. Cleared before the send (the tabs it opens
+        // attach while it runs), put back when it did not reach the client.
+        let lifted = match request {
+            ClientRequest::OpenProject { project, .. }
+            | ClientRequest::EnsureTab { project, .. } => self
+                .taken_back
+                .lock()
+                .await
+                .remove(project)
+                .then(|| project.clone()),
+            _ => None,
+        };
+        let sent = self.send_route_raw(route, request, reply_within).await;
+        if let (Some(project), Err(_)) = (lifted, &sent) {
+            self.taken_back.lock().await.insert(project);
         }
+        sent
+    }
+
+    async fn send_route_raw(
+        &self,
+        route: &str,
+        request: &ClientRequest,
+        reply_within: Duration,
+    ) -> Result<Reply, RouteFail> {
         let down = |what: String| RouteFail::Down(what);
         let stream =
             match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(route)).await {
@@ -953,8 +993,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         from: &str,
         request: Request,
     ) -> Result<Reply, ApiError> {
+        // A session that a client screen shows right now is not a way to
+        // take its project away from that screen: when the screen cannot be
+        // reached, nothing is drawn here and nothing is taken back.
+        let viewed = self.is_viewed(from).await;
         let Some(route) = self.route_for(from).await else {
-            return Box::pin(self.try_handle(request)).await;
+            return Box::pin(self.try_handle_as(request, !viewed)).await;
         };
         let routed = match request.clone() {
             Request::Tool {
@@ -974,12 +1018,19 @@ impl<S: Sessions + 'static> Daemon<S> {
         match routed {
             Ok(reply) => Ok(reply),
             Err(RouteFail::Api(error)) => Err(error),
+            Err(RouteFail::Down(why)) if viewed => {
+                tracing::warn!("route {route} did not answer ({why}); nothing was changed");
+                Err(ApiError::new(
+                    ErrorCode::UnreachableHost,
+                    "the screen that shows this session did not answer; nothing was changed",
+                ))
+            }
             Err(RouteFail::Down(why)) => {
                 tracing::warn!("route {route} is down ({why}); drawing on this screen");
                 self.drop_route(&route).await;
-                Box::pin(self.try_handle(request)).await
+                Box::pin(self.try_handle_as(request, true)).await
             }
-            Err(RouteFail::Local) => Box::pin(self.try_handle(request)).await,
+            Err(RouteFail::Local) => Box::pin(self.try_handle_as(request, !viewed)).await,
         }
     }
 
@@ -1217,33 +1268,41 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// remembers the take-over so a tab that reconnects later is refused.
     /// The close request to the client is a courtesy, with a short limit.
     pub(super) async fn take_back(&self, project: &str) {
-        let mut sessions: Vec<(String, Viewer)> = self
-            .viewers
-            .lock()
-            .await
-            .iter()
-            .filter(|(session, _)| member_name(session, project))
-            .map(|(session, viewer)| (session.clone(), viewer.clone()))
-            .collect();
-        sessions.sort_by(|a, b| a.0.cmp(&b.0));
-        let mut routes: Vec<String> = {
-            let routes = self.routes.lock().await;
-            routes
+        let collect = || async {
+            let mut sessions: Vec<(String, Viewer)> = self
+                .viewers
+                .lock()
+                .await
+                .iter()
+                .filter(|(session, _)| member_name(session, project))
+                .map(|(session, viewer)| (session.clone(), viewer.clone()))
+                .collect();
+            sessions.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut routes: Vec<String> = self
+                .routes
+                .lock()
+                .await
                 .iter()
                 .filter(|(session, _)| member_name(session, project))
                 .map(|(_, route)| route.clone())
-                .collect()
+                .collect();
+            routes.sort();
+            routes.dedup();
+            (sessions, routes)
         };
-        routes.sort();
-        routes.dedup();
+        let (sessions, routes) = collect().await;
         if sessions.is_empty() && routes.is_empty() {
             return;
         }
+        // Mark first, collect again: a tab that attaches in between is
+        // either refused or caught by the second look.
         self.taken_back.lock().await.insert(project.to_string());
+        let (sessions, routes) = collect().await;
         let mut ending = Vec::new();
         for (session, viewer) in &sessions {
             if let Some(pid) = viewer.pid
-                && end_attach(pid, session).await
+                && viewer.is_live(session)
+                && hangup(pid).await
             {
                 ending.push(pid);
             }
@@ -1317,7 +1376,7 @@ const MAX_VIEWERS: usize = 256;
 /// How long the courtesy close to a client may take.
 const TAKE_BACK_REPLY: Duration = Duration::from_secs(2);
 #[cfg(not(test))]
-const GONE_POLLS: usize = 50;
+const GONE_POLLS: usize = 20;
 #[cfg(test)]
 const GONE_POLLS: usize = 20;
 
@@ -1342,12 +1401,8 @@ fn is_zmx_attach(pid: u32, session: &str) -> bool {
     }
 }
 
-/// Sends SIGHUP to the `zmx attach` of `session` at `pid`, after checking it
-/// still is one. Whether it was signalled.
-async fn end_attach(pid: u32, session: &str) -> bool {
-    if !is_zmx_attach(pid, session) {
-        return false;
-    }
+/// Sends SIGHUP to `pid` (the caller has checked it is the attach).
+async fn hangup(pid: u32) -> bool {
     tokio::process::Command::new("kill")
         .args(["-HUP", &pid.to_string()])
         .status()

@@ -230,12 +230,17 @@ and tabs are drawn here. The host dend decides, this dend draws
   (`claim`). Nothing depends on the client answering: a sleeping notebook
   cannot block the host. A plain `focus` of a session a client screen views
   counts as opening it here and takes the project back the same way.
+- A request made from inside a session that a client screen shows (`routed`
+  `focus`, `open`, `tool`, and `restore`) never takes its own project away
+  from that screen. If the screen does not answer, the request fails with
+  `unreachable-host` and nothing changes: the route and the viewer stay.
 - Known limits: the take-over mark and the viewer table live in the host
   dend's memory, so a dend restart (an upgrade included) forgets them, and a
   client whose link returns after that can attach again. A take-over waits
-  up to about 12 s in the worst case (2 s of close requests, then the ended
+  up to about 6 s in the worst case (2 s of close requests, then the ended
   attaches, then the session table); a client request timeout shorter than
-  that sees the open fail while the host still finishes it.
+  that sees the open fail while the host still finishes it. A viewer is
+  identified by its pid and start time, so a reused pid is never signalled.
 - `routed` carries `DEN_SESSION` of the asking shell. If that session has a
   live route, `open`, `tool` and `focus` are drawn on the client's screen
   (the host dend sends it the client requests below); otherwise, or when
