@@ -105,6 +105,7 @@ pub enum ErrorCode {
     NotProvisioned,
     Unsupported,
     FocusUnverified,
+    InvalidArgument,
     Io,
 }
 
@@ -281,6 +282,26 @@ impl Event {
     }
 }
 
+/// Checks that `host` is safe to hand to ssh as a destination: it must not
+/// start with `-` (ssh would parse it as an option, e.g. `-oProxyCommand=`),
+/// and must not contain whitespace, control characters or `/` (den
+/// addresses remote sessions as `host/session`).
+pub fn validate_host(host: &str) -> Result<(), String> {
+    if host.is_empty() {
+        return Err("host is empty".to_string());
+    }
+    if host.starts_with('-') {
+        return Err(format!("host must not start with '-': {host:?}"));
+    }
+    if let Some(c) = host
+        .chars()
+        .find(|c| c.is_whitespace() || c.is_control() || *c == '/')
+    {
+        return Err(format!("host contains {c:?}: {host:?}"));
+    }
+    Ok(())
+}
+
 /// Splits a remote project address `host:path` (as in `den open
 /// pandale.de:~/Git/den`) into host and path. Local paths never match: a
 /// host part containing `/` is a local path with a colon in it.
@@ -327,6 +348,22 @@ mod tests {
         assert_eq!(split_remote_dir(":x"), None);
         assert_eq!(split_remote_dir("host:"), None);
         assert_eq!(split_remote_dir("https://example"), None);
+    }
+
+    #[test]
+    fn hostile_hosts_are_rejected() {
+        assert!(validate_host("pandale.de").is_ok());
+        assert!(validate_host("panda@pandale.de").is_ok());
+        for bad in [
+            "",
+            "-oProxyCommand=touch /tmp/x",
+            "a b",
+            "a\nb",
+            "host/x",
+            "a\u{1b}b",
+        ] {
+            assert!(validate_host(bad).is_err(), "{bad:?} must be rejected");
+        }
     }
 
     #[test]

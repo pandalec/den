@@ -1352,6 +1352,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             Request::Ssh { host, args } => {
+                check_host(&host)?;
                 let name = naming::ssh_name(&host);
                 if self.host_state.hosts.read().await.contains(&host) {
                     let target = Target {
@@ -1495,6 +1496,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 user_at_host,
                 fingerprint,
             } => {
+                check_host(&user_at_host)?;
                 std::fs::create_dir_all(crate::remote::ssh_cache_dir())
                     .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
                 let info = self
@@ -1735,6 +1737,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
     }
+}
+
+fn check_host(host: &str) -> Result<(), ApiError> {
+    den_protocol::validate_host(host).map_err(|e| ApiError::new(ErrorCode::InvalidArgument, e))
 }
 
 /// The local project directory of an `open`/`tool` request, in the
@@ -2791,6 +2797,27 @@ mod tests {
         assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
         let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file).unwrap();
         assert_eq!(saved.hosts, vec!["edited.in", "newhost.de"]);
+    }
+
+    #[tokio::test]
+    async fn option_shaped_hosts_never_reach_ssh() {
+        let daemon = remote_daemon(vec![]).await;
+        for request in [
+            Request::Ssh {
+                host: "-oProxyCommand=touch /tmp/pwned".to_string(),
+                args: vec![],
+            },
+            Request::HostAdd {
+                user_at_host: "-oProxyCommand=touch /tmp/pwned".to_string(),
+                fingerprint: None,
+            },
+        ] {
+            let Reply::Err(error) = ask(&daemon, request).await else {
+                panic!("hostile host accepted");
+            };
+            assert_eq!(error.code, ErrorCode::InvalidArgument);
+        }
+        assert!(daemon.sessions.launches.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

@@ -82,6 +82,8 @@ pub fn ssh_opts() -> Vec<String> {
 pub fn ssh_remote_argv(host: &str, command: &str) -> Vec<String> {
     let mut argv = vec!["ssh".to_string()];
     argv.extend(ssh_opts());
+    // End option parsing: the destination can never be read as an option.
+    argv.push("--".to_string());
     argv.push(host.to_string());
     argv.push(command.to_string());
     argv
@@ -337,6 +339,7 @@ impl SshRemotes {
                     "ssh-keyscan".to_string(),
                     "-T".to_string(),
                     "5".to_string(),
+                    "--".to_string(),
                     host.to_string(),
                 ],
                 None,
@@ -407,6 +410,7 @@ impl SshRemotes {
             .await?;
         let mut scp = vec!["scp".to_string()];
         scp.extend(ssh_opts());
+        scp.push("--".to_string());
         scp.push(local_path);
         scp.push(format!("{host}:~/.local/bin/zmx"));
         self.must_succeed(&scp, None).await?;
@@ -537,6 +541,14 @@ mod tests {
             *open.last().unwrap(),
             "cd ~/Git/den && exec \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den nvim"
         );
+    }
+
+    #[test]
+    fn destination_follows_end_of_options() {
+        let argv = ssh_list_argv("pandale.de");
+        let host_at = argv.iter().position(|a| a == "pandale.de").unwrap();
+        assert_eq!(argv[host_at - 1], "--");
+        assert!(argv[..host_at - 1].iter().all(|a| a != "--"));
     }
 
     #[test]

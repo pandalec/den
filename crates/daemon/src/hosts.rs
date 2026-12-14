@@ -20,7 +20,15 @@ impl Hosts {
     /// Like [`Hosts::load`], but a missing file is `NotFound`.
     pub fn read(path: &Path) -> std::io::Result<Self> {
         let raw = std::fs::read_to_string(path)?;
-        toml::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        let hosts: Self = toml::from_str(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        // The file may be synced from elsewhere: an entry like
+        // `-oProxyCommand=...` must never reach ssh's argv.
+        for host in &hosts.hosts {
+            den_protocol::validate_host(host)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        }
+        Ok(hosts)
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -30,7 +38,7 @@ impl Hosts {
 
     pub fn add(&mut self, host: &str) -> bool {
         let host = host.trim();
-        if host.is_empty() || self.contains(host) {
+        if den_protocol::validate_host(host).is_err() || self.contains(host) {
             return false;
         }
         self.hosts.push(host.to_string());
@@ -86,6 +94,18 @@ mod tests {
         let err = Hosts::load(&path).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "not toml {{{");
+    }
+
+    #[test]
+    fn option_shaped_hosts_are_refused() {
+        let mut hosts = Hosts::default();
+        assert!(!hosts.add("-oProxyCommand=touch /tmp/pwned"));
+        let path = temp("hostile");
+        std::fs::write(&path, "hosts = [\"-oProxyCommand=x\"]").unwrap();
+        assert_eq!(
+            Hosts::load(&path).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
     }
 
     #[test]
