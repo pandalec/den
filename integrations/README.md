@@ -2,23 +2,23 @@
 
 den only starts programs and tells them which project they belong to
 (`DEN_SESSION`, `DEN_PROJECT`, `DEN_KIND`). It does not know how one tool
-asks another to do something: that stays in the tools, where it keeps
-working when dend is down. These files show my setup as a pattern
-you can copy. The tools are yazi, lazygit and scooter, all calling the same
-script. I run these setups daily; of them only `nvim-open` itself
-was exercised for this documentation (see below).
+asks another tool to do something. This knowledge stays in the tools. There
+it keeps working when dend is down. These files show my setup as a pattern
+that you can copy. The tools are yazi, lazygit and scooter. All of them call
+the same script. I run these setups daily. For this documentation I tested
+only `nvim-open` itself (see below).
 
-| file | what it does |
-| --- | --- |
-| [nvim/nvim-open](nvim/nvim-open) | opens files in the project's running Neovim; resolves the Neovim socket from `$NVIM` or from `$DEN_PROJECT` |
-| [yazi/keymap.toml](yazi/keymap.toml) | yazi key bindings that call `nvim-open` |
-| [lazygit/config.yml](lazygit/config.yml) | lazygit's `os.edit` settings, so editing a file or a hunk's line goes to Neovim |
-| [scooter/config.toml](scooter/config.toml) | scooter's `[editor_open]` command, so a search hit opens at its line in Neovim |
+| file                                       | what it does                                                                                             |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
+| [nvim/nvim-open](nvim/nvim-open)           | opens files in the project's running Neovim; finds the Neovim socket from `$NVIM` or from `$DEN_PROJECT` |
+| [yazi/keymap.toml](yazi/keymap.toml)       | yazi key bindings that call `nvim-open`                                                                  |
+| [lazygit/config.yml](lazygit/config.yml)   | lazygit's `os.edit` settings, so editing a file or a hunk's line goes to Neovim                          |
+| [scooter/config.toml](scooter/config.toml) | scooter's `[editor_open]` command, so a search hit opens at its line in Neovim                           |
 
 ## The pattern
 
-1. The editor listens on a socket whose name follows from the project:
-   an autostart entry in `den.toml` creates it.
+1. The editor listens on a socket. The project gives the name of the socket.
+   An autostart entry in `den.toml` creates it.
 
    ```toml
    [[project.autostart]]
@@ -26,25 +26,27 @@ was exercised for this documentation (see below).
    cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
    ```
 
-   `{hash}` is the part of the project name before the first `-`, so
-   `DEN_PROJECT=0123abcd-den` means `$XDG_RUNTIME_DIR/nvim/0123abcd.sock`.
-2. A tool started with `den tool` inherits `DEN_PROJECT`.
+   `{hash}` is the part of the project name before the first `-`. For
+   example, `DEN_PROJECT=0123abcd-den` means `$XDG_RUNTIME_DIR/nvim/0123abcd.sock`.
+
+2. A tool that you start with `den tool` inherits `DEN_PROJECT`.
 3. A small script turns "open this file" into a call on that socket.
 
-The same shape works for any tool that can run a command on a key press and
-any editor that can be reached over a socket.
+The same pattern works for any tool that can run a command on a key press.
+It also works for any editor that you can reach over a socket.
 
 ## Requirements and status
 
-- `nvim-open` calls `require("den-workspace").edit(...)` inside Neovim
-  (hides floating tools, brings the Neovim tab forward, handles splits and
-  line numbers). That function comes from the `den-workspace.nvim` plugin,
-  which is published separately from den (the plugin's module is still
-  called `den-workspace`). Without it `nvim-open` reports a Lua error and
-  exits 1. A project socket that exists but does not answer (a crashed
-  Neovim) is skipped in favour of the next candidate.
-- The script was run against a real headless Neovim (socket derived from
-  `DEN_PROJECT`, socket from `$NVIM`, split plus several files, a path with a
-  space, a dead socket, no Neovim running). The yazi, lazygit and scooter
-  settings are copied from my own configuration and I did not run
-  them end to end.
+- `nvim-open` calls `require("den-workspace").edit(...)` inside Neovim.
+  This call hides floating tools, brings the Neovim tab forward, and handles
+  splits and line numbers. The function comes from the `den-workspace.nvim`
+  plugin. The plugin is published separately from den (the plugin's module
+  is still called `den-workspace`). Without the plugin, `nvim-open` reports a
+  Lua error and exits 1. Sometimes a project socket exists but does not
+  answer, for example after a crash of Neovim. In this case `nvim-open`
+  skips it and tries the next candidate.
+- I ran the script against a real headless Neovim. I tested these cases:
+  socket derived from `DEN_PROJECT`, socket from `$NVIM`, split plus several
+  files, a path with a space, a dead socket, and no Neovim running. The yazi,
+  lazygit and scooter settings are copied from my own configuration. I did
+  not run them end to end.
