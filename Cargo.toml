@@ -9,3 +9,11 @@ license = "MIT"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Release binaries: whole-program optimization, symbols stripped at link
+# time. panic stays "unwind": a panicking request task must not take the
+# daemon down with it.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = true

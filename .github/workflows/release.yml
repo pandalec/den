@@ -30,23 +30,10 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           target: ${{ matrix.target }}
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/bin
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/git/db
-            target
-          key: Linux-den-${{ hashFiles('Cargo.lock') }}-${{ matrix.arch }}
       - name: Set version from tag
         run: scripts/set-version.sh "${GITHUB_REF_NAME#v}"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} --workspace
-      - name: Strip binaries
-        run: |
-          strip target/${{ matrix.target }}/release/den
-          strip target/${{ matrix.target }}/release/dend
       - name: Package
         run: |
           TAG="${GITHUB_REF_NAME}"
