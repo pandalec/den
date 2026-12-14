@@ -1,0 +1,2661 @@
+use super::*;
+use crate::registry::WmEvent;
+use crate::remote::Runner;
+use async_trait::async_trait;
+use den_protocol::{CaptureFormat, Request};
+use std::os::unix::process::ExitStatusExt;
+use std::pin::Pin;
+use std::sync::Mutex;
+use std::task::{Context, Poll};
+use tokio::io::AsyncRead;
+
+fn ok_output(stdout: &str) -> std::process::Output {
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    }
+}
+
+fn fail_output(stderr: &str) -> std::process::Output {
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(1),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+#[derive(Default)]
+struct FakeRunner;
+
+#[async_trait]
+impl Runner for FakeRunner {
+    async fn run(
+        &self,
+        _argv: &[String],
+        _stdin: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, String> {
+        Ok(ok_output(""))
+    }
+}
+
+struct FakeCoupler {
+    focused: Mutex<Vec<WindowId>>,
+    snap: Mutex<Vec<crate::registry::Window>>,
+    on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
+}
+
+#[async_trait]
+impl Coupler for FakeCoupler {
+    fn backend(&self) -> &'static str {
+        "fake"
+    }
+    async fn snapshot(&self) -> Result<Vec<crate::registry::Window>, crate::coupler::CouplerError> {
+        Ok(self.snap.lock().unwrap().clone())
+    }
+    async fn focus(&self, id: WindowId) -> Result<(), crate::coupler::CouplerError> {
+        self.focused.lock().unwrap().push(id);
+        (self.on_focus)(id);
+        Ok(())
+    }
+    async fn event_loop(
+        &self,
+        _tx: tokio::sync::mpsc::Sender<WmEvent>,
+    ) -> Result<(), crate::coupler::CouplerError> {
+        Err(crate::coupler::CouplerError::Unavailable(
+            "fake coupler has no event loop".into(),
+        ))
+    }
+}
+
+struct FakeSessions {
+    table: Vec<ZmxSession>,
+    launches: Mutex<Vec<Vec<String>>>,
+    launch_envs: Mutex<Vec<Vec<(String, String)>>>,
+    kills: Mutex<Vec<String>>,
+    surface: Mutex<std::collections::HashMap<String, String>>,
+    env_var_errors: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Sessions for FakeSessions {
+    async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
+        Ok(self.table.clone())
+    }
+
+    async fn env_var(
+        &self,
+        session: &str,
+        key: &str,
+    ) -> Result<Option<String>, crate::sessions::SessionError> {
+        if let Some(err) = self.env_var_errors.lock().unwrap().pop() {
+            return Err(crate::sessions::SessionError::Run(err));
+        }
+        if key == "GHOSTTY_SURFACE_ID" {
+            Ok(self.surface.lock().unwrap().get(session).cloned())
+        } else {
+            Ok(None)
+        }
+    }
+    async fn kill(&self, names: &[String]) -> Result<(), crate::sessions::SessionError> {
+        self.kills.lock().unwrap().extend(names.iter().cloned());
+        Ok(())
+    }
+    async fn send(&self, _session: &str, _text: &str) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+    async fn capture(
+        &self,
+        _session: &str,
+        _screen: bool,
+        _format: CaptureFormat,
+    ) -> Result<String, crate::sessions::SessionError> {
+        Ok("screen dump".to_string())
+    }
+    async fn launch(
+        &self,
+        _title: &str,
+        _dir: Option<&Path>,
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), crate::sessions::SessionError> {
+        self.launches.lock().unwrap().push(argv.to_vec());
+        self.launch_envs.lock().unwrap().push(env.to_vec());
+        Ok(())
+    }
+}
+
+fn session(name: &str, clients: u32) -> ZmxSession {
+    ZmxSession {
+        name: name.to_string(),
+        clients,
+        created: 1700000000,
+        cwd: None,
+        cmd: "fish".to_string(),
+        args: String::new(),
+        labels: BTreeMap::new(),
+    }
+}
+
+async fn test_daemon(
+    table: Vec<ZmxSession>,
+    on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("server");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus,
+    });
+    let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
+    Arc::new(Daemon::new(
+        coupler,
+        Arc::new(FakeSessions {
+            table: table.clone(),
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        table,
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts {
+                hosts: vec!["testhost".to_string()],
+            }),
+            hosts_file: dir.join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ))
+}
+
+async fn ask(daemon: &Daemon<FakeSessions>, request: Request) -> Reply {
+    daemon.handle(request).await
+}
+
+struct CannedRunner {
+    responses: Vec<(&'static str, std::process::Output)>,
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl Runner for CannedRunner {
+    async fn run(
+        &self,
+        argv: &[String],
+        _stdin: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, String> {
+        let joined = argv.join(" ");
+        self.calls.lock().unwrap().push(joined.clone());
+        for (key, output) in &self.responses {
+            if joined.contains(key) {
+                return Ok(output.clone());
+            }
+        }
+        Ok(ok_output(""))
+    }
+}
+
+async fn remote_daemon(
+    responses: Vec<(&'static str, std::process::Output)>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("remote");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let runner = Arc::new(CannedRunner {
+        responses,
+        calls: Mutex::new(vec![]),
+    });
+    let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
+    Arc::new(Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(FakeSessions {
+            table: vec![],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        vec![],
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(runner),
+            hosts: RwLock::new(Hosts {
+                hosts: vec!["testhost".to_string()],
+            }),
+            hosts_file: dir.join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ))
+}
+
+const TEST_FP: &str = "SHA256:testkey";
+
+/// Canned ssh -G / ssh-keyscan / ssh-keygen answers for host-add.
+/// `known_hosts`: None = ssh already knows the host (nothing is pinned).
+fn host_key_responses(known_hosts: Option<&Path>) -> Vec<(&'static str, std::process::Output)> {
+    let file = known_hosts.map_or_else(
+        || "/nonexistent/den-test/known_hosts".to_string(),
+        |p| p.display().to_string(),
+    );
+    vec![
+        (
+            "ssh -G",
+            ok_output(&format!(
+                "hostname newhost.de\nport 22\nuserknownhostsfile {file}\n"
+            )),
+        ),
+        ("ssh-keyscan", ok_output("newhost.de ssh-ed25519 AAAAkey\n")),
+        (
+            "ssh-keygen -lf",
+            ok_output("256 SHA256:testkey newhost.de (ED25519)\n"),
+        ),
+        (
+            "ssh-keygen -F",
+            if known_hosts.is_none() {
+                ok_output("# Host newhost.de found: line 1\n")
+            } else {
+                fail_output("")
+            },
+        ),
+    ]
+}
+
+struct ScriptedSpawner {
+    calls: Mutex<Vec<String>>,
+    script: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl crate::status::TailSpawner for ScriptedSpawner {
+    async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        self.calls.lock().unwrap().push(session.to_string());
+        struct OneShot {
+            data: Vec<u8>,
+            sent: bool,
+        }
+        impl AsyncRead for OneShot {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                if self.sent {
+                    return Poll::Ready(Ok(()));
+                }
+                self.sent = true;
+                buf.put_slice(&self.data);
+                Poll::Ready(Ok(()))
+            }
+        }
+        Some(Box::pin(OneShot {
+            data: self.script.clone(),
+            sent: false,
+        }))
+    }
+}
+
+fn tool_session(name: &str) -> ZmxSession {
+    let mut labels = BTreeMap::new();
+    labels.insert("kind".to_string(), "tool".to_string());
+    ZmxSession {
+        name: name.to_string(),
+        clients: 1,
+        created: 1700000000,
+        cwd: None,
+        cmd: "zmx".to_string(),
+        args: String::new(),
+        labels,
+    }
+}
+
+#[tokio::test]
+async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
+    let daemon =
+        Arc::try_unwrap(tool_daemon(vec![session("abcd1234-den", 1)], "abcd1234-den").await)
+            .ok()
+            .expect("sole owner")
+            .with_status_tracker(StatusTracker::new(
+                EventBus::default(),
+                Arc::new(crate::testutil::SilentSpawner),
+            ));
+    let listed_before_tail = std::time::Instant::now();
+    // The tool's viewer is attached; den's tail joins it now.
+    let mut tool = tool_session("abcd1234-den:vibe");
+    tool.clients = 1;
+    daemon.set_table(vec![tool.clone()]).await;
+    assert_eq!(daemon.status.tail_count(), 1);
+    assert_eq!(
+        daemon.table.read().await.local[0].clients,
+        1,
+        "listing ran before the tail"
+    );
+    // A listing started before the tail connected cannot contain it.
+    daemon
+        .set_listed_table(vec![tool.clone()], listed_before_tail)
+        .await;
+    assert_eq!(daemon.table.read().await.local[0].clients, 1);
+    // A later listing counts viewer + tail = 2; the tail is discounted.
+    tool.clients = 2;
+    daemon.set_table(vec![tool]).await;
+    assert_eq!(daemon.table.read().await.local[0].clients, 1);
+    let reply = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("{reply:?}");
+    };
+    assert!(
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["name"] == "abcd1234-den:vibe" && s["attached"] == true)
+    );
+}
+
+#[tokio::test]
+async fn set_table_tails_tool_sessions_and_status_op_reports() {
+    let spawner = Arc::new(ScriptedSpawner {
+        calls: Mutex::new(vec![]),
+        script: b"\x1b]7501;working\x07".to_vec(),
+    });
+    let tracker = StatusTracker::new(EventBus::default(), spawner.clone());
+    let daemon = Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(FakeSessions {
+            table: vec![],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        RegistryActor::spawn(
+            {
+                let dir = crate::testutil::unique_dir("status");
+                std::fs::create_dir_all(&dir).unwrap();
+                let state = dir.join("registry.json");
+                std::fs::remove_file(&state).ok();
+                state
+            },
+            EventBus::default(),
+        )
+        .await,
+        Config::default(),
+        vec![],
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: crate::testutil::unique_dir("status-hosts").join("hosts.toml"),
+            host_watch: watch::channel(Vec::<String>::new()).0,
+        },
+    )
+    .with_status_tracker(tracker);
+
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 1),
+            tool_session("abcd1234-den:vibe"),
+        ])
+        .await;
+    assert_eq!(
+        spawner.calls.lock().unwrap().clone(),
+        vec!["abcd1234-den:vibe".to_string()],
+        "only tool sessions get tails"
+    );
+    crate::testutil::eventually("tail reports working", || {
+        daemon.status.get("abcd1234-den:vibe").as_deref() == Some("working")
+    })
+    .await;
+
+    let reply = ask(&daemon, Request::Status { session: None }).await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let statuses = value.as_object().expect("map of statuses");
+    assert_eq!(
+        statuses.get("abcd1234-den:vibe").and_then(|s| s.as_str()),
+        Some("working")
+    );
+
+    let reply = ask(
+        &daemon,
+        Request::Status {
+            session: Some("abcd1234-den:vibe".to_string()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["status"], "working");
+
+    daemon.set_table(vec![session("abcd1234-den", 1)]).await;
+    assert!(
+        daemon.status.get("abcd1234-den:vibe").is_none(),
+        "status cleared when the tool session leaves the table"
+    );
+
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 1),
+            tool_session("abcd1234-den:vibe"),
+        ])
+        .await;
+    assert!(!spawner.calls.lock().unwrap().is_empty());
+    daemon.shutdown().await;
+    assert!(
+        daemon.status.tail_count() == 0,
+        "shutdown tears down status tails"
+    );
+}
+
+#[tokio::test]
+async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .host_poll_ok("testhost", vec![session("abcd1234-den", 1)])
+        .await;
+    daemon.host_poll_failed("testhost", "connection timed out");
+    daemon.host_poll_failed("testhost", "connection timed out");
+    assert_eq!(
+        daemon
+            .table
+            .read()
+            .await
+            .host_table("testhost")
+            .map(Vec::len),
+        Some(1),
+        "sessions survive a failed poll"
+    );
+    let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
+        panic!("expected ok");
+    };
+    let status: DaemonStatusInfo = serde_json::from_value(value).unwrap();
+    assert_eq!(status.hosts.len(), 1);
+    assert!(!status.hosts[0].reachable);
+    assert!(status.hosts[0].last_ok_unix.is_some());
+    assert_eq!(
+        status.hosts[0].error.as_deref(),
+        Some("connection timed out")
+    );
+    daemon.host_poll_ok("testhost", vec![]).await;
+    let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
+        panic!("expected ok");
+    };
+    let status: DaemonStatusInfo = serde_json::from_value(value).unwrap();
+    assert!(status.hosts[0].reachable);
+    assert_eq!(status.hosts[0].error, None);
+}
+
+#[tokio::test]
+async fn set_host_table_publishes_remote_address_events() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+        .await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 2)])
+        .await;
+    daemon.set_host_table("testhost", vec![]).await;
+    let events = daemon.bus.subscribe(Some(0));
+    let sessions: Vec<String> = events
+        .replay
+        .iter()
+        .map(|e| match e {
+            Event::SessionUpdated { session, .. } | Event::SessionEnded { session, .. } => {
+                session.clone()
+            }
+            _ => "-".to_string(),
+        })
+        .collect();
+    assert_eq!(
+        sessions,
+        vec![
+            "testhost/abcd1234-den".to_string(),
+            "testhost/abcd1234-den".to_string(),
+            "testhost/abcd1234-den".to_string()
+        ]
+    );
+    assert!(matches!(events.replay[2], Event::SessionEnded { .. }));
+}
+
+#[tokio::test]
+async fn list_merges_remote_sessions_with_host_tag() {
+    let daemon = test_daemon(vec![session("aaaa1111-local", 1)], Box::new(|_| {})).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok");
+    };
+    let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+    assert_eq!(infos.len(), 2);
+    let remote = infos.iter().find(|i| i.host.is_some()).unwrap();
+    assert_eq!(remote.name, "abcd1234-den");
+    assert_eq!(remote.host.as_deref(), Some("testhost"));
+    let reply = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: Some("testhost".to_string()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok");
+    };
+    let only_remote: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+    assert_eq!(only_remote.len(), 1);
+}
+
+#[tokio::test]
+async fn resolution_local_wins_then_remote_suffix() {
+    let daemon = test_daemon(vec![session("aaaa1111-lazygit", 0)], Box::new(|_| {})).await;
+    daemon
+        .set_host_table("testhost", vec![session("bbbb2222-lazygit", 0)])
+        .await;
+    let reply = daemon
+        .handle(Request::Focus {
+            session: "lazygit".to_string(),
+        })
+        .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected local win, got {reply:?}");
+    };
+    assert_eq!(value["session"], "aaaa1111-lazygit");
+
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    daemon
+        .set_host_table("testhost", vec![session("bbbb2222-lazygit", 0)])
+        .await;
+    let reply = daemon
+        .handle(Request::Focus {
+            session: "lazygit".to_string(),
+        })
+        .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"], "testhost/bbbb2222-lazygit");
+}
+
+#[tokio::test]
+async fn focus_remote_session_reattaches_here_over_ssh() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 0)])
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "testhost/abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert_eq!(argv[0], "ghostty");
+    let ssh_idx = argv.iter().position(|a| a == "ssh").unwrap();
+    assert!(argv[ssh_idx + 1].starts_with("-o"));
+    assert!(argv.contains(&"testhost".to_string()));
+    let command = argv.last().unwrap();
+    assert_eq!(
+        command,
+        "\"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den"
+    );
+}
+
+#[tokio::test]
+async fn kill_remote_sends_ssh_kill_and_registry_drop() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Kill {
+            sessions: vec!["testhost/abcd1234-den".to_string()],
+            project: false,
+            force: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["killed"][0], "testhost/abcd1234-den");
+    assert!(daemon.sessions.kills.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"], "testhost/ssh-testhost");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert!(argv.contains(&"ssh".to_string()));
+    assert!(
+        argv.last().unwrap().contains("attach --labels 'kind=ssh"),
+        "remote attach command, got {:?}",
+        argv.last().unwrap()
+    );
+    assert!(!argv.iter().any(|a| a == "zmx"), "no local zmx wrap");
+}
+
+#[tokio::test]
+async fn open_spawns_the_autostart_tool_as_the_windows_first_tab() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(Path::new(dir));
+    let mut config = Config::default();
+    config.project.autostart = vec![crate::config::AutostartTool {
+        name: "neovim".to_string(),
+        cmd: "nvim --listen {runtime}/nvim/{hash}.sock".to_string(),
+    }];
+    let daemon = tool_daemon_with_config(vec![], &project, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+            attach: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "one window spawn");
+    let argv = &launches[0];
+    assert_eq!(argv[0], "ghostty");
+    assert_eq!(argv[1], "+new-window");
+    let session = format!("{project}:neovim");
+    let idx = argv.iter().position(|a| *a == session).unwrap();
+    assert!(argv[idx + 1..idx + 4].contains(&"den".to_string()));
+    assert!(argv.contains(&"nvim".to_string()), "autostart argv exec");
+    assert!(
+        argv.iter()
+            .any(|a| !a.contains("{runtime}") && a.ends_with(".sock")),
+        "hash and runtime substituted: {argv:?}"
+    );
+    let labels_idx = argv.iter().position(|a| *a == "--labels").unwrap();
+    assert!(argv[labels_idx + 1].contains("tool=neovim"));
+    assert!(argv[labels_idx + 1].contains(&format!("project={project}")));
+}
+
+#[tokio::test]
+async fn open_attaches_the_first_member_in_the_callers_terminal() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(Path::new(dir));
+    let tool = format!("{project}:neovim");
+    let mut existing = session(&tool, 0);
+    existing
+        .labels
+        .insert("tool".to_string(), "neovim".to_string());
+    existing
+        .labels
+        .insert("project".to_string(), project.clone());
+    let daemon = tool_daemon(vec![existing], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+            attach: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"].as_str().unwrap(), tool);
+    assert_eq!(value["existing"], true);
+    let attach = &value["attach"];
+    assert_eq!(attach["session"].as_str().unwrap(), tool);
+    assert!(attach["title"].as_str().unwrap().starts_with("den:"));
+    let labels = attach["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(labels.contains("kind=tool"));
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        launches.is_empty(),
+        "no window spawn for an in-terminal attach: {launches:?}"
+    );
+}
+
+#[tokio::test]
+async fn open_roams_to_remote_project_when_local_is_absent() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![session(
+                &naming::project_name(Path::new("/home/panda/git/den")),
+                1,
+            )],
+        )
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("/home/panda/git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["host"], "testhost");
+    assert!(value["session"].as_str().unwrap().starts_with("testhost/"));
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "reattach window launched");
+    assert_eq!(launches[0][0], "ghostty");
+}
+
+#[tokio::test]
+async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some(".".to_string()),
+            cmd: vec![],
+            attach: true,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("relative dir must be refused, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    let session_of = |reply: Reply| match reply {
+        Reply::Ok(value) => value["session"].as_str().unwrap().to_string(),
+        Reply::Err(e) => panic!("expected ok, got {e:?}"),
+    };
+    let open = |dir: &str| Request::Open {
+        dir: Some(dir.to_string()),
+        cmd: vec![],
+        attach: true,
+    };
+    let plain = session_of(ask(&daemon, open("/home/p/den")).await);
+    assert_eq!(plain, naming::project_name(Path::new("/home/p/den")));
+    assert_eq!(session_of(ask(&daemon, open("/home/p/den/")).await), plain);
+    assert_eq!(session_of(ask(&daemon, open("/home/p/./den")).await), plain);
+}
+
+#[tokio::test]
+async fn open_with_host_path_creates_remote_project() {
+    let daemon = remote_daemon(vec![(
+        "cd ~/Git/den && pwd",
+        ok_output("/home/panda/Git/den"),
+    )])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["existing"], false);
+    let expected = naming::project_name(Path::new("/home/panda/Git/den"));
+    assert_eq!(value["session"], format!("testhost/{expected}"));
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let command = launches[0].last().unwrap();
+    assert_eq!(
+        command,
+        &format!(
+            "cd /home/panda/Git/den && exec \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels kind=project {expected} nvim"
+        )
+    );
+}
+
+#[tokio::test]
+async fn open_with_unregistered_host_is_a_typed_error() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("other.host:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error");
+    };
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(error.message.contains("host add"));
+}
+
+#[tokio::test]
+async fn host_add_provisions_and_registers() {
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("loginctl", ok_output("Linger=yes")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["linger"], true);
+    assert_eq!(value["zmx_pushed"], false);
+    assert_eq!(value["registered"], true);
+    assert!(
+        daemon
+            .host_state
+            .hosts
+            .read()
+            .await
+            .contains("panda@newhost.de")
+    );
+    let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file).unwrap();
+    assert!(saved.contains("panda@newhost.de"));
+}
+
+#[tokio::test]
+async fn host_add_refuses_to_overwrite_an_unparsable_hosts_file() {
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("loginctl", ok_output("Linger=yes")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    std::fs::write(&daemon.host_state.hosts_file, "hosts = [\"keep.me\"").unwrap();
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Io);
+    assert!(error.message.contains("hosts.toml"), "{}", error.message);
+    assert_eq!(
+        std::fs::read_to_string(&daemon.host_state.hosts_file).unwrap(),
+        "hosts = [\"keep.me\""
+    );
+}
+
+#[tokio::test]
+async fn host_add_keeps_hosts_added_to_the_file_since_startup() {
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("loginctl", ok_output("Linger=yes")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    std::fs::write(&daemon.host_state.hosts_file, "hosts = [\"edited.in\"]").unwrap();
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file).unwrap();
+    assert_eq!(saved.hosts, vec!["edited.in", "newhost.de"]);
+}
+
+#[tokio::test]
+async fn option_shaped_hosts_never_reach_ssh() {
+    let daemon = remote_daemon(vec![]).await;
+    for request in [
+        Request::Ssh {
+            host: "-oProxyCommand=touch /tmp/pwned".to_string(),
+            args: vec![],
+        },
+        Request::HostAdd {
+            user_at_host: "-oProxyCommand=touch /tmp/pwned".to_string(),
+            fingerprint: None,
+        },
+    ] {
+        let Reply::Err(error) = ask(&daemon, request).await else {
+            panic!("hostile host accepted");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn host_add_pushes_zmx_when_absent_and_verifies() {
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("newhost.de command -v zmx", ok_output("")),
+        ("sh -c command -v zmx", ok_output("/usr/bin/zmx")),
+        ("uname -m", ok_output("x86_64")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["zmx_pushed"], true);
+}
+
+#[tokio::test]
+async fn host_add_without_confirmation_returns_scanned_keys_only() {
+    let daemon = remote_daemon(host_key_responses(None)).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: None,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("unconfirmed host key must not provision, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unconfirmed);
+    assert_eq!(
+        error.matches,
+        vec!["256 SHA256:testkey newhost.de (ED25519)".to_string()]
+    );
+    assert!(
+        !daemon
+            .host_state
+            .hosts
+            .read()
+            .await
+            .contains("panda@newhost.de")
+    );
+}
+
+#[tokio::test]
+async fn host_add_pins_the_confirmed_key_of_an_unknown_host() {
+    let known_hosts = crate::testutil::unique_dir("known-hosts").join("known_hosts");
+    let mut responses = host_key_responses(Some(&known_hosts));
+    responses.extend([
+        ("loginctl", ok_output("Linger=yes")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert_eq!(
+        std::fs::read_to_string(&known_hosts).unwrap(),
+        "newhost.de ssh-ed25519 AAAAkey\n"
+    );
+}
+
+#[tokio::test]
+async fn host_add_refuses_fingerprint_mismatch() {
+    let daemon = remote_daemon(host_key_responses(None)).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "newhost.de".to_string(),
+            fingerprint: Some("SHA256:totallydifferent".to_string()),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error");
+    };
+    assert_eq!(error.code, ErrorCode::NotProvisioned);
+    assert!(error.message.contains("do not match"));
+    assert!(!daemon.host_state.hosts.read().await.contains("newhost.de"));
+}
+
+#[tokio::test]
+async fn host_add_unreachable_host_is_exit_two() {
+    struct UnreachableRunner;
+    #[async_trait]
+    impl Runner for UnreachableRunner {
+        async fn run(
+            &self,
+            _argv: &[String],
+            _stdin: Option<Vec<u8>>,
+        ) -> Result<std::process::Output, String> {
+            Ok(fail_output("ssh: connect to host: No route to host"))
+        }
+    }
+    let dir = crate::testutil::unique_dir("remote");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry2.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(FakeSessions {
+            table: vec![],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        vec![],
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(UnreachableRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: dir.join("hosts2.toml"),
+            host_watch: host_tx,
+        },
+    ));
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "dead.host".to_string(),
+            fingerprint: None,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error");
+    };
+    assert_eq!(error.code, ErrorCode::UnreachableHost);
+    assert_eq!(error.exit_code(), 2);
+}
+
+#[tokio::test]
+async fn send_and_capture_dispatch_to_remote() {
+    let daemon = remote_daemon(vec![("--vt --screen", ok_output("remote screen dump"))]).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Send {
+            session: "testhost/abcd1234-den".to_string(),
+            text: Some("run the tests".to_string()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let reply = ask(
+        &daemon,
+        Request::Capture {
+            session: "testhost/abcd1234-den".to_string(),
+            screen: true,
+            format: CaptureFormat::Vt,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok");
+    };
+    assert_eq!(value["capture"], "remote screen dump");
+}
+
+#[tokio::test]
+async fn list_returns_merged_table() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 2)], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok");
+    };
+    let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].name, "abcd1234-den");
+    assert!(infos[0].attached);
+}
+
+#[tokio::test]
+async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
+    let dir = crate::testutil::unique_dir("focus");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let reg_for_cb = registry.clone();
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(move |id| {
+            let reg = reg_for_cb.clone();
+            tokio::spawn(async move {
+                reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+            });
+        }),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(Daemon::new(
+        coupler.clone(),
+        Arc::new(FakeSessions {
+            table: vec![session("abcd1234-den", 1)],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        vec![session("abcd1234-den", 1)],
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: crate::testutil::unique_dir("focus-hosts").join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ));
+
+    let token = daemon.registry.launch("abcd1234-den").await.unwrap();
+    let title = crate::token::title_for(&token, "den");
+    daemon
+        .registry
+        .wm_event(WmEvent::Opened(crate::registry::Window {
+            id: WindowId(42),
+            title,
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }))
+        .await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    let focused = coupler.focused.lock().unwrap();
+    assert_eq!(*focused, vec![WindowId(42)]);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(launches.is_empty(), "live window must not spawn a new one");
+}
+
+#[tokio::test]
+async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
+    let token = daemon.registry.launch("abcd1234-den").await.unwrap();
+    let title = crate::token::title_for(&token, "den");
+    daemon
+        .registry
+        .wm_event(WmEvent::Opened(crate::registry::Window {
+            id: WindowId(7),
+            title,
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }))
+        .await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error");
+    };
+    assert_eq!(error.code, ErrorCode::FocusUnverified);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(launches.is_empty(), "live window must not be duplicated");
+}
+
+#[tokio::test]
+async fn focus_verification_falls_back_to_compositor_snapshot() {
+    let dir = crate::testutil::unique_dir("snap");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![crate::registry::Window {
+            id: WindowId(7),
+            title: String::new(),
+            app_id: None,
+            workspace: None,
+            focused: true,
+        }]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(Daemon::new(
+        coupler.clone(),
+        Arc::new(FakeSessions {
+            table: vec![session("abcd1234-den", 1)],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        vec![session("abcd1234-den", 1)],
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: crate::testutil::unique_dir("snap-hosts").join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ));
+    let token = daemon.registry.launch("abcd1234-den").await.unwrap();
+    let title = crate::token::title_for(&token, "den");
+    daemon
+        .registry
+        .wm_event(WmEvent::Opened(crate::registry::Window {
+            id: WindowId(7),
+            title,
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }))
+        .await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    assert_eq!(*coupler.focused.lock().unwrap(), vec![WindowId(7)]);
+}
+
+#[tokio::test]
+async fn focus_with_no_window_reopens_via_ghostty() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 0)], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    let sessions = daemon.sessions.clone();
+    let launches = sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0][0], "ghostty");
+    assert_eq!(launches[0][1], "+new-window");
+    assert!(!launches[0].iter().any(|a| a.starts_with("--title")));
+    assert_eq!(launches[0][2], "-e");
+    assert_eq!(launches[0][3], "env");
+    assert!(launches[0][4].starts_with("DEN_TITLE=den:"));
+    assert_eq!(launches[0][5], "den");
+    assert_eq!(launches[0][6], "gate");
+    assert_eq!(launches[0][8], "zmx");
+    assert_eq!(launches[0][10], "abcd1234-den");
+}
+
+#[tokio::test]
+async fn ambiguous_suffix_is_exit_three_error_with_matches() {
+    let daemon = test_daemon(
+        vec![
+            session("aaaa1111-lazygit", 0),
+            session("bbbb2222-lazygit", 0),
+        ],
+        Box::new(|_| {}),
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "lazygit".to_string(),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error");
+    };
+    assert_eq!(error.code, ErrorCode::Ambiguous);
+    assert_eq!(error.matches.len(), 2);
+    assert!(error.message.contains("aaaa1111-lazygit"));
+    assert!(error.message.contains("bbbb2222-lazygit"));
+}
+
+#[tokio::test]
+async fn ssh_creates_session_with_labels_and_env() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "pandale.de".to_string(),
+            args: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert!(argv.contains(&"zmx".to_string()));
+    assert!(argv.contains(&"attach".to_string()));
+    assert!(argv.contains(&"--labels".to_string()));
+    let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
+    assert!(argv[labels_idx + 1].starts_with("kind=ssh"));
+    assert!(argv.contains(&"ssh-pandale.de".to_string()));
+}
+
+#[tokio::test]
+async fn kill_resolves_and_kills() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::Kill {
+            sessions: vec!["abcd1234-den".to_string()],
+            project: false,
+            force: true,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    let killed = daemon.sessions.kills.lock().unwrap();
+    assert_eq!(*killed, vec!["abcd1234-den".to_string()]);
+}
+
+#[tokio::test]
+async fn kill_project_expands_to_tools() {
+    let daemon = test_daemon(
+        vec![
+            session("abcd1234-den", 1),
+            session("abcd1234-den:vibe", 1),
+            session("ffff9999-other", 0),
+        ],
+        Box::new(|_| {}),
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Kill {
+            sessions: vec!["abcd1234-den".to_string()],
+            project: true,
+            force: true,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    let killed = daemon.sessions.kills.lock().unwrap();
+    assert_eq!(
+        *killed,
+        vec!["abcd1234-den".to_string(), "abcd1234-den:vibe".to_string()]
+    );
+}
+
+async fn tool_daemon(table: Vec<ZmxSession>, surface_of: &str) -> Arc<Daemon<FakeSessions>> {
+    tool_daemon_with_config(table, surface_of, Config::default()).await
+}
+
+async fn tool_daemon_with_config(
+    table: Vec<ZmxSession>,
+    surface_of: &str,
+    config: Config,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("tool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry_cb = registry.clone();
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(move |id| {
+            let reg = registry_cb.clone();
+            tokio::spawn(async move {
+                reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+            });
+        }),
+    });
+    let sessions = Arc::new(FakeSessions {
+        table: table.clone(),
+        launches: Mutex::new(vec![]),
+        launch_envs: Mutex::new(vec![]),
+        kills: Mutex::new(vec![]),
+        surface: Mutex::new(
+            [(surface_of.to_string(), "0x1234".to_string())]
+                .into_iter()
+                .collect(),
+        ),
+        env_var_errors: Mutex::new(vec![]),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let dir2 = crate::testutil::unique_dir("tool-hosts");
+    std::fs::create_dir_all(&dir2).unwrap();
+    Arc::new(Daemon::new(
+        coupler,
+        sessions,
+        registry,
+        config,
+        table,
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: dir2.join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ))
+}
+
+#[tokio::test]
+async fn tool_shell_execs_the_users_shell_not_the_literal_name() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "shell".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    let argv = &launches[0];
+    let attach_idx = argv.iter().position(|a| a == "attach").unwrap();
+    let expected = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+    let name_idx = argv
+        .iter()
+        .position(|a| *a == format!("{project}:shell"))
+        .unwrap();
+    assert_eq!(
+        &argv[name_idx + 1..name_idx + 4],
+        &["den".to_string(), "gate".to_string(), "--".to_string()],
+        "the gate wraps session commands"
+    );
+    assert_eq!(
+        argv[name_idx + 4],
+        expected,
+        "shell tool must exec $SHELL, not the literal name"
+    );
+    assert!(attach_idx < name_idx);
+}
+
+struct HeldSpawner {
+    calls: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl crate::status::TailSpawner for HeldSpawner {
+    async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        self.calls.lock().unwrap().push(session.to_string());
+        struct Held;
+        impl AsyncRead for Held {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        Some(Box::pin(Held))
+    }
+}
+
+async fn tailed_daemon(
+    table: Vec<ZmxSession>,
+    surface_of: &str,
+) -> (Arc<Daemon<FakeSessions>>, Arc<HeldSpawner>) {
+    let sdir = crate::testutil::unique_dir("tail");
+    std::fs::create_dir_all(&sdir).unwrap();
+    let state = sdir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let spawner = Arc::new(HeldSpawner {
+        calls: Mutex::new(vec![]),
+    });
+    let tracker = StatusTracker::new(EventBus::default(), spawner.clone());
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(
+        Daemon::new(
+            Arc::new(FakeCoupler {
+                focused: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
+                on_focus: Box::new(|_| {}),
+            }),
+            Arc::new(FakeSessions {
+                table: table.clone(),
+                launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(
+                    [(surface_of.to_string(), "0x1234".to_string())]
+                        .into_iter()
+                        .collect(),
+                ),
+                env_var_errors: Mutex::new(vec![]),
+            }),
+            registry,
+            Config::default(),
+            table.clone(),
+            EventBus::default(),
+            HostState {
+                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+                hosts: RwLock::new(Hosts::default()),
+                hosts_file: sdir.join("hosts.toml"),
+                host_watch: host_tx,
+            },
+        )
+        .with_status_tracker(tracker),
+    );
+    (daemon, spawner)
+}
+
+#[tokio::test]
+async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
+    let sdir = crate::testutil::unique_dir("resolve");
+    std::fs::create_dir_all(&sdir).unwrap();
+    let state = sdir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(FakeSessions {
+            table: vec![session("abcd1234-den", 0)],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        vec![],
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: sdir.join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ));
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "reattach after the refresh");
+    assert_eq!(launches[0][0], "ghostty");
+}
+
+#[tokio::test]
+async fn focus_tailed_but_detached_tool_reattaches_as_a_tab() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:shell");
+    let table = vec![session(&project, 1), session(&tool, 1)];
+    let (daemon, spawner) = tailed_daemon(table, &project).await;
+    // The first listing spawns the tail; the next one sees it as the
+    // tool's only client.
+    for _ in 0..2 {
+        daemon
+            .set_table(vec![session(&project, 1), session(&tool, 1)])
+            .await;
+    }
+    assert!(
+        spawner.calls.lock().unwrap().contains(&tool),
+        "tail spawned for the tool"
+    );
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "reattach launch");
+    assert_eq!(
+        launches[0][1], "+new-tab",
+        "a tail-only client is not a live tab — must reattach"
+    );
+}
+
+#[tokio::test]
+async fn list_marks_tail_only_tool_sessions_detached() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:shell");
+    let table = vec![session(&project, 1), session(&tool, 1)];
+    let (daemon, _) = tailed_daemon(table, &project).await;
+    for _ in 0..2 {
+        daemon
+            .set_table(vec![session(&project, 1), session(&tool, 1)])
+            .await;
+    }
+    let reply = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
+    let tool_info = infos.iter().find(|i| i.name == tool).unwrap();
+    assert!(
+        !tool_info.attached,
+        "clients=1 with dend's own tail must read as detached"
+    );
+}
+
+#[tokio::test]
+async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:shell");
+    let table = vec![session(&project, 1), session(&tool, 2)];
+    let sdir = crate::testutil::unique_dir("tool-focus");
+    std::fs::create_dir_all(&sdir).unwrap();
+    let state = sdir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let reg_for_cb = registry.clone();
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(move |id| {
+            let reg = reg_for_cb.clone();
+            tokio::spawn(async move {
+                reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+            });
+        }),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(Daemon::new(
+        coupler.clone(),
+        Arc::new(FakeSessions {
+            table: table.clone(),
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry.clone(),
+        Config::default(),
+        table,
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: sdir.join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ));
+    let token = daemon.registry.launch(&project).await.unwrap();
+    let title = crate::token::title_for(&token, "proj");
+    daemon
+        .registry
+        .wm_event(WmEvent::Opened(crate::registry::Window {
+            id: WindowId(42),
+            title,
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }))
+        .await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let focused = coupler.focused.lock().unwrap();
+    assert_eq!(*focused, vec![WindowId(42)], "project window focused");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        launches.is_empty(),
+        "attached tool must not spawn a new window"
+    );
+}
+
+#[tokio::test]
+async fn focus_detached_tool_reattaches_as_a_tab_not_a_window() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:shell");
+    let daemon = tool_daemon(vec![session(&project, 1), session(&tool, 0)], &project).await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "one reattach launch");
+    let argv = &launches[0];
+    assert_eq!(argv[0], "ghostty");
+    assert_eq!(argv[1], "+new-tab", "reattach lands as a tab");
+    assert!(argv.contains(&tool), "attach target");
+}
+
+#[tokio::test]
+async fn tool_retries_through_transient_surface_env_not_found() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    daemon
+        .sessions
+        .env_var_errors
+        .lock()
+        .unwrap()
+        .push("error: environment variable not found\n".to_string());
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "tab launch happens after the retry");
+}
+
+#[tokio::test]
+async fn tool_restarts_when_the_argv_hash_changes() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:jitui-local");
+    let mut stale = session(&tool, 1);
+    stale.args = "00000000".to_string();
+    let daemon = tool_daemon(vec![session(&project, 1), stale], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "jitui-local".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec!["/home/p/dev/jitui".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let kills = daemon.sessions.kills.lock().unwrap();
+    assert_eq!(*kills, vec![tool.clone()], "stale-args session restarted");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
+    assert!(
+        argv[labels_idx + 1].contains(&format!(
+            "args={}",
+            naming::argv_hash(&["/home/p/dev/jitui".to_string()])
+        )),
+        "creation pins the args hash: {}",
+        argv[labels_idx + 1]
+    );
+}
+
+#[tokio::test]
+async fn tool_with_matching_argv_hash_is_presented_not_restarted() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:jitui");
+    let mut existing = session(&tool, 1);
+    existing.args = naming::argv_hash(&["jitui".to_string()]);
+    let daemon = tool_daemon(vec![session(&project, 1), existing], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "jitui".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec!["jitui".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let kills = daemon.sessions.kills.lock().unwrap();
+    assert!(kills.is_empty(), "same argv must not restart: {kills:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        !launches
+            .iter()
+            .any(|argv| argv.contains(&"+new-tab".to_string())),
+        "attached tool is presented, not reattached as a new tab"
+    );
+}
+
+#[tokio::test]
+async fn tool_refreshes_the_stale_table_before_creating() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:lazygit");
+    let mut existing = session(&tool, 1);
+    existing.args = naming::argv_hash(&["lazygit".to_string()]);
+    let daemon = tool_daemon(vec![session(&project, 1), existing], &project).await;
+    daemon.table.write().await.local.retain(|s| s.name != tool);
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec!["lazygit".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let kills = daemon.sessions.kills.lock().unwrap();
+    assert!(
+        kills.is_empty(),
+        "a session alive in zmx must not be killed or duplicated: {kills:?}"
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        !launches
+            .iter()
+            .any(|argv| argv.contains(&"ghostty".to_string())),
+        "an attached live session is focused, not respawned: {launches:?}"
+    );
+}
+
+#[tokio::test]
+async fn tool_create_in_flight_is_not_duplicated() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:lazygit");
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    daemon.tool_creating.lock().await.insert(tool);
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec!["lazygit".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        launches.is_empty(),
+        "a create already in flight must not spawn a second tab: {launches:?}"
+    );
+}
+
+#[tokio::test]
+async fn tool_env_reaches_the_created_session() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "jitui".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec!["jitui".to_string()],
+            env: vec!["NVIM=/run/user/1000/nvim/abcd.sock".to_string()],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    let env_idx = argv.iter().position(|a| a == "env").expect("env wrapper");
+    let c_idx = argv
+        .iter()
+        .position(|a| a == "-C")
+        .expect("cwd wrapper: ghostty tabs do not inherit the CLI cwd");
+    assert_eq!(argv[c_idx + 1], dir);
+    assert!(argv.contains(&"NVIM=/run/user/1000/nvim/abcd.sock".to_string()));
+    let zmx_idx = argv.iter().position(|a| a == "zmx").expect("zmx after env");
+    assert!(
+        env_idx < zmx_idx,
+        "env vars travel inside the tab command line, not the spawning process"
+    );
+}
+
+#[tokio::test]
+async fn tool_tab_title_respects_the_keep_mode() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let mut config = Config::default();
+    config.tab_title.mode = crate::config::TabTitleMode::Keep;
+    let daemon = tool_daemon_with_config(vec![session(&project, 1)], &project, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        !launches[0].iter().any(|a| a.starts_with("--title")),
+        "keep mode must not pin a tab title"
+    );
+}
+
+#[tokio::test]
+async fn tool_tab_title_uses_the_icon_map() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let mut config = Config::default();
+    config.tab_title.mode = crate::config::TabTitleMode::Icon;
+    config
+        .tab_title
+        .icons
+        .insert("lazygit".to_string(), "\u{e70b}".to_string());
+    let daemon = tool_daemon_with_config(vec![session(&project, 1)], &project, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        launches[0]
+            .iter()
+            .any(|a| *a == "--title=\u{e70b}  lazygit"),
+        "icon mode prefixes the mapped glyph"
+    );
+}
+
+#[tokio::test]
+async fn tool_with_explicit_argv_execs_it() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "scooter".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec![
+                "scooter".to_string(),
+                "--hidden".to_string(),
+                "--files-to-exclude=build/**".to_string(),
+            ],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    let name_idx = argv
+        .iter()
+        .position(|a| *a == format!("{project}:scooter"))
+        .unwrap();
+    assert_eq!(argv[name_idx + 1], "den", "gate wraps exec argv");
+    assert_eq!(argv[name_idx + 3], "--", "gate separator");
+    assert_eq!(argv[name_idx + 4], "scooter", "exec argv[0]");
+    assert_eq!(argv[name_idx + 5], "--hidden", "exec argv[1]");
+    assert!(
+        argv.contains(&"--files-to-exclude=build/**".to_string()),
+        "exec argv[2]"
+    );
+}
+
+#[tokio::test]
+async fn focus_attached_tool_presents_its_tab() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:shell");
+    let table = vec![session(&project, 1), session(&tool, 2)];
+    let sdir = crate::testutil::unique_dir("present");
+    std::fs::create_dir_all(&sdir).unwrap();
+    let state = sdir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let reg_for_cb = registry.clone();
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(move |id| {
+            let reg = reg_for_cb.clone();
+            tokio::spawn(async move {
+                reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+            });
+        }),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let mut surfaces = std::collections::HashMap::new();
+    surfaces.insert(project.clone(), "0x1234".to_string());
+    surfaces.insert(tool.clone(), "0xabcd".to_string());
+    let daemon = Arc::new(Daemon::new(
+        coupler,
+        Arc::new(FakeSessions {
+            table: table.clone(),
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(surfaces),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        table,
+        EventBus::default(),
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: sdir.join("hosts.toml"),
+            host_watch: host_tx,
+        },
+    ));
+    let token = daemon.registry.launch(&project).await.unwrap();
+    let title = crate::token::title_for(&token, "proj");
+    daemon
+        .registry
+        .wm_event(WmEvent::Opened(crate::registry::Window {
+            id: WindowId(42),
+            title,
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }))
+        .await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "best-effort present-surface launch");
+    let argv = &launches[0];
+    assert_eq!(argv[0], "gdbus");
+    assert!(argv.contains(&"present-surface".to_string()));
+    assert!(
+        argv.contains(&"[<uint64 0xabcd>]".to_string()),
+        "presents the tool tab surface"
+    );
+}
+
+#[tokio::test]
+async fn tool_creates_tab_in_project_window() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert_eq!(argv[0], "ghostty");
+    assert_eq!(argv[1], "+new-tab");
+    assert_eq!(argv[2], "--surface-id=0x1234");
+    assert!(
+        argv.contains(&format!("{project}:lazygit")),
+        "attach target"
+    );
+    let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
+    assert!(argv[labels_idx + 1].starts_with("kind=tool"));
+}
+
+#[tokio::test]
+async fn tool_without_surface_is_a_typed_error() {
+    let daemon = tool_daemon(vec![session("abcd1234-den", 1)], "other-session").await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some("/home/p/x".to_string()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error, got ok");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert!(error.message.contains("no window"));
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn restore_reopens_project_and_its_tools() {
+    let daemon = tool_daemon(
+        vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+            session("abcd1234-den:vibe", 0),
+            session("ffff0000-other", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Restore {
+            project: Some("abcd1234-den".to_string()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 3, "window + two tabs");
+    assert_eq!(launches[0][1], "+new-window");
+    assert!(launches[1][1] == "+new-tab" && launches[2][1] == "+new-tab");
+    assert!(launches[1].contains(&"abcd1234-den:lazygit".to_string()));
+    assert!(launches[2].contains(&"abcd1234-den:vibe".to_string()));
+}
+
+#[tokio::test]
+async fn set_table_auto_restores_detached_tools_when_project_attaches() {
+    let daemon = tool_daemon(
+        vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    daemon.start_background();
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+        ])
+        .await;
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 1),
+            session("abcd1234-den:lazygit", 0),
+        ])
+        .await;
+    crate::testutil::eventually("restore worker opens the tab", || {
+        !daemon.sessions.launches.lock().unwrap().is_empty()
+    })
+    .await;
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "one tab for the detached member");
+        assert_eq!(launches[0][1], "+new-tab");
+        assert!(launches[0].contains(&"abcd1234-den:lazygit".to_string()));
+    }
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 1),
+            session("abcd1234-den:lazygit", 0),
+        ])
+        .await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        daemon.sessions.launches.lock().unwrap().len(),
+        1,
+        "no duplicate restore while the project stays attached"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_and_repeated_restores_open_one_tab() {
+    let table = vec![
+        session("abcd1234-den", 1),
+        session("abcd1234-den:lazygit", 0),
+    ];
+    let daemon = tool_daemon(table, "abcd1234-den").await;
+    tokio::join!(
+        daemon.restore_members(None, "abcd1234-den"),
+        daemon.restore_members(None, "abcd1234-den")
+    );
+    // The table still says detached (no poll yet): the fresh tab must
+    // not be opened a second time.
+    daemon.restore_members(None, "abcd1234-den").await;
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn set_table_auto_restore_skips_attached_members_and_detached_projects() {
+    let daemon = tool_daemon(
+        vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    daemon.start_background();
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 1),
+            session("abcd1234-den:lazygit", 1),
+        ])
+        .await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "attached member must not get a second tab"
+    );
+    daemon
+        .set_table(vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+        ])
+        .await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "detached project must not trigger restore"
+    );
+}
+
+#[tokio::test]
+async fn config_reload_swaps_valid_config_and_keeps_it_on_errors() {
+    let dir = crate::testutil::unique_dir("config-reload");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.toml");
+    let daemon = Arc::try_unwrap(tool_daemon(vec![], "x").await)
+        .ok()
+        .expect("sole owner")
+        .with_config_path(path.clone());
+    std::fs::write(&path, "[launcher]\ncommand = \"helix\"\n").unwrap();
+    let reply = ask(&daemon, Request::ConfigReload).await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert_eq!(daemon.config().launcher.command, "helix");
+
+    std::fs::write(&path, "[launcher]\ncomand = \"vim\"\n").unwrap();
+    let Reply::Err(error) = ask(&daemon, Request::ConfigReload).await else {
+        panic!("a broken config must be refused");
+    };
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("keeping the current config"));
+    assert_eq!(daemon.config().launcher.command, "helix");
+
+    std::fs::write(&path, "[wm]\nbackend = \"niri\"\n").unwrap();
+    let Reply::Ok(value) = ask(&daemon, Request::ConfigReload).await else {
+        panic!("expected ok");
+    };
+    assert!(value["notes"][0].as_str().unwrap().contains("restart"));
+}
+
+#[tokio::test]
+async fn daemon_status_reports_backend_and_counts() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 0)], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
+        panic!("expected ok");
+    };
+    let status: DaemonStatusInfo = serde_json::from_value(value).unwrap();
+    assert_eq!(status.backend, "fake");
+    assert_eq!(status.sessions, 1);
+    assert_eq!(status.protocol_version, PROTOCOL_VERSION);
+}
+
+#[tokio::test]
+async fn set_table_publishes_session_lifecycle_events() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let sub = daemon.bus.subscribe(None);
+    assert!(sub.replay.is_empty());
+
+    daemon.set_table(vec![session("abcd1234-den", 0)]).await;
+    daemon.set_table(vec![session("abcd1234-den", 1)]).await;
+    daemon.set_table(vec![session("abcd1234-den", 1)]).await;
+    daemon.set_table(vec![]).await;
+
+    let events = daemon.bus.subscribe(Some(0));
+    let kinds: Vec<&str> = events
+        .replay
+        .iter()
+        .map(|e| match e {
+            Event::SessionUpdated { session, .. } => {
+                assert_eq!(session, "abcd1234-den");
+                "updated"
+            }
+            Event::SessionEnded { session, .. } => {
+                assert_eq!(session, "abcd1234-den");
+                "ended"
+            }
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, vec!["updated", "updated", "ended"]);
+    let seqs: Vec<u64> = events.replay.iter().map(Event::seq).collect();
+    assert_eq!(seqs, vec![1, 2, 3]);
+}
+
+#[tokio::test]
+async fn events_stream_replays_then_tails_over_socket() {
+    let dir = crate::testutil::unique_dir("sock-events");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    daemon.bus.publish(|seq| Event::SessionUpdated {
+        seq,
+        session: "abcd1234-den".to_string(),
+    });
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+    drop(crate::testutil::connect(&path).await);
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let request = serde_json::to_string(&Request::Events { since: Some(0) }).unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let first: Event = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(
+        first,
+        Event::SessionUpdated {
+            seq: 1,
+            session: "abcd1234-den".to_string()
+        }
+    );
+    let second: Event = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert!(matches!(second, Event::DaemonStarted { .. }));
+
+    daemon.bus.publish(|seq| Event::SessionEnded {
+        seq,
+        session: "abcd1234-den".to_string(),
+    });
+    let third: Event = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(third.seq(), 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn events_gap_on_ring_overflow_over_socket() {
+    let dir = crate::testutil::unique_dir("sock-gap");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let bus = crate::bus::EventBus::new(2, 64);
+    let dir2 = crate::testutil::unique_dir("gap-actor");
+    std::fs::create_dir_all(&dir2).unwrap();
+    let state = dir2.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::spawn(state, bus.clone()).await;
+    let daemon = Arc::new(Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(FakeSessions {
+            table: vec![],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+        }),
+        registry,
+        Config::default(),
+        vec![],
+        bus,
+        HostState {
+            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
+            hosts: RwLock::new(Hosts::default()),
+            hosts_file: dir2.join("hosts.toml"),
+            host_watch: watch::channel(Vec::<String>::new()).0,
+        },
+    ));
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+    drop(crate::testutil::connect(&path).await);
+
+    for i in 0..3 {
+        daemon.bus.publish(|seq| Event::StatusChanged {
+            seq,
+            session: format!("abcd1234-den-{i}"),
+            status: "ok".to_string(),
+        });
+    }
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let request = serde_json::to_string(&Request::Events { since: Some(0) }).unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let first: Event = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(
+        first,
+        Event::Gap {
+            seq: 1,
+            last_contiguous: 0
+        }
+    );
+    let seqs: Vec<u64> = [
+        lines.next_line().await.unwrap().unwrap(),
+        lines.next_line().await.unwrap().unwrap(),
+    ]
+    .iter()
+    .map(|l| serde_json::from_str::<Event>(l).unwrap().seq())
+    .collect();
+    assert_eq!(seqs, vec![3, 4]);
+    server.abort();
+}
+
+#[tokio::test]
+async fn window_open_restore_survives_a_lagging_subscription() {
+    let mut detached = tool_session("abcd1234-den:lazygit");
+    detached.clients = 0;
+    let daemon = tool_daemon(vec![session("abcd1234-den", 1), detached], "abcd1234-den").await;
+    daemon.start_background();
+    let task = spawn_window_open_restore(daemon.clone());
+    // The task has not run yet (current-thread runtime): overflow its
+    // subscription before it reads anything.
+    for _ in 0..(crate::bus::LIVE_CAPACITY + 50) {
+        daemon.bus.publish(|seq| Event::SessionUpdated {
+            seq,
+            session: "noise".to_string(),
+        });
+    }
+    daemon.bus.publish(|seq| Event::WindowOpened {
+        seq,
+        session: "abcd1234-den".to_string(),
+    });
+    crate::testutil::eventually("detached tool tab restored", || {
+        !daemon.sessions.launches.lock().unwrap().is_empty()
+    })
+    .await;
+    assert!(!task.is_finished());
+    task.abort();
+}
+
+#[tokio::test]
+async fn socket_round_trip_and_permissions() {
+    let dir = crate::testutil::unique_dir("sock");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let daemon = test_daemon(vec![session("abcd1234-den", 0)], Box::new(|_| {})).await;
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let request = serde_json::to_string(&Request::DaemonStatus).unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let reply_line = BufReader::new(stream)
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let reply: Reply = serde_json::from_str(&reply_line).unwrap();
+    assert!(matches!(reply, Reply::Ok(_)));
+    // A reply means the accept loop runs, so the chmod after bind is done.
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    server.abort();
+}
+
+#[tokio::test]
+async fn second_daemon_refuses_takeover() {
+    let dir = crate::testutil::unique_dir("take");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+    drop(crate::testutil::connect(&path).await);
+
+    let daemon2 = test_daemon(vec![], Box::new(|_| {})).await;
+    let result = serve(path.clone(), daemon2).await;
+    assert!(result.is_err());
+    assert!(result.unwrap_err().contains("refusing takeover"));
+    server.abort();
+}
+
+use std::collections::BTreeMap;

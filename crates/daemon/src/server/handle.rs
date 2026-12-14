@@ -1,0 +1,773 @@
+//! Request dispatch: one arm per protocol op.
+
+use super::*;
+
+impl<S: Sessions + 'static> Daemon<S> {
+    pub async fn handle(&self, request: Request) -> Reply {
+        match self.try_handle(request).await {
+            Ok(reply) => reply,
+            Err(error) => Reply::Err(error),
+        }
+    }
+
+    pub(super) async fn try_handle(&self, request: Request) -> Result<Reply, ApiError> {
+        match request {
+            Request::List { kind, host } => {
+                let want_kind = kind.as_deref().and_then(|k| match k {
+                    "project" => Some(SessionKind::Project),
+                    "tool" => Some(SessionKind::Tool),
+                    "ssh" => Some(SessionKind::Ssh),
+                    "other" => Some(SessionKind::Other),
+                    _ => None,
+                });
+                let snapshot = self.table.read().await.snapshot();
+                let windows = self.registry.alive_all().await;
+                let mut infos = Vec::new();
+                for (host_key, session) in snapshot.iter() {
+                    let address = Target {
+                        host: host_key.clone(),
+                        session: session.name.clone(),
+                    }
+                    .address();
+                    let alive = windows.get(&address).copied();
+                    infos.push(naming::session_info(session, alive, host_key.clone()));
+                }
+                let mut seen_projects: std::collections::HashSet<String> = infos
+                    .iter()
+                    .filter(|i| i.kind == SessionKind::Project && i.host.is_none())
+                    .map(|i| i.name.clone())
+                    .collect();
+                let tool_projects: std::collections::HashSet<String> = snapshot
+                    .iter()
+                    .filter(|(h, s)| {
+                        h.is_none()
+                            && naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
+                    })
+                    .filter_map(|(_, s)| s.labels.get("project").cloned())
+                    .collect();
+                for project in tool_projects {
+                    if !seen_projects.insert(project.clone()) {
+                        continue;
+                    }
+                    let alive = windows.get(&project).copied();
+                    let created = snapshot
+                        .iter()
+                        .filter(|(_, s)| naming::is_member(s, &project))
+                        .map(|(_, s)| s.created)
+                        .min()
+                        .unwrap_or(0);
+                    infos.push(SessionInfo {
+                        name: project.clone(),
+                        kind: SessionKind::Project,
+                        attached: alive == Some(true),
+                        created,
+                        cwd: None,
+                        host: None,
+                        display: naming::project_display(&project).to_string(),
+                        project: None,
+                        window_alive: alive,
+                        labels: BTreeMap::new(),
+                    });
+                }
+                let filtered: Vec<SessionInfo> = infos
+                    .into_iter()
+                    .filter(|info| {
+                        want_kind.is_none_or(|k| k == info.kind)
+                            && host
+                                .as_deref()
+                                .is_none_or(|h| info.host.as_deref() == Some(h))
+                    })
+                    .collect();
+                Ok(Reply::Ok(
+                    serde_json::to_value(&filtered).expect("sessions serialize"),
+                ))
+            }
+            Request::Focus { session } => {
+                let target = self.resolve(&session).await?;
+                self.focus_or_reopen(&target).await?;
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": target.address(), "host": target.host }),
+                ))
+            }
+            Request::Attach { session } => {
+                let target = self.resolve(&session).await?;
+                self.attach_window(&target).await?;
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": target.address(), "host": target.host }),
+                ))
+            }
+            Request::Open { dir, cmd, attach } => {
+                let Some(dir) = dir else {
+                    return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
+                };
+                let argv: Vec<String> = if cmd.is_empty() {
+                    vec![self.config().launcher.command.clone()]
+                } else {
+                    cmd.clone()
+                };
+                let explicit_cmd = !cmd.is_empty();
+                if let Some(target) = self.parse_remote_dir(&dir).await? {
+                    let host = target.0;
+                    let remote_path = target.1;
+                    let path = PathBuf::from(&remote_path);
+                    let name = naming::project_name(&path);
+                    let target = Target {
+                        host: Some(host.clone()),
+                        session: name.clone(),
+                    };
+                    if self.host_has_session(&host, &name).await {
+                        self.focus_or_reopen(&target).await?;
+                        return Ok(Reply::ok(serde_json::json!({
+                            "session": target.address(),
+                            "existing": true
+                        })));
+                    }
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    self.launch_remote_window(
+                        &host,
+                        &name,
+                        &display,
+                        Some(&remote_path),
+                        &[("kind".to_string(), "project".to_string())],
+                        &argv,
+                    )
+                    .await?;
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": target.address(),
+                        "existing": false
+                    })));
+                }
+                let path = local_dir(&dir)?;
+                let name = naming::project_name(&path);
+                let roaming = self.find_remote_project(&name).await?;
+                if let Some(host) = roaming {
+                    let target = Target {
+                        host: Some(host.clone()),
+                        session: name.clone(),
+                    };
+                    self.focus_or_reopen(&target).await?;
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": target.address(),
+                        "host": host,
+                        "existing": true
+                    })));
+                }
+                let alive = self.registry.alive_query(&name).await;
+                if alive == Some(true) {
+                    self.focus_or_reopen(&Target::local(name.clone())).await?;
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": true }),
+                    ));
+                }
+                let members = {
+                    let table = self.table.read().await;
+                    self.project_members(&table, &name)
+                };
+                if let Some(member) = members.iter().find(|m| self.is_attached(m))
+                    && self.present_tool_tab(&member.name).await
+                {
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": true }),
+                    ));
+                }
+                if attach {
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    let hash = naming::dir_hash(&path);
+                    let (session, labels, argv) = match members.first() {
+                        Some(first) => {
+                            let argv = first
+                                .labels
+                                .get("tool")
+                                .map(|t| Self::tool_command(t))
+                                .unwrap_or_default();
+                            let mut labels = vec!["kind=project".to_string()];
+                            if let Some(tool) = first.labels.get("tool") {
+                                labels = vec![
+                                    "kind=tool".to_string(),
+                                    format!("tool={tool}"),
+                                    format!("project={name}"),
+                                ];
+                            }
+                            (first.name.clone(), labels, argv)
+                        }
+                        None => match self.config().project.autostart.first() {
+                            Some(tool) => (
+                                naming::tool_name(&name, &tool.name),
+                                vec![
+                                    "kind=tool".to_string(),
+                                    format!("tool={}", tool.name),
+                                    format!("project={name}"),
+                                ],
+                                tool.argv_for(&path, &hash),
+                            ),
+                            None => (name.clone(), vec!["kind=project".to_string()], argv),
+                        },
+                    };
+                    let token = self.registry.launch(&name).await?;
+                    let icon = match members.first() {
+                        Some(first) => first
+                            .labels
+                            .get("tool")
+                            .cloned()
+                            .or_else(|| naming::program_of(&first.cmd)),
+                        None => self
+                            .config()
+                            .project
+                            .autostart
+                            .first()
+                            .map(|t| t.name.clone()),
+                    };
+                    let tab = match icon {
+                        Some(icon) => self
+                            .config()
+                            .tab_title
+                            .title_with_icon(&icon, &display)
+                            .unwrap_or_else(|| display.clone()),
+                        None => display.clone(),
+                    };
+                    let title = crate::token::title_for(&token, &tab);
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": session,
+                        "existing": !members.is_empty(),
+                        "attach": {
+                            "session": session,
+                            "dir": dir,
+                            "labels": labels,
+                            "argv": argv,
+                            "title": title,
+                        },
+                    })));
+                }
+                let existing = !members.is_empty();
+                if !existing && explicit_cmd {
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    let env = env_for(&name, Some(&name), SessionKind::Project);
+                    self.launch_session(
+                        &name,
+                        &display,
+                        Some(&path),
+                        &[("kind".to_string(), "project".to_string())],
+                        env,
+                        &argv,
+                    )
+                    .await?;
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": false }),
+                    ));
+                }
+                let dir_arg = Some(path.as_path());
+                let (_, errors) = self.restore_project(&name, dir_arg).await?;
+                for error in &errors {
+                    tracing::warn!("open {name}: {error}");
+                }
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": name, "existing": existing }),
+                ))
+            }
+            Request::Ssh { host, args } => {
+                check_host(&host)?;
+                let name = naming::ssh_name(&host);
+                if self.host_state.hosts.read().await.contains(&host) {
+                    let target = Target {
+                        host: Some(host.clone()),
+                        session: name.clone(),
+                    };
+                    if self.host_has_session(&host, &name).await {
+                        self.focus_or_reopen(&target).await?;
+                        return Ok(Reply::ok(serde_json::json!({
+                            "session": target.address(),
+                            "existing": true
+                        })));
+                    }
+                    let host_label = naming::slug(&host);
+                    let labels = vec![
+                        ("kind".to_string(), "ssh".to_string()),
+                        ("host".to_string(), host_label.clone()),
+                    ];
+                    self.launch_remote_window(&host, &name, &host_label, None, &labels, &args)
+                        .await?;
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": target.address(),
+                        "existing": false
+                    })));
+                }
+                if self.exists(&name).await {
+                    self.focus_or_reopen(&Target::local(name.clone())).await?;
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": name, "existing": true }),
+                    ));
+                }
+                let mut argv = vec!["ssh".to_string(), host.clone()];
+                argv.extend(args);
+                let env = env_for(&name, None, SessionKind::Ssh);
+                let host_label = naming::slug(&host);
+                let labels = vec![
+                    ("kind".to_string(), "ssh".to_string()),
+                    ("host".to_string(), host_label.clone()),
+                ];
+                self.launch_session(&name, &host_label, None, &labels, env, &argv)
+                    .await?;
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": name, "existing": false }),
+                ))
+            }
+            Request::Kill {
+                sessions, project, ..
+            } => {
+                let mut targets = Vec::new();
+                for session in &sessions {
+                    targets.push(self.resolve(session).await?);
+                }
+                if project {
+                    targets = self.expand_projects(&targets).await;
+                }
+                let mut local: Vec<String> = Vec::new();
+                let mut remote: BTreeMap<String, Vec<String>> = BTreeMap::new();
+                for target in &targets {
+                    match &target.host {
+                        None => local.push(target.session.clone()),
+                        Some(host) => remote
+                            .entry(host.clone())
+                            .or_default()
+                            .push(target.session.clone()),
+                    }
+                }
+                if !local.is_empty() {
+                    self.sessions
+                        .kill(&local)
+                        .await
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                }
+                for (host, names) in &remote {
+                    self.host_state
+                        .remotes
+                        .kill(host, names)
+                        .await
+                        .map_err(remote_error)?;
+                }
+                for target in &targets {
+                    self.registry.drop_session(&target.address()).await;
+                }
+                let killed: Vec<String> = targets.iter().map(Target::address).collect();
+                Ok(Reply::ok(serde_json::json!({ "killed": killed })))
+            }
+            Request::Send { session, text } => {
+                let target = self.resolve(&session).await?;
+                let text = text.unwrap_or_default();
+                match &target.host {
+                    None => {
+                        self.sessions
+                            .send(&target.session, &text)
+                            .await
+                            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                    }
+                    Some(host) => {
+                        self.host_state
+                            .remotes
+                            .send(host, &target.session, &text)
+                            .await
+                            .map_err(remote_error)?;
+                    }
+                }
+                Ok(Reply::ok(serde_json::json!({ "sent": true })))
+            }
+            Request::Capture {
+                session,
+                screen,
+                format,
+            } => {
+                let target = self.resolve(&session).await?;
+                let output = match &target.host {
+                    None => self
+                        .sessions
+                        .capture(&target.session, screen, format)
+                        .await
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?,
+                    Some(host) => self
+                        .host_state
+                        .remotes
+                        .capture(host, &target.session, screen, format)
+                        .await
+                        .map_err(remote_error)?,
+                };
+                Ok(Reply::ok(serde_json::json!({ "capture": output })))
+            }
+            Request::DaemonStatus => {
+                let sessions = self.table.read().await.snapshot().len();
+                let stats = self.registry.stats().await?;
+                let info = DaemonStatusInfo {
+                    protocol_version: PROTOCOL_VERSION,
+                    uptime_secs: self.started.elapsed().as_secs(),
+                    backend: self.coupler.backend().to_string(),
+                    registry_size: stats.entries,
+                    sessions,
+                    last_reconcile_unix: stats.last_reconcile_unix,
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    hosts: self
+                        .host_health
+                        .lock()
+                        .expect("host health lock")
+                        .values()
+                        .cloned()
+                        .collect(),
+                };
+                Ok(Reply::ok(info))
+            }
+            Request::HostAdd {
+                user_at_host,
+                fingerprint,
+            } => {
+                check_host(&user_at_host)?;
+                std::fs::create_dir_all(crate::remote::ssh_cache_dir())
+                    .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                let info = self
+                    .host_state
+                    .remotes
+                    .provision(&user_at_host, fingerprint.as_deref())
+                    .await
+                    .map_err(remote_error)?;
+                let mut hosts = self.host_state.hosts.write().await;
+                let file = &self.host_state.hosts_file;
+                // The file is the source of truth: re-read it so edits made
+                // since startup survive, and refuse to touch a broken one.
+                let mut updated = match Hosts::read(file) {
+                    Ok(on_disk) => on_disk,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => hosts.clone(),
+                    Err(e) => {
+                        return Err(ApiError::new(
+                            ErrorCode::Io,
+                            format!("{}: {e} (fix the file or move it away)", file.display()),
+                        ));
+                    }
+                };
+                if updated.add(&user_at_host) {
+                    updated
+                        .save(file)
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                }
+                if *hosts != updated {
+                    *hosts = updated;
+                    let list = hosts.hosts.clone();
+                    drop(hosts);
+                    let _ = self.host_state.host_watch.send(list);
+                }
+                Ok(Reply::ok(serde_json::json!({
+                    "host": user_at_host,
+                    "linger": info.linger,
+                    "zmx_pushed": info.zmx_pushed,
+                    "terminfo_pushed": info.terminfo_pushed,
+                    "warnings": info.warnings,
+                    "registered": true,
+                })))
+            }
+            Request::ConfigReload => {
+                let notes = self.reload_config()?;
+                Ok(Reply::ok(serde_json::json!({
+                    "path": self.config_path.display().to_string(),
+                    "notes": notes,
+                })))
+            }
+            Request::Status { session } => match session {
+                None => Ok(Reply::ok(
+                    serde_json::to_value(self.status.all()).expect("statuses serialize"),
+                )),
+                Some(name) => {
+                    let target = self.resolve(&name).await?;
+                    if target.host.is_some() {
+                        return Err(ApiError::new(
+                            ErrorCode::Unsupported,
+                            "remote status tailing is post-v1 — the panel reads remote state from the poll table",
+                        ));
+                    }
+                    Ok(Reply::ok(serde_json::json!({
+                        "session": target.session,
+                        "status": self.status.get(&target.session),
+                    })))
+                }
+            },
+            Request::Events { .. } => Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "events requires a dedicated connection (serve handles it)",
+            )),
+            Request::Env { session, key } => {
+                let target = self.resolve(&session).await?;
+                if target.host.is_some() {
+                    return Err(ApiError::new(
+                        ErrorCode::Unsupported,
+                        "remote env reads are post-v1 — use the poll table",
+                    ));
+                }
+                let value = self
+                    .sessions
+                    .env_var(&target.session, &key)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                Ok(Reply::ok(serde_json::json!({ "value": value })))
+            }
+            Request::Tool {
+                name,
+                dir,
+                argv,
+                env,
+            } => {
+                let dir =
+                    dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
+                let path = local_dir(&dir)?;
+                let project = naming::project_name(&path);
+                let tool_session = naming::tool_name(&project, &name);
+                let command = if argv.is_empty() {
+                    Self::tool_command(&name)
+                } else {
+                    argv.clone()
+                };
+                let args_label = (!argv.is_empty()).then(|| naming::argv_hash(&argv));
+                let mut session_exists = self.exists(&tool_session).await;
+                if !session_exists {
+                    if let Err(err) = self.refresh_local().await {
+                        tracing::warn!("tool existence refresh failed: {err}");
+                    }
+                    session_exists = self.exists(&tool_session).await;
+                }
+                if let (true, Some(want)) = (session_exists, &args_label) {
+                    let stale = {
+                        let table = self.table.read().await;
+                        table
+                            .local
+                            .iter()
+                            .find(|s| s.name == tool_session)
+                            .is_some_and(|s| s.args != *want)
+                    };
+                    if stale {
+                        self.sessions
+                            .kill(std::slice::from_ref(&tool_session))
+                            .await
+                            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                        session_exists = false;
+                    }
+                }
+                if self.tool_creating.lock().await.contains(&tool_session) {
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": tool_session, "existing": true }),
+                    ));
+                }
+                if session_exists {
+                    let attached = self
+                        .table
+                        .read()
+                        .await
+                        .local
+                        .iter()
+                        .find(|s| s.name == tool_session)
+                        .is_some_and(|s| self.is_attached(s));
+                    if attached {
+                        self.focus_or_reopen(&Target::local(tool_session.clone()))
+                            .await?;
+                    } else {
+                        self.create_tab(
+                            &Target::local(project.clone()),
+                            &tool_session,
+                            &name,
+                            Some(&path),
+                            &command,
+                            &TabExtras::default(),
+                        )
+                        .await?;
+                    }
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": tool_session, "existing": true }),
+                    ));
+                }
+                {
+                    let mut creating = self.tool_creating.lock().await;
+                    if creating.contains(&tool_session) {
+                        return Ok(Reply::ok(
+                            serde_json::json!({ "session": tool_session, "existing": true }),
+                        ));
+                    }
+                    creating.insert(tool_session.clone());
+                }
+                let mut extra_labels = Vec::new();
+                if let Some(hash) = &args_label {
+                    extra_labels.push(("args".to_string(), hash.clone()));
+                }
+                let extra_env = env
+                    .iter()
+                    .filter_map(|kv| {
+                        kv.split_once('=')
+                            .map(|(k, v)| (k.to_string(), v.to_string()))
+                    })
+                    .collect::<Vec<(String, String)>>();
+                let created = self
+                    .create_tab(
+                        &Target::local(project),
+                        &tool_session,
+                        &name,
+                        Some(&path),
+                        &command,
+                        &TabExtras {
+                            env: extra_env,
+                            labels: extra_labels,
+                        },
+                    )
+                    .await;
+                self.tool_creating.lock().await.remove(&tool_session);
+                created?;
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": tool_session, "existing": false }),
+                ))
+            }
+            Request::Restore { project } => {
+                let Some(project) = project else {
+                    return Err(ApiError::new(ErrorCode::Io, "restore requires a project"));
+                };
+                let target = self.resolve(&project).await?;
+                let root = target
+                    .session
+                    .split(':')
+                    .next()
+                    .unwrap_or(&target.session)
+                    .to_string();
+                let root_target = Target {
+                    host: target.host.clone(),
+                    session: root.clone(),
+                };
+                let alive = self.registry.alive_query(&root).await;
+                let (restored, errors) = match (&target.host, alive) {
+                    (None, Some(true)) => {
+                        self.focus_or_reopen(&root_target).await?;
+                        self.restore_members(None, &root).await
+                    }
+                    (None, _) => {
+                        let (members, errors) = self.restore_project(&root, None).await?;
+                        (members, errors)
+                    }
+                    (Some(host), _) => {
+                        self.focus_or_reopen(&root_target).await?;
+                        let (mut members, errors) = self.restore_members(Some(host), &root).await;
+                        for m in members.iter_mut() {
+                            *m = format!("{host}/{m}");
+                        }
+                        (members, errors)
+                    }
+                };
+                Ok(Reply::ok(
+                    serde_json::json!({ "restored": restored, "errors": errors }),
+                ))
+            }
+            Request::Dirs => {
+                let dirs = scan_dirs().await;
+                Ok(Reply::ok(serde_json::json!({ "dirs": dirs })))
+            }
+        }
+    }
+}
+
+pub(super) fn check_host(host: &str) -> Result<(), ApiError> {
+    den_protocol::validate_host(host).map_err(|e| ApiError::new(ErrorCode::InvalidArgument, e))
+}
+
+/// The local project directory of an `open`/`tool` request, in the
+/// normalized form project names are hashed from.
+pub(super) fn local_dir(dir: &str) -> Result<PathBuf, ApiError> {
+    den_protocol::normalize_dir(Path::new(dir)).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::NotFound,
+            format!("directory must be an absolute path: {dir:?}"),
+        )
+    })
+}
+
+pub(super) fn health_entry<'a>(
+    health: &'a mut BTreeMap<String, den_protocol::HostHealth>,
+    host: &str,
+) -> &'a mut den_protocol::HostHealth {
+    health
+        .entry(host.to_string())
+        .or_insert_with(|| den_protocol::HostHealth {
+            host: host.to_string(),
+            reachable: false,
+            last_ok_unix: None,
+            error: None,
+        })
+}
+
+pub(super) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+impl From<crate::actor::RegistryStopped> for ApiError {
+    fn from(error: crate::actor::RegistryStopped) -> Self {
+        ApiError::new(ErrorCode::Io, error.to_string())
+    }
+}
+
+pub(super) fn remote_error(error: RemoteError) -> ApiError {
+    match error {
+        RemoteError::Unreachable(message) => ApiError::new(ErrorCode::UnreachableHost, message),
+        RemoteError::FingerprintMismatch(message) => {
+            ApiError::new(ErrorCode::NotProvisioned, message)
+        }
+        RemoteError::Unconfirmed {
+            message,
+            fingerprints,
+        } => ApiError {
+            code: ErrorCode::Unconfirmed,
+            message,
+            matches: fingerprints,
+        },
+        RemoteError::Failed(message) => ApiError::new(ErrorCode::Io, message),
+    }
+}
+
+pub(super) async fn scan_dirs() -> Vec<String> {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    tokio::task::spawn_blocking(move || {
+        let excludes = [
+            ".cache",
+            ".cargo",
+            ".local",
+            ".gnupg",
+            ".gradle",
+            ".android",
+            "node_modules",
+            "target",
+            "__pycache__",
+            ".git",
+            ".venv",
+        ];
+        jwalk::WalkDir::new(&home)
+            .max_depth(3)
+            .skip_hidden(false)
+            .process_read_dir(move |_depth, _path, _state, entries| {
+                entries.retain(|entry| {
+                    entry
+                        .as_ref()
+                        .map(|e| {
+                            e.file_name
+                                .to_str()
+                                .is_none_or(|name| !excludes.contains(&name))
+                        })
+                        .unwrap_or(false)
+                });
+            })
+            .into_iter()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type.is_dir())
+            .map(|e| e.path().display().to_string())
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}

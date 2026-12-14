@@ -1,0 +1,199 @@
+//! Turning what the user typed into a session address (local or host/).
+
+use super::*;
+
+impl<S: Sessions + 'static> Daemon<S> {
+    pub(super) async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
+        match self.resolve_from_table(wanted).await {
+            Err(e) if e.code == ErrorCode::NotFound => {
+                if let Err(err) = self.refresh_local().await {
+                    tracing::warn!("resolve refresh failed: {err}");
+                }
+                self.resolve_from_table(wanted).await
+            }
+            other => other,
+        }
+    }
+
+    pub(super) async fn resolve_from_table(&self, wanted: &str) -> Result<Target, ApiError> {
+        let table = self.table.read().await;
+        if let Some((host, name)) = wanted.split_once('/') {
+            if !self.host_state.hosts.read().await.contains(host) {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no registered host {host} — `den host add {host}` first"),
+                ));
+            }
+            let host_sessions = table.host_table(host).ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("host {host} has no sessions yet"),
+                )
+            })?;
+            if host_sessions.iter().any(|s| s.name == name) {
+                return Ok(Target {
+                    host: Some(host.to_string()),
+                    session: name.to_string(),
+                });
+            }
+            if name.len() < SUFFIX_MIN {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("session address too short (min {SUFFIX_MIN} chars): {wanted}"),
+                ));
+            }
+            let mut matches: Vec<String> = host_sessions
+                .iter()
+                .filter(|s| s.name.ends_with(name))
+                .map(|s| format!("{host}/{}", s.name))
+                .collect();
+            return match matches.len() {
+                0 => Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no session matches {wanted}"),
+                )),
+                1 => {
+                    let address = matches.remove(0);
+                    let session = address
+                        .split_once('/')
+                        .map_or(address.as_str(), |(_, name)| name);
+                    Ok(Target {
+                        host: Some(host.to_string()),
+                        session: session.to_string(),
+                    })
+                }
+                _ => Err(ApiError::ambiguous(matches)),
+            };
+        }
+        if table.local.iter().any(|s| s.name == wanted) {
+            return Ok(Target::local(wanted.to_string()));
+        }
+        let matches: Vec<(Option<String>, String)> = table
+            .snapshot()
+            .into_iter()
+            .filter(|(_, s)| {
+                s.name == wanted || { wanted.len() >= SUFFIX_MIN && s.name.ends_with(wanted) }
+            })
+            .map(|(host, s)| (host, s.name))
+            .collect();
+        let mut local: Vec<String> = matches
+            .iter()
+            .filter(|(h, _)| h.is_none())
+            .map(|(_, n)| n.clone())
+            .collect();
+        if local.len() == 1 {
+            return Ok(Target::local(local.remove(0)));
+        }
+        if local.len() > 1 {
+            return Err(ApiError::ambiguous(local));
+        }
+        let prefix = format!("{wanted}:");
+        if table.local.iter().any(|s| {
+            s.labels
+                .get("project")
+                .map(|p| p == wanted)
+                .unwrap_or(false)
+        }) || table.local.iter().any(|s| s.name.starts_with(&prefix))
+        {
+            return Ok(Target::local(wanted.to_string()));
+        }
+        let mut remote: Vec<Target> = matches
+            .iter()
+            .filter_map(|(h, n)| {
+                h.as_ref().map(|host| Target {
+                    host: Some(host.clone()),
+                    session: n.clone(),
+                })
+            })
+            .collect();
+        match remote.len() {
+            0 => Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("no session matches {wanted}"),
+            )),
+            1 => Ok(remote.remove(0)),
+            _ => Err(ApiError::ambiguous(
+                remote.iter().map(Target::address).collect(),
+            )),
+        }
+    }
+
+    pub(super) async fn expand_projects(&self, targets: &[Target]) -> Vec<Target> {
+        let table = self.table.read().await;
+        let mut expanded: Vec<Target> = Vec::new();
+        for target in targets {
+            let root = &target.session;
+            let candidates: Vec<ZmxSession> = match &target.host {
+                None => table.local.clone(),
+                Some(host) => table.host_table(host).cloned().unwrap_or_default(),
+            };
+            for session in candidates {
+                if naming::is_member(&session, root) {
+                    let expanded_target = Target {
+                        host: target.host.clone(),
+                        session: session.name.clone(),
+                    };
+                    if !expanded.contains(&expanded_target) {
+                        expanded.push(expanded_target);
+                    }
+                }
+            }
+        }
+        expanded
+    }
+
+    pub(super) async fn host_has_session(&self, host: &str, name: &str) -> bool {
+        self.table
+            .read()
+            .await
+            .host_table(host)
+            .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
+    }
+
+    pub(super) async fn exists(&self, name: &str) -> bool {
+        self.table.read().await.local.iter().any(|s| s.name == name)
+    }
+
+    pub(super) async fn parse_remote_dir(
+        &self,
+        dir: &str,
+    ) -> Result<Option<(String, String)>, ApiError> {
+        let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
+            return Ok(None);
+        };
+        if !self.host_state.hosts.read().await.contains(host) {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("host {host} is not registered — `den host add {host}` first"),
+            ));
+        }
+        let remote_path = self
+            .host_state
+            .remotes
+            .remote_path(host, path)
+            .await
+            .map_err(remote_error)?;
+        Ok(Some((host.to_string(), remote_path)))
+    }
+
+    pub(super) async fn find_remote_project(&self, name: &str) -> Result<Option<String>, ApiError> {
+        let table = self.table.read().await;
+        let mut matches: Vec<String> = table
+            .hosts
+            .keys()
+            .filter(|host| {
+                table
+                    .host_table(host)
+                    .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
+            })
+            .cloned()
+            .collect();
+        match matches.len() {
+            0 => Ok(None),
+            1 => Ok(Some(matches.remove(0))),
+            _ => Err(ApiError::ambiguous(
+                matches.iter().map(|h| format!("{h}/{name}")).collect(),
+            )),
+        }
+    }
+}
