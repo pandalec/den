@@ -91,7 +91,11 @@ Requirements: Linux, [niri](https://github.com/YaLTeR/niri),
 `gdbus` (glib2). Optional: `fzf` for `den pick`, `ssh`/`scp` for remote
 hosts.
 
-From source:
+Arch Linux: [packaging/aur](packaging/aur/) holds the PKGBUILD for the
+package `den-mux` (the AUR's `den` is an unrelated tool that installs the
+same `/usr/bin/den`, so the package conflicts with it and has another name).
+
+From source (Rust 1.88 or newer):
 
 ```
 cargo build --release
@@ -107,6 +111,7 @@ spawn-at-startup "den" "daemon"
 dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
 `NIRI_SOCKET`, session bus), so it starts from niri, not from a bare
 systemd unit. For systemd supervision use [dist/den.service](dist/den.service)
+(source install; the Arch package ships its own `den.service` for `/usr/bin`)
 *and* import the environment first:
 
 ```kdl

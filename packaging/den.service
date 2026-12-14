@@ -1,0 +1,18 @@
+[Unit]
+Description=den session daemon (dend)
+# dend needs the compositor session environment (WAYLAND_DISPLAY,
+# NIRI_SOCKET, session bus). Import it from niri first:
+#   spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
+# Without the import, dend cannot reach niri IPC or spawn terminal windows.
+# This unit is for the distribution package (binaries in /usr/bin); for a
+# source install under ~/.local/bin use dist/den.service.
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/dend
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

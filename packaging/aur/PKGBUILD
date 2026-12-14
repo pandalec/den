@@ -1,0 +1,53 @@
+# Maintainer: <your name> <your email>
+#
+# Package name: the AUR's "den" is an unrelated Python tool that also ships
+# /usr/bin/den, so this package is den-mux and conflicts with it. The binaries
+# are still `den` and `dend`.
+pkgname=den-mux
+pkgver=0.2.1
+pkgrel=1
+pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors"
+arch=(x86_64 aarch64)
+url="https://github.com/pandalec/den"
+license=(GPL-3.0-or-later)
+# zmx comes from the AUR (zmx-bin provides it). niri is the only supported
+# compositor, ghostty the only supported terminal; gdbus (glib2) focuses an
+# existing Ghostty tab.
+depends=(gcc-libs glibc zmx niri ghostty glib2)
+makedepends=(cargo)
+optdepends=('openssh: remote hosts (den host add, den ssh)'
+            'fzf: interactive picker (den pick)')
+conflicts=(den)
+source=("den-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP') # run `updpkgsums` after bumping pkgver
+
+prepare() {
+  cd "den-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "den-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo build --frozen --release --workspace
+}
+
+check() {
+  cd "den-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR=target
+  cargo test --frozen --workspace
+}
+
+package() {
+  cd "den-$pkgver"
+  install -Dm755 target/release/den "$pkgdir/usr/bin/den"
+  install -Dm755 target/release/dend "$pkgdir/usr/bin/dend"
+  install -Dm644 packaging/den.service "$pkgdir/usr/lib/systemd/user/den.service"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -Dm644 docs/howto.md "$pkgdir/usr/share/doc/$pkgname/howto.md"
+  install -Dm644 docs/protocol.md "$pkgdir/usr/share/doc/$pkgname/protocol.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

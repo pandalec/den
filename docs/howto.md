@@ -44,8 +44,8 @@ den read the [README](../README.md); for the wire format see
 
    dend needs the compositor's environment (`WAYLAND_DISPLAY`, `NIRI_SOCKET`),
    so it must be started from niri, not from a bare systemd unit. To use
-   systemd supervision, install `dist/den.service` and import the environment
-   first:
+   systemd supervision, install `dist/den.service` (the Arch package already
+   ships a unit for `/usr/bin/dend`) and import the environment first:
 
    ```kdl
    spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
