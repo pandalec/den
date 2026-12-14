@@ -89,6 +89,8 @@ pub struct Daemon<S: Sessions> {
     pub bus: EventBus,
     pub host_state: HostState,
     pub status: StatusTracker,
+    /// Poll results per registered host.
+    host_health: std::sync::Mutex<BTreeMap<String, den_protocol::HostHealth>>,
     /// Serializes `ghostty +new-tab` launches (see `create_tab`).
     tab_launch: tokio::sync::Mutex<()>,
     /// Held across `zmx list` and the table swap, so an older listing can
@@ -148,6 +150,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
+            host_health: std::sync::Mutex::new(BTreeMap::new()),
             tab_launch: tokio::sync::Mutex::new(()),
             refreshing: tokio::sync::Mutex::new(()),
             tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),
@@ -265,6 +268,42 @@ impl<S: Sessions + 'static> Daemon<S> {
             .collect();
         self.status.update_table(tools).await;
         self.auto_restore_attached(None, &old, &table);
+    }
+
+    /// A successful poll of `host`.
+    pub async fn host_poll_ok(&self, host: &str, sessions: Vec<ZmxSession>) {
+        let recovered = {
+            let mut health = self.host_health.lock().expect("host health lock");
+            let entry = health_entry(&mut health, host);
+            let recovered = !entry.reachable && entry.error.is_some();
+            entry.reachable = true;
+            entry.last_ok_unix = Some(unix_now());
+            entry.error = None;
+            recovered
+        };
+        if recovered {
+            tracing::info!("host {host} is reachable again");
+        }
+        self.set_host_table(host, sessions).await;
+    }
+
+    /// A failed poll of `host`. The last known table stays: a network
+    /// blip must not make the host's sessions vanish (and reappear as
+    /// "new" a poll later); `daemon status` reports the host unreachable.
+    pub fn host_poll_failed(&self, host: &str, error: &str) {
+        let first = {
+            let mut health = self.host_health.lock().expect("host health lock");
+            let entry = health_entry(&mut health, host);
+            let first = entry.error.is_none();
+            entry.reachable = false;
+            entry.error = Some(error.to_string());
+            first
+        };
+        if first {
+            tracing::warn!("host {host} poll failed: {error}; keeping its last session list");
+        } else {
+            tracing::debug!("host {host} still unreachable: {error}");
+        }
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
@@ -1587,6 +1626,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                     sessions,
                     last_reconcile_unix: None,
                     version: env!("CARGO_PKG_VERSION").to_string(),
+                    hosts: self
+                        .host_health
+                        .lock()
+                        .expect("host health lock")
+                        .values()
+                        .cloned()
+                        .collect(),
                 };
                 Ok(Reply::ok(info))
             }
@@ -1849,6 +1895,27 @@ fn local_dir(dir: &str) -> Result<PathBuf, ApiError> {
             format!("directory must be an absolute path: {dir:?}"),
         )
     })
+}
+
+fn health_entry<'a>(
+    health: &'a mut BTreeMap<String, den_protocol::HostHealth>,
+    host: &str,
+) -> &'a mut den_protocol::HostHealth {
+    health
+        .entry(host.to_string())
+        .or_insert_with(|| den_protocol::HostHealth {
+            host: host.to_string(),
+            reachable: false,
+            last_ok_unix: None,
+            error: None,
+        })
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn remote_error(error: RemoteError) -> ApiError {
@@ -2536,6 +2603,44 @@ mod tests {
             daemon.status.tail_count() == 0,
             "shutdown tears down status tails"
         );
+    }
+
+    #[tokio::test]
+    async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
+        let daemon = remote_daemon(vec![]).await;
+        daemon
+            .host_poll_ok("testhost", vec![session("abcd1234-den", 1)])
+            .await;
+        daemon.host_poll_failed("testhost", "connection timed out");
+        daemon.host_poll_failed("testhost", "connection timed out");
+        assert_eq!(
+            daemon
+                .table
+                .read()
+                .await
+                .host_table("testhost")
+                .map(Vec::len),
+            Some(1),
+            "sessions survive a failed poll"
+        );
+        let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
+            panic!("expected ok");
+        };
+        let status: DaemonStatusInfo = serde_json::from_value(value).unwrap();
+        assert_eq!(status.hosts.len(), 1);
+        assert!(!status.hosts[0].reachable);
+        assert!(status.hosts[0].last_ok_unix.is_some());
+        assert_eq!(
+            status.hosts[0].error.as_deref(),
+            Some("connection timed out")
+        );
+        daemon.host_poll_ok("testhost", vec![]).await;
+        let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
+            panic!("expected ok");
+        };
+        let status: DaemonStatusInfo = serde_json::from_value(value).unwrap();
+        assert!(status.hosts[0].reachable);
+        assert_eq!(status.hosts[0].error, None);
     }
 
     #[tokio::test]

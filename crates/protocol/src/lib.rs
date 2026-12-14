@@ -230,6 +230,20 @@ pub struct DaemonStatusInfo {
     pub sessions: usize,
     pub last_reconcile_unix: Option<u64>,
     pub version: String,
+    /// Registered hosts and whether their last poll worked.
+    #[serde(default)]
+    pub hosts: Vec<HostHealth>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HostHealth {
+    pub host: String,
+    pub reachable: bool,
+    /// Unix seconds of the last successful poll.
+    pub last_ok_unix: Option<u64>,
+    /// Why the last poll failed, while unreachable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

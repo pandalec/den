@@ -155,11 +155,8 @@ async fn run() -> Result<(), String> {
                                     return;
                                 }
                                 match daemon.host_state.remotes.list(&host).await {
-                                    Ok(sessions) => daemon.set_host_table(&host, sessions).await,
-                                    Err(e) => {
-                                        tracing::warn!("host {host} poll failed: {}", e.message());
-                                        daemon.set_host_table(&host, Vec::new()).await;
-                                    }
+                                    Ok(sessions) => daemon.host_poll_ok(&host, sessions).await,
+                                    Err(e) => daemon.host_poll_failed(&host, e.message()),
                                 }
                                 tokio::time::sleep(interval).await;
                             }
