@@ -80,3 +80,28 @@ pub(crate) async fn connect(path: &Path) -> tokio::net::UnixStream {
         }
     }
 }
+
+/// A status-tail spawner whose streams stay open without ever sending data.
+pub struct SilentSpawner;
+
+struct Silent;
+
+impl tokio::io::AsyncRead for Silent {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::status::TailSpawner for SilentSpawner {
+    async fn spawn(
+        &self,
+        _session: &str,
+    ) -> Option<std::pin::Pin<Box<dyn tokio::io::AsyncRead + Send>>> {
+        Some(Box::pin(Silent))
+    }
+}

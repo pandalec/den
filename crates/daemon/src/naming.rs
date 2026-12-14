@@ -89,7 +89,6 @@ pub fn session_info(
     session: &crate::sessions::ZmxSession,
     window_alive: Option<bool>,
     host: Option<String>,
-    tailed: bool,
 ) -> SessionInfo {
     let name = session.name.as_str();
     let labels = &session.labels;
@@ -118,7 +117,7 @@ pub fn session_info(
     SessionInfo {
         name: name.to_string(),
         kind,
-        attached: session.clients.saturating_sub(u32::from(tailed)) > 0,
+        attached: session.clients > 0,
         created: session.created,
         cwd: session.cwd.clone(),
         display,
@@ -212,7 +211,7 @@ mod tests {
             args: String::new(),
             labels,
         };
-        let info = session_info(&session, Some(false), None, false);
+        let info = session_info(&session, Some(false), None);
         assert_eq!(info.project.as_deref(), Some("abcd1234-proj"));
         assert_eq!(info.display, "vibe");
         assert!(!info.attached);

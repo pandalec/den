@@ -148,6 +148,8 @@ struct Inner {
 
 struct Tail {
     id: u64,
+    /// Taken right after the tail's socket connected.
+    connected_at: std::time::Instant,
     handle: JoinHandle<()>,
 }
 
@@ -175,6 +177,7 @@ impl StatusTracker {
             let Some(stream) = inner.spawner.spawn(name).await else {
                 continue;
             };
+            let connected_at = std::time::Instant::now();
             let id = inner
                 .next_tail_id
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -188,11 +191,14 @@ impl StatusTracker {
                     StatusTracker::tail_loop(task_inner, stream, &task_name, id).await;
                 }
             });
-            inner
-                .tails
-                .lock()
-                .expect("tails lock")
-                .insert(name.clone(), Tail { id, handle });
+            inner.tails.lock().expect("tails lock").insert(
+                name.clone(),
+                Tail {
+                    id,
+                    connected_at,
+                    handle,
+                },
+            );
             let _ = registered.send(());
         }
         inner
@@ -220,12 +226,16 @@ impl StatusTracker {
             .cloned()
     }
 
-    pub fn is_tailed(&self, session: &str) -> bool {
+    /// Whether a `zmx list` started at `listed_at` counted den's own tail of
+    /// `session` among its clients: only a tail connected before the listing
+    /// started can be in it.
+    pub fn counted_in_listing(&self, session: &str, listed_at: std::time::Instant) -> bool {
         self.inner
             .tails
             .lock()
             .expect("tails lock")
-            .contains_key(session)
+            .get(session)
+            .is_some_and(|tail| tail.connected_at <= listed_at)
     }
 
     pub fn tail_count(&self) -> usize {
@@ -562,6 +572,23 @@ mod tests {
             tracker.update_table(names.clone())
         );
         assert_eq!(spawner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn only_tails_connected_before_a_listing_were_counted_by_it() {
+        let spawner = Arc::new(YieldingSpawner {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            ends: false,
+        });
+        let tracker = StatusTracker::new(EventBus::new(8, 8), spawner);
+        let before = std::time::Instant::now();
+        tracker
+            .update_table(vec!["abcd1234-den:vibe".to_string()])
+            .await;
+        let after = std::time::Instant::now();
+        assert!(!tracker.counted_in_listing("abcd1234-den:vibe", before));
+        assert!(tracker.counted_in_listing("abcd1234-den:vibe", after));
+        assert!(!tracker.counted_in_listing("abcd1234-den:other", after));
     }
 
     #[tokio::test]

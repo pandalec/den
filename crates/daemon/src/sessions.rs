@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZmxSession {
     pub name: String,
+    /// Attached clients. In the daemon's local table this excludes den's
+    /// own status tail (see `Daemon::refresh_local`).
     pub clients: u32,
     pub created: u64,
     pub cwd: Option<String>,

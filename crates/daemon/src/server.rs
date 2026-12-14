@@ -209,12 +209,29 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// (poll loop, request handlers) goes through here.
     pub async fn refresh_local(&self) -> Result<(), String> {
         let _serialized = self.refreshing.lock().await;
+        let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
-        self.set_table(table).await;
+        self.set_listed_table(table, listed_at).await;
         Ok(())
     }
 
+    /// Swaps in a local table listed just now.
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
+        self.set_listed_table(table, std::time::Instant::now())
+            .await;
+    }
+
+    /// Swaps in a local table whose `zmx list` started at `listed_at`. den's
+    /// status tails are zmx clients too; each is taken out of the client
+    /// count when the listing could have seen it, so `clients` counts real
+    /// viewers. Subtracting a tail that connected after the listing started
+    /// would make an attached session look detached (and get a second tab).
+    async fn set_listed_table(&self, mut table: Vec<ZmxSession>, listed_at: std::time::Instant) {
+        for session in &mut table {
+            if self.status.counted_in_listing(&session.name, listed_at) {
+                session.clients = session.clients.saturating_sub(1);
+            }
+        }
         let old = {
             let mut current = self.table.write().await;
             std::mem::replace(&mut current.local, table.clone())
@@ -533,11 +550,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions.launch("", None, &[], &argv).await.is_ok()
     }
 
+    /// Whether anyone views the session. Local tables already exclude den's
+    /// status tails from `clients`; remote sessions are never tailed.
     fn is_attached(&self, session: &ZmxSession) -> bool {
-        session
-            .clients
-            .saturating_sub(u32::from(self.status.is_tailed(&session.name)))
-            > 0
+        session.clients > 0
     }
 
     fn tool_command(display: &str) -> Vec<String> {
@@ -695,7 +711,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     errors.push(format!("{first_name}: {}", e.message));
                 }
                 for member in members.iter().skip(1) {
-                    if self.member_attached(None, member).await {
+                    if self.is_attached(member) {
                         continue;
                     }
                     let display = member
@@ -778,13 +794,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         Ok((members.iter().map(|m| m.name.clone()).collect(), errors))
-    }
-
-    async fn member_attached(&self, host: Option<&str>, member: &ZmxSession) -> bool {
-        if host.is_some() {
-            return member.clients > 0;
-        }
-        self.is_attached(member)
     }
 
     async fn create_tab(
@@ -1182,13 +1191,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                     .address();
                     let alive = self.registry.alive_query(&address).await;
-                    let tailed = self.status.is_tailed(&session.name);
-                    infos.push(naming::session_info(
-                        session,
-                        alive,
-                        host_key.clone(),
-                        tailed,
-                    ));
+                    infos.push(naming::session_info(session, alive, host_key.clone()));
                 }
                 let mut seen_projects: std::collections::HashSet<String> = infos
                     .iter()
@@ -2373,6 +2376,56 @@ mod tests {
             args: String::new(),
             labels,
         }
+    }
+
+    #[tokio::test]
+    async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
+        let daemon =
+            Arc::try_unwrap(tool_daemon(vec![session("abcd1234-den", 1)], "abcd1234-den").await)
+                .ok()
+                .expect("sole owner")
+                .with_status_tracker(StatusTracker::new(
+                    EventBus::default(),
+                    Arc::new(crate::testutil::SilentSpawner),
+                ));
+        let listed_before_tail = std::time::Instant::now();
+        // The tool's viewer is attached; den's tail joins it now.
+        let mut tool = tool_session("abcd1234-den:vibe");
+        tool.clients = 1;
+        daemon.set_table(vec![tool.clone()]).await;
+        assert_eq!(daemon.status.tail_count(), 1);
+        assert_eq!(
+            daemon.table.read().await.local[0].clients,
+            1,
+            "listing ran before the tail"
+        );
+        // A listing started before the tail connected cannot contain it.
+        daemon
+            .set_listed_table(vec![tool.clone()], listed_before_tail)
+            .await;
+        assert_eq!(daemon.table.read().await.local[0].clients, 1);
+        // A later listing counts viewer + tail = 2; the tail is discounted.
+        tool.clients = 2;
+        daemon.set_table(vec![tool]).await;
+        assert_eq!(daemon.table.read().await.local[0].clients, 1);
+        let reply = ask(
+            &daemon,
+            Request::List {
+                kind: None,
+                host: None,
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("{reply:?}");
+        };
+        assert!(
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "abcd1234-den:vibe" && s["attached"] == true)
+        );
     }
 
     #[tokio::test]
@@ -3663,9 +3716,13 @@ mod tests {
         let tool = format!("{project}:shell");
         let table = vec![session(&project, 1), session(&tool, 1)];
         let (daemon, spawner) = tailed_daemon(table, &project).await;
-        daemon
-            .set_table(vec![session(&project, 1), session(&tool, 1)])
-            .await;
+        // The first listing spawns the tail; the next one sees it as the
+        // tool's only client.
+        for _ in 0..2 {
+            daemon
+                .set_table(vec![session(&project, 1), session(&tool, 1)])
+                .await;
+        }
         assert!(
             spawner.calls.lock().unwrap().contains(&tool),
             "tail spawned for the tool"
@@ -3693,9 +3750,11 @@ mod tests {
         let tool = format!("{project}:shell");
         let table = vec![session(&project, 1), session(&tool, 1)];
         let (daemon, _) = tailed_daemon(table, &project).await;
-        daemon
-            .set_table(vec![session(&project, 1), session(&tool, 1)])
-            .await;
+        for _ in 0..2 {
+            daemon
+                .set_table(vec![session(&project, 1), session(&tool, 1)])
+                .await;
+        }
         let reply = ask(
             &daemon,
             Request::List {
