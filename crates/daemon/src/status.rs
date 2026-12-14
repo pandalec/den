@@ -328,6 +328,23 @@ mod tests {
     }
 
     #[test]
+    fn unterminated_osc_never_grows_the_buffer_unbounded() {
+        let mut buf = Vec::new();
+        for _ in 0..100 {
+            buf.extend_from_slice(b"\x1b]7501;");
+            buf.extend_from_slice(&[b'a'; 1024]);
+            let _ = extract_statuses(&mut buf);
+            assert!(buf.len() <= 2 * MAX_PAYLOAD, "buffer grew to {}", buf.len());
+        }
+        let mut buf = b"\x1b]7501;".to_vec();
+        for _ in 0..100 {
+            buf.extend_from_slice(&[b'a'; 1024]);
+            let _ = extract_statuses(&mut buf);
+            assert!(buf.len() <= 2 * MAX_PAYLOAD, "buffer grew to {}", buf.len());
+        }
+    }
+
+    #[test]
     fn introducer_split_after_the_escape_survives() {
         let mut buf = b"output \x1b".to_vec();
         assert_eq!(extract(&mut buf), Vec::<String>::new());
