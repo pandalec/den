@@ -327,6 +327,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                 for session in &sessions {
                     targets.push(self.resolve(session).await?);
                 }
+                // The window registry is keyed by project; a project whose
+                // tabs are all tools has no zmx session of its own, so it is
+                // not among the expanded targets. Its entry goes too.
+                let roots = targets.clone();
                 if project {
                     targets = self.expand_projects(&targets).await;
                 }
@@ -354,7 +358,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .await
                         .map_err(remote_error)?;
                 }
-                for target in &targets {
+                for target in targets.iter().chain(roots.iter().filter(|_| project)) {
                     self.registry.drop_session(&target.address()).await;
                 }
                 let killed: Vec<String> = targets.iter().map(Target::address).collect();
