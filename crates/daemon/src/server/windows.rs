@@ -290,7 +290,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                     None => {
                         let display = naming::project_display(project).to_string();
-                        let command = vec![self.config().launcher.command.clone()];
+                        let command = self.config().launcher.command.words();
                         let env = env_for(project, Some(project), SessionKind::Project);
                         self.launch_session(
                             project,

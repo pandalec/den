@@ -100,13 +100,18 @@ default is `nvim`. Change it in `~/.config/den/den.toml`:
 command = "hx"        # helix
 ```
 
-`command` is a single program name that must be on `PATH`; it is not split
-into arguments. If the editor needs arguments, use a wrapper script, or give
-the command per call:
+`command` is the program (on `PATH`) plus optional arguments. Written as a
+string it is split on whitespace; written as an array it is taken exactly, so
+paths and arguments may contain spaces:
 
+```toml
+[launcher]
+command = "hx --config /home/me/.config/helix/work.toml"
+# or
+command = ["hx", "--config", "/home/me/My Configs/work.toml"]
 ```
-den open ~/Git/foo -- hx --config ~/.config/helix/work.toml
-```
+
+You can also give the command per call: `den open ~/Git/foo -- hx`.
 
 ### Pick the tools
 
@@ -146,10 +151,11 @@ name = "files"
 cmd = "nnn"
 ```
 
-`cmd` is split on whitespace - there is no quoting, so an argument cannot
-contain spaces except through the placeholders below, which are substituted
-after splitting. Placeholders: `{dir}` (project directory), `{hash}` (the
-project's short hash), `{runtime}` (`$XDG_RUNTIME_DIR`).
+`cmd` follows the same rule as the launcher: a string is split on whitespace
+(no quoting), an array is exact. Placeholders are substituted per word after
+splitting, so a project directory with spaces stays one argument: `{dir}`
+(project directory), `{hash}` (the project's short hash), `{runtime}`
+(`$XDG_RUNTIME_DIR`).
 
 Example for neovim with a per-project server socket:
 
@@ -197,10 +203,10 @@ unnoticed - run `den config check` after every edit.
 | key | default | meaning |
 | --- | --- | --- |
 | `[wm] backend` | `"auto"` | `auto` or `niri`; niri is the only compositor backend |
-| `[launcher] command` | `"nvim"` | program for new project sessions (one word) |
+| `[launcher] command` | `"nvim"` | program for new project sessions: string or array |
 | `[tab_title] mode` | `"tool"` | `keep`, `tool` or `icon` |
 | `[tab_title.icons]` | empty | map of tool name to icon text |
-| `[[project.autostart]] name, cmd` | none | tools started when a project with no live sessions is opened |
+| `[[project.autostart]] name, cmd` (string or array) | none | tools started when a project with no live sessions is opened |
 
 Other files den uses:
 

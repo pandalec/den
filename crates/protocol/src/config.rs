@@ -4,6 +4,37 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// A program and its arguments, written in den.toml either as one string
+/// (split on whitespace, no quoting) or as an array (exact, spaces allowed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CommandLine {
+    Line(String),
+    Argv(Vec<String>),
+}
+
+impl CommandLine {
+    /// The program followed by its arguments.
+    pub fn words(&self) -> Vec<String> {
+        match self {
+            CommandLine::Line(line) => line.split_whitespace().map(str::to_string).collect(),
+            CommandLine::Argv(argv) => argv.clone(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.words()
+            .first()
+            .is_none_or(|program| program.is_empty())
+    }
+}
+
+impl From<&str> for CommandLine {
+    fn from(line: &str) -> Self {
+        CommandLine::Line(line.to_string())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -92,18 +123,20 @@ pub struct ProjectConfig {
 #[serde(deny_unknown_fields)]
 pub struct AutostartTool {
     pub name: String,
-    pub cmd: String,
+    pub cmd: CommandLine,
 }
 
 impl AutostartTool {
     /// The command line for project `dir`. The template is split into words
-    /// first and placeholders are filled in per word, so a directory with
-    /// spaces stays one argument.
+    /// first (a string is split on whitespace, an array is taken as is) and
+    /// placeholders are filled in per word, so a directory with spaces stays
+    /// one argument.
     pub fn argv_for(&self, dir: &Path, hash: &str) -> Vec<String> {
         let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run".to_string());
         let dir = dir.display().to_string();
         self.cmd
-            .split_whitespace()
+            .words()
+            .into_iter()
             .map(|word| {
                 word.replace("{dir}", &dir)
                     .replace("{hash}", hash)
@@ -117,7 +150,7 @@ impl AutostartTool {
 #[serde(deny_unknown_fields)]
 pub struct LauncherConfig {
     #[serde(default = "default_command")]
-    pub command: String,
+    pub command: CommandLine,
 }
 
 impl Default for LauncherConfig {
@@ -128,8 +161,8 @@ impl Default for LauncherConfig {
     }
 }
 
-fn default_command() -> String {
-    "nvim".to_string()
+fn default_command() -> CommandLine {
+    CommandLine::from("nvim")
 }
 
 #[derive(Debug, PartialEq, thiserror::Error)]
@@ -165,7 +198,25 @@ impl Config {
         let config: Config = value
             .try_into()
             .map_err(|e| ConfigError::Parse(e.to_string()))?;
+        config.validate()?;
         Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.launcher.command.is_empty() {
+            return Err(ConfigError::Parse(
+                "[launcher] command must name a program".to_string(),
+            ));
+        }
+        for tool in &self.project.autostart {
+            if tool.cmd.is_empty() {
+                return Err(ConfigError::Parse(format!(
+                    "[[project.autostart]] {:?}: cmd must name a program",
+                    tool.name
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn path() -> PathBuf {
@@ -186,7 +237,7 @@ mod tests {
     fn autostart_placeholders_never_split_arguments() {
         let tool = AutostartTool {
             name: "nvim".to_string(),
-            cmd: "nvim --listen {runtime}/nvim-{hash}.sock {dir}".to_string(),
+            cmd: "nvim --listen {runtime}/nvim-{hash}.sock {dir}".into(),
         };
         let argv = tool.argv_for(Path::new("/home/p/My Proj"), "abcd1234");
         assert_eq!(argv.len(), 4);
@@ -197,7 +248,7 @@ mod tests {
     #[test]
     fn missing_file_means_defaults() {
         let config = Config::load(Path::new("/nonexistent/den-test.toml")).unwrap();
-        assert_eq!(config.launcher.command, "nvim");
+        assert_eq!(config.launcher.command.words(), ["nvim"]);
         assert_eq!(config.wm.backend, Backend::Auto);
     }
 
@@ -211,7 +262,7 @@ mod tests {
         let config =
             Config::parse("[wm]\nbackend = \"niri\"\n\n[launcher]\ncommand = \"helix\"\n").unwrap();
         assert_eq!(config.wm.backend, Backend::Niri);
-        assert_eq!(config.launcher.command, "helix");
+        assert_eq!(config.launcher.command.words(), ["helix"]);
     }
 
     #[test]
@@ -257,5 +308,40 @@ mod tests {
     fn parse_errors_are_typed() {
         let err = Config::parse("[wm\n").unwrap_err();
         assert!(matches!(err, ConfigError::Parse(_)));
+    }
+
+    #[test]
+    fn launcher_command_takes_a_line_or_an_array() {
+        let line = Config::parse("[launcher]\ncommand = \"hx --config work.toml\"\n").unwrap();
+        assert_eq!(
+            line.launcher.command.words(),
+            ["hx", "--config", "work.toml"]
+        );
+        let array =
+            Config::parse("[launcher]\ncommand = [\"/opt/my editor/hx\", \"a b\"]\n").unwrap();
+        assert_eq!(array.launcher.command.words(), ["/opt/my editor/hx", "a b"]);
+    }
+
+    #[test]
+    fn autostart_cmd_array_keeps_spaces_and_fills_placeholders() {
+        let config = Config::parse(
+            "[[project.autostart]]\nname = \"e\"\ncmd = [\"my editor\", \"--root\", \"{dir}/src\"]\n",
+        )
+        .unwrap();
+        let argv = config.project.autostart[0].argv_for(Path::new("/p/My Proj"), "abcd1234");
+        assert_eq!(argv, ["my editor", "--root", "/p/My Proj/src"]);
+    }
+
+    #[test]
+    fn empty_commands_are_config_errors() {
+        for bad in [
+            "[launcher]\ncommand = \"\"\n",
+            "[launcher]\ncommand = \"   \"\n",
+            "[launcher]\ncommand = []\n",
+            "[[project.autostart]]\nname = \"x\"\ncmd = \"\"\n",
+        ] {
+            let err = Config::parse(bad).unwrap_err();
+            assert!(matches!(err, ConfigError::Parse(_)), "{bad}: {err:?}");
+        }
     }
 }

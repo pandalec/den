@@ -114,7 +114,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
                 };
                 let argv: Vec<String> = if cmd.is_empty() {
-                    vec![self.config().launcher.command.clone()]
+                    self.config().launcher.command.words()
                 } else {
                     cmd.clone()
                 };
