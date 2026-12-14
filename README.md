@@ -2,6 +2,9 @@
 
 Where the panda's sessions live while the panda is away.
 
+> [!NOTE]
+> This project was developed with the help of AI tools.
+
 The name has three meanings. A den is where a bear sleeps - and this bear
 works in sessions, not in trees. A den is also the small room at home where
 you read and work. And D.E.N. stands for **Durable Environments for
@@ -176,8 +179,9 @@ troubleshooting - in the [how-to](docs/howto.md).
 
 - den implements one compositor (niri) and one terminal (Ghostty). Each
   sits behind a small trait (`coupler.rs`, `terminal.rs`). So another
-  backend is a new implementation of that trait. But nothing selects one by
-  config yet. A terminal must be able to open a tab in an existing window.
+  backend is a new implementation of that trait. `[wm] backend` in den.toml
+  selects which one the daemon uses, but niri is the only implementation
+  today. A terminal must be able to open a tab in an existing window.
 - Remote sessions show if they are alive, but they show no working/blocked
   status.
 - Project identity is a hash of the path relative to `$HOME` (absolute
