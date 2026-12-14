@@ -104,6 +104,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             Request::Focus { session } => {
                 let target = self.resolve(&session).await?;
+                if target.host.is_none() {
+                    // Showing a session here that a client screen views is
+                    // opening it here: last opener owns.
+                    let root = target.session.split(':').next().unwrap_or(&target.session);
+                    if self.has_viewers(root).await {
+                        self.take_back(root).await;
+                    }
+                }
                 self.focus_or_reopen(&target).await?;
                 Ok(Reply::ok(
                     serde_json::json!({ "session": target.address(), "host": target.host }),

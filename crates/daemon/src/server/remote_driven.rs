@@ -25,6 +25,9 @@ pub(crate) struct Viewer {
     pub route: String,
     pub client: Option<String>,
     pub pid: Option<u32>,
+    /// When it was recorded: until the attach-session process has exec'd
+    /// into `zmx attach`, its command line says otherwise.
+    pub since: std::time::Instant,
 }
 
 /// A client name is shown in listings: keep it to plain host-name characters.
@@ -257,6 +260,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                     ),
                 ));
             }
+            self.prune_viewers().await;
+            if self.viewers.lock().await.len() >= MAX_VIEWERS {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "too many sessions are viewed from client screens",
+                ));
+            }
             self.bind_route(session, route.clone()).await;
             self.viewers.lock().await.insert(
                 session.to_string(),
@@ -264,6 +274,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     route,
                     client: clean_client(client),
                     pid: peer_pid,
+                    since: std::time::Instant::now(),
                 },
             );
             self.publish_session_updated(session);
@@ -652,6 +663,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         &self,
         local: &[crate::sessions::ZmxSession],
     ) -> std::collections::HashMap<String, String> {
+        self.prune_viewers().await;
         self.viewers
             .lock()
             .await
@@ -670,6 +682,49 @@ impl<S: Sessions + 'static> Daemon<S> {
                 )
             })
             .collect()
+    }
+
+    /// Forgets viewers whose attach is gone (the client detached, closed the
+    /// tab or lost the link), with their routes, and says so: a session that
+    /// nobody views any more is news for listeners. Keeps the maps from
+    /// growing for as long as dend runs.
+    async fn prune_viewers(&self) {
+        let gone: Vec<(String, String)> = self
+            .viewers
+            .lock()
+            .await
+            .iter()
+            .filter(|(session, viewer)| {
+                viewer.since.elapsed() > VIEWER_GRACE
+                    && !viewer.pid.is_some_and(|pid| is_zmx_attach(pid, session))
+            })
+            .map(|(session, viewer)| (session.clone(), viewer.route.clone()))
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        {
+            let mut viewers = self.viewers.lock().await;
+            let mut routes = self.routes.lock().await;
+            for (session, route) in &gone {
+                viewers.remove(session);
+                if routes.get(session) == Some(route) {
+                    routes.remove(session);
+                }
+            }
+        }
+        for (session, _) in &gone {
+            self.publish_session_updated(session);
+        }
+    }
+
+    /// Whether a client screen views any session of `project`.
+    pub(super) async fn has_viewers(&self, project: &str) -> bool {
+        self.viewers
+            .lock()
+            .await
+            .keys()
+            .any(|session| member_name(session, project))
     }
 
     /// Tells listeners that `session` changed (who views it, for one).
@@ -1252,6 +1307,13 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 }
 
+/// A new viewer is not pruned before this: its process is about to exec.
+#[cfg(not(test))]
+const VIEWER_GRACE: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const VIEWER_GRACE: Duration = Duration::ZERO;
+/// Client-screen attaches a host tracks at once (a real use is a handful).
+const MAX_VIEWERS: usize = 256;
 /// How long the courtesy close to a client may take.
 const TAKE_BACK_REPLY: Duration = Duration::from_secs(2);
 #[cfg(not(test))]

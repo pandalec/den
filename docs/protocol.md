@@ -228,7 +228,14 @@ and tabs are drawn here. The host dend decides, this dend draws
   that reconnects later gets error code `taken-over` (exit 1, so its wrapper
   ends instead of retrying) until the client opens the project afresh
   (`claim`). Nothing depends on the client answering: a sleeping notebook
-  cannot block the host.
+  cannot block the host. A plain `focus` of a session a client screen views
+  counts as opening it here and takes the project back the same way.
+- Known limits: the take-over mark and the viewer table live in the host
+  dend's memory, so a dend restart (an upgrade included) forgets them, and a
+  client whose link returns after that can attach again. A take-over waits
+  up to about 12 s in the worst case (2 s of close requests, then the ended
+  attaches, then the session table); a client request timeout shorter than
+  that sees the open fail while the host still finishes it.
 - `routed` carries `DEN_SESSION` of the asking shell. If that session has a
   live route, `open`, `tool` and `focus` are drawn on the client's screen
   (the host dend sends it the client requests below); otherwise, or when

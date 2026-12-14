@@ -3730,11 +3730,37 @@ fn fake_zmx_attach(session: &str) -> std::process::Child {
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("zmx");
     std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
-    std::process::Command::new("sh")
+    let mut child = std::process::Command::new("sh")
         .arg(&script)
         .args(["attach", session, "den", "gate", "--", "x"])
         .spawn()
-        .unwrap()
+        .unwrap();
+    // The command line is only the script's once the shell has exec'd.
+    let cmdline = format!("/proc/{}/cmdline", child.id());
+    for _ in 0..200 {
+        let raw = std::fs::read(&cmdline).unwrap_or_default();
+        if raw.windows(session.len()).any(|w| w == session.as_bytes()) {
+            return child;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().ok();
+    let _ = child.wait();
+    panic!("the fake zmx attach never showed its command line");
+}
+
+/// Waits for `child` to exit, killing it and failing if it does not: a
+/// regression must fail the test, not hang it.
+fn exit_within(child: &mut std::process::Child, secs: u64) -> std::process::ExitStatus {
+    for _ in 0..secs * 20 {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.kill().ok();
+    let _ = child.wait();
+    panic!("the process was not ended");
 }
 
 #[tokio::test]
@@ -3762,7 +3788,7 @@ async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
     daemon.take_back(&project).await;
 
     // The host ended the attach itself, with the client never answering.
-    let status = attach.wait().unwrap();
+    let status = exit_within(&mut attach, 5);
     assert!(!status.success(), "the attach should have been signalled");
     assert!(daemon.viewers.lock().await.is_empty());
     assert!(
@@ -3816,12 +3842,15 @@ async fn tools_are_restored_here_right_after_a_take_over() {
         .await
         .unwrap();
     daemon.take_back("abcd1234-den").await;
-    let _ = attach.wait();
-    let (restored, errors) = daemon.restore_members(None, "abcd1234-den").await;
+    exit_within(&mut attach, 5);
+    let (_, errors) = daemon.restore_members(None, "abcd1234-den").await;
     assert!(errors.is_empty(), "{errors:?}");
+    // One tab, for the tool: the project's own session gets none.
+    let launches = daemon.sessions.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 1, "{launches:?}");
     assert!(
-        restored.iter().any(|m| m == tool),
-        "the tool tab was not opened: {restored:?}"
+        launches[0].iter().any(|a| a.contains("lazygit")),
+        "{launches:?}"
     );
 }
 
@@ -3851,6 +3880,63 @@ async fn a_project_the_host_draws_again_lifts_the_take_over() {
             .await
             .is_ok()
     );
+}
+
+#[tokio::test]
+async fn focusing_a_session_a_client_views_takes_the_project_back() {
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-focus").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    exit_within(&mut attach, 5);
+    assert!(!daemon.has_viewers("abcd1234-den").await);
+}
+
+#[tokio::test]
+async fn a_viewer_whose_attach_is_gone_is_forgotten() {
+    // The client detached on its own: nothing marks the session as viewed
+    // any more, and the binding does not pile up.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-gone").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let local = daemon.table.read().await.local.clone();
+    assert_eq!(daemon.viewed_from(&local).await.len(), 1);
+    attach.kill().unwrap();
+    let _ = attach.wait();
+    assert!(daemon.viewed_from(&local).await.is_empty());
+    assert!(daemon.viewers.lock().await.is_empty());
+    assert!(daemon.routes.lock().await.is_empty());
 }
 
 #[tokio::test]
