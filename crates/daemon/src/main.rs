@@ -41,7 +41,7 @@ async fn run() -> Result<(), String> {
         ));
     }
 
-    let coupler: Arc<dyn Coupler> = match NiriCoupler::from_env() {
+    let coupler: Arc<dyn Coupler> = match NiriCoupler::for_backend(config.wm.backend) {
         Ok(c) => Arc::new(c),
         Err(e) => return Err(format!("coupler: {e}")),
     };

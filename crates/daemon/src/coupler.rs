@@ -93,6 +93,23 @@ fn next_backoff(delay: std::time::Duration) -> std::time::Duration {
 }
 
 impl NiriCoupler {
+    /// The coupler for the configured `[wm] backend`. `auto` picks the
+    /// compositor this session runs under; niri is the only backend today.
+    pub fn for_backend(backend: crate::config::Backend) -> Result<Self, CouplerError> {
+        use crate::config::Backend;
+        let detected = std::env::var_os("NIRI_SOCKET").is_some();
+        match backend {
+            Backend::Niri | Backend::Auto if detected => Self::from_env(),
+            Backend::Niri => Err(CouplerError::Unavailable(
+                "wm.backend = \"niri\" but NIRI_SOCKET is not set (is dend running inside the niri session?)"
+                    .into(),
+            )),
+            Backend::Auto => Err(CouplerError::Unavailable(
+                "no supported compositor detected (NIRI_SOCKET is not set); den supports niri".into(),
+            )),
+        }
+    }
+
     pub fn from_env() -> Result<Self, CouplerError> {
         let path = std::env::var_os("NIRI_SOCKET")
             .ok_or_else(|| CouplerError::Unavailable("NIRI_SOCKET is not set".into()))?;

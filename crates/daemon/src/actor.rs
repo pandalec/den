@@ -27,6 +27,9 @@ pub enum RegistryCmd {
     Count {
         reply: oneshot::Sender<usize>,
     },
+    Stats {
+        reply: oneshot::Sender<RegistryStats>,
+    },
     Drop {
         session: String,
     },
@@ -93,6 +96,13 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegistryStats {
+    pub entries: usize,
+    /// Unix seconds of the last reconcile against a full window list.
+    pub last_reconcile_unix: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct RegistryActor {
     cmd: mpsc::Sender<RegistryCmd>,
@@ -112,6 +122,7 @@ impl RegistryActor {
         tokio::spawn(persist_loop(state_path, persist_rx));
         let mut saved = registry.persisted().clone();
         let mut registry = registry;
+        let mut last_reconcile: Option<u64> = None;
         tokio::spawn(async move {
             let mut ticker =
                 tokio::time::interval(std::time::Duration::from_millis(GRACE_WINDOW_MS / 2));
@@ -127,6 +138,9 @@ impl RegistryActor {
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
                         let cores = registry.on_event(&event);
+                        if matches!(event, WmEvent::Snapshot(_)) {
+                            last_reconcile = Some(now_unix_ms() / 1000);
+                        }
                         if matches!(event, WmEvent::FocusChanged { .. } | WmEvent::Snapshot(_)) {
                             let _ = focus_tx.send(registry.focused());
                         }
@@ -174,6 +188,7 @@ impl RegistryActor {
                     }
                     Some(RegistryCmd::Reconcile(windows)) => {
                         registry.reconcile(&windows);
+                        last_reconcile = Some(now_unix_ms() / 1000);
                         maybe_changed = true;
                     }
                     Some(RegistryCmd::FocusQuery { session, reply }) => {
@@ -184,6 +199,12 @@ impl RegistryActor {
                     }
                     Some(RegistryCmd::Count { reply }) => {
                         let _ = reply.send(registry.entries().count());
+                    }
+                    Some(RegistryCmd::Stats { reply }) => {
+                        let _ = reply.send(RegistryStats {
+                            entries: registry.entries().count(),
+                            last_reconcile_unix: last_reconcile,
+                        });
                     }
                     Some(RegistryCmd::Drop { session }) => {
                         registry.retain_sessions(&|name| name != session);
@@ -257,6 +278,10 @@ impl RegistryActor {
 
     pub async fn count(&self) -> usize {
         query(&self.cmd, |reply| RegistryCmd::Count { reply }).await
+    }
+
+    pub async fn stats(&self) -> RegistryStats {
+        query(&self.cmd, |reply| RegistryCmd::Stats { reply }).await
     }
 
     /// Waits until every state change so far is on disk.
@@ -450,6 +475,18 @@ mod tests {
             actor2.focus_query("abcd1234-den").await,
             FocusDecision::FocusWindow(WindowId(3))
         );
+    }
+
+    #[tokio::test]
+    async fn stats_report_the_last_reconcile() {
+        let dir = crate::testutil::unique_dir("actor");
+        std::fs::create_dir_all(&dir).unwrap();
+        let actor = actor_with(&dir.join("stats.json")).await;
+        assert_eq!(actor.stats().await.last_reconcile_unix, None);
+        actor.wm_event(WmEvent::Snapshot(vec![])).await;
+        let stats = actor.stats().await;
+        assert_eq!(stats.entries, 0);
+        assert!(stats.last_reconcile_unix.is_some_and(|t| t > 1_700_000_000));
     }
 
     #[tokio::test]

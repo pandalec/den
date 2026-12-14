@@ -1622,13 +1622,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             Request::DaemonStatus => {
                 let sessions = self.table.read().await.snapshot().len();
+                let stats = self.registry.stats().await;
                 let info = DaemonStatusInfo {
                     protocol_version: PROTOCOL_VERSION,
                     uptime_secs: self.started.elapsed().as_secs(),
                     backend: self.coupler.backend().to_string(),
-                    registry_size: self.registry.count().await,
+                    registry_size: stats.entries,
                     sessions,
-                    last_reconcile_unix: None,
+                    last_reconcile_unix: stats.last_reconcile_unix,
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     hosts: self
                         .host_health
