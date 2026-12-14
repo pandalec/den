@@ -2505,6 +2505,53 @@ async fn set_table_publishes_session_lifecycle_events() {
 }
 
 #[tokio::test]
+async fn list_synthesizes_tool_only_projects_with_their_oldest_member() {
+    let project = "abcd1234-den";
+    let tool = |name: &str, created: u64, by_label_only: bool| {
+        let mut s = session(name, 0);
+        s.created = created;
+        s.labels.insert("kind".to_string(), "tool".to_string());
+        s.labels.insert("project".to_string(), project.to_string());
+        if by_label_only {
+            s.cmd = "nvim".to_string();
+        }
+        s
+    };
+    let daemon = test_daemon(
+        vec![
+            tool("abcd1234-den:neovim", 200, false),
+            tool("renamed-tab", 100, true),
+            session("unrelated-proj", 1),
+        ],
+        Box::new(|_| {}),
+    )
+    .await;
+    // A member on a host counts for the project's oldest creation time too.
+    let mut remote = session(project, 0);
+    remote.created = 50;
+    daemon.set_host_table("box", vec![remote]).await;
+    let reply = ask(
+        &daemon,
+        Request::List {
+            kind: Some("project".to_string()),
+            host: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("{reply:?}");
+    };
+    let synthesized: Vec<&serde_json::Value> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["name"] == project && s["host"].is_null())
+        .collect();
+    assert_eq!(synthesized.len(), 1, "{value}");
+    assert_eq!(synthesized[0]["created"], 50);
+}
+
+#[tokio::test]
 async fn set_host_table_publishes_only_real_changes() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     daemon
