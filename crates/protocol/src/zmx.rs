@@ -36,12 +36,23 @@ pub fn socket_dir() -> Option<PathBuf> {
 
 /// The IPC socket of `session`.
 pub fn session_socket(session: &str) -> Option<PathBuf> {
+    // A name is one path component: never a way out of the socket directory.
+    if session.is_empty() || session == "." || session == ".." || session.contains(['/', '\0']) {
+        return None;
+    }
     socket_dir().map(|dir| dir.join(session))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_names_cannot_leave_the_socket_dir() {
+        for bad in ["", ".", "..", "../x", "a/b", "/etc/passwd", "a\0b"] {
+            assert_eq!(session_socket(bad), None, "{bad:?}");
+        }
+    }
 
     #[test]
     fn header_round_trip() {
