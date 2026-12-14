@@ -544,6 +544,8 @@ fn event_line(raw: &str) -> String {
         return raw.to_string();
     };
     let (kind, detail) = match &event {
+        // A newer dend's event: show the raw line rather than guess.
+        den_protocol::Event::Unknown => return raw.to_string(),
         den_protocol::Event::DaemonStarted { .. } => ("daemon-started", None),
         den_protocol::Event::SessionUpdated { session, .. } => {
             ("session-updated", Some(session.clone()))
@@ -890,6 +892,12 @@ mod tests {
         assert_eq!(osc, "\x1b]0;den:ab x]52;c;cHduZWQ=\x07");
         assert_eq!(osc.matches('\x07').count(), 1);
         assert_eq!(osc.matches('\x1b').count(), 1);
+    }
+
+    #[test]
+    fn event_line_shows_unknown_events_raw() {
+        let raw = r#"{"type":"future-thing","seq":9}"#;
+        assert_eq!(event_line(raw), raw);
     }
 
     #[test]

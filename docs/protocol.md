@@ -96,8 +96,9 @@ know.
 
 ### Error codes
 
-`ErrorCode` is a closed list today; a client must still tolerate codes it does
-not know and treat them like `io`.
+A client must tolerate codes it does not know and treat them like `io`
+(`den-protocol` decodes them as `unknown`; the same holds for event types,
+which decode as `unknown`).
 
 | code | meaning | CLI exit |
 | --- | --- | --- |

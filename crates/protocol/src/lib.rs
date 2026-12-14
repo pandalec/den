@@ -120,6 +120,9 @@ pub enum ErrorCode {
     /// `matches` lists their fingerprints.
     Unconfirmed,
     Io,
+    /// A code this version does not know (a newer dend). Treated like `Io`.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -292,11 +295,17 @@ pub enum Event {
         seq: u64,
         last_contiguous: u64,
     },
+    /// An event type this version does not know (a newer dend). Clients skip
+    /// it; its `seq` is not kept, so read it from the raw line if needed.
+    #[serde(other)]
+    Unknown,
 }
 
 impl Event {
+    /// The event's sequence number; 0 for [`Event::Unknown`].
     pub fn seq(&self) -> u64 {
         match self {
+            Event::Unknown => 0,
             Event::DaemonStarted { seq }
             | Event::SessionUpdated { seq, .. }
             | Event::SessionEnded { seq, .. }

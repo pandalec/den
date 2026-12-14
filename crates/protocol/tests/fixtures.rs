@@ -83,3 +83,22 @@ fn request_host_add_wire_shape_is_stable() {
         }
     );
 }
+
+#[test]
+fn unknown_event_types_decode_instead_of_failing() {
+    let raw = r#"{"type":"future-thing","seq":1,"extra":true}"#;
+    let event: Event = serde_json::from_str(raw).unwrap();
+    assert_eq!(event, Event::Unknown);
+}
+
+#[test]
+fn unknown_error_codes_decode_instead_of_failing() {
+    let raw = r#"{"err":{"code":"future-code","message":"x"}}"#;
+    let reply: Reply = serde_json::from_str(raw).unwrap();
+    let Reply::Err(error) = reply else {
+        panic!("expected an error reply");
+    };
+    assert_eq!(error.code, den_protocol::ErrorCode::Unknown);
+    assert_eq!(error.message, "x");
+    assert_eq!(error.exit_code(), 1);
+}
