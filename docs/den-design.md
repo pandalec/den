@@ -349,7 +349,7 @@ it switches, since naming and labels stay compatible.
   first; remote tailing folds into Q5's single mechanism decision.
 - **M5 - shareable.** README, config docs, packaging. `den` is taken on the
   AUR (an unrelated Python tool that installs the same `/usr/bin/den`), so
-  the AUR package is named `den-mux` with `conflicts=(den)`; the binaries
+  the AUR package is named `den-session` with `conflicts=(den)`; the binaries
   stay `den` and `dend`. The crates are not published (`publish = false`);
   releases are binary tarballs plus the PKGBUILD in `packaging/aur`.
 

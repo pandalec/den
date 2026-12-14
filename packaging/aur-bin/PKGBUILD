@@ -1,0 +1,45 @@
+# Maintainer: <your name> <your email>
+#
+# Prebuilt variant of den-session: repackages the release tarball built by
+# .github/workflows/release.yml. The AUR's "den" is an unrelated Python tool
+# that also ships /usr/bin/den, hence the name and conflicts=(den). The
+# binaries are still `den` and `dend`.
+#
+# Needs a release whose tarball also carries den.service, howto.md and
+# protocol.md (the first one after 0.3.1).
+pkgname=den-session-bin
+pkgver=0.3.2
+pkgrel=1
+pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors (prebuilt)"
+arch=(x86_64 aarch64)
+url="https://github.com/pandalec/den"
+license=(GPL-3.0-or-later)
+# zmx comes from the AUR (zmx-bin provides it). niri is the only supported
+# compositor, ghostty the only supported terminal; gdbus (glib2) focuses an
+# existing Ghostty tab.
+depends=(gcc-libs glibc zmx niri ghostty glib2)
+optdepends=('openssh: remote hosts (den host add, den ssh)'
+            'fzf: interactive picker (den pick)')
+provides=(den-session)
+conflicts=(den den-session)
+source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-amd64.tar.gz")
+source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-arm64.tar.gz")
+# run `updpkgsums` after bumping pkgver (the release also lists them in checksums.txt)
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local _arch
+  case "$CARCH" in
+    x86_64) _arch=amd64 ;;
+    aarch64) _arch=arm64 ;;
+  esac
+  cd "den-v$pkgver-linux-$_arch"
+  install -Dm755 den "$pkgdir/usr/bin/den"
+  install -Dm755 dend "$pkgdir/usr/bin/dend"
+  install -Dm644 den.service "$pkgdir/usr/lib/systemd/user/den.service"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/den-session/README.md"
+  install -Dm644 howto.md "$pkgdir/usr/share/doc/den-session/howto.md"
+  install -Dm644 protocol.md "$pkgdir/usr/share/doc/den-session/protocol.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

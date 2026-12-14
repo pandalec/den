@@ -1,6 +1,6 @@
-pkgbase = den-mux
+pkgbase = den-session
 	pkgdesc = Durable session environments for niri: sessions that survive windows, daemons and compositors
-	pkgver = 0.2.1
+	pkgver = 0.3.1
 	pkgrel = 1
 	url = https://github.com/pandalec/den
 	arch = x86_64
@@ -16,7 +16,8 @@ pkgbase = den-mux
 	optdepends = openssh: remote hosts (den host add, den ssh)
 	optdepends = fzf: interactive picker (den pick)
 	conflicts = den
-	source = den-0.2.1.tar.gz::https://github.com/pandalec/den/archive/refs/tags/v0.2.1.tar.gz
+	conflicts = den-session-bin
+	source = den-0.3.1.tar.gz::https://github.com/pandalec/den/archive/refs/tags/v0.3.1.tar.gz
 	sha256sums = SKIP
 
-pkgname = den-mux
+pkgname = den-session

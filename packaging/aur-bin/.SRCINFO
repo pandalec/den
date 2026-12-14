@@ -1,0 +1,25 @@
+pkgbase = den-session-bin
+	pkgdesc = Durable session environments for niri: sessions that survive windows, daemons and compositors (prebuilt)
+	pkgver = 0.3.2
+	pkgrel = 1
+	url = https://github.com/pandalec/den
+	arch = x86_64
+	arch = aarch64
+	license = GPL-3.0-or-later
+	depends = gcc-libs
+	depends = glibc
+	depends = zmx
+	depends = niri
+	depends = ghostty
+	depends = glib2
+	optdepends = openssh: remote hosts (den host add, den ssh)
+	optdepends = fzf: interactive picker (den pick)
+	provides = den-session
+	conflicts = den
+	conflicts = den-session
+	source_x86_64 = den-session-bin-0.3.2-x86_64.tar.gz::https://github.com/pandalec/den/releases/download/v0.3.2/den-v0.3.2-linux-amd64.tar.gz
+	sha256sums_x86_64 = SKIP
+	source_aarch64 = den-session-bin-0.3.2-aarch64.tar.gz::https://github.com/pandalec/den/releases/download/v0.3.2/den-v0.3.2-linux-arm64.tar.gz
+	sha256sums_aarch64 = SKIP
+
+pkgname = den-session-bin

@@ -42,6 +42,8 @@ jobs:
           cp "target/${{ matrix.target }}/release/den" "dist/${dir}/"
           cp "target/${{ matrix.target }}/release/dend" "dist/${dir}/"
           cp README.md LICENSE "dist/${dir}/"
+          # the -bin AUR package installs these too
+          cp packaging/den.service docs/howto.md docs/protocol.md "dist/${dir}/"
           tar -czf "dist/${dir}.tar.gz" -C dist "${dir}"
       - uses: actions/upload-artifact@v7
         with:

@@ -1,10 +1,10 @@
 # Maintainer: <your name> <your email>
 #
 # Package name: the AUR's "den" is an unrelated Python tool that also ships
-# /usr/bin/den, so this package is den-mux and conflicts with it. The binaries
-# are still `den` and `dend`.
-pkgname=den-mux
-pkgver=0.2.1
+# /usr/bin/den, so this package is den-session and conflicts with it. The
+# binaries are still `den` and `dend`. Prebuilt variant: den-session-bin.
+pkgname=den-session
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors"
 arch=(x86_64 aarch64)
@@ -17,7 +17,7 @@ depends=(gcc-libs glibc zmx niri ghostty glib2)
 makedepends=(cargo)
 optdepends=('openssh: remote hosts (den host add, den ssh)'
             'fzf: interactive picker (den pick)')
-conflicts=(den)
+conflicts=(den den-session-bin)
 source=("den-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('SKIP') # run `updpkgsums` after bumping pkgver
 
