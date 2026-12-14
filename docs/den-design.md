@@ -63,9 +63,10 @@ Two verified reliability findings (tested this session):
 
 - Not a replacement for zmx (it stays the PTY/scrollback server).
 - Not a terminal emulator.
-- v1 implements exactly one coupler backend (niri) and one terminal backend
-  (Ghostty). The contracts are small and defined up front (§4.1), so
-  Hyprland/Sway/WezTerm are drop-ins later; do not build them now.
+- v1 implements exactly one coupler backend (niri) and one terminal
+  (Ghostty). The coupler contract is small and defined (§4.1); the terminal
+  contract is still to be extracted from the Ghostty-specific code. Other
+  compositors and terminals are not built until someone needs them.
 - No tmux emulation, no port forwarding, no Tailscale - plain ssh covers
   remotes (§13).
 
@@ -97,48 +98,49 @@ Two verified reliability findings (tested this session):
   Ghostty can never confirm it worked (verified: it returns success for any
   surface ID), so it is never the source of truth for focus or liveness.
 
-### 4.1 The coupler - pluggable window managers (and terminals)
+### 4.1 The coupler - pluggable window managers
 
 dend needs exactly three window-manager powers: **enumerate windows, know
 when one closes, focus one**. Placement and hints are optional extras. So the
-compositor sits behind one trait, and the terminal behind a sibling one:
+compositor sits behind one trait (`crates/daemon/src/coupler.rs`):
 
 ```rust
+#[async_trait]
+pub trait Coupler: Send + Sync {
+    fn backend(&self) -> &'static str;
+    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError>;
+    async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
+    /// Streams WmEvents forever, reconnecting as needed. Every (re)connection
+    /// starts with a WmEvent::Snapshot so the registry reconciles in order.
+    async fn event_loop(&self, tx: mpsc::Sender<WmEvent>) -> Result<(), CouplerError>;
+}
+
 enum WmEvent {
-    Opened(Window),                       // id, title, app_id, workspace
+    Opened(Window),                       // opened or changed: id, title, app_id, workspace
     Closed(WindowId),
-    TitleChanged { id: WindowId, title: String },
     FocusChanged { id: Option<WindowId> },
-}
-
-trait Coupler: Send {
-    fn detect() -> bool where Self: Sized;      // NIRI_SOCKET / HYPRLAND_INSTANCE_SIGNATURE / SWAYSOCK
-    async fn spawn_events(&self, tx: mpsc::Sender<WmEvent>);
-    async fn snapshot(&self) -> Result<Vec<Window>>;
-    async fn focus(&self, id: &WindowId) -> Result<()>;
-    // optional capabilities; `supports()` gates config features
-    async fn move_to_workspace(&self, id: &WindowId, ws: &str) -> Result<()>;
-}
-
-trait Term {                                  // ghostty today; wezterm/kitty later
-    fn new_window(&self, title_token: &str, cmd: &[String]) -> Result<()>;
-    fn present_tab(&self, surface_id: &str) -> Result<()>;   // best-effort only
+    Snapshot(Vec<Window>),
 }
 ```
+
+Only the niri backend exists. `[wm] backend` accepts `auto` and `niri`; any
+other value is rejected when the config is parsed.
 
 **Identity is the title token, not the WM id.** The `den:<token>` launch title
 is the one thing every compositor exposes; WM ids differ in stability and are
 treated as a _cache_. The registry stores `(session -> token, backend, wm id)`;
 on startup, backend switch, or an id the backend no longer recognizes, it
-reconciles against `snapshot()` by token. This is what makes switching niri ->
-Hyprland zero-code: same daemon, same registry, one config line.
+reconciles against `snapshot()` by token. A new backend therefore only has to
+implement the trait above; the registry, correlation and focus logic stay
+untouched.
 
 ```toml
 [wm]
-backend = "auto"        # auto | niri | hyprland | sway; auto = env detection
+backend = "auto"        # auto | niri   (auto = detect from the environment)
 ```
 
-Backend notes (verify exact dispatch spellings when implementing):
+Porting notes for further backends (not implemented; verify the exact
+dispatch spellings when implementing):
 
 |              | niri                                     | Hyprland                                                                                                              | Sway                            |
 | ------------ | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
@@ -242,7 +244,7 @@ launcher for the directory (default nvim, overridable per-path or via
 
 ```
 den open [dir] [-- cmd...]      project session: focus or create (+ new window)
-den tool <name> [dir]         tool session in its own window
+den tool <name> [dir]         tool session as a tab in the project window
 den ssh <host> [args...]        ssh session (s.fish becomes a wrapper)
 den attach <session>          reattach in a new Ghostty window (correlates)
 den focus <session>           focus-or-reattach
@@ -265,10 +267,9 @@ lives in dend-design.md §5; this list is its CLI projection.
 ## 7. Daemon protocol
 
 - Unix socket `$XDG_RUNTIME_DIR/den.sock`. Requests: JSON
-  `{"op": "list|focus|...", ...}` -> JSON reply - the complete 16-op set is
-  dend-design.md §5; this example is illustrative, not canonical
-  or typed error. The CLI is a thin client of this socket - the CLI _is_ the
-  API documentation (and later the noctalia service consumes the same ops).
+  `{"op": "list|focus|...", ...}` -> `{"ok": ...}` or `{"err": {...}}`. The
+  complete 17-op set is in dend-design.md §5; the wire format is specified
+  in [protocol.md](protocol.md). The CLI is a thin client of this socket.
 - `den events`: NDJSON, at minimum
   `session-updated`, `session-ended`, `window-opened`, `window-closed`,
   `focus-changed`, `status-changed`. The noctalia service consumes this
@@ -384,10 +385,11 @@ backend v1), `gdbus` from glib2 (Ghostty's `present-surface` action).
 **Soft** (feature-gated, degrade gracefully): `fzf` (`den pick` only),
 `ssh`/`scp` (`den host add` provisioning, remote refresh).
 
-**Dropped vs today's stack:** `fish` (panel actions no longer shell out to
+**Dropped vs the pre-den stack:** `fish` (panel actions no longer shell out to
 `fish -c __zmx_resume`), `fd`+`jq` (folder scan goes native - the 36k-folder
-scan is what blew the Lua VM's CPU budget), systemd (niri
-`spawn-at-startup`), and nvim (one launcher among many). `gdbus` stays: a
+scan is what blew the Lua VM's CPU budget), systemd as the *required* supervisor (niri
+`spawn-at-startup` is the designed path; [dist/den.service](../dist/den.service)
+is the supported alternative), and nvim (one launcher among many). `gdbus` stays: a
 native zbus client was planned but not worth a D-Bus stack for one call.
 
 **Crates:** tokio (async), serde + serde_json (protocol, registry, zmx list
@@ -470,9 +472,12 @@ memory:
 - **Mutual registration**: `den host add` run once on each side. The host
   registry is a plain `~/.config/den/hosts.toml` - syncable via dotfiles;
   den does no syncing of its own (same as per-path launcher config).
-- **Project->host resolution is a table lookup**: session names embed the
-  directory hash, and the same project path on both machines yields the
-  same key. `den open proj` from PC B searches the merged session table,
+- **Project->host resolution is a table lookup**: session names embed a hash
+  of the *absolute* directory path, so the same project yields the same key
+  only when it lives at the same absolute path on both machines (same
+  username and home layout). With different paths the keys differ and
+  `den open proj` will not find the other machine's session; address it
+  explicitly instead (`den focus host/<session>`, `den open host:~/dir`). `den open proj` from PC B searches the merged session table,
   finds proj running on PC A, and attaches - `den restore proj` reattaches
   its remote sessions. No addresses typed from memory. Boundaries stated,
   not implied: resolution finds projects that *already have sessions*; a
@@ -483,8 +488,9 @@ memory:
 - **Semantics that stay local on purpose**: `focus-changed` describes the
   machine you are on - a remote session's window focus is meaningful only
   where its window lives. The panel shows remote sessions with liveness
-  (clients, age, status) but never remote focus state. Remote status
-  tailing is Q5's decision applied once - one mechanism, local and remote.
+  (clients, age, status) but never remote focus state. Status
+  tailing (M4) is local only: remote sessions show liveness but no
+  idle/working/blocked state.
 
 Not in v1: Rex-style native transports (socket/Tailscale device pairing).
 ssh covers control + data; revisit only if latency measurably hurts.
@@ -551,16 +557,19 @@ variables are not forwarded over ssh.
 1. **Command injection.** Directory names, host strings, and session names
    flow into commands. Local spawns: argv arrays only, never `sh -c` with
    interpolated strings. Remote (ssh forces one command string): a single
-   rigorously shell-quoting function for every remote command, with property
-   tests using hostile names (`$(x)`, `;`, backticks, quotes, newlines).
-2. **Binary supply chain.** `den host add` uploads zmx; right-arch releases
-   are fetched from the network - a compromised source pushes a trojan to
-   every server. The trust root is the den binary itself: expected SHA-256
-   hashes for supported zmx releases are compiled into dend at release
-   time; a fetched archive whose hash is not in that table is refused.
-   Never silently overwrite a newer remote version; refuse unverified
-   fetches. (Upstream signatures would be preferred; hashes-in-binary
-   bounds the damage to a den release, not to a fetch.)
+   shell-quoting function (`sh_quote`, `remote.rs`) for every remote command.
+   It is tested with hostile names (`$(x)`, `;`, backticks, quotes, newlines,
+   a leading `=`) executed through sh, bash, dash, zsh and fish - not a
+   property test, but an exhaustive payload list across the shells ssh may
+   hand the command to.
+2. **Binary supply chain.** `den host add` uploads zmx to the host. den
+   never downloads anything: it copies the zmx binary already installed on
+   the machine running dend (`command -v zmx`), so the trust root is the
+   package the user installed locally. Consequences, stated plainly: the
+   push is same-architecture only (a local/remote `uname -m` mismatch is a
+   hard error telling the user to install zmx on the host manually), there
+   is no hash table inside den, and a compromised local zmx is pushed as
+   is. An existing remote zmx is not silently overwritten.
 3. **Permission by umask.** The bug class that CI umask differences expose.
    `den.sock` explicitly `0600`; mountpoints created `0700` by den itself,
    verified empty and not a symlink before mounting (mount-over-symlink
@@ -587,6 +596,8 @@ variables are not forwarded over ssh.
 7. **Identity boundaries.** dend never runs as root or system-wide service
    (it manages one user's sessions); ssh `ControlPersist` bounded; master
    sockets only in `$XDG_RUNTIME_DIR`.
-8. **Host-key bypass.** A test fails if any den ssh invocation lacks the
-   hardened flags (no `StrictHostKeyChecking no`, no
-   `UserKnownHostsFile /dev/null`, `BatchMode=yes` on daemon paths).
+8. **Host-key bypass.** den's ssh invocations never pass
+   `StrictHostKeyChecking no` or `UserKnownHostsFile /dev/null`; daemon-side
+   calls carry `BatchMode=yes` and a bounded `ControlPersist=600`
+   (`ssh_argv_shapes` asserts the latter two). A test that forbids the
+   banned options outright is still to be written.

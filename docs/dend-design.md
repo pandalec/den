@@ -111,7 +111,7 @@ mapping is rebuilt.
   client; clients subscribe to events on a dedicated connection.
 - Requests map 1:1 to the op set (`list`, `focus`, `open`, `tool`, `ssh`,
   `attach`, `restore`, `kill`, `status`, `host-add`, `dirs`, `send`,
-  `capture`, `events`, `config-reload`, `daemon-status`) - 16 ops, the
+  `capture`, `events`, `config-reload`, `daemon-status`, `env`) - 17 ops, the
   canonical list; the CLI table in den-cli-design.md §2 is its projection.
   **No op executes anything outside the session model - no `exec`-style
   escape hatch, ever (§14.1.5).** (`config check` is deliberately not an
