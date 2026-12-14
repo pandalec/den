@@ -34,8 +34,14 @@ pub enum Request {
     },
     Tool {
         name: String,
+        /// Start directory of the tool. Also names the project unless
+        /// `project` is given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
+        /// The project this tool is a tab of, when the caller already knows
+        /// it (its `DEN_PROJECT`). Routing hint: the daemon re-validates it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         argv: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

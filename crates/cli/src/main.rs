@@ -688,6 +688,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         } => Request::Tool {
             name: name.clone(),
             dir: Some(resolve_dir(dir.as_deref())?),
+            project: std::env::var("DEN_PROJECT").ok().filter(|p| !p.is_empty()),
             argv: argv.clone(),
             env: env.clone(),
         },

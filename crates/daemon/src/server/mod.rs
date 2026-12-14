@@ -2,7 +2,7 @@ use crate::actor::RegistryActor;
 use crate::bus::EventBus;
 use crate::config::Config;
 use crate::coupler::Coupler;
-use crate::env::env_for;
+use crate::env::{env_args, env_for};
 use crate::hosts::Hosts;
 use crate::naming;
 use crate::registry::{FocusDecision, WindowId};

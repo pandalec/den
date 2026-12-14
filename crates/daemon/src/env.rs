@@ -18,6 +18,12 @@ pub fn env_for(session: &str, project: Option<&str>, kind: SessionKind) -> Vec<(
     vars
 }
 
+/// `KEY=value` arguments for `env(1)`, so the variables reach the process
+/// started inside the terminal and not only the launcher.
+pub fn env_args(vars: &[(String, String)]) -> Vec<String> {
+    vars.iter().map(|(k, v)| format!("{k}={v}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -533,13 +533,17 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::Tool {
                 name,
                 dir,
+                project,
                 argv,
                 env,
             } => {
                 let dir =
                     dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
                 let path = local_dir(&dir)?;
-                let project = naming::project_name(&path);
+                let project = match project {
+                    Some(project) => self.known_project(&project).await?,
+                    None => naming::project_name(&path),
+                };
                 let tool_session = naming::tool_name(&project, &name);
                 let command = if argv.is_empty() {
                     Self::tool_command(&name)

@@ -154,6 +154,36 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.table.read().await.local.iter().any(|s| s.name == name)
     }
 
+    /// A caller-named project (its `DEN_PROJECT`) is a routing hint, not
+    /// authority: it must be one plain session name of a project that has
+    /// sessions here. Anything else fails closed; a project is never
+    /// created from it.
+    pub(super) async fn known_project(&self, project: &str) -> Result<String, ApiError> {
+        if den_protocol::zmx::session_socket(project).is_none()
+            || project.contains(':')
+            || project.chars().any(|c| c.is_control())
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid project name {project:?}"),
+            ));
+        }
+        let has_members =
+            |table: &Tables| table.local.iter().any(|s| naming::is_member(s, project));
+        if !has_members(&*self.table.read().await) {
+            if let Err(err) = self.refresh_local().await {
+                tracing::warn!("project existence refresh failed: {err}");
+            }
+            if !has_members(&*self.table.read().await) {
+                return Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("project {project} has no sessions - den open first"),
+                ));
+            }
+        }
+        Ok(project.to_string())
+    }
+
     pub(super) async fn parse_remote_dir(
         &self,
         dir: &str,

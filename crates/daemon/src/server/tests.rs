@@ -1385,10 +1385,14 @@ async fn focus_with_no_window_reopens_via_ghostty() {
     assert_eq!(launches[0][2], "-e");
     assert_eq!(launches[0][3], "env");
     assert!(launches[0][4].starts_with("DEN_TITLE=den:"));
-    assert_eq!(launches[0][5], "den");
-    assert_eq!(launches[0][6], "gate");
-    assert_eq!(launches[0][8], "zmx");
-    assert_eq!(launches[0][10], "abcd1234-den");
+    // The tool process learns its own identity (survives a restarted editor).
+    assert_eq!(launches[0][5], "DEN_SESSION=abcd1234-den");
+    assert_eq!(launches[0][6], "DEN_PROJECT=abcd1234-den");
+    assert_eq!(launches[0][7], "DEN_KIND=tool");
+    assert_eq!(launches[0][8], "den");
+    assert_eq!(launches[0][9], "gate");
+    assert_eq!(launches[0][11], "zmx");
+    assert_eq!(launches[0][13], "abcd1234-den");
 }
 
 #[tokio::test]
@@ -1585,6 +1589,7 @@ async fn tool_shell_execs_the_users_shell_not_the_literal_name() {
         Request::Tool {
             name: "shell".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec![],
             env: vec![],
         },
@@ -1907,6 +1912,7 @@ async fn tool_retries_through_transient_surface_env_not_found() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec![],
             env: vec![],
         },
@@ -1930,6 +1936,7 @@ async fn tool_restarts_when_the_argv_hash_changes() {
         Request::Tool {
             name: "jitui-local".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec!["/home/p/dev/jitui".to_string()],
             env: vec![],
         },
@@ -1965,6 +1972,7 @@ async fn tool_with_matching_argv_hash_is_presented_not_restarted() {
         Request::Tool {
             name: "jitui".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec!["jitui".to_string()],
             env: vec![],
         },
@@ -1996,6 +2004,7 @@ async fn tool_refreshes_the_stale_table_before_creating() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec!["lazygit".to_string()],
             env: vec![],
         },
@@ -2028,6 +2037,7 @@ async fn tool_create_in_flight_is_not_duplicated() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec!["lazygit".to_string()],
             env: vec![],
         },
@@ -2051,6 +2061,7 @@ async fn tool_env_reaches_the_created_session() {
         Request::Tool {
             name: "jitui".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec!["jitui".to_string()],
             env: vec!["NVIM=/run/user/1000/nvim/abcd.sock".to_string()],
         },
@@ -2086,6 +2097,7 @@ async fn tool_tab_title_respects_the_keep_mode() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec![],
             env: vec![],
         },
@@ -2115,6 +2127,7 @@ async fn tool_tab_title_uses_the_icon_map() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec![],
             env: vec![],
         },
@@ -2140,6 +2153,7 @@ async fn tool_with_explicit_argv_execs_it() {
         Request::Tool {
             name: "scooter".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec![
                 "scooter".to_string(),
                 "--hidden".to_string(),
@@ -2256,6 +2270,7 @@ async fn tool_creates_tab_in_project_window() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
+            project: None,
             argv: vec![],
             env: vec![],
         },
@@ -2284,6 +2299,7 @@ async fn tool_without_surface_is_a_typed_error() {
         Request::Tool {
             name: "lazygit".to_string(),
             dir: Some("/home/p/x".to_string()),
+            project: None,
             argv: vec![],
             env: vec![],
         },
@@ -2790,3 +2806,52 @@ async fn second_daemon_refuses_takeover() {
 }
 
 use std::collections::BTreeMap;
+
+#[tokio::test]
+async fn tool_with_explicit_project_uses_it_not_dir() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tool {
+            name: "yazi".to_string(),
+            dir: Some("/home/p/x/docs".to_string()),
+            project: Some(project.clone()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    let argv = &launches[0];
+    assert!(argv.contains(&format!("{project}:yazi")), "{argv:?}");
+    assert!(argv.contains(&format!("DEN_PROJECT={project}")), "{argv:?}");
+    assert!(
+        argv.contains(&format!("DEN_SESSION={project}:yazi")),
+        "{argv:?}"
+    );
+    let c = argv.iter().position(|a| a == "-C").unwrap();
+    assert_eq!(argv[c + 1], "/home/p/x/docs");
+}
+
+#[tokio::test]
+async fn tool_with_unknown_or_hostile_project_fails_closed() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    for bad in ["f47a304a-docs", "../x", "a:b", "a\nb", ""] {
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: "yazi".to_string(),
+                dir: Some("/home/p/x".to_string()),
+                project: Some(bad.to_string()),
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Err(_)), "{bad:?}: {reply:?}");
+    }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}

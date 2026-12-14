@@ -144,6 +144,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             table.local.iter().any(|s| s.name == session)
         };
         let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
+        wrapped.extend(env_args(&env_for(
+            session,
+            Some(project),
+            SessionKind::Tool,
+        )));
         if exists {
             wrapped.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
         }
@@ -370,11 +375,19 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut wrapped = Vec::new();
         // A remote project has no local directory to start in.
         let dir = if project.host.is_none() { dir } else { None };
-        if dir.is_some() || !extra_env.is_empty() {
+        let den_env = env_for(tool_session, Some(project_name), SessionKind::Tool);
+        // The tool process learns who it is, so it can route its own
+        // requests (`den tool` uses DEN_PROJECT). Local only: nothing of
+        // this is forwarded over ssh.
+        let local_env = project.host.is_none();
+        if dir.is_some() || !extra_env.is_empty() || local_env {
             wrapped.push("env".to_string());
             if let Some(dir) = dir {
                 wrapped.push("-C".to_string());
                 wrapped.push(dir.display().to_string());
+            }
+            if local_env {
+                wrapped.extend(env_args(&den_env));
             }
             for (key, value) in extra_env {
                 wrapped.push(format!("{key}={value}"));
@@ -702,6 +715,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let title = crate::token::title_for(&token, &tab);
         let attach = zmx_attach_argv(session, labels, argv, true);
         let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
+        wrapped.extend(env_args(&env));
         wrapped.extend(attach);
         let ghostty = ghostty_argv(None, dir, &wrapped);
         self.sessions

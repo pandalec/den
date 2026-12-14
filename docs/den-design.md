@@ -538,6 +538,14 @@ command runs - do not send secrets on a shared machine (zmx has no stdin
 form for `send`). den's added attack surface over `s host` today is
 approximately zero: no custom crypto, no stored secrets, no telemetry.
 
+`DEN_SESSION` / `DEN_PROJECT` / `DEN_KIND` are exported into local tool
+processes so a client (nvim, agents) can say "my project" to `den tool`. They
+are advisory routing, not authority: dend re-validates the name (one plain
+session name, no `:`, no control characters), requires that the project
+already has sessions, and fails closed otherwise - a project is never created
+from env. The uid check on `den.sock` stays the only trust boundary. The
+variables are not forwarded over ssh.
+
 ### 14.1 Flaws to prevent
 
 1. **Command injection.** Directory names, host strings, and session names
