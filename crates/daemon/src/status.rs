@@ -7,18 +7,66 @@ use std::sync::{Arc, Mutex};
 use tokio::io::AsyncRead;
 use tokio::task::JoinHandle;
 
-const START: &[u8] = b"\x1b]7501;";
+/// OSC introducer (`ESC ]`). Every OSC is scanned; only the status-bearing
+/// ones are kept (see [`status_from_osc`]).
+const OSC_START: &[u8] = b"\x1b]";
 const MAX_PAYLOAD: usize = 4096;
 
-pub fn extract_osc7501(buf: &mut Vec<u8>) -> Vec<String> {
+/// Status a tool reports while it needs the user (a desktop notification).
+pub const STATUS_BLOCKED: &str = "blocked";
+
+/// Pulls every status signal out of a PTY output buffer. Complete sequences
+/// are consumed; an incomplete trailing sequence stays in `buf` until more
+/// output arrives.
+pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
+    extract_osc(buf)
+        .iter()
+        .filter_map(|payload| status_from_osc(payload))
+        .collect()
+}
+
+/// Maps one OSC payload (without introducer and terminator) to a status:
+///
+/// - `7501;<status>`: den's own status sequence, verbatim (empty = clear)
+/// - `9;4;<state>[;<pct>]`: ConEmu/Ghostty progress, emitted by Claude Code
+///   and others: 0 idle, 1 and 3 working, 2 error, 4 paused
+/// - `9;<text>` and `777;notify;...`: desktop notifications, which agents send
+///   when they wait for the user: blocked
+pub fn status_from_osc(payload: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(payload);
+    let (code, rest) = text.split_once(';')?;
+    match code {
+        "7501" => Some(rest.to_string()),
+        "9" => match rest.strip_prefix("4;") {
+            Some(progress) => progress_status(progress).map(str::to_string),
+            None => Some(STATUS_BLOCKED.to_string()),
+        },
+        "777" => rest
+            .starts_with("notify;")
+            .then(|| STATUS_BLOCKED.to_string()),
+        _ => None,
+    }
+}
+
+fn progress_status(progress: &str) -> Option<&'static str> {
+    match progress.split(';').next()? {
+        "0" => Some("idle"),
+        "1" | "3" => Some("working"),
+        "2" => Some("error"),
+        "4" => Some("paused"),
+        _ => None,
+    }
+}
+
+fn extract_osc(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     loop {
-        let Some(start) = find(buf, START) else {
-            let keep = buf.len().min(START.len() - 1);
+        let Some(start) = find(buf, OSC_START) else {
+            let keep = buf.len().min(OSC_START.len() - 1);
             buf.drain(..buf.len() - keep);
             break;
         };
-        let from = start + START.len();
+        let from = start + OSC_START.len();
         let mut terminator = None;
         let mut aborted = None;
         let mut j = from;
@@ -48,9 +96,8 @@ pub fn extract_osc7501(buf: &mut Vec<u8>) -> Vec<String> {
         }
         match terminator {
             Some((end, len)) => {
-                let payload = String::from_utf8_lossy(&buf[from..end]).to_string();
+                out.push(buf[from..end].to_vec());
                 buf.drain(..end + len);
-                out.push(payload);
             }
             None if buf.len() - start > MAX_PAYLOAD => {
                 buf.drain(..from);
@@ -186,7 +233,7 @@ impl StatusTracker {
                 }
                 Ok(n) => {
                     buf.extend_from_slice(&raw[..n]);
-                    for status in extract_osc7501(&mut buf) {
+                    for status in extract_statuses(&mut buf) {
                         let changed = {
                             let mut statuses = inner.statuses.lock().expect("statuses lock");
                             if statuses.get(session) == Some(&status) {
@@ -222,7 +269,7 @@ mod tests {
         let mut out = Vec::new();
         let mut chunk = buf.clone();
         buf.clear();
-        out.extend(extract_osc7501(&mut chunk));
+        out.extend(extract_statuses(&mut chunk));
         buf.extend(chunk);
         out
     }
@@ -291,6 +338,36 @@ mod tests {
         assert_eq!(extract(&mut buf), Vec::<String>::new());
         buf.extend_from_slice(b"\\");
         assert_eq!(extract(&mut buf), vec!["blocked".to_string()]);
+    }
+
+    #[test]
+    fn progress_sequences_map_to_statuses() {
+        let mut buf = b"\x1b]9;4;3;\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec!["working".to_string()]);
+        let mut buf = b"\x1b]9;4;1;42\x1b\\\x1b]9;4;0;\x07".to_vec();
+        assert_eq!(
+            extract(&mut buf),
+            vec!["working".to_string(), "idle".to_string()]
+        );
+        let mut buf = b"\x1b]9;4;2\x07\x1b]9;4;4\x07\x1b]9;4;7\x07".to_vec();
+        assert_eq!(
+            extract(&mut buf),
+            vec!["error".to_string(), "paused".to_string()]
+        );
+    }
+
+    #[test]
+    fn notifications_mean_blocked() {
+        let mut buf = b"\x1b]9;Claude needs your permission\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec![STATUS_BLOCKED.to_string()]);
+        let mut buf = b"\x1b]777;notify;Claude;waiting\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec![STATUS_BLOCKED.to_string()]);
+    }
+
+    #[test]
+    fn titles_and_other_oscs_are_ignored() {
+        let mut buf = b"\x1b]0;spinner task\x07\x1b]7;file:///tmp\x07\x1b]9;4;3;\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec!["working".to_string()]);
     }
 
     #[test]

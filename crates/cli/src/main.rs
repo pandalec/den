@@ -87,7 +87,7 @@ enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
-    /// Show OSC 7501 status of tool sessions
+    /// Show tool session status (OSC 7501, OSC 9;4 progress, notifications)
     Status {
         session: Option<String>,
         #[arg(short, long)]
