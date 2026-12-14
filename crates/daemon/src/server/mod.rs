@@ -80,6 +80,15 @@ impl Tables {
         out
     }
 
+    /// Every session with its host (`None` = local), by reference.
+    pub fn iter(&self) -> impl Iterator<Item = (Option<&str>, &ZmxSession)> {
+        self.local.iter().map(|s| (None, s)).chain(
+            self.hosts
+                .iter()
+                .flat_map(|(h, sessions)| sessions.iter().map(move |s| (Some(h.as_str()), s))),
+        )
+    }
+
     fn host_table(&self, host: &str) -> Option<&Vec<ZmxSession>> {
         self.hosts.get(host)
     }

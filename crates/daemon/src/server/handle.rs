@@ -20,55 +20,68 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "other" => Some(SessionKind::Other),
                     _ => None,
                 });
-                let snapshot = self.table.read().await.snapshot();
                 let windows = self.registry.alive_all().await;
+                let table = self.table.read().await;
                 let mut infos = Vec::new();
-                for (host_key, session) in snapshot.iter() {
-                    let address = Target {
-                        host: host_key.clone(),
-                        session: session.name.clone(),
+                for (host_key, session) in table.iter() {
+                    let alive = match host_key {
+                        Some(host) => windows.get(&format!("{host}/{}", session.name)),
+                        None => windows.get(&session.name),
                     }
-                    .address();
-                    let alive = windows.get(&address).copied();
-                    infos.push(naming::session_info(session, alive, host_key.clone()));
+                    .copied();
+                    infos.push(naming::session_info(
+                        session,
+                        alive,
+                        host_key.map(str::to_string),
+                    ));
                 }
-                let mut seen_projects: std::collections::HashSet<String> = infos
+                let mut seen_projects: std::collections::HashSet<&str> = infos
                     .iter()
                     .filter(|i| i.kind == SessionKind::Project && i.host.is_none())
-                    .map(|i| i.name.clone())
+                    .map(|i| i.name.as_str())
                     .collect();
-                let tool_projects: std::collections::HashSet<String> = snapshot
-                    .iter()
-                    .filter(|(h, s)| {
-                        h.is_none()
-                            && naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
-                    })
-                    .filter_map(|(_, s)| s.labels.get("project").cloned())
-                    .collect();
-                for project in tool_projects {
-                    if !seen_projects.insert(project.clone()) {
+                // Projects that exist only through their tool sessions, each
+                // with the oldest creation time of its members, in one pass.
+                let mut tool_projects: BTreeMap<&str, u64> = BTreeMap::new();
+                for s in &table.local {
+                    if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
+                        && let Some(project) = s.labels.get("project")
+                    {
+                        tool_projects.insert(project, u64::MAX);
+                    }
+                }
+                if !tool_projects.is_empty() {
+                    for (_, s) in table.iter() {
+                        let mut candidates: Vec<&str> = vec![s.name.as_str()];
+                        candidates.extend(s.name.match_indices(':').map(|(i, _)| &s.name[..i]));
+                        candidates.extend(s.labels.get("project").map(String::as_str));
+                        for candidate in candidates {
+                            if let Some(created) = tool_projects.get_mut(candidate) {
+                                *created = (*created).min(s.created);
+                            }
+                        }
+                    }
+                }
+                let mut project_infos = Vec::new();
+                for (project, created) in tool_projects {
+                    if !seen_projects.insert(project) {
                         continue;
                     }
-                    let alive = windows.get(&project).copied();
-                    let created = snapshot
-                        .iter()
-                        .filter(|(_, s)| naming::is_member(s, &project))
-                        .map(|(_, s)| s.created)
-                        .min()
-                        .unwrap_or(0);
-                    infos.push(SessionInfo {
-                        name: project.clone(),
+                    let alive = windows.get(project).copied();
+                    project_infos.push(SessionInfo {
+                        name: project.to_string(),
                         kind: SessionKind::Project,
                         attached: alive == Some(true),
-                        created,
+                        created: if created == u64::MAX { 0 } else { created },
                         cwd: None,
                         host: None,
-                        display: naming::project_display(&project).to_string(),
+                        display: naming::project_display(project).to_string(),
                         project: None,
                         window_alive: alive,
                         labels: BTreeMap::new(),
                     });
                 }
+                infos.extend(project_infos);
                 let filtered: Vec<SessionInfo> = infos
                     .into_iter()
                     .filter(|info| {
