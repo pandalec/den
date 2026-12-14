@@ -1,0 +1,77 @@
+# pacman install script for den-session and den-session-bin.
+#
+# After an upgrade a running dend still executes the old binary. Restart it
+# onto the new one, the way it was started:
+#
+#   systemd   dend runs as the user unit den.service: restart that unit.
+#   spawned   dend was started by niri (spawn-at-startup "den" "daemon") or
+#             by hand: there is no supervisor, so stop it and start the new
+#             /usr/bin/dend with the exact environment of the old one
+#             (WAYLAND_DISPLAY, NIRI_SOCKET, ... - dend needs the
+#             compositor's), as the same user.
+#
+# Nothing is lost by this: sessions live in zmx, window state in
+# ~/.local/state/den/registry.json. A dend that does not run /usr/bin/dend
+# (a ~/.local/bin source install) is left alone. The hook never fails the
+# transaction.
+#
+# Keep packaging/aur/ and packaging/aur-bin/ copies identical to this file
+# (scripts/test-install-hook.sh checks it).
+
+_den_proc=${DEN_HOOK_PROC:-/proc}
+
+# How the dend with pid $1 was started: systemd (the den.service user unit,
+# which cgroup v2 shows in the process's cgroup path) or spawned.
+_den_started_by() {
+    if grep -qs '/den\.service$' "$_den_proc/$1/cgroup"; then
+        echo systemd
+    else
+        echo spawned
+    fi
+}
+
+_den_restart_systemd() { # user
+    systemctl --user --machine="$1@.host" restart den.service
+}
+
+_den_restart_spawned() { # pid user
+    local pid=$1 user=$2 vars=() i
+    mapfile -d '' -t vars <"$_den_proc/$pid/environ" || return 1
+    kill -TERM "$pid" || return 1
+    for ((i = 0; i < 50; i++)); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "den: dend $pid of $user did not stop; run 'den daemon' by hand" >&2
+        return 1
+    fi
+    setsid -f runuser -u "$user" -- env -i "${vars[@]}" /usr/bin/dend \
+        >/dev/null 2>&1 </dev/null
+}
+
+_den_restart_all() {
+    local dir pid comm exe uid user how
+    for dir in "$_den_proc"/[0-9]*; do
+        pid=${dir##*/}
+        # A process can vanish while we look: unreadable means skip.
+        { read -r comm <"$dir/comm"; } 2>/dev/null || continue
+        [[ $comm == dend ]] || continue
+        exe=$(readlink "$dir/exe" 2>/dev/null) || continue
+        # An upgraded binary shows as "/usr/bin/dend (deleted)".
+        [[ ${exe% (deleted)} == /usr/bin/dend ]] || continue
+        uid=$(stat -c %u "$dir") || continue
+        ((uid != 0)) || continue
+        user=$(id -nu "$uid") || continue
+        how=$(_den_started_by "$pid")
+        echo "den: restarting dend of $user ($how) onto the new version"
+        case $how in
+            systemd) _den_restart_systemd "$user" ;;
+            *) _den_restart_spawned "$pid" "$user" ;;
+        esac || echo "den: could not restart dend of $user; run 'den daemon' by hand" >&2
+    done
+}
+
+post_upgrade() {
+    _den_restart_all || true
+}

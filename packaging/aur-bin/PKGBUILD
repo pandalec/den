@@ -22,6 +22,7 @@ optdepends=('openssh: remote hosts (den host add, den ssh)'
             'fzf: interactive picker (den pick)')
 provides=(den-session)
 conflicts=(den den-session)
+install=den-session.install
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-amd64.tar.gz")
 source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-arm64.tar.gz")
 # run `updpkgsums` after bumping pkgver (the release also lists them in checksums.txt)

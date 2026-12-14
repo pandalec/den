@@ -21,6 +21,8 @@ build_arch() {
   mkdir -p "${dir}"
   cp "${dist}/${tarball}" "${dir}/"
 
+  cp "$(dirname "$0")/../packaging/den-session.install" "${dir}/den.install"
+
   cat > "${dir}/PKGBUILD" <<EOF
 pkgname=den
 pkgver=${pkgver}
@@ -36,6 +38,7 @@ depends=(glibc zmx niri ghostty glib2)
 optdepends=('openssh: remote hosts (den host add, den ssh)'
             'fzf: interactive picker (den pick)')
 options=(!strip)
+install=den.install
 source=("${tarball}")
 sha256sums=('${sum}')
 

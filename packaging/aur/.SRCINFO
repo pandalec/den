@@ -3,6 +3,7 @@ pkgbase = den-session
 	pkgver = 0.3.1
 	pkgrel = 1
 	url = https://github.com/pandalec/den
+	install = den-session.install
 	arch = x86_64
 	arch = aarch64
 	license = GPL-3.0-or-later
