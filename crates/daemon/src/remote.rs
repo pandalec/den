@@ -3,16 +3,20 @@ use den_protocol::CaptureFormat;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RemoteError {
+    #[error("{0}")]
     Unreachable(String),
+    #[error("{0}")]
     FingerprintMismatch(String),
     /// Host keys were scanned but no fingerprint was confirmed yet; carries
     /// the scanned `ssh-keygen -l` lines for the user to check.
+    #[error("{message}")]
     Unconfirmed {
         message: String,
         fingerprints: Vec<String>,
     },
+    #[error("{0}")]
     Failed(String),
 }
 

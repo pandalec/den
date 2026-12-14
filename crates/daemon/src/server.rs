@@ -252,7 +252,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// Re-lists local zmx sessions and swaps the table in. Every refresh
     /// (poll loop, request handlers) goes through here.
-    pub async fn refresh_local(&self) -> Result<(), String> {
+    pub async fn refresh_local(&self) -> Result<(), crate::sessions::SessionError> {
         let _serialized = self.refreshing.lock().await;
         let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
@@ -588,7 +588,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         Ok(())
     }
 
@@ -612,7 +612,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions
             .launch(&title, None, &[], &argv)
             .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         Ok(())
     }
 
@@ -727,7 +727,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions
             .launch(&title, dir, &env, &argv)
             .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         Ok(())
     }
 
@@ -977,7 +977,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.sessions
                 .launch("", dir, &env, &argv)
                 .await
-                .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+                .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         }
         self.mark_spawned(
             &Target {
@@ -1260,7 +1260,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions
             .launch(&title, dir, &env, &ghostty)
             .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         Ok(())
     }
 
@@ -1612,7 +1612,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     self.sessions
                         .kill(&local)
                         .await
-                        .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
                 }
                 for (host, names) in &remote {
                     self.host_state
@@ -1635,7 +1635,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         self.sessions
                             .send(&target.session, &text)
                             .await
-                            .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
                     }
                     Some(host) => {
                         self.host_state
@@ -1658,7 +1658,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .sessions
                         .capture(&target.session, screen, format)
                         .await
-                        .map_err(|e| ApiError::new(ErrorCode::Io, e))?,
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?,
                     Some(host) => self
                         .host_state
                         .remotes
@@ -1777,7 +1777,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .sessions
                     .env_var(&target.session, &key)
                     .await
-                    .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                    .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
                 Ok(Reply::ok(serde_json::json!({ "value": value })))
             }
             Request::Tool {
@@ -1817,7 +1817,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         self.sessions
                             .kill(std::slice::from_ref(&tool_session))
                             .await
-                            .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
                         session_exists = false;
                     }
                 }
@@ -2292,13 +2292,17 @@ mod tests {
 
     #[async_trait]
     impl Sessions for FakeSessions {
-        async fn list(&self) -> Result<Vec<ZmxSession>, String> {
+        async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
             Ok(self.table.clone())
         }
 
-        async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, String> {
+        async fn env_var(
+            &self,
+            session: &str,
+            key: &str,
+        ) -> Result<Option<String>, crate::sessions::SessionError> {
             if let Some(err) = self.env_var_errors.lock().unwrap().pop() {
-                return Err(err);
+                return Err(crate::sessions::SessionError::Run(err));
             }
             if key == "GHOSTTY_SURFACE_ID" {
                 Ok(self.surface.lock().unwrap().get(session).cloned())
@@ -2306,11 +2310,15 @@ mod tests {
                 Ok(None)
             }
         }
-        async fn kill(&self, names: &[String]) -> Result<(), String> {
+        async fn kill(&self, names: &[String]) -> Result<(), crate::sessions::SessionError> {
             self.kills.lock().unwrap().extend(names.iter().cloned());
             Ok(())
         }
-        async fn send(&self, _session: &str, _text: &str) -> Result<(), String> {
+        async fn send(
+            &self,
+            _session: &str,
+            _text: &str,
+        ) -> Result<(), crate::sessions::SessionError> {
             Ok(())
         }
         async fn capture(
@@ -2318,7 +2326,7 @@ mod tests {
             _session: &str,
             _screen: bool,
             _format: CaptureFormat,
-        ) -> Result<String, String> {
+        ) -> Result<String, crate::sessions::SessionError> {
             Ok("screen dump".to_string())
         }
         async fn launch(
@@ -2327,7 +2335,7 @@ mod tests {
             _dir: Option<&Path>,
             env: &[(String, String)],
             argv: &[String],
-        ) -> Result<(), String> {
+        ) -> Result<(), crate::sessions::SessionError> {
             self.launches.lock().unwrap().push(argv.to_vec());
             self.launch_envs.lock().unwrap().push(env.to_vec());
             Ok(())

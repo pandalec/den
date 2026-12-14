@@ -86,25 +86,63 @@ fn split_field(field: &str) -> Option<(&str, &str)> {
     (!k.is_empty()).then_some((k, v))
 }
 
+/// Why a zmx (or terminal launch) command failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SessionError {
+    /// The command could not run: missing binary, timeout, I/O.
+    #[error("{0}")]
+    Run(String),
+    /// The command ran and exited unsuccessfully.
+    #[error("`{command}` failed ({status}){}", detail(.stderr))]
+    Failed {
+        command: String,
+        status: String,
+        stderr: String,
+    },
+}
+
+fn detail(stderr: &str) -> String {
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {stderr}")
+    }
+}
+
+impl SessionError {
+    /// `Failed` for an unsuccessful `output` of `argv`.
+    fn failed(argv: &[String], output: &std::process::Output) -> Self {
+        // Name the program and subcommand, not every argument (send text,
+        // long attach command lines).
+        let command = argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
+        SessionError::Failed {
+            command,
+            status: output.status.to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 pub trait Sessions: Send + Sync {
-    async fn list(&self) -> Result<Vec<ZmxSession>, String>;
-    async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, String>;
-    async fn kill(&self, names: &[String]) -> Result<(), String>;
-    async fn send(&self, session: &str, text: &str) -> Result<(), String>;
+    async fn list(&self) -> Result<Vec<ZmxSession>, SessionError>;
+    async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, SessionError>;
+    async fn kill(&self, names: &[String]) -> Result<(), SessionError>;
+    async fn send(&self, session: &str, text: &str) -> Result<(), SessionError>;
     async fn capture(
         &self,
         session: &str,
         screen: bool,
         format: CaptureFormat,
-    ) -> Result<String, String>;
+    ) -> Result<String, SessionError>;
     async fn launch(
         &self,
         title: &str,
         dir: Option<&std::path::Path>,
         env: &[(String, String)],
         argv: &[String],
-    ) -> Result<(), String>;
+    ) -> Result<(), SessionError>;
 }
 
 pub fn local_path_from_cwd(uri: &str, hostname: &str) -> Option<std::path::PathBuf> {
@@ -198,27 +236,27 @@ pub fn ghostty_argv(
 pub struct ZmxSessions;
 
 impl ZmxSessions {
-    async fn run(&self, argv: &[String]) -> Result<std::process::Output, String> {
-        crate::process::output(
-            crate::process::command(argv)?,
-            None,
-            crate::process::LOCAL_TIMEOUT,
-        )
-        .await
+    /// Runs `argv`; a non-zero exit is an error carrying zmx's stderr.
+    async fn run(&self, argv: &[String]) -> Result<std::process::Output, SessionError> {
+        let command = crate::process::command(argv).map_err(SessionError::Run)?;
+        let output = crate::process::output(command, None, crate::process::LOCAL_TIMEOUT)
+            .await
+            .map_err(SessionError::Run)?;
+        if !output.status.success() {
+            return Err(SessionError::failed(argv, &output));
+        }
+        Ok(output)
     }
 }
 
 #[async_trait::async_trait]
 impl Sessions for ZmxSessions {
-    async fn list(&self) -> Result<Vec<ZmxSession>, String> {
+    async fn list(&self) -> Result<Vec<ZmxSession>, SessionError> {
         let output = self.run(&["zmx".into(), "list".into()]).await?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
         Ok(parse_list(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, String> {
+    async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, SessionError> {
         let output = self
             .run(&[
                 "zmx".to_string(),
@@ -227,35 +265,25 @@ impl Sessions for ZmxSessions {
                 key.to_string(),
             ])
             .await?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
         let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok((!value.is_empty()).then_some(value))
     }
 
-    async fn kill(&self, names: &[String]) -> Result<(), String> {
+    async fn kill(&self, names: &[String]) -> Result<(), SessionError> {
         let mut argv = vec!["zmx".to_string(), "kill".to_string()];
         argv.extend(names.iter().cloned());
-        let output = self.run(&argv).await?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
+        self.run(&argv).await?;
         Ok(())
     }
 
-    async fn send(&self, session: &str, text: &str) -> Result<(), String> {
-        let output = self
-            .run(&[
-                "zmx".to_string(),
-                "send".to_string(),
-                session.to_string(),
-                text.to_string(),
-            ])
-            .await?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
+    async fn send(&self, session: &str, text: &str) -> Result<(), SessionError> {
+        self.run(&[
+            "zmx".to_string(),
+            "send".to_string(),
+            session.to_string(),
+            text.to_string(),
+        ])
+        .await?;
         Ok(())
     }
 
@@ -264,7 +292,7 @@ impl Sessions for ZmxSessions {
         session: &str,
         screen: bool,
         format: CaptureFormat,
-    ) -> Result<String, String> {
+    ) -> Result<String, SessionError> {
         let mut argv = vec![
             "zmx".to_string(),
             "history".to_string(),
@@ -278,9 +306,6 @@ impl Sessions for ZmxSessions {
             argv.push("--screen".to_string());
         }
         let output = self.run(&argv).await?;
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
         Ok(String::from_utf8_lossy(&output.stdout).to_string())
     }
 
@@ -290,16 +315,18 @@ impl Sessions for ZmxSessions {
         dir: Option<&std::path::Path>,
         env: &[(String, String)],
         argv: &[String],
-    ) -> Result<(), String> {
-        let mut command = crate::process::command(argv)?;
+    ) -> Result<(), SessionError> {
+        let mut command = crate::process::command(argv).map_err(SessionError::Run)?;
         command
             .envs(env.iter().cloned())
             .env_remove("ZMX_SESSION")
             .env_remove("GHOSTTY_SURFACE_ID")
             .current_dir(dir.unwrap_or(std::path::Path::new("/")));
-        let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT).await?;
+        let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT)
+            .await
+            .map_err(SessionError::Run)?;
         if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
+            return Err(SessionError::failed(argv, &output));
         }
         Ok(())
     }
@@ -308,6 +335,29 @@ impl Sessions for ZmxSessions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_commands_name_the_command_and_the_reason() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"error: session not found\n".to_vec(),
+        };
+        let argv = ["zmx", "kill", "abcd1234-den"].map(String::from);
+        assert_eq!(
+            SessionError::failed(&argv, &output).to_string(),
+            "`zmx kill` failed (exit status: 1): error: session not found"
+        );
+        let silent = std::process::Output {
+            stderr: Vec::new(),
+            ..output
+        };
+        assert_eq!(
+            SessionError::failed(&argv, &silent).to_string(),
+            "`zmx kill` failed (exit status: 1)"
+        );
+    }
 
     const SAMPLE: &str = "\
 → name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=project\tdir=/home/panda/Git/github.com/den
