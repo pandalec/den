@@ -1,3 +1,4 @@
+pub mod config;
 pub mod socket;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};

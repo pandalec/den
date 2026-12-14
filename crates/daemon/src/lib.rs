@@ -1,6 +1,7 @@
 pub mod actor;
 pub mod bus;
-pub mod config;
+/// den.toml lives in the protocol crate so the CLI can check it locally.
+pub use den_protocol::config;
 pub mod coupler;
 pub mod env;
 pub mod fsutil;

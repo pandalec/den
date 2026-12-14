@@ -133,6 +133,11 @@ enum HostCommand {
 
 #[derive(Subcommand)]
 enum ConfigCommand {
+    /// Validate den.toml locally (works with the daemon down)
+    Check {
+        /// File to check instead of the default den.toml
+        path: Option<std::path::PathBuf>,
+    },
     /// Make the running daemon re-read den.toml
     Reload,
 }
@@ -162,6 +167,12 @@ fn main() -> std::process::ExitCode {
     }
     if let Command::Gate { cmd } = &cli.command {
         return run_gate(cmd);
+    }
+    if let Command::Config {
+        command: ConfigCommand::Check { path },
+    } = &cli.command
+    {
+        return run_config_check(path.as_deref());
     }
     let req = match build_request(&cli.command) {
         Ok(Some(request)) => request,
@@ -418,6 +429,25 @@ fn run_host_add(user_at_host: &str, fingerprint: Option<&str>) -> std::process::
         Ok(reply) => print_host_add(user_at_host, &reply),
         Err(down) => {
             eprintln!("den: {down}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
+    use den_protocol::config::Config;
+    let path = path.map_or_else(Config::path, std::path::Path::to_path_buf);
+    if !path.exists() {
+        println!("{}: not present, defaults apply", path.display());
+        return std::process::ExitCode::SUCCESS;
+    }
+    match Config::load(&path) {
+        Ok(_) => {
+            println!("{}: ok", path.display());
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("den: {}: {e}", path.display());
             std::process::ExitCode::FAILURE
         }
     }
@@ -729,6 +759,9 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Config {
             command: ConfigCommand::Reload,
         } => Request::ConfigReload,
+        Command::Config {
+            command: ConfigCommand::Check { .. },
+        } => return Ok(None),
         Command::Daemon { command } => match command {
             Some(DaemonCommand::Status) => Request::DaemonStatus,
             None => return Ok(None),
