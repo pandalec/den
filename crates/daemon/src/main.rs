@@ -54,7 +54,12 @@ async fn run() -> Result<(), String> {
 
     let bus = EventBus::default();
     let registry = RegistryActor::spawn(state_path(), bus.clone()).await;
-    let hosts = Hosts::load(&hosts_path());
+    let hosts = Hosts::load(&hosts_path()).map_err(|e| {
+        format!(
+            "hosts {}: {e} (fix the file or move it away)",
+            hosts_path().display()
+        )
+    })?;
     let (host_tx, host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
 
     match coupler.snapshot().await {

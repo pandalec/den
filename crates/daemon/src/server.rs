@@ -1504,11 +1504,26 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .await
                     .map_err(remote_error)?;
                 let mut hosts = self.host_state.hosts.write().await;
-                let added = hosts.add(&user_at_host);
-                if added {
-                    hosts
-                        .save(&self.host_state.hosts_file)
-                        .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+                let file = &self.host_state.hosts_file;
+                // The file is the source of truth: re-read it so edits made
+                // since startup survive, and refuse to touch a broken one.
+                let mut updated = match Hosts::read(file) {
+                    Ok(on_disk) => on_disk,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => hosts.clone(),
+                    Err(e) => {
+                        return Err(ApiError::new(
+                            ErrorCode::Io,
+                            format!("{}: {e} (fix the file or move it away)", file.display()),
+                        ));
+                    }
+                };
+                if updated.add(&user_at_host) {
+                    updated
+                        .save(file)
+                        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                }
+                if *hosts != updated {
+                    *hosts = updated;
                     let list = hosts.hosts.clone();
                     drop(hosts);
                     let _ = self.host_state.host_watch.send(list);
@@ -2726,8 +2741,56 @@ mod tests {
                 .await
                 .contains("panda@newhost.de")
         );
-        let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file);
+        let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file).unwrap();
         assert!(saved.contains("panda@newhost.de"));
+    }
+
+    #[tokio::test]
+    async fn host_add_refuses_to_overwrite_an_unparsable_hosts_file() {
+        let daemon = remote_daemon(vec![
+            ("loginctl", ok_output("Linger=yes")),
+            ("command -v zmx", ok_output("/usr/bin/zmx")),
+        ])
+        .await;
+        std::fs::write(&daemon.host_state.hosts_file, "hosts = [\"keep.me\"").unwrap();
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "newhost.de".to_string(),
+                fingerprint: None,
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("expected error, got {reply:?}");
+        };
+        assert_eq!(error.code, ErrorCode::Io);
+        assert!(error.message.contains("hosts.toml"), "{}", error.message);
+        assert_eq!(
+            std::fs::read_to_string(&daemon.host_state.hosts_file).unwrap(),
+            "hosts = [\"keep.me\""
+        );
+    }
+
+    #[tokio::test]
+    async fn host_add_keeps_hosts_added_to_the_file_since_startup() {
+        let daemon = remote_daemon(vec![
+            ("loginctl", ok_output("Linger=yes")),
+            ("command -v zmx", ok_output("/usr/bin/zmx")),
+        ])
+        .await;
+        std::fs::write(&daemon.host_state.hosts_file, "hosts = [\"edited.in\"]").unwrap();
+        let reply = ask(
+            &daemon,
+            Request::HostAdd {
+                user_at_host: "newhost.de".to_string(),
+                fingerprint: None,
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+        let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file).unwrap();
+        assert_eq!(saved.hosts, vec!["edited.in", "newhost.de"]);
     }
 
     #[tokio::test]

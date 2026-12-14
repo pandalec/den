@@ -42,7 +42,7 @@ impl RegistryActor {
     pub async fn spawn(state_path: PathBuf, bus: EventBus) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
         let (focus_tx, focus_rx) = watch::channel(None);
-        let mut registry = Registry::load(&state_path).unwrap_or_default();
+        let mut registry = Registry::load_or_quarantine(&state_path);
         let actor = Self {
             cmd: cmd_tx,
             focus_watch: focus_rx,

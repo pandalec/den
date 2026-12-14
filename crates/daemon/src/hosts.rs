@@ -7,19 +7,25 @@ pub struct Hosts {
 }
 
 impl Hosts {
-    pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| toml::from_str(&raw).ok())
-            .unwrap_or_default()
+    /// Reads the host registry. A missing file is an empty registry; an
+    /// unreadable or unparsable one is an error, never silently empty: the
+    /// next save would otherwise overwrite every host the user had.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        match Self::read(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            other => other,
+        }
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let raw = toml::to_string(self).map_err(|e| e.to_string())?;
-        std::fs::write(path, raw).map_err(|e| e.to_string())
+    /// Like [`Hosts::load`], but a missing file is `NotFound`.
+    pub fn read(path: &Path) -> std::io::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        toml::from_str(&raw).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let raw = toml::to_string(self).map_err(std::io::Error::other)?;
+        crate::fsutil::write_atomic(path, raw.as_bytes())
     }
 
     pub fn add(&mut self, host: &str) -> bool {
@@ -63,21 +69,23 @@ mod tests {
         assert!(!hosts.add("  "));
         hosts.save(&path).unwrap();
 
-        let loaded = Hosts::load(&path);
+        let loaded = Hosts::load(&path).unwrap();
         assert_eq!(loaded, hosts);
         assert_eq!(loaded.hosts, vec!["pandale.de", "panda@other.host"]);
         assert!(loaded.contains("pandale.de"));
     }
 
     #[test]
-    fn missing_or_invalid_file_is_empty_registry() {
+    fn missing_file_is_empty_but_invalid_file_is_an_error() {
         assert_eq!(
-            Hosts::load(Path::new("/nonexistent/den/hosts.toml")),
+            Hosts::load(Path::new("/nonexistent/den/hosts.toml")).unwrap(),
             Hosts::default()
         );
         let path = temp("invalid");
         std::fs::write(&path, "not toml {{{").unwrap();
-        assert_eq!(Hosts::load(&path), Hosts::default());
+        let err = Hosts::load(&path).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not toml {{{");
     }
 
     #[test]

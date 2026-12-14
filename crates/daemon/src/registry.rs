@@ -83,19 +83,41 @@ impl Registry {
         Self::default()
     }
 
-    pub fn load(path: &Path) -> Option<Self> {
-        let raw = std::fs::read_to_string(path).ok()?;
-        serde_json::from_str(&raw).ok()
+    /// Reads persisted state. `NotFound` means a first start; any other
+    /// error means the file exists but cannot be used.
+    pub fn load(path: &Path) -> std::io::Result<Self> {
+        let raw = std::fs::read_to_string(path)?;
+        serde_json::from_str(&raw)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+
+    /// Loads persisted state for a daemon start. An unreadable file is moved
+    /// aside, not overwritten, and the daemon starts empty: reconciling
+    /// against the compositor rebuilds what can be rebuilt.
+    pub fn load_or_quarantine(path: &Path) -> Self {
+        match Self::load(path) {
+            Ok(registry) => registry,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(e) => {
+                match crate::fsutil::quarantine(path) {
+                    Ok(moved) => tracing::warn!(
+                        "registry {} unreadable ({e}); moved to {} and starting empty",
+                        path.display(),
+                        moved.display()
+                    ),
+                    Err(move_err) => tracing::warn!(
+                        "registry {} unreadable ({e}) and could not be moved aside ({move_err})",
+                        path.display()
+                    ),
+                }
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(
-            path,
-            serde_json::to_string_pretty(self).expect("registry serializes"),
-        )
+        let raw = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        crate::fsutil::write_atomic(path, &raw)
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -495,6 +517,22 @@ mod tests {
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
+    }
+
+    #[test]
+    fn corrupt_state_is_moved_aside_not_overwritten() {
+        let dir = crate::testutil::unique_dir("registry-corrupt");
+        let path = dir.join("registry.json");
+        std::fs::write(&path, "{ truncated").unwrap();
+        let r = Registry::load_or_quarantine(&path);
+        assert_eq!(r.entries().count(), 0);
+        assert!(!path.exists());
+        let moved: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(std::fs::read_to_string(&moved[0]).unwrap(), "{ truncated");
     }
 
     #[test]
