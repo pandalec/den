@@ -111,6 +111,12 @@ pub(super) fn member_name(session: &str, project: &str) -> bool {
 }
 
 /// One session name, nothing that could reach a path, option or terminal.
+/// `ssh-newproject-<digits>`: the tab `den ssh` opens to pick a new project.
+fn is_new_project_session(name: &str) -> bool {
+    name.strip_prefix("ssh-newproject-")
+        .is_some_and(|pid| !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()))
+}
+
 pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
     if den_protocol::zmx::session_socket(name).is_none()
         || name.starts_with('-')
@@ -355,13 +361,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .filter(|s| s.starts_with('/'))
                 .unwrap_or_else(|| "/bin/sh".to_string());
             let env = env_for(session, None, SessionKind::Ssh);
+            // The "new project" tab of `den ssh` (`ssh-newproject-<pid>`)
+            // runs the folder picker instead of a shell; the name picks a
+            // fixed built-in, never a command.
+            let argv = if is_new_project_session(session) {
+                vec!["den".to_string(), "pick-dir".to_string()]
+            } else {
+                vec![shell]
+            };
             return Ok(Reply::ok(serde_json::json!({
                 "session": session,
                 "existing": false,
                 "attach": {
                     "session": session,
                     "labels": ["kind=ssh"],
-                    "argv": [shell],
+                    "argv": argv,
                     "env": env_args(&env),
                 },
             })));
@@ -1442,10 +1456,35 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     if !is_wrapper {
         return;
     }
-    let _ = tokio::process::Command::new("kill")
-        .args(["-HUP", &pid.to_string()])
-        .status()
-        .await;
+    // The first tab is the terminal where the user typed `den ssh`: its
+    // wrapper is a child of the login shell, which would stay behind as an
+    // empty prompt. Read the parent before the wrapper is gone.
+    let shell = terminal_shell_of(*pid);
+    let _ = hangup(*pid).await;
+    if let Some(shell) = shell {
+        let _ = hangup(shell).await;
+    }
+}
+
+/// The parent of `pid` when it is the top-level shell of a terminal: a
+/// known shell that leads its own session. Anything else (a terminal that
+/// started the wrapper itself, a script) is left alone.
+fn terminal_shell_of(pid: u32) -> Option<u32> {
+    let (_, ppid, _) = proc_stat(pid)?;
+    let (comm, _, session) = proc_stat(ppid)?;
+    (session == ppid && matches!(comm.as_str(), "fish" | "bash" | "zsh" | "sh" | "nu"))
+        .then_some(ppid)
+}
+
+/// `(comm, ppid, session)` from /proc/<pid>/stat.
+fn proc_stat(pid: u32) -> Option<(String, u32, u32)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (head, tail) = stat.rsplit_once(')')?;
+    let comm = head.split_once('(')?.1.to_string();
+    let mut fields = tail.split_whitespace();
+    let ppid = fields.nth(1)?.parse().ok()?;
+    let session = fields.nth(1)?.parse().ok()?;
+    Some((comm, ppid, session))
 }
 
 /// Serves one host's client socket. Only [`ClientRequest`] is spoken here;
@@ -1505,5 +1544,27 @@ mod tests {
         for bad in ["", "..", "a/b", "-rf", "a\nb", "a\u{1b}[31m"] {
             assert!(check_session_name(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn only_the_exact_new_project_name_runs_the_picker() {
+        assert!(is_new_project_session("ssh-newproject-4242"));
+        for other in [
+            "ssh-newproject-",
+            "ssh-newproject-12x",
+            "ssh-newproject",
+            "ssh-desktop",
+            "ssh-newproject-1:tool",
+        ] {
+            assert!(!is_new_project_session(other), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn proc_stat_reads_parent_and_session() {
+        let (comm, ppid, session) = proc_stat(std::process::id()).expect("own stat");
+        assert!(!comm.is_empty());
+        assert_eq!(ppid, std::os::unix::process::parent_id());
+        assert!(session > 0);
     }
 }

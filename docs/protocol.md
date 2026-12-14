@@ -221,6 +221,10 @@ and tabs are drawn here. The host dend decides, this dend draws
   (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
   `attach-session`, which binds it to the session. `DEN_CLIENT` (the
   client's hostname) names the screen in listings (`client`).
+- The picker of `den ssh` starts with `+ new project`. It opens a tab whose
+  session is `ssh-newproject-<pid>`; the host runs the fixed built-in
+  `den pick-dir` in it (fzf over `den dirs`, then `den open`, routed to the
+  client's screen). The tab ends with the picker.
 - Taking a project back (opened on the host again): the host ends the
   `zmx attach` processes the client screens hold (it records the pid of each
   `attach-session` connection and checks `/proc/<pid>/cmdline` first), asks

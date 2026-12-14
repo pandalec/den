@@ -1,6 +1,7 @@
 mod client;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::Shell;
 use client::{events_stream, exit_code, print_reply, request};
 use den_protocol::{CaptureFormat, ErrorCode, Reply, Request};
 use std::io::{IsTerminal, Read, Write};
@@ -106,6 +107,10 @@ enum Command {
     },
     /// Create or attach a session by name (what remote tabs run on the host)
     AttachSession { session: String },
+    /// Pick folders with fzf and open them as projects (the "new project"
+    /// tab of `den ssh`, runs on the host)
+    #[command(hide = true)]
+    PickDir,
     /// Keep one tab of a remote project attached; reconnects when ssh drops
     RemoteAttach { host: String, session: String },
     /// Close this machine's own window of a project (another screen took it)
@@ -120,11 +125,22 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    /// Print a shell completion script (bash or fish) to stdout
+    Completions {
+        #[arg(value_enum)]
+        shell: CompletionShell,
+    },
     /// Start dend (for niri spawn-at-startup) or query its status
     Daemon {
         #[command(subcommand)]
         command: Option<DaemonCommand>,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum CompletionShell {
+    Bash,
+    Fish,
 }
 
 #[derive(Subcommand)]
@@ -158,6 +174,14 @@ enum DaemonCommand {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
+    if let Command::Completions { shell } = &cli.command {
+        let shell = match shell {
+            CompletionShell::Bash => Shell::Bash,
+            CompletionShell::Fish => Shell::Fish,
+        };
+        clap_complete::generate(shell, &mut Cli::command(), "den", &mut std::io::stdout());
+        return std::process::ExitCode::SUCCESS;
+    }
     if matches!(cli.command, Command::Daemon { command: None }) {
         return exec_dend();
     }
@@ -181,6 +205,9 @@ fn main() -> std::process::ExitCode {
     }
     if let Command::AttachSession { session } = &cli.command {
         return run_attach_session(session);
+    }
+    if matches!(cli.command, Command::PickDir) {
+        return run_pick_dir();
     }
     if let Command::Config {
         command: ConfigCommand::Check { path },
@@ -496,6 +523,97 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     code
 }
 
+/// The picker row that starts a new project on the host (project names
+/// start with a hash, so no project can be called this).
+const NEW_PROJECT: &str = "+new";
+
+/// The session of the "new project" tab: the host runs `den pick-dir` in it.
+/// The pid keeps two clients (or two tries) apart.
+fn new_project_session() -> String {
+    format!("ssh-newproject-{}", std::process::id())
+}
+
+/// `den pick-dir`, on the host: pick folders like `n` does and open them.
+/// The tab has a route (`DEN_SESSION`), so `den open` draws the project on
+/// the client's screen. When the picker ends the session ends, and the tab
+/// with it.
+fn run_pick_dir() -> std::process::ExitCode {
+    let reply = match request(Request::Dirs) {
+        Ok(reply) => reply,
+        Err(down) => {
+            eprintln!("den: {down}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let Reply::Ok(value) = &reply else {
+        print_reply(&reply, false);
+        return std::process::ExitCode::from(exit_code(&reply));
+    };
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut dirs: Vec<String> = value["dirs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.as_str())
+        .filter(|d| *d != home)
+        .map(|d| d.strip_prefix(&format!("{home}/")).unwrap_or(d).to_string())
+        .collect();
+    dirs.sort();
+    let mut fzf = match std::process::Command::new("fzf")
+        .args([
+            "--multi",
+            "--layout",
+            "reverse",
+            "--prompt",
+            "new project> ",
+        ])
+        .arg("--preview")
+        .arg(format!("ls -A {home}/{{}}"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(fzf) => fzf,
+        Err(_) => {
+            eprintln!("den: fzf not installed on this host (needed to pick a folder)");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    {
+        let stdin = fzf.stdin.as_mut().expect("fzf stdin");
+        for dir in &dirs {
+            let _ = writeln!(stdin, "{dir}");
+        }
+    }
+    fzf.stdin = None;
+    let output = match fzf.wait_with_output() {
+        Ok(output) => output,
+        Err(e) => {
+            eprintln!("den: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let picked: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|l| !l.is_empty())
+        .map(|l| format!("{home}/{l}"))
+        .collect();
+    let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
+    let mut code = std::process::ExitCode::SUCCESS;
+    for (i, dir) in picked.iter().enumerate() {
+        let mut command = std::process::Command::new(&program);
+        command.arg("open");
+        if i > 0 {
+            command.arg("--window");
+        }
+        match command.arg(dir).status() {
+            Ok(status) if status.success() => {}
+            _ => code = std::process::ExitCode::FAILURE,
+        }
+    }
+    code
+}
+
 /// The project picker of `den ssh` on a host that runs den: projects only.
 fn pick_project(projects: &[serde_json::Value]) -> Result<Option<String>, String> {
     let mut fzf = std::process::Command::new("fzf")
@@ -513,6 +631,7 @@ fn pick_project(projects: &[serde_json::Value]) -> Result<Option<String>, String
         .map_err(|_| "den ssh: fzf not installed (needed to pick a project)".to_string())?;
     {
         let stdin = fzf.stdin.as_mut().expect("fzf stdin");
+        let _ = writeln!(stdin, "{NEW_PROJECT}\t+ new project");
         for project in projects {
             let name = project["name"].as_str().unwrap_or_default();
             let state = if project["attached"].as_bool() == Some(true) {
@@ -568,6 +687,14 @@ fn run_ssh_den(value: &serde_json::Value) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    if project == NEW_PROJECT {
+        let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
+        let err = std::process::Command::new(program)
+            .args(["remote-attach", host, &new_project_session()])
+            .exec();
+        eprintln!("den: cannot start the tab wrapper: {err}");
+        return std::process::ExitCode::FAILURE;
+    }
     let reply = match request(Request::OpenRemoteProject {
         host: host.to_string(),
         project,
@@ -1161,7 +1288,11 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Pick => {
             return pick();
         }
-        Command::Gate { .. } | Command::AttachSession { .. } | Command::RemoteAttach { .. } => {
+        Command::Gate { .. }
+        | Command::AttachSession { .. }
+        | Command::PickDir
+        | Command::RemoteAttach { .. }
+        | Command::Completions { .. } => {
             return Ok(None);
         }
         Command::Ping { .. } => Request::Ping,
