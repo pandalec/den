@@ -12,6 +12,7 @@ den read the [README](../README.md); for the wire format see
 - [Remote hosts](#remote-hosts)
 - [Status badges for your tools](#status-badges-for-your-tools)
 - [Scripts and agents](#scripts-and-agents)
+- [Making tools talk to your editor](#making-tools-talk-to-your-editor)
 - [Integrating a panel or editor](#integrating-a-panel-or-editor)
 - [Troubleshooting](#troubleshooting)
 
@@ -298,6 +299,39 @@ den events -j | jq 'select(.type=="status-changed")'
 Every `--json` output and exit code is part of the stable script contract.
 `den send` passes its text as a process argument, so it is visible in the
 process list for a moment - do not send secrets on a shared machine.
+
+## Making tools talk to your editor
+
+den starts your tools and tells each one which project it belongs to
+(`DEN_PROJECT`, `DEN_SESSION`). It does not wire one tool to another: "open
+this file from yazi in my Neovim" is a small convention between the two, and
+it keeps working when dend is down.
+
+The pattern, in three steps:
+
+1. **The editor listens on a socket derived from the project.** An autostart
+   entry creates it (`{hash}` is the part of the project name before the first
+   `-`):
+
+   ```toml
+   [[project.autostart]]
+   name = "neovim"
+   cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
+   ```
+
+2. **Tools inherit `DEN_PROJECT`.** Everything started with `den tool` has it,
+   so `DEN_PROJECT=0123abcd-den` maps to `$XDG_RUNTIME_DIR/nvim/0123abcd.sock`.
+3. **A script turns "open this" into a call on that socket.**
+   [integrations/nvim/nvim-open](../integrations/nvim/nvim-open) does exactly
+   that, and [integrations/yazi/keymap.toml](../integrations/yazi/keymap.toml)
+   binds it in yazi: Enter or `e` opens the selection in the project's
+   Neovim, `v` and `s` open a split.
+
+Limits to know: `nvim-open` needs the `den-workspace` plugin inside Neovim
+(not published yet), the autostart entry must be the one that starts your
+Neovim (a Neovim you launch by hand has no project socket; the script then
+falls back to `$NVIM`, or starts a plain `nvim` in a terminal), and only
+neovim and yazi have been tried. See [integrations/](../integrations/).
 
 ## Integrating a panel or editor
 

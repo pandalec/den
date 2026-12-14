@@ -134,6 +134,8 @@ is in the [how-to](docs/howto.md).
 ## Documentation
 
 - [docs/howto.md](docs/howto.md) - recipes and the `den.toml` reference
+- [integrations/](integrations/) - the yazi-to-Neovim setup as a copyable
+  pattern
 - [docs/protocol.md](docs/protocol.md) - the socket protocol, for writing
   clients (panels, editor plugins, scripts)
 - design: [overview](docs/den-design.md), [dend](docs/dend-design.md),
