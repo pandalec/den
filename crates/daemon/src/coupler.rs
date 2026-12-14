@@ -161,7 +161,12 @@ impl NiriCoupler {
     }
 
     pub async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
-        let windows = match self.request(niri_ipc::Request::Windows).await? {
+        // Independent requests: one round of latency, not two.
+        let (windows_reply, workspaces_reply) = tokio::try_join!(
+            self.request(niri_ipc::Request::Windows),
+            self.request(niri_ipc::Request::Workspaces),
+        )?;
+        let windows = match windows_reply {
             niri_ipc::Response::Windows(windows) => windows,
             other => {
                 return Err(CouplerError::Protocol(format!(
@@ -169,7 +174,7 @@ impl NiriCoupler {
                 )));
             }
         };
-        let workspace_names = match self.request(niri_ipc::Request::Workspaces).await? {
+        let workspace_names = match workspaces_reply {
             niri_ipc::Response::Workspaces(workspaces) => workspaces
                 .into_iter()
                 .map(|w| (w.id, w.name.unwrap_or_else(|| format!("WS{}", w.idx))))
