@@ -503,9 +503,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Some(host) => table.host_table(host).cloned().unwrap_or_default(),
             };
             for session in candidates {
-                let in_project =
-                    session.name == *root || session.name.starts_with(&format!("{root}:"));
-                if in_project {
+                if naming::is_member(&session, root) {
                     let expanded_target = Target {
                         host: target.host.clone(),
                         session: session.name.clone(),
@@ -573,10 +571,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn attach_window(&self, target: &Target) -> Result<(), ApiError> {
         let session = &target.session;
-        let display = session
-            .split_once('-')
-            .map(|(_, d)| d.to_string())
-            .unwrap_or_else(|| session.to_string());
+        let display = naming::project_display(session).to_string();
         let address = target.address();
         let token = self.registry.launch(&address).await?;
         let title = crate::token::title_for(&token, &display);
@@ -653,17 +648,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn project_surface(&self, project: &str) -> Option<String> {
-        let prefix = format!("{project}:");
         let candidates: Vec<String> = {
             let table = self.table.read().await;
             let mut names: Vec<String> = table
                 .local
                 .iter()
-                .filter(|s| {
-                    s.name == project
-                        || s.name.starts_with(&prefix)
-                        || s.labels.get("project") == Some(&project.to_string())
-                })
+                .filter(|s| naming::is_member(s, project))
                 .map(|s| s.name.clone())
                 .collect();
             names.dedup();
@@ -691,10 +681,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             extra,
         } = *spawn;
         ensure_socket_parents(argv);
-        let display = project
-            .split_once('-')
-            .map(|(_, d)| d.to_string())
-            .unwrap_or_else(|| project.to_string());
+        let display = naming::project_display(project).to_string();
         let token = self.registry.launch(project).await?;
         let tab = match icon {
             Some(icon) => self
@@ -732,15 +719,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn project_members(&self, table: &Tables, project: &str) -> Vec<ZmxSession> {
-        let prefix = format!("{project}:");
         let mut members: Vec<ZmxSession> = table
             .local
             .iter()
-            .filter(|s| {
-                s.name == project
-                    || s.name.starts_with(&prefix)
-                    || s.labels.get("project") == Some(&project.to_string())
-            })
+            .filter(|s| naming::is_member(s, project))
             .cloned()
             .collect();
         members.sort_by_key(|s| s.created);
@@ -863,10 +845,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         }
                     }
                     None => {
-                        let display = project
-                            .split_once('-')
-                            .map(|(_, d)| d.to_string())
-                            .unwrap_or_else(|| project.to_string());
+                        let display = naming::project_display(project).to_string();
                         let command = vec![self.config().launcher.command.clone()];
                         let env = env_for(project, Some(project), SessionKind::Project);
                         self.launch_session(
@@ -1021,7 +1000,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             };
             sessions
                 .iter()
-                .filter(|s| s.name == root || s.name.starts_with(&format!("{root}:")))
+                .filter(|s| naming::is_member(s, root))
                 .map(|s| s.name.clone())
                 .collect()
         };
@@ -1313,11 +1292,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let alive = windows.get(&project).copied();
                     let created = snapshot
                         .iter()
-                        .filter(|(_, s)| {
-                            s.name == project
-                                || s.name.starts_with(&format!("{project}:"))
-                                || s.labels.get("project") == Some(&project)
-                        })
+                        .filter(|(_, s)| naming::is_member(s, &project))
                         .map(|(_, s)| s.created)
                         .min()
                         .unwrap_or(0);
@@ -1328,10 +1303,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         created,
                         cwd: None,
                         host: None,
-                        display: project
-                            .split_once('-')
-                            .map(|(_, d)| d.to_string())
-                            .unwrap_or_else(|| project.clone()),
+                        display: naming::project_display(&project).to_string(),
                         project: None,
                         window_alive: alive,
                         labels: BTreeMap::new(),

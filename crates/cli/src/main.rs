@@ -633,36 +633,25 @@ fn osc_title(title: &str) -> String {
     format!("\x1b]0;{clean}\x07")
 }
 
-// zmx session-socket IPC: 8-byte header (tag, protocol version, u16
-// reserved, u32 payload len). The daemon's Info reply subtracts the
-// probing connection itself, so clients_len is the real client count.
-const ZMX_TAG_INFO: u8 = 6;
-const ZMX_HEADER_LEN: usize = 8;
-
+/// Whether a client is attached to `session`, via zmx's Info request (its
+/// reply does not count the asking connection).
 fn session_has_client(session: &str) -> bool {
-    let dir = std::env::var_os("ZMX_DIR")
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("zmx"))
-        });
-    let Some(dir) = dir else {
+    use den_protocol::zmx;
+    let Some(path) = zmx::session_socket(session) else {
         return false;
     };
-    let Ok(mut stream) =
-        std::os::unix::net::UnixStream::connect(std::path::Path::new(&dir).join(session))
-    else {
+    let Ok(mut stream) = std::os::unix::net::UnixStream::connect(path) else {
         return false;
     };
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(1000)));
-    let request = [ZMX_TAG_INFO, 1u8, 0, 0, 0, 0, 0, 0];
-    if stream.write_all(&request).is_err() {
+    if stream.write_all(&zmx::header(zmx::TAG_INFO)).is_err() {
         return false;
     }
-    let mut header = [0u8; ZMX_HEADER_LEN];
-    if stream.read_exact(&mut header).is_err() || header[0] != ZMX_TAG_INFO {
+    let mut header = [0u8; zmx::HEADER_LEN];
+    if stream.read_exact(&mut header).is_err() || header[0] != zmx::TAG_INFO {
         return false;
     }
-    let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+    let len = zmx::payload_len(&header);
     // An Info reply is a few dozen bytes; never allocate what a corrupt
     // header claims.
     if !(8..=64 * 1024).contains(&len) {

@@ -1,34 +1,15 @@
 use std::collections::VecDeque;
 use std::io;
-use std::path::PathBuf;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::net::UnixStream;
 
-pub const PROTOCOL_VERSION: u8 = 1;
-pub const TAG_OUTPUT: u8 = 1;
-pub const TAG_TAIL: u8 = 23;
-const HEADER_LEN: usize = 8;
+use den_protocol::zmx::{HEADER_LEN, TAG_OUTPUT};
+#[cfg(test)]
+use den_protocol::zmx::{PROTOCOL_VERSION, TAG_TAIL};
+
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
-
-pub fn tail_subscribe_header() -> [u8; HEADER_LEN] {
-    let mut out = [0u8; HEADER_LEN];
-    out[0] = TAG_TAIL;
-    out[1] = PROTOCOL_VERSION;
-    out
-}
-
-pub fn socket_dir() -> PathBuf {
-    std::env::var_os("ZMX_DIR")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("zmx")))
-        .unwrap_or_default()
-}
-
-pub fn session_socket_path(session: &str) -> PathBuf {
-    socket_dir().join(session)
-}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame {
@@ -45,8 +26,9 @@ pub fn decode_frames(buf: &mut Vec<u8>) -> (Vec<Frame>, Option<io::Error>) {
     let mut out = Vec::new();
     let mut at = 0;
     while buf.len() - at >= HEADER_LEN {
-        let header = &buf[at..at + HEADER_LEN];
-        let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
+        let mut header = [0u8; HEADER_LEN];
+        header.copy_from_slice(&buf[at..at + HEADER_LEN]);
+        let len = den_protocol::zmx::payload_len(&header);
         if len > MAX_FRAME_LEN {
             buf.clear();
             let error = io::Error::new(
@@ -154,10 +136,13 @@ impl AsyncRead for IpcTailStream {
 }
 
 pub async fn subscribe_tail(session: &str) -> Option<IpcTailStream> {
-    let mut socket = UnixStream::connect(session_socket_path(session))
+    let mut socket = UnixStream::connect(den_protocol::zmx::session_socket(session)?)
         .await
         .ok()?;
-    socket.write_all(&tail_subscribe_header()).await.ok()?;
+    socket
+        .write_all(&den_protocol::zmx::header(den_protocol::zmx::TAG_TAIL))
+        .await
+        .ok()?;
     Some(IpcTailStream::new(socket))
 }
 
@@ -195,11 +180,6 @@ mod tests {
         let raw = std::fs::read("tests/fixtures/zmx-ipc-output.bin").unwrap();
         assert!(!raw.is_empty());
         raw
-    }
-
-    #[test]
-    fn subscribe_header_is_the_documented_wire_shape() {
-        assert_eq!(tail_subscribe_header(), [23, 1, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
@@ -325,7 +305,10 @@ mod tests {
         let connected = tokio::net::UnixStream::connect(&path).await.unwrap();
         use tokio::io::AsyncWriteExt;
         let mut connected = connected;
-        connected.write_all(&tail_subscribe_header()).await.unwrap();
+        connected
+            .write_all(&den_protocol::zmx::header(TAG_TAIL))
+            .await
+            .unwrap();
         let stream = IpcTailStream::new(connected);
         let raw = read_all_timeout(stream, std::time::Duration::from_millis(300)).await;
         let expected: Vec<u8> = [
@@ -352,7 +335,7 @@ mod tests {
             let (mut conn, _) = listener.accept().await.unwrap();
             let mut header = [0u8; 8];
             conn.read_exact(&mut header).await.unwrap();
-            assert_eq!(header, tail_subscribe_header());
+            assert_eq!(header, den_protocol::zmx::header(TAG_TAIL));
             conn.write_all(&fixture).await.unwrap();
             conn.shutdown().await.unwrap();
         });
@@ -360,7 +343,10 @@ mod tests {
         let connected = tokio::net::UnixStream::connect(&path).await.unwrap();
         use tokio::io::AsyncWriteExt;
         let mut connected = connected;
-        connected.write_all(&tail_subscribe_header()).await.unwrap();
+        connected
+            .write_all(&den_protocol::zmx::header(TAG_TAIL))
+            .await
+            .unwrap();
         let stream = IpcTailStream::new(connected);
         let raw = read_all(stream).await;
         let expected: Vec<u8> = [

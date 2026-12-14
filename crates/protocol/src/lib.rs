@@ -1,5 +1,6 @@
 pub mod config;
 pub mod socket;
+pub mod zmx;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;

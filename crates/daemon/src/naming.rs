@@ -85,6 +85,22 @@ pub fn program_of(cmd: &str) -> Option<String> {
     )
 }
 
+/// The human part of a project session name (`abcd1234-den` -> `den`).
+pub fn project_display(name: &str) -> &str {
+    name.split_once('-').map_or(name, |(_, display)| display)
+}
+
+/// Whether `session` belongs to project `project`: the project session
+/// itself, a `project:tool` session, or one labeled `project=<project>`.
+pub fn is_member(session: &crate::sessions::ZmxSession, project: &str) -> bool {
+    session.name == project
+        || session
+            .name
+            .strip_prefix(project)
+            .is_some_and(|rest| rest.starts_with(':'))
+        || session.labels.get("project").map(String::as_str) == Some(project)
+}
+
 pub fn session_info(
     session: &crate::sessions::ZmxSession,
     window_alive: Option<bool>,
@@ -94,17 +110,14 @@ pub fn session_info(
     let labels = &session.labels;
     let kind = classify(name, labels, &session.cmd);
     let display = match &kind {
-        SessionKind::Project => name
-            .split_once('-')
-            .map(|(_, d)| d.to_string())
-            .unwrap_or_else(|| name.to_string()),
+        SessionKind::Project => project_display(name).to_string(),
         SessionKind::Tool => labels
             .get("tool")
             .cloned()
             .or_else(|| name.rsplit_once(':').map(|(_, t)| t.to_string()))
             .unwrap_or_else(|| {
                 project_of_tool(name)
-                    .and_then(|p| p.split_once('-').map(|(_, d)| d.to_string()))
+                    .map(|p| project_display(p).to_string())
                     .unwrap_or_else(|| name.to_string())
             }),
         SessionKind::Ssh => labels
@@ -135,6 +148,31 @@ pub fn session_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn membership_and_display() {
+        let mut tool = crate::sessions::ZmxSession {
+            name: "abcd1234-den:lazygit".to_string(),
+            clients: 0,
+            created: 0,
+            cwd: None,
+            cmd: String::new(),
+            args: String::new(),
+            labels: Default::default(),
+        };
+        assert!(is_member(&tool, "abcd1234-den"));
+        assert!(
+            !is_member(&tool, "abcd1234-de"),
+            "prefix of another project"
+        );
+        tool.name = "scratch".to_string();
+        assert!(!is_member(&tool, "abcd1234-den"));
+        tool.labels
+            .insert("project".to_string(), "abcd1234-den".to_string());
+        assert!(is_member(&tool, "abcd1234-den"), "labeled member");
+        assert_eq!(project_display("abcd1234-my-proj"), "my-proj");
+        assert_eq!(project_display("plain"), "plain");
+    }
 
     #[test]
     fn project_name_is_stable_and_slugified() {
