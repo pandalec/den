@@ -459,7 +459,17 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
         .filter(|s| !s.is_empty());
     let mut state = Reconnect::default();
     let mut code = std::process::ExitCode::SUCCESS;
+    // A bad or missing den.toml only means no color: the tab must still work.
+    let color = den_protocol::config::Config::load(&den_protocol::config::Config::path())
+        .ok()
+        .and_then(|c| c.remote.color_for(host).map(str::to_string));
     loop {
+        if let Some(color) = &color {
+            // OSC 11: background. Again after each reconnect, a remote
+            // program may have reset it.
+            print!("\x1b]11;{color}\x07");
+            let _ = std::io::stdout().flush();
+        }
         let reply = match request(Request::RemoteArgv {
             host: host.to_string(),
             session: session.to_string(),
@@ -515,6 +525,12 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
                 std::thread::sleep(wait);
             }
         }
+    }
+    if color.is_some() {
+        // OSC 111: back to the terminal's own background, for the shell
+        // that may follow in this terminal.
+        print!("\x1b]111\x07");
+        let _ = std::io::stdout().flush();
     }
     let _ = request(Request::RemoteTabGone {
         host: host.to_string(),

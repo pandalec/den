@@ -46,6 +46,36 @@ pub struct Config {
     pub tab_title: TabTitleConfig,
     #[serde(default)]
     pub project: ProjectConfig,
+    #[serde(default)]
+    pub remote: RemoteConfig,
+}
+
+/// Looks of remote tabs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct RemoteConfig {
+    /// Background color per host (`"user@host"` or just `"host"`), as
+    /// `#rgb` or `#rrggbb`. Set with OSC 11 while the tab is attached.
+    #[serde(default)]
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
+impl RemoteConfig {
+    /// The color for `host` (as registered, `user@host`): an exact entry
+    /// first, then the part after the `@`.
+    pub fn color_for(&self, host: &str) -> Option<&str> {
+        let bare = host.rsplit_once('@').map_or(host, |(_, h)| h);
+        self.colors
+            .get(host)
+            .or_else(|| self.colors.get(bare))
+            .map(String::as_str)
+    }
+}
+
+fn valid_color(color: &str) -> bool {
+    color
+        .strip_prefix('#')
+        .is_some_and(|hex| matches!(hex.len(), 3 | 6) && hex.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -187,7 +217,7 @@ impl Config {
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
         let value: toml::Value =
             toml::from_str::<toml::Value>(raw).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        let known = ["wm", "launcher", "tab_title", "project"];
+        let known = ["wm", "launcher", "tab_title", "project", "remote"];
         if let Some(table) = value.as_table() {
             for key in table.keys() {
                 if !known.contains(&key.as_str()) {
@@ -207,6 +237,13 @@ impl Config {
             return Err(ConfigError::Parse(
                 "[launcher] command must name a program".to_string(),
             ));
+        }
+        for (host, color) in &self.remote.colors {
+            if !valid_color(color) {
+                return Err(ConfigError::Parse(format!(
+                    "[remote.colors] {host:?}: {color:?} is not #rgb or #rrggbb"
+                )));
+            }
         }
         for tool in &self.project.autostart {
             if tool.cmd.is_empty() {
@@ -243,6 +280,20 @@ mod tests {
         assert_eq!(argv.len(), 4);
         assert_eq!(argv[3], "/home/p/My Proj");
         assert!(argv[2].ends_with("/nvim-abcd1234.sock"));
+    }
+
+    #[test]
+    fn remote_colors_match_host_and_reject_junk() {
+        let config =
+            Config::parse("[remote.colors]\n\"panda@desktop\" = \"#102030\"\nlaptop = \"#abc\"\n")
+                .unwrap();
+        assert_eq!(config.remote.color_for("panda@desktop"), Some("#102030"));
+        assert_eq!(config.remote.color_for("me@laptop"), Some("#abc"));
+        assert_eq!(config.remote.color_for("me@other"), None);
+        for bad in ["red", "#12", "#12345g", "#1234567", "\u{1b}]11"] {
+            let raw = format!("[remote.colors]\nh = {bad:?}\n");
+            assert!(Config::parse(&raw).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

@@ -123,6 +123,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             Request::Focus { session } => {
                 let target = self.resolve(&session).await?;
+                if takeover
+                    && let Some(host) = &target.host
+                    && self.is_remote_driven(host).await
+                {
+                    let root = target.session.split(':').next().unwrap_or(&target.session);
+                    return self.open_remote_from_panel(host, root).await;
+                }
                 if takeover && target.host.is_none() {
                     // Showing a session here that a client screen views is
                     // opening it here: last opener owns.
@@ -742,6 +749,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .to_string();
                 if takeover && target.host.is_none() {
                     self.take_back(&root).await;
+                }
+                if takeover
+                    && let Some(host) = &target.host
+                    && self.is_remote_driven(host).await
+                {
+                    return self.open_remote_from_panel(host, &root).await;
                 }
                 let root_target = Target {
                     host: target.host.clone(),

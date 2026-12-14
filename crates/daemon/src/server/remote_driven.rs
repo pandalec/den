@@ -566,6 +566,69 @@ impl<S: Sessions + 'static> Daemon<S> {
         })))
     }
 
+    /// True when `host` can be driven remotely (den on it, with a
+    /// compositor and the same protocol).
+    pub(super) async fn is_remote_driven(&self, host: &str) -> bool {
+        matches!(
+            self.probe_host(host).await,
+            Ok(Some(probe)) if probe.compositor && probe.protocol_version == PROTOCOL_VERSION
+        )
+    }
+
+    /// A project of a remote-driven host, asked for without a terminal (a
+    /// panel click, `den focus host/name`): shown here as a window with all
+    /// its tabs, and taken from the host (last opener owns). Already shown
+    /// here, it is brought forward.
+    pub(super) async fn open_remote_from_panel(
+        &self,
+        host: &str,
+        project: &str,
+    ) -> Result<Reply, ApiError> {
+        self.registered_host(host).await?;
+        let shown = self
+            .opened
+            .lock_or_recover()
+            .contains(&(host.to_string(), project.to_string()));
+        if shown
+            && let Some(surface) = self.remote_project_surface(host, project)
+            && let Some(argv) = crate::terminal::current().present_argv(&surface)
+        {
+            self.sessions
+                .launch("", None, &[], &argv)
+                .await
+                .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+            return Ok(Reply::ok(
+                serde_json::json!({ "session": format!("{host}/{project}"), "host": host }),
+            ));
+        }
+        let members = self.host_members(host, project).await;
+        if members.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("project {project} has no sessions on {host}"),
+            ));
+        }
+        self.opened
+            .lock_or_recover()
+            .insert((host.to_string(), project.to_string()));
+        let mut errors = Vec::new();
+        if let Err(e) = self.host_state.remotes.claim(host, project).await {
+            tracing::warn!("claim {project} on {host}: {}", e.message());
+            errors.push(format!(
+                "claim of {project} on {host} failed ({}): its tabs may be refused; run den claim {project} there",
+                e.message()
+            ));
+        }
+        let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
+        self.open_remote_project_window(host, project, &names).await?;
+        Ok(Reply::ok(serde_json::json!({
+            "session": format!("{host}/{project}"),
+            "host": host,
+            "restored": names.iter().map(|n| format!("{host}/{n}")).collect::<Vec<_>>(),
+            "errors": errors,
+        })))
+    }
+
     /// One more tab (or window) running the wrapper for `member`.
     pub(super) async fn open_remote_tab(
         &self,

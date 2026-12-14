@@ -224,6 +224,7 @@ typos. Run `den config check` after every edit.
 | `[launcher] command`                                | `"nvim"` | program for new project sessions: string or array            |
 | `[tab_title] mode`                                  | `"tool"` | `keep`, `tool` or `icon`                                     |
 | `[tab_title.icons]`                                 | empty    | map of tool name to icon text                                |
+| `[remote.colors]` `"user@host" = "#rrggbb"`         | none     | background color of that host's tabs (OSC 11), `#rgb` or `#rrggbb`; the bare host name works too |
 | `[[project.autostart]] name, cmd` (string or array) | none     | tools started when a project with no live sessions is opened |
 
 Other files that den uses:
