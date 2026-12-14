@@ -281,6 +281,10 @@ fn run_attach(attach: &serde_json::Value) -> bool {
     cmd.args(argv);
     if let Some(dir) = dir {
         cmd.current_dir(dir);
+        // Over ssh the shell that ran us left PWD at the login directory.
+        // Tools that trust $PWD (yazi among them) would start there instead
+        // of in `dir`.
+        cmd.env("PWD", dir);
     }
     cmd.env_remove("ZMX_SESSION");
     // The route is a fact about this connection, not about the session:
