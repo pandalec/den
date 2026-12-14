@@ -94,8 +94,19 @@ pub struct Daemon<S: Sessions> {
     /// never overwrite a newer one.
     refreshing: tokio::sync::Mutex<()>,
     tool_creating: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    /// When a window or tab was last created, by session address. The
+    /// session table lags by up to a poll interval, so a just-created tab
+    /// still looks detached; restores skip anything spawned this recently.
     spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// Project addresses with a member restore in flight.
+    restoring: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    /// Automatic restores (project attached, window opened) run on one
+    /// background worker, off the poll loop and never two at a time.
+    restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
+    restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
 }
+
+const RECENT_SPAWN: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct TabExtras {
@@ -122,6 +133,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         bus: EventBus,
         host_state: HostState,
     ) -> Self {
+        let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             coupler,
             sessions,
@@ -139,7 +151,49 @@ impl<S: Sessions + 'static> Daemon<S> {
             refreshing: tokio::sync::Mutex::new(()),
             tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            restoring: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            restore_tx,
+            restore_rx: std::sync::Mutex::new(Some(restore_rx)),
         }
+    }
+
+    /// Starts the background restore worker (once; later calls are no-ops).
+    pub fn start_background(self: &Arc<Self>) {
+        let Some(mut rx) = self.restore_rx.lock().expect("restore rx lock").take() else {
+            return;
+        };
+        let daemon = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(first) = rx.recv().await {
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    if !batch.contains(&more) {
+                        batch.push(more);
+                    }
+                }
+                for target in batch {
+                    let address = target.address();
+                    tracing::info!("auto-restoring members of {address}");
+                    let (_, errors) = daemon
+                        .restore_members(target.host.as_deref(), &target.session)
+                        .await;
+                    for error in errors {
+                        tracing::warn!("auto-restore {address}: {error}");
+                    }
+                }
+            }
+        });
+    }
+
+    fn queue_restore(&self, target: Target) {
+        let _ = self.restore_tx.send(target);
+    }
+
+    async fn mark_spawned(&self, address: &str) {
+        self.spawned_at
+            .lock()
+            .await
+            .insert(address.to_string(), std::time::Instant::now());
     }
 
     pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
@@ -191,7 +245,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|s| s.name.clone())
             .collect();
         self.status.update_table(tools).await;
-        self.auto_restore_attached(None, &old, &table).await;
+        self.auto_restore_attached(None, &old, &table);
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
@@ -222,8 +276,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 });
             }
         }
-        self.auto_restore_attached(Some(host), &old, &sessions)
-            .await;
+        self.auto_restore_attached(Some(host), &old, &sessions);
     }
 
     async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
@@ -590,10 +643,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         members
     }
 
-    pub async fn recently_spawned(&self, project: &str) -> bool {
+    pub async fn recently_spawned(&self, address: &str) -> bool {
         let map = self.spawned_at.lock().await;
-        map.get(project)
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(5))
+        map.get(address)
+            .is_some_and(|at| at.elapsed() < RECENT_SPAWN)
     }
 
     async fn restore_project(
@@ -601,10 +654,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         project: &str,
         dir: Option<&Path>,
     ) -> Result<(Vec<String>, Vec<String>), ApiError> {
-        self.spawned_at
-            .lock()
-            .await
-            .insert(project.to_string(), std::time::Instant::now());
+        self.mark_spawned(project).await;
         let members = {
             let table = self.table.read().await;
             self.project_members(&table, project)
@@ -821,10 +871,40 @@ impl<S: Sessions + 'static> Daemon<S> {
             .launch("", dir, &env, &argv)
             .await
             .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e))?;
+        self.mark_spawned(
+            &Target {
+                host: project.host.clone(),
+                session: tool_session.to_string(),
+            }
+            .address(),
+        )
+        .await;
         Ok(())
     }
 
+    /// Opens a tab for every detached member of project `root`. Restores of
+    /// the same project never overlap: a second call while one runs returns
+    /// without doing anything.
     async fn restore_members(&self, host: Option<&str>, root: &str) -> (Vec<String>, Vec<String>) {
+        let project = Target {
+            host: host.map(str::to_string),
+            session: root.to_string(),
+        }
+        .address();
+        if !self.restoring.lock().await.insert(project.clone()) {
+            tracing::debug!("restore of {project} already in flight");
+            return (Vec::new(), Vec::new());
+        }
+        let result = self.restore_members_now(host, root).await;
+        self.restoring.lock().await.remove(&project);
+        result
+    }
+
+    async fn restore_members_now(
+        &self,
+        host: Option<&str>,
+        root: &str,
+    ) -> (Vec<String>, Vec<String>) {
         let members: Vec<String> = {
             let table = self.table.read().await;
             let sessions = match host {
@@ -849,7 +929,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 };
                 found.is_some_and(|s| self.is_attached(s))
             };
-            if member_attached {
+            let address = Target {
+                host: host.map(str::to_string),
+                session: member.clone(),
+            }
+            .address();
+            if member_attached || self.recently_spawned(&address).await {
                 continue;
             }
             let display = member.split(':').next_back().unwrap_or(member);
@@ -873,12 +958,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         (members, errors)
     }
 
-    async fn auto_restore_attached(
-        &self,
-        host: Option<&str>,
-        old: &[ZmxSession],
-        new: &[ZmxSession],
-    ) {
+    /// Queues a member restore for every project that just became attached.
+    fn auto_restore_attached(&self, host: Option<&str>, old: &[ZmxSession], new: &[ZmxSession]) {
         for session in new {
             if naming::classify(&session.name, &session.labels, &session.cmd)
                 != SessionKind::Project
@@ -895,16 +976,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             if was_attached {
                 continue;
             }
-            let address = Target {
-                host: host.map(|h| h.to_string()),
+            self.queue_restore(Target {
+                host: host.map(str::to_string),
                 session: session.name.clone(),
-            }
-            .address();
-            tracing::info!("project {address} attached, restoring members");
-            let (_, errors) = self.restore_members(host, &session.name).await;
-            for error in errors {
-                tracing::warn!("auto-restore {address}: {error}");
-            }
+            });
         }
     }
 
@@ -1846,6 +1921,7 @@ pub async fn serve<S: Sessions + 'static>(
     let perms = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
+    daemon.start_background();
     spawn_window_open_restore(daemon.clone());
     loop {
         let (stream, _) = match listener.accept().await {
@@ -1904,10 +1980,7 @@ fn spawn_window_open_restore<S: Sessions + 'static>(
             if daemon.recently_spawned(&session).await {
                 continue;
             }
-            let (_, errors) = daemon.restore_members(None, &session).await;
-            for error in errors {
-                tracing::warn!("auto-restore {session}: {error}");
-            }
+            daemon.queue_restore(Target::local(session));
         }
     })
 }
@@ -4183,6 +4256,7 @@ mod tests {
             "abcd1234-den",
         )
         .await;
+        daemon.start_background();
         daemon
             .set_table(vec![
                 session("abcd1234-den", 0),
@@ -4196,6 +4270,10 @@ mod tests {
                 session("abcd1234-den:lazygit", 0),
             ])
             .await;
+        crate::testutil::eventually("restore worker opens the tab", || {
+            !daemon.sessions.launches.lock().unwrap().is_empty()
+        })
+        .await;
         {
             let launches = daemon.sessions.launches.lock().unwrap();
             assert_eq!(launches.len(), 1, "one tab for the detached member");
@@ -4208,11 +4286,31 @@ mod tests {
                 session("abcd1234-den:lazygit", 0),
             ])
             .await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
         assert_eq!(
             daemon.sessions.launches.lock().unwrap().len(),
             1,
             "no duplicate restore while the project stays attached"
         );
+    }
+
+    #[tokio::test]
+    async fn overlapping_and_repeated_restores_open_one_tab() {
+        let table = vec![
+            session("abcd1234-den", 1),
+            session("abcd1234-den:lazygit", 0),
+        ];
+        let daemon = tool_daemon(table, "abcd1234-den").await;
+        tokio::join!(
+            daemon.restore_members(None, "abcd1234-den"),
+            daemon.restore_members(None, "abcd1234-den")
+        );
+        // The table still says detached (no poll yet): the fresh tab must
+        // not be opened a second time.
+        daemon.restore_members(None, "abcd1234-den").await;
+        assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -4225,12 +4323,16 @@ mod tests {
             "abcd1234-den",
         )
         .await;
+        daemon.start_background();
         daemon
             .set_table(vec![
                 session("abcd1234-den", 1),
                 session("abcd1234-den:lazygit", 1),
             ])
             .await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
         assert!(
             daemon.sessions.launches.lock().unwrap().is_empty(),
             "attached member must not get a second tab"
@@ -4241,6 +4343,9 @@ mod tests {
                 session("abcd1234-den:lazygit", 0),
             ])
             .await;
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
         assert!(
             daemon.sessions.launches.lock().unwrap().is_empty(),
             "detached project must not trigger restore"
@@ -4415,6 +4520,7 @@ mod tests {
         let mut detached = tool_session("abcd1234-den:lazygit");
         detached.clients = 0;
         let daemon = tool_daemon(vec![session("abcd1234-den", 1), detached], "abcd1234-den").await;
+        daemon.start_background();
         let task = spawn_window_open_restore(daemon.clone());
         // The task has not run yet (current-thread runtime): overflow its
         // subscription before it reads anything.
