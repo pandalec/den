@@ -790,6 +790,22 @@ fn two_autostart_tools() -> Config {
 }
 
 #[tokio::test]
+async fn restoring_an_empty_project_without_a_directory_is_an_error_not_a_guess() {
+    // Without members and without a directory, the autostart placeholders
+    // {dir} and {hash} cannot be filled in correctly; the project name must
+    // not stand in for the directory.
+    let project = naming::project_name(Path::new("/home/p/x"));
+    let daemon = tool_daemon_with_config(vec![], &project, two_autostart_tools()).await;
+    let result = daemon.restore_project(&project, None).await;
+    let Err(error) = result else {
+        panic!("expected an error");
+    };
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
+    assert!(error.message.contains("den open"), "{}", error.message);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn open_in_a_terminal_hands_back_only_the_first_autostart_tool() {
     let dir = "/home/p/x";
     let project = naming::project_name(Path::new(dir));

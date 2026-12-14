@@ -246,20 +246,32 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
             }
             None => {
-                let hash = naming::dir_hash(dir.unwrap_or_else(|| Path::new(project)));
+                // Nothing of the project is left to read its directory from,
+                // and the autostart placeholders ({dir}, {hash}) need the
+                // real one: the project name must not stand in for it.
+                let Some(dir) = dir else {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "project {project} has no sessions and its directory is unknown; \
+                             use `den open <dir>`"
+                        ),
+                    ));
+                };
+                let hash = naming::dir_hash(dir);
                 let config = self.config();
                 let autostart = &config.project.autostart;
                 match autostart.first() {
                     Some(first) => {
                         let session = naming::tool_name(project, &first.name);
-                        let argv = first.argv_for(dir.unwrap_or_else(|| Path::new(project)), &hash);
+                        let argv = first.argv_for(dir, &hash);
                         self.spawn_project_window(
                             project,
                             &ProjectSpawn {
                                 session: &session,
                                 tool_name: Some(&first.name),
                                 icon: Some(&first.name),
-                                dir,
+                                dir: Some(dir),
                                 argv: &argv,
                                 extra: &TabExtras::default(),
                             },
@@ -267,14 +279,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .await?;
                         for tool in autostart.iter().skip(1) {
                             let session = naming::tool_name(project, &tool.name);
-                            let argv =
-                                tool.argv_for(dir.unwrap_or_else(|| Path::new(project)), &hash);
+                            let argv = tool.argv_for(dir, &hash);
                             if let Err(e) = self
                                 .create_tab(
                                     &Target::local(project.to_string()),
                                     &session,
                                     &tool.name,
-                                    dir,
+                                    Some(dir),
                                     &argv,
                                     &TabExtras::default(),
                                 )
@@ -291,7 +302,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         self.launch_session(
                             project,
                             &display,
-                            dir,
+                            Some(dir),
                             &[("kind".to_string(), "project".to_string())],
                             env,
                             &command,
