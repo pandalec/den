@@ -30,7 +30,8 @@ fn state_path() -> PathBuf {
 }
 
 async fn run() -> Result<(), String> {
-    let config = Config::load(&Config::path()).map_err(|e| format!("config: {e:?}"))?;
+    let config = Config::load(&Config::path())
+        .map_err(|e| format!("config {}: {e}", Config::path().display()))?;
     let socket = den_protocol::socket::socket_path().map_err(|e| format!("socket: {e}"))?;
     den_protocol::socket::prepare_socket_dir(&socket).map_err(|e| format!("socket: {e}"))?;
 

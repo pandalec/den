@@ -130,10 +130,13 @@ fn default_command() -> String {
     "nvim".to_string()
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum ConfigError {
+    #[error("unknown top-level key {0:?}")]
     UnknownKeys(String),
+    #[error("cannot read: {0}")]
     Io(String),
+    #[error("{0}")]
     Parse(String),
 }
 

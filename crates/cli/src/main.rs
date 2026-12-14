@@ -107,6 +107,11 @@ enum Command {
         #[arg(last = true)]
         cmd: Vec<String>,
     },
+    /// Work with den.toml
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommand,
+    },
     /// Start dend (for niri spawn-at-startup) or query its status
     Daemon {
         #[command(subcommand)]
@@ -124,6 +129,12 @@ enum HostCommand {
         #[arg(long)]
         fingerprint: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ConfigCommand {
+    /// Make the running daemon re-read den.toml
+    Reload,
 }
 
 #[derive(Subcommand)]
@@ -248,6 +259,16 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
         return;
     };
     match command {
+        Command::Config {
+            command: ConfigCommand::Reload,
+        } => {
+            println!("reloaded {}", value["path"].as_str().unwrap_or("den.toml"));
+            for note in value["notes"].as_array().into_iter().flatten() {
+                if let Some(note) = note.as_str() {
+                    eprintln!("  note: {note}");
+                }
+            }
+        }
         Command::List { .. } => {
             let infos: Vec<den_protocol::SessionInfo> =
                 serde_json::from_value(value.clone()).unwrap_or_default();
@@ -705,6 +726,9 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             return pick();
         }
         Command::Gate { .. } => return Ok(None),
+        Command::Config {
+            command: ConfigCommand::Reload,
+        } => Request::ConfigReload,
         Command::Daemon { command } => match command {
             Some(DaemonCommand::Status) => Request::DaemonStatus,
             None => return Ok(None),

@@ -83,7 +83,9 @@ pub struct Daemon<S: Sessions> {
     coupler: Arc<dyn Coupler>,
     sessions: Arc<S>,
     registry: RegistryActor,
-    config: Config,
+    /// Swapped whole on `config-reload`; readers keep the snapshot they took.
+    config: std::sync::RwLock<Arc<Config>>,
+    config_path: PathBuf,
     started: std::time::Instant,
     table: RwLock<Tables>,
     pub bus: EventBus,
@@ -141,7 +143,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             coupler,
             sessions,
             registry,
-            config,
+            config: std::sync::RwLock::new(Arc::new(config)),
+            config_path: Config::path(),
             started: std::time::Instant::now(),
             table: RwLock::new(Tables {
                 local: table,
@@ -198,6 +201,41 @@ impl<S: Sessions + 'static> Daemon<S> {
             .lock()
             .await
             .insert(address.to_string(), std::time::Instant::now());
+    }
+
+    /// Where `config-reload` reads from (default: Config::path()).
+    pub fn with_config_path(mut self, path: PathBuf) -> Self {
+        self.config_path = path;
+        self
+    }
+
+    fn config(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().expect("config lock"))
+    }
+
+    /// Re-reads the config file and swaps it in. Running sessions keep what
+    /// they were started with; settings read at startup only are named.
+    fn reload_config(&self) -> Result<Vec<String>, ApiError> {
+        let fresh = Config::load(&self.config_path).map_err(|e| {
+            ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "{}: {e}; keeping the current config",
+                    self.config_path.display()
+                ),
+            )
+        })?;
+        let mut notes = Vec::new();
+        let mut current = self.config.write().expect("config lock");
+        if fresh.wm.backend != current.wm.backend {
+            notes.push(format!(
+                "wm.backend changed to {:?}: takes effect after a daemon restart",
+                fresh.wm.backend.as_str()
+            ));
+        }
+        *current = Arc::new(fresh);
+        tracing::info!("config reloaded from {}", self.config_path.display());
+        Ok(notes)
     }
 
     pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
@@ -651,7 +689,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let token = self.registry.launch(project, &display).await;
         let tab = match icon {
             Some(icon) => self
-                .config
+                .config()
                 .tab_title
                 .title_with_icon(icon, &display)
                 .unwrap_or_else(|| display.clone()),
@@ -778,7 +816,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             None => {
                 let hash = naming::dir_hash(dir.unwrap_or_else(|| Path::new(project)));
-                let autostart = &self.config.project.autostart;
+                let config = self.config();
+                let autostart = &config.project.autostart;
                 match autostart.first() {
                     Some(first) => {
                         let session = naming::tool_name(project, &first.name);
@@ -819,7 +858,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .split_once('-')
                             .map(|(_, d)| d.to_string())
                             .unwrap_or_else(|| project.to_string());
-                        let command = vec![self.config.launcher.command.clone()];
+                        let command = vec![self.config().launcher.command.clone()];
                         let env = env_for(project, Some(project), SessionKind::Project);
                         self.launch_session(
                             project,
@@ -914,7 +953,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         });
         let attach = wrapped;
         let title = self
-            .config
+            .config()
             .tab_title
             .title_for(display)
             .map(|t| crate::token::sanitize(&t));
@@ -1200,7 +1239,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             })
             .unwrap_or_default();
         let tab = self
-            .config
+            .config()
             .tab_title
             .title_with_icon(&program, display)
             .unwrap_or_else(|| display.to_string());
@@ -1320,7 +1359,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
                 };
                 let argv: Vec<String> = if cmd.is_empty() {
-                    vec![self.config.launcher.command.clone()]
+                    vec![self.config().launcher.command.clone()]
                 } else {
                     cmd.clone()
                 };
@@ -1415,7 +1454,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             }
                             (first.name.clone(), labels, argv)
                         }
-                        None => match self.config.project.autostart.first() {
+                        None => match self.config().project.autostart.first() {
                             Some(tool) => (
                                 naming::tool_name(&name, &tool.name),
                                 vec![
@@ -1436,7 +1475,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .cloned()
                             .or_else(|| naming::program_of(&first.cmd)),
                         None => self
-                            .config
+                            .config()
                             .project
                             .autostart
                             .first()
@@ -1444,7 +1483,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     };
                     let tab = match icon {
                         Some(icon) => self
-                            .config
+                            .config()
                             .tab_title
                             .title_with_icon(&icon, &display)
                             .unwrap_or_else(|| display.clone()),
@@ -1688,10 +1727,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "registered": true,
                 })))
             }
-            Request::ConfigReload => Err(ApiError::new(
-                ErrorCode::Unsupported,
-                "op not implemented in this version",
-            )),
+            Request::ConfigReload => {
+                let notes = self.reload_config()?;
+                Ok(Reply::ok(serde_json::json!({
+                    "path": self.config_path.display().to_string(),
+                    "notes": notes,
+                })))
+            }
             Request::Status { session } => match session {
                 None => Ok(Reply::ok(
                     serde_json::to_value(self.status.all()).expect("statuses serialize"),
@@ -4547,6 +4589,35 @@ mod tests {
             daemon.sessions.launches.lock().unwrap().is_empty(),
             "detached project must not trigger restore"
         );
+    }
+
+    #[tokio::test]
+    async fn config_reload_swaps_valid_config_and_keeps_it_on_errors() {
+        let dir = crate::testutil::unique_dir("config-reload");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("den.toml");
+        let daemon = Arc::try_unwrap(tool_daemon(vec![], "x").await)
+            .ok()
+            .expect("sole owner")
+            .with_config_path(path.clone());
+        std::fs::write(&path, "[launcher]\ncommand = \"helix\"\n").unwrap();
+        let reply = ask(&daemon, Request::ConfigReload).await;
+        assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+        assert_eq!(daemon.config().launcher.command, "helix");
+
+        std::fs::write(&path, "[launcher]\ncomand = \"vim\"\n").unwrap();
+        let Reply::Err(error) = ask(&daemon, Request::ConfigReload).await else {
+            panic!("a broken config must be refused");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("keeping the current config"));
+        assert_eq!(daemon.config().launcher.command, "helix");
+
+        std::fs::write(&path, "[wm]\nbackend = \"niri\"\n").unwrap();
+        let Reply::Ok(value) = ask(&daemon, Request::ConfigReload).await else {
+            panic!("expected ok");
+        };
+        assert!(value["notes"][0].as_str().unwrap().contains("restart"));
     }
 
     #[tokio::test]
