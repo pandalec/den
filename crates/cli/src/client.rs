@@ -67,14 +67,16 @@ pub fn daemon_down_message() -> String {
     "dend not running — start with `den daemon`".to_string()
 }
 
-pub fn events_stream(since: Option<u64>) -> Result<impl Iterator<Item = String>, DaemonDown> {
+pub fn events_stream(
+    since: Option<u64>,
+) -> Result<impl Iterator<Item = std::io::Result<String>>, DaemonDown> {
     let mut stream = connect()?;
     let request = serde_json::to_string(&Request::Events { since }).expect("request serializes");
     stream
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|_| DaemonDown::down())?;
     let reader = BufReader::new(stream);
-    Ok(reader.lines().map(|l| l.expect("event stream line")))
+    Ok(reader.lines())
 }
 
 pub fn exit_code(reply: &Reply) -> u8 {

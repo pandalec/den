@@ -236,16 +236,12 @@ impl RegistryActor {
         let _ = self.cmd.send(RegistryCmd::Wm(event)).await;
     }
 
-    pub async fn launch(&self, session: &str) -> Token {
-        let (reply_tx, reply_rx) = oneshot::channel();
-        self.cmd
-            .send(RegistryCmd::Launch {
-                session: session.to_string(),
-                reply: reply_tx,
-            })
-            .await
-            .expect("registry actor alive");
-        reply_rx.await.expect("registry actor replied")
+    pub async fn launch(&self, session: &str) -> Result<Token, RegistryStopped> {
+        query(&self.cmd, |reply| RegistryCmd::Launch {
+            session: session.to_string(),
+            reply,
+        })
+        .await
     }
 
     pub async fn reconcile(&self, windows: Vec<Window>) {
@@ -257,7 +253,7 @@ impl RegistryActor {
         let _ = self.cmd.send(RegistryCmd::Sweep).await;
     }
 
-    pub async fn focus_query(&self, session: &str) -> FocusDecision {
+    pub async fn focus_query(&self, session: &str) -> Result<FocusDecision, RegistryStopped> {
         query(&self.cmd, |reply| RegistryCmd::FocusQuery {
             session: session.to_string(),
             reply,
@@ -265,20 +261,26 @@ impl RegistryActor {
         .await
     }
 
+    /// Whether the session's window is open; `None` when unknown (no
+    /// registry entry, or the registry stopped).
     pub async fn alive_query(&self, session: &str) -> Option<bool> {
         query(&self.cmd, |reply| RegistryCmd::AliveQuery {
             session: session.to_string(),
             reply,
         })
         .await
+        .ok()
+        .flatten()
     }
 
     #[cfg(test)]
     pub async fn count(&self) -> usize {
-        query(&self.cmd, |reply| RegistryCmd::Count { reply }).await
+        query(&self.cmd, |reply| RegistryCmd::Count { reply })
+            .await
+            .expect("registry actor alive")
     }
 
-    pub async fn stats(&self) -> RegistryStats {
+    pub async fn stats(&self) -> Result<RegistryStats, RegistryStopped> {
         query(&self.cmd, |reply| RegistryCmd::Stats { reply }).await
     }
 
@@ -312,13 +314,21 @@ fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
+/// The registry actor task is gone (it panicked). Requests that need the
+/// registry fail with this instead of panicking their connection task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the window registry stopped; restart dend")]
+pub struct RegistryStopped;
+
 async fn query<T>(
     cmd: &mpsc::Sender<RegistryCmd>,
     make: impl FnOnce(oneshot::Sender<T>) -> RegistryCmd,
-) -> T {
+) -> Result<T, RegistryStopped> {
     let (reply_tx, reply_rx) = oneshot::channel();
-    let _ = cmd.send(make(reply_tx)).await;
-    reply_rx.await.expect("registry actor replied")
+    cmd.send(make(reply_tx))
+        .await
+        .map_err(|_| RegistryStopped)?;
+    reply_rx.await.map_err(|_| RegistryStopped)
 }
 
 #[cfg(test)]
@@ -338,7 +348,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den").await;
+        let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -351,7 +361,7 @@ mod tests {
             .await;
 
         assert_eq!(
-            actor.focus_query("abcd1234-den").await,
+            actor.focus_query("abcd1234-den").await.unwrap(),
             FocusDecision::FocusWindow(WindowId(5))
         );
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(true));
@@ -371,7 +381,7 @@ mod tests {
 
         let bus = EventBus::default();
         let actor = RegistryActor::spawn(state, bus.clone()).await;
-        let token = actor.launch("abcd1234-den").await;
+        let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -455,7 +465,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den").await;
+        let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -470,7 +480,7 @@ mod tests {
 
         let actor2 = actor_with(&state).await;
         assert_eq!(
-            actor2.focus_query("abcd1234-den").await,
+            actor2.focus_query("abcd1234-den").await.unwrap(),
             FocusDecision::FocusWindow(WindowId(3))
         );
     }
@@ -480,9 +490,9 @@ mod tests {
         let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let actor = actor_with(&dir.join("stats.json")).await;
-        assert_eq!(actor.stats().await.last_reconcile_unix, None);
+        assert_eq!(actor.stats().await.unwrap().last_reconcile_unix, None);
         actor.wm_event(WmEvent::Snapshot(vec![])).await;
-        let stats = actor.stats().await;
+        let stats = actor.stats().await.unwrap();
         assert_eq!(stats.entries, 0);
         assert!(stats.last_reconcile_unix.is_some_and(|t| t > 1_700_000_000));
     }
@@ -494,7 +504,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("writes.json");
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den").await;
+        let token = actor.launch("abcd1234-den").await.unwrap();
         actor
             .wm_event(WmEvent::Opened(Window {
                 id: WindowId(3),
@@ -542,7 +552,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        let token = actor.launch("abcd1234-den").await;
+        let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
             .wm_event(WmEvent::Opened(Window {
@@ -556,7 +566,7 @@ mod tests {
         actor.reconcile(vec![]).await;
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(false));
         assert_eq!(
-            actor.focus_query("abcd1234-den").await,
+            actor.focus_query("abcd1234-den").await.unwrap(),
             FocusDecision::Reattach
         );
     }
@@ -569,10 +579,10 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let actor = actor_with(&state).await;
-        actor.launch("abcd1234-den").await;
+        actor.launch("abcd1234-den").await.unwrap();
         actor.sweep().await;
         assert_eq!(
-            actor.focus_query("abcd1234-den").await,
+            actor.focus_query("abcd1234-den").await.unwrap(),
             FocusDecision::Reattach
         );
 

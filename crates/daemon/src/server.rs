@@ -427,10 +427,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     ErrorCode::NotFound,
                     format!("no session matches {wanted}"),
                 )),
-                1 => Ok(Target {
-                    host: Some(host.to_string()),
-                    session: matches.remove(0).split_once('/').unwrap().1.to_string(),
-                }),
+                1 => {
+                    let address = matches.remove(0);
+                    let session = address
+                        .split_once('/')
+                        .map_or(address.as_str(), |(_, name)| name);
+                    Ok(Target {
+                        host: Some(host.to_string()),
+                        session: session.to_string(),
+                    })
+                }
                 _ => Err(ApiError::ambiguous(matches)),
             };
         }
@@ -466,24 +472,24 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             return Ok(Target::local(wanted.to_string()));
         }
-        let remote: Vec<String> = matches
+        let mut remote: Vec<Target> = matches
             .iter()
-            .filter(|(h, _)| h.is_some())
-            .map(|(h, n)| format!("{}/{}", h.clone().unwrap(), n))
+            .filter_map(|(h, n)| {
+                h.as_ref().map(|host| Target {
+                    host: Some(host.clone()),
+                    session: n.clone(),
+                })
+            })
             .collect();
         match remote.len() {
             0 => Err(ApiError::new(
                 ErrorCode::NotFound,
                 format!("no session matches {wanted}"),
             )),
-            1 => {
-                let (host, name) = remote[0].split_once('/').unwrap();
-                Ok(Target {
-                    host: Some(host.to_string()),
-                    session: name.to_string(),
-                })
-            }
-            _ => Err(ApiError::ambiguous(remote)),
+            1 => Ok(remote.remove(0)),
+            _ => Err(ApiError::ambiguous(
+                remote.iter().map(Target::address).collect(),
+            )),
         }
     }
 
@@ -572,7 +578,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| session.to_string());
         let address = target.address();
-        let token = self.registry.launch(&address).await;
+        let token = self.registry.launch(&address).await?;
         let title = crate::token::title_for(&token, &display);
         let attach = match &target.host {
             None => zmx_attach_argv(session, &[], &[], false),
@@ -596,7 +602,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         cmd: &[String],
     ) -> Result<(), ApiError> {
         let address = format!("{host}/{session}");
-        let token = self.registry.launch(&address).await;
+        let token = self.registry.launch(&address).await?;
         let title = crate::token::title_for(&token, display);
         let attach = match dir {
             None => ssh_attach_argv(host, session, labels, cmd),
@@ -689,7 +695,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .split_once('-')
             .map(|(_, d)| d.to_string())
             .unwrap_or_else(|| project.to_string());
-        let token = self.registry.launch(project).await;
+        let token = self.registry.launch(project).await?;
         let tab = match icon {
             Some(icon) => self
                 .config()
@@ -1127,7 +1133,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .await;
         }
         let address = target.address();
-        match self.registry.focus_query(&address).await {
+        match self.registry.focus_query(&address).await? {
             FocusDecision::FocusWindow(id) => {
                 let focused = self.coupler.focus(id).await;
                 tracing::debug!("focus {address}: window {id:?} live, action {focused:?}");
@@ -1231,7 +1237,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         env: Vec<(String, String)>,
         argv: &[String],
     ) -> Result<(), ApiError> {
-        let token = self.registry.launch(session).await;
+        let token = self.registry.launch(session).await?;
         let program = argv
             .first()
             .map(|a| {
@@ -1470,7 +1476,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             None => (name.clone(), vec!["kind=project".to_string()], argv),
                         },
                     };
-                    let token = self.registry.launch(&name).await;
+                    let token = self.registry.launch(&name).await?;
                     let icon = match members.first() {
                         Some(first) => first
                             .labels
@@ -1664,7 +1670,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             Request::DaemonStatus => {
                 let sessions = self.table.read().await.snapshot().len();
-                let stats = self.registry.stats().await;
+                let stats = self.registry.stats().await?;
                 let info = DaemonStatusInfo {
                     protocol_version: PROTOCOL_VERSION,
                     uptime_secs: self.started.elapsed().as_secs(),
@@ -1966,6 +1972,12 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+impl From<crate::actor::RegistryStopped> for ApiError {
+    fn from(error: crate::actor::RegistryStopped) -> Self {
+        ApiError::new(ErrorCode::Io, error.to_string())
+    }
 }
 
 fn remote_error(error: RemoteError) -> ApiError {
@@ -3440,7 +3452,7 @@ mod tests {
             },
         ));
 
-        let token = daemon.registry.launch("abcd1234-den").await;
+        let token = daemon.registry.launch("abcd1234-den").await.unwrap();
         let title = crate::token::title_for(&token, "den");
         daemon
             .registry
@@ -3470,7 +3482,7 @@ mod tests {
     #[tokio::test]
     async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
         let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
-        let token = daemon.registry.launch("abcd1234-den").await;
+        let token = daemon.registry.launch("abcd1234-den").await.unwrap();
         let title = crate::token::title_for(&token, "den");
         daemon
             .registry
@@ -3538,7 +3550,7 @@ mod tests {
                 host_watch: host_tx,
             },
         ));
-        let token = daemon.registry.launch("abcd1234-den").await;
+        let token = daemon.registry.launch("abcd1234-den").await.unwrap();
         let title = crate::token::title_for(&token, "den");
         daemon
             .registry
@@ -4001,7 +4013,7 @@ mod tests {
                 host_watch: host_tx,
             },
         ));
-        let token = daemon.registry.launch(&project).await;
+        let token = daemon.registry.launch(&project).await.unwrap();
         let title = crate::token::title_for(&token, "proj");
         daemon
             .registry
@@ -4377,7 +4389,7 @@ mod tests {
                 host_watch: host_tx,
             },
         ));
-        let token = daemon.registry.launch(&project).await;
+        let token = daemon.registry.launch(&project).await.unwrap();
         let title = crate::token::title_for(&token, "proj");
         daemon
             .registry

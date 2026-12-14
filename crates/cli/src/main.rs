@@ -523,14 +523,23 @@ fn run_events(since: Option<u64>, json: bool) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    let mut out = std::io::stdout().lock();
     for line in stream {
-        if json {
-            println!("{line}");
-        } else {
-            println!("{}", event_line(&line));
+        let line = match line {
+            Ok(line) => line,
+            Err(e) => {
+                eprintln!("den: event stream broke: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        };
+        let text = if json { line } else { event_line(&line) };
+        // A closed pipe (`den events | head`) ends the stream quietly.
+        if writeln!(out, "{text}").and_then(|()| out.flush()).is_err() {
+            return std::process::ExitCode::SUCCESS;
         }
     }
-    std::process::ExitCode::SUCCESS
+    eprintln!("den: event stream ended (dend stopped)");
+    std::process::ExitCode::FAILURE
 }
 
 fn event_line(raw: &str) -> String {
@@ -654,11 +663,18 @@ fn session_has_client(session: &str) -> bool {
         return false;
     }
     let len = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
-    let mut payload = vec![0u8; len];
-    if len < 8 || stream.read_exact(&mut payload).is_err() {
+    // An Info reply is a few dozen bytes; never allocate what a corrupt
+    // header claims.
+    if !(8..=64 * 1024).contains(&len) {
         return false;
     }
-    u64::from_le_bytes(payload[0..8].try_into().unwrap()) > 0
+    let mut payload = vec![0u8; len];
+    if stream.read_exact(&mut payload).is_err() {
+        return false;
+    }
+    let mut clients = [0u8; 8];
+    clients.copy_from_slice(&payload[..8]);
+    u64::from_le_bytes(clients) > 0
 }
 
 fn build_request(command: &Command) -> Result<Option<Request>, String> {
