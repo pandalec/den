@@ -6,11 +6,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 #[derive(Debug, thiserror::Error)]
 pub enum CouplerError {
-    #[error("niri socket unavailable: {0}")]
+    #[error("compositor socket unavailable: {0}")]
     Unavailable(String),
-    #[error("niri protocol error: {0}")]
+    #[error("compositor protocol error: {0}")]
     Protocol(String),
-    #[error("niri action failed: {0}")]
+    #[error("compositor action failed: {0}")]
     ActionFailed(String),
 }
 

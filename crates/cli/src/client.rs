@@ -64,7 +64,7 @@ pub fn request_on(mut stream: UnixStream, request: Request) -> Result<Reply, Dae
 }
 
 pub fn daemon_down_message() -> String {
-    "dend not running — start with `den daemon`".to_string()
+    "dend not running - start with `den daemon`".to_string()
 }
 
 pub fn events_stream(

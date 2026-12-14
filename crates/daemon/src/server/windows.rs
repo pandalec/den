@@ -356,7 +356,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 return Err(ApiError::new(
                     ErrorCode::SpawnFailed,
                     format!(
-                        "project session {} has no window — den open first",
+                        "project session {} has no window - den open first",
                         project.address()
                     ),
                 ));
@@ -607,7 +607,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Err(ApiError::new(
                     ErrorCode::FocusUnverified,
                     format!(
-                        "compositor accepted the focus action for window {} but no focus event followed — the window is alive; another surface may be holding keyboard focus",
+                        "compositor accepted the focus action for window {} but no focus event followed - the window is alive; another surface may be holding keyboard focus",
                         id.0
                     ),
                 ))

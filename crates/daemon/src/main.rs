@@ -42,7 +42,7 @@ async fn run() -> Result<(), String> {
 
     if socket.exists() && UnixStream::connect(&socket).is_ok() {
         return Err(format!(
-            "socket {} answers — another dend is running; refusing takeover",
+            "socket {} answers - another dend is running; refusing takeover",
             socket.display()
         ));
     }

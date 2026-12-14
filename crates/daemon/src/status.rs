@@ -1,4 +1,5 @@
 use crate::bus::EventBus;
+use crate::sync::LockExt;
 use async_trait::async_trait;
 use den_protocol::Event;
 use std::collections::HashMap;
@@ -202,7 +203,7 @@ impl StatusTracker {
         let wanted: std::collections::HashSet<&str> =
             tool_sessions.iter().map(String::as_str).collect();
         for name in tool_sessions.iter() {
-            if inner.tails.lock().expect("tails lock").contains_key(name) {
+            if inner.tails.lock_or_recover().contains_key(name) {
                 continue;
             }
             let Some(stream) = inner.spawner.spawn(name).await else {
@@ -222,7 +223,7 @@ impl StatusTracker {
                     StatusTracker::tail_loop(task_inner, stream, &task_name, id).await;
                 }
             });
-            inner.tails.lock().expect("tails lock").insert(
+            inner.tails.lock_or_recover().insert(
                 name.clone(),
                 Tail {
                     id,
@@ -234,10 +235,9 @@ impl StatusTracker {
         }
         inner
             .statuses
-            .lock()
-            .expect("statuses lock")
+            .lock_or_recover()
             .retain(|name, _| wanted.contains(name.as_str()));
-        let mut tails = inner.tails.lock().expect("tails lock");
+        let mut tails = inner.tails.lock_or_recover();
         tails.retain(|name, tail| {
             if wanted.contains(name.as_str()) {
                 true
@@ -249,12 +249,7 @@ impl StatusTracker {
     }
 
     pub fn get(&self, session: &str) -> Option<String> {
-        self.inner
-            .statuses
-            .lock()
-            .expect("statuses lock")
-            .get(session)
-            .cloned()
+        self.inner.statuses.lock_or_recover().get(session).cloned()
     }
 
     /// Whether a `zmx list` started at `listed_at` counted den's own tail of
@@ -263,22 +258,20 @@ impl StatusTracker {
     pub fn counted_in_listing(&self, session: &str, listed_at: std::time::Instant) -> bool {
         self.inner
             .tails
-            .lock()
-            .expect("tails lock")
+            .lock_or_recover()
             .get(session)
             .is_some_and(|tail| tail.connected_at <= listed_at)
     }
 
     #[cfg(test)]
     pub fn tail_count(&self) -> usize {
-        self.inner.tails.lock().expect("tails lock").len()
+        self.inner.tails.lock_or_recover().len()
     }
 
     pub fn all(&self) -> std::collections::BTreeMap<String, String> {
         self.inner
             .statuses
-            .lock()
-            .expect("statuses lock")
+            .lock_or_recover()
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect()
@@ -302,7 +295,7 @@ impl StatusTracker {
                     buf.extend_from_slice(&raw[..n]);
                     for status in extract_statuses(&mut buf) {
                         let changed = {
-                            let mut statuses = inner.statuses.lock().expect("statuses lock");
+                            let mut statuses = inner.statuses.lock_or_recover();
                             if statuses.get(session) == Some(&status) {
                                 false
                             } else {
@@ -321,7 +314,7 @@ impl StatusTracker {
                 }
             }
         }
-        let mut tails = inner.tails.lock().expect("tails lock");
+        let mut tails = inner.tails.lock_or_recover();
         // Only remove our own entry: a newer tail may have replaced it.
         if tails.get(session).is_some_and(|t| t.id == id) {
             tails.remove(session);

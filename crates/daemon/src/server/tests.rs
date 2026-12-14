@@ -1764,7 +1764,7 @@ async fn focus_tailed_but_detached_tool_reattaches_as_a_tab() {
     assert_eq!(launches.len(), 1, "reattach launch");
     assert_eq!(
         launches[0][1], "+new-tab",
-        "a tail-only client is not a live tab — must reattach"
+        "a tail-only client is not a live tab - must reattach"
     );
 }
 

@@ -11,6 +11,7 @@ use crate::sessions::{
     Sessions, ZmxSession, ensure_socket_parents, ghostty_argv, ghostty_tab_argv, zmx_attach_argv,
 };
 use crate::status::{StatusTracker, ZmxIpcTailSpawner};
+use crate::sync::LockExt;
 use den_protocol::{
     ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
     SessionKind,
@@ -191,7 +192,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// Starts the background restore worker (once; later calls are no-ops).
     pub fn start_background(self: &Arc<Self>) {
-        let Some(mut rx) = self.restore_rx.lock().expect("restore rx lock").take() else {
+        let Some(mut rx) = self.restore_rx.lock_or_recover().take() else {
             return;
         };
         let daemon = Arc::clone(self);
@@ -361,7 +362,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// A successful poll of `host`.
     pub async fn host_poll_ok(&self, host: &str, sessions: Vec<ZmxSession>) {
         let recovered = {
-            let mut health = self.host_health.lock().expect("host health lock");
+            let mut health = self.host_health.lock_or_recover();
             let entry = health_entry(&mut health, host);
             let recovered = !entry.reachable && entry.error.is_some();
             entry.reachable = true;
@@ -380,7 +381,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// "new" a poll later); `daemon status` reports the host unreachable.
     pub fn host_poll_failed(&self, host: &str, error: &str) {
         let first = {
-            let mut health = self.host_health.lock().expect("host health lock");
+            let mut health = self.host_health.lock_or_recover();
             let entry = health_entry(&mut health, host);
             let first = entry.error.is_none();
             entry.reachable = false;

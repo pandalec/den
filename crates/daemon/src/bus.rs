@@ -1,3 +1,4 @@
+use crate::sync::LockExt;
 use den_protocol::Event;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -50,7 +51,7 @@ impl EventBus {
     }
 
     pub fn publish(&self, make: impl FnOnce(u64) -> Event) -> Event {
-        let mut state = self.inner.state.lock().expect("bus lock");
+        let mut state = self.inner.state.lock_or_recover();
         let seq = state.next_seq;
         state.next_seq += 1;
         let event = make(seq);
@@ -69,12 +70,12 @@ impl EventBus {
 
     #[cfg(test)]
     pub fn latest_seq(&self) -> u64 {
-        self.inner.state.lock().expect("bus lock").next_seq - 1
+        self.inner.state.lock_or_recover().next_seq - 1
     }
 
     pub fn subscribe(&self, since: Option<u64>) -> Subscription {
         let since = since.unwrap_or(0);
-        let state = self.inner.state.lock().expect("bus lock");
+        let state = self.inner.state.lock_or_recover();
         let latest = state.next_seq - 1;
         let (gap, replay) = if since > latest {
             (

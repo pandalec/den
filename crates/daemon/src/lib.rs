@@ -13,6 +13,7 @@ pub mod remote;
 pub mod server;
 pub mod sessions;
 mod status;
+mod sync;
 mod token;
 mod zmx_ipc;
 

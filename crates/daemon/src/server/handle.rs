@@ -431,8 +431,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                     hosts: self
                         .host_health
-                        .lock()
-                        .expect("host health lock")
+                        .lock_or_recover()
                         .values()
                         .cloned()
                         .collect(),
@@ -502,7 +501,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     if target.host.is_some() {
                         return Err(ApiError::new(
                             ErrorCode::Unsupported,
-                            "remote status tailing is post-v1 — the panel reads remote state from the poll table",
+                            "remote status tailing is post-v1 - the panel reads remote state from the poll table",
                         ));
                     }
                     Ok(Reply::ok(serde_json::json!({
@@ -520,7 +519,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 if target.host.is_some() {
                     return Err(ApiError::new(
                         ErrorCode::Unsupported,
-                        "remote env reads are post-v1 — use the poll table",
+                        "remote env reads are post-v1 - use the poll table",
                     ));
                 }
                 let value = self
@@ -762,7 +761,7 @@ static DIRS_CACHE: DirsCache = std::sync::Mutex::new(None);
 
 pub(super) async fn scan_dirs() -> Vec<String> {
     let home = std::env::var_os("HOME").unwrap_or_default();
-    if let Some((cached_home, at, dirs)) = DIRS_CACHE.lock().expect("dirs cache lock").as_ref()
+    if let Some((cached_home, at, dirs)) = DIRS_CACHE.lock_or_recover().as_ref()
         && *cached_home == home
         && at.elapsed() < DIRS_TTL
     {
@@ -771,8 +770,7 @@ pub(super) async fn scan_dirs() -> Vec<String> {
     let walked = walk_home(home.clone()).await;
     match walked {
         Ok(dirs) => {
-            *DIRS_CACHE.lock().expect("dirs cache lock") =
-                Some((home, std::time::Instant::now(), dirs.clone()));
+            *DIRS_CACHE.lock_or_recover() = Some((home, std::time::Instant::now(), dirs.clone()));
             dirs
         }
         // A failed scan is not cached: the next request retries.

@@ -604,7 +604,7 @@ impl SshRemotes {
             .await?;
         if local_arch != stdout_string(&remote_arch) {
             return Err(RemoteError::Failed(format!(
-                "arch mismatch: local {local_arch} vs {host} {} — install zmx there manually",
+                "arch mismatch: local {local_arch} vs {host} {} - install zmx there manually",
                 stdout_string(&remote_arch)
             )));
         }

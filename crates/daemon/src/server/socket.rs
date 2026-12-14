@@ -11,7 +11,7 @@ pub async fn serve<S: Sessions + 'static>(
         match UnixStream::connect(socket_path).await {
             Ok(_) => {
                 return Err(format!(
-                    "socket {} answers — another dend is running; refusing takeover",
+                    "socket {} answers - another dend is running; refusing takeover",
                     socket_path.display()
                 ));
             }

@@ -21,7 +21,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             if !self.host_state.hosts.read().await.contains(host) {
                 return Err(ApiError::new(
                     ErrorCode::NotFound,
-                    format!("no registered host {host} — `den host add {host}` first"),
+                    format!("no registered host {host} - `den host add {host}` first"),
                 ));
             }
             let host_sessions = table.host_table(host).ok_or_else(|| {
@@ -194,7 +194,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.host_state.hosts.read().await.contains(host) {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("host {host} is not registered — `den host add {host}` first"),
+                format!("host {host} is not registered - `den host add {host}` first"),
             ));
         }
         let remote_path = self
