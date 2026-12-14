@@ -123,12 +123,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut expanded: Vec<Target> = Vec::new();
         for target in targets {
             let root = &target.session;
-            let candidates: Vec<ZmxSession> = match &target.host {
-                None => table.local.clone(),
-                Some(host) => table.host_table(host).cloned().unwrap_or_default(),
+            let candidates: &[ZmxSession] = match &target.host {
+                None => &table.local,
+                Some(host) => table.host_table(host).map_or(&[], Vec::as_slice),
             };
             for session in candidates {
-                if naming::is_member(&session, root) {
+                if naming::is_member(session, root) {
                     let expanded_target = Target {
                         host: target.host.clone(),
                         session: session.name.clone(),
