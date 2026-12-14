@@ -1,6 +1,6 @@
 use crate::sessions::{ZmxSession, parse_list, zmx_attach_argv};
 use den_protocol::CaptureFormat;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -558,7 +558,17 @@ impl SshRemotes {
                 "host keys of {host} do not match the confirmed fingerprint {confirmed}"
             )));
         };
-        if !self.host_key_known(&target).await {
+        if target.known_hosts == Path::new("/dev/null") {
+            // The user's ssh config throws known_hosts away for this host
+            // (`UserKnownHostsFile /dev/null`, usually with
+            // `StrictHostKeyChecking no`): there is nowhere to pin the key,
+            // and plain ssh checks nothing either. That is the user's
+            // choice; den does not override it, but says so.
+            warnings.push(format!(
+                "your ssh config sends known_hosts for {host} to /dev/null: the key you \
+                 confirmed is not pinned, and ssh will not check the host key for this host"
+            ));
+        } else if !self.host_key_known(&target).await {
             pin_host_key(&target, key).map_err(|e| {
                 RemoteError::Failed(format!(
                     "cannot record the host key in {}: {e}",

@@ -260,6 +260,11 @@ den matches hosts by the exact string that you registered. If you added
 4. It copies your local `zmx` binary and the Ghostty terminfo to the host
    (same CPU architecture only; otherwise install zmx there yourself).
 
+If your ssh config sends `known_hosts` to `/dev/null` for a host (often with
+`StrictHostKeyChecking no`, for lab networks), `den host add` cannot pin the
+key. It registers the host anyway and warns you: ssh checks no host key for
+that host, with or without den. den does not change this.
+
 Daemon-side ssh calls use `BatchMode=yes`. A host that needs a password
 prompt shows up as unreachable and does not hang. Remote sessions show
 liveness but no working/blocked status.

@@ -1141,6 +1141,39 @@ async fn host_add_pins_the_confirmed_key_of_an_unknown_host() {
 }
 
 #[tokio::test]
+async fn host_add_accepts_a_host_whose_ssh_config_discards_known_hosts() {
+    // `UserKnownHostsFile /dev/null`: nothing to pin, nothing to fail on.
+    let mut responses = host_key_responses(Some(Path::new("/dev/null")));
+    responses.extend([
+        ("loginctl", ok_output("Linger=yes")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+        },
+    )
+    .await
+    else {
+        panic!("host-add failed");
+    };
+    assert_eq!(value["registered"], true);
+    let warnings = value["warnings"].to_string();
+    assert!(warnings.contains("/dev/null"), "{warnings}");
+    assert!(
+        daemon
+            .host_state
+            .hosts
+            .read()
+            .await
+            .contains("panda@newhost.de")
+    );
+}
+
+#[tokio::test]
 async fn host_add_refuses_fingerprint_mismatch() {
     let daemon = remote_daemon(host_key_responses(None)).await;
     let reply = ask(
