@@ -30,6 +30,67 @@ pub enum RegistryCmd {
     Drop {
         session: String,
     },
+    Flush {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// How long the persister collects state changes before one write.
+const PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
+
+enum Persist {
+    Save(Vec<u8>),
+    Flush(oneshot::Sender<()>),
+}
+
+/// Writes registry snapshots off the async runtime (atomic write plus
+/// fsync), coalescing bursts into one write of the newest snapshot. Every
+/// write goes through this one task, so writes never race each other.
+async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
+    let mut closed = false;
+    while !closed {
+        let mut latest: Option<Vec<u8>> = None;
+        let mut flushes: Vec<oneshot::Sender<()>> = Vec::new();
+        match rx.recv().await {
+            Some(Persist::Save(bytes)) => latest = Some(bytes),
+            Some(Persist::Flush(reply)) => flushes.push(reply),
+            None => return,
+        }
+        if flushes.is_empty() {
+            let window = tokio::time::sleep(PERSIST_INTERVAL);
+            tokio::pin!(window);
+            loop {
+                tokio::select! {
+                    () = &mut window => break,
+                    msg = rx.recv() => match msg {
+                        Some(Persist::Save(bytes)) => latest = Some(bytes),
+                        Some(Persist::Flush(reply)) => {
+                            flushes.push(reply);
+                            break;
+                        }
+                        None => {
+                            closed = true;
+                            break;
+                        }
+                    },
+                }
+            }
+        }
+        if let Some(bytes) = latest {
+            let path = path.clone();
+            let written =
+                tokio::task::spawn_blocking(move || crate::fsutil::write_atomic(&path, &bytes))
+                    .await;
+            match written {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!("cannot persist the registry: {e}"),
+                Err(e) => tracing::warn!("registry persist task failed: {e}"),
+            }
+        }
+        for reply in flushes {
+            let _ = reply.send(());
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -42,11 +103,15 @@ impl RegistryActor {
     pub async fn spawn(state_path: PathBuf, bus: EventBus) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
         let (focus_tx, focus_rx) = watch::channel(None);
-        let mut registry = Registry::load_or_quarantine(&state_path);
+        let registry = Registry::load_or_quarantine(&state_path);
         let actor = Self {
             cmd: cmd_tx,
             focus_watch: focus_rx,
         };
+        let (persist_tx, persist_rx) = mpsc::unbounded_channel();
+        tokio::spawn(persist_loop(state_path, persist_rx));
+        let mut saved = registry.persisted().clone();
+        let mut registry = registry;
         tokio::spawn(async move {
             let mut ticker =
                 tokio::time::interval(std::time::Duration::from_millis(GRACE_WINDOW_MS / 2));
@@ -56,7 +121,9 @@ impl RegistryActor {
                     _ = ticker.tick() => Some(RegistryCmd::Sweep),
                     cmd = cmd_rx.recv() => cmd,
                 };
-                let mut persist = false;
+                // Set by commands that may change persisted state; whether
+                // they did is checked against the last saved state.
+                let mut maybe_changed = false;
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
                         let cores = registry.on_event(&event);
@@ -89,7 +156,7 @@ impl RegistryActor {
                                 | CoreEvent::PendingExpired { .. } => {}
                             }
                         }
-                        persist = true;
+                        maybe_changed = true;
                     }
                     Some(RegistryCmd::Launch {
                         session,
@@ -99,16 +166,15 @@ impl RegistryActor {
                         let token = Token::generate();
                         registry.register_launch(&session, token, &display, now_unix_ms());
                         let _ = reply.send(token);
-                        persist = true;
+                        maybe_changed = true;
                     }
                     Some(RegistryCmd::Sweep) => {
-                        if !registry.sweep_expired(now_unix_ms()).is_empty() {
-                            persist = true;
-                        }
+                        // Expiry only moves runtime state (pending launches).
+                        registry.sweep_expired(now_unix_ms());
                     }
                     Some(RegistryCmd::Reconcile(windows)) => {
                         registry.reconcile(&windows);
-                        persist = true;
+                        maybe_changed = true;
                     }
                     Some(RegistryCmd::FocusQuery { session, reply }) => {
                         let _ = reply.send(registry.focus(&session));
@@ -121,15 +187,23 @@ impl RegistryActor {
                     }
                     Some(RegistryCmd::Drop { session }) => {
                         registry.retain_sessions(&|name| name != session);
-                        persist = true;
+                        maybe_changed = true;
                     }
-                    None => {
-                        let _ = registry.save(&state_path);
-                        break;
+                    Some(RegistryCmd::Flush { reply }) => {
+                        let _ = persist_tx.send(Persist::Flush(reply));
                     }
+                    // Dropping persist_tx lets the persister write what is
+                    // queued and stop.
+                    None => break,
                 }
-                if persist {
-                    let _ = registry.save(&state_path);
+                if maybe_changed && registry.persisted() != &saved {
+                    match registry.to_json() {
+                        Ok(bytes) => {
+                            saved = registry.persisted().clone();
+                            let _ = persist_tx.send(Persist::Save(bytes));
+                        }
+                        Err(e) => tracing::warn!("cannot serialize the registry: {e}"),
+                    }
                 }
             }
         });
@@ -183,6 +257,19 @@ impl RegistryActor {
 
     pub async fn count(&self) -> usize {
         query(&self.cmd, |reply| RegistryCmd::Count { reply }).await
+    }
+
+    /// Waits until every state change so far is on disk.
+    pub async fn flush(&self) {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        if self
+            .cmd
+            .send(RegistryCmd::Flush { reply: reply_tx })
+            .await
+            .is_ok()
+        {
+            let _ = reply_rx.await;
+        }
     }
 
     pub async fn drop_session(&self, session: &str) {
@@ -246,6 +333,7 @@ mod tests {
         );
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(true));
 
+        actor.flush().await;
         let raw = std::fs::read_to_string(&state).unwrap();
         assert!(raw.contains("abcd1234-den"));
         assert!(raw.contains(&token.to_string()));
@@ -355,13 +443,57 @@ mod tests {
                 focused: false,
             }))
             .await;
-        actor.count().await; // barrier: the open is processed and persisted
+        actor.flush().await;
 
         let actor2 = actor_with(&state).await;
         assert_eq!(
             actor2.focus_query("abcd1234-den").await,
             FocusDecision::FocusWindow(WindowId(3))
         );
+    }
+
+    #[tokio::test]
+    async fn only_real_state_changes_are_written() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = crate::testutil::unique_dir("actor");
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = dir.join("writes.json");
+        let actor = actor_with(&state).await;
+        let token = actor.launch("abcd1234-den", "den").await;
+        actor
+            .wm_event(WmEvent::Opened(Window {
+                id: WindowId(3),
+                title: title_for(&token, "den"),
+                app_id: None,
+                workspace: None,
+                focused: false,
+            }))
+            .await;
+        actor.flush().await;
+        // Every write replaces the file (atomic rename): a new inode.
+        let inode = std::fs::metadata(&state).unwrap().ino();
+        for i in 0..50 {
+            actor
+                .wm_event(WmEvent::TitleChanged {
+                    id: WindowId(3),
+                    title: format!("spinner {i}"),
+                })
+                .await;
+            actor
+                .wm_event(WmEvent::FocusChanged {
+                    id: Some(WindowId(3)),
+                })
+                .await;
+        }
+        actor.flush().await;
+        assert_eq!(
+            std::fs::metadata(&state).unwrap().ino(),
+            inode,
+            "title and focus changes are not persisted state"
+        );
+        actor.wm_event(WmEvent::Closed(WindowId(3))).await;
+        actor.flush().await;
+        assert_ne!(std::fs::metadata(&state).unwrap().ino(), inode);
     }
 
     #[tokio::test]

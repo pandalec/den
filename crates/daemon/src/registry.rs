@@ -42,8 +42,6 @@ pub struct Entry {
     #[allow(dead_code)]
     pub display: String,
     #[serde(default)]
-    pub title: String,
-    #[serde(default)]
     pub launched_at: u64,
 }
 
@@ -124,8 +122,18 @@ impl Registry {
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let raw = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        crate::fsutil::write_atomic(path, &raw)
+        crate::fsutil::write_atomic(path, &self.to_json()?)
+    }
+
+    /// The persisted form (entries only; pending launches and focus are
+    /// runtime state).
+    pub fn to_json(&self) -> std::io::Result<Vec<u8>> {
+        serde_json::to_vec_pretty(self).map_err(std::io::Error::other)
+    }
+
+    /// What `save` writes, for change detection.
+    pub fn persisted(&self) -> &HashMap<String, Entry> {
+        &self.entries
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -170,7 +178,6 @@ impl Registry {
                 backend: String::new(),
                 window: None,
                 display: display.to_string(),
-                title: String::new(),
                 launched_at: now,
             },
         );
@@ -178,24 +185,14 @@ impl Registry {
 
     pub fn on_event(&mut self, event: &WmEvent) -> Vec<CoreEvent> {
         match event {
-            WmEvent::Opened(w) => {
-                if let Some(e) = self.entries.values_mut().find(|e| e.window == Some(w.id)) {
-                    e.title = w.title.clone();
-                }
-                match self.correlate(w.id, &w.title) {
-                    Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
-                    None => Vec::new(),
-                }
-            }
-            WmEvent::TitleChanged { id, title } => {
-                if let Some(e) = self.entries.values_mut().find(|e| e.window == Some(*id)) {
-                    e.title = title.clone();
-                }
-                match self.correlate(*id, title) {
-                    Some(session) => vec![CoreEvent::WindowOpened { session, id: *id }],
-                    None => Vec::new(),
-                }
-            }
+            WmEvent::Opened(w) => match self.correlate(w.id, &w.title) {
+                Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
+                None => Vec::new(),
+            },
+            WmEvent::TitleChanged { id, title } => match self.correlate(*id, title) {
+                Some(session) => vec![CoreEvent::WindowOpened { session, id: *id }],
+                None => Vec::new(),
+            },
             WmEvent::Closed(id) => {
                 let mut out = Vec::new();
                 for e in self.entries.values_mut() {
@@ -237,7 +234,6 @@ impl Registry {
             && e.token == token
         {
             e.window = Some(id);
-            e.title = title.to_string();
             return Some(p.session);
         }
         if let Some(e) = self
@@ -246,7 +242,6 @@ impl Registry {
             .find(|e| e.token == token && e.window.is_none())
         {
             e.window = Some(id);
-            e.title = title.to_string();
             return Some(e.session.clone());
         }
         None
@@ -468,7 +463,6 @@ mod tests {
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
-        assert_eq!(r.entry("abcd1234-proj").unwrap().title, "fish");
     }
 
     #[test]
@@ -548,13 +542,12 @@ mod tests {
     }
 
     #[test]
-    fn opened_again_after_correlation_updates_title() {
+    fn opened_again_after_correlation_keeps_the_mapping() {
         let mut r = Registry::new();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
         let new_title = format!("{title} [build]");
         r.on_event(&WmEvent::Opened(window(5, &new_title)));
-        assert_eq!(r.entry("abcd1234-proj").unwrap().title, new_title);
         assert_eq!(
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))

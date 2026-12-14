@@ -203,6 +203,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub async fn shutdown(&self) {
         self.status.update_table(Vec::new()).await;
+        self.registry.flush().await;
     }
 
     /// Re-lists local zmx sessions and swaps the table in. Every refresh
