@@ -67,7 +67,7 @@ The payload of `ok` depends on the op:
 | --- | --- |
 | `list` | array of session objects (below) |
 | `focus`, `attach` | `{"session", "host"}` |
-| `open`, `tool`, `ssh` | `{"session", "existing"}` |
+| `open`, `tool`, `ssh` | `{"session", "existing"}`; remote targets add `"host"`; `open` with `"attach": true` may return an `attach` object instead (below) |
 | `restore` | `{"restored": [...], "errors": [...]}` |
 | `kill` | `{"killed": [...]}` |
 | `status` | without `session`: `{"<session>": "<status>"}`; with: `{"session", "status"}` |
@@ -78,6 +78,14 @@ The payload of `ok` depends on the op:
 | `config-reload` | `{"path", "notes": [...]}` |
 | `daemon-status` | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}` |
 | `env` | `{"value"}` |
+
+The `attach` object: `open` with `"attach": true` means "the client is a
+terminal and will host the session itself". When the project has no live
+window, dend does not spawn one; it returns
+`{"session", "existing", "attach": {"session", "dir", "labels", "argv", "title"}}`
+and the client runs `zmx attach [--labels <labels>] <session> den gate -- <argv>`
+in `dir`, in its own terminal (the CLI does exactly that). A client that wants dend to open a
+window should send `"attach": false`.
 
 Session object (`list`): `name`, `kind` (`project`, `tool`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
@@ -95,10 +103,10 @@ not know and treat them like `io`.
 | --- | --- | --- |
 | `ambiguous` | address matched several sessions (`matches` lists them) | 3 |
 | `not-found` | no such session | 1 |
-| `no-session` | project has no session to attach to | 1 |
+| `no-session` | reserved: declared and mapped to exit code 1, but dend does not send it today | 1 |
 | `unreachable-host` | remote host did not answer | 2 |
 | `spawn-failed` | the terminal or program could not be started | 1 |
-| `not-provisioned` | zmx is missing on the host | 1 |
+| `not-provisioned` | `host-add` scanned a host key that does not match the confirmed fingerprint (the name is historical) | 1 |
 | `unsupported` | the op does not apply (for example a remote `env` read) | 1 |
 | `focus-unverified` | the compositor accepted the focus but no focus event followed | 1 |
 | `invalid-argument` | bad directory, host name or config | 1 |

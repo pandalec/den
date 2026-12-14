@@ -1,4 +1,4 @@
-# den - a niri-native session multiplexer over zmx + Ghostty
+# den - a niri-native session manager over zmx + Ghostty
 
 **den** - where the panda's sessions live while it's away. The daemon is
 `dend`. Design doc, v1 - implemented. Where this text and the code
@@ -559,9 +559,9 @@ variables are not forwarded over ssh.
    interpolated strings. Remote (ssh forces one command string): a single
    shell-quoting function (`sh_quote`, `remote.rs`) for every remote command.
    It is tested with hostile names (`$(x)`, `;`, backticks, quotes, newlines,
-   a leading `=`) executed through sh, bash, dash, zsh and fish - not a
-   property test, but an exhaustive payload list across the shells ssh may
-   hand the command to.
+   a leading `=`) executed through whichever of sh, bash, dash, zsh and fish
+   are installed (a missing shell is skipped, so CI may cover fewer) - a
+   fixed payload list, not a property test.
 2. **Binary supply chain.** `den host add` uploads zmx to the host. den
    never downloads anything: it copies the zmx binary already installed on
    the machine running dend (`command -v zmx`), so the trust root is the
@@ -569,7 +569,7 @@ variables are not forwarded over ssh.
    push is same-architecture only (a local/remote `uname -m` mismatch is a
    hard error telling the user to install zmx on the host manually), there
    is no hash table inside den, and a compromised local zmx is pushed as
-   is. An existing remote zmx is not silently overwritten.
+   is. If zmx is already on the host (`command -v zmx`), nothing is pushed.
 3. **Permission by umask.** The bug class that CI umask differences expose.
    `den.sock` explicitly `0600`; mountpoints created `0700` by den itself,
    verified empty and not a symlink before mounting (mount-over-symlink

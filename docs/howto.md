@@ -82,8 +82,8 @@ Exit codes: 0 ok, 1 error, 2 host unreachable, 3 ambiguous address (the
 matches are printed).
 
 Inside a den-managed session `DEN_SESSION`, `DEN_PROJECT` and `DEN_KIND` are
-set, so a program there can call `den tool lazygit` without a directory and
-land in its own project's window.
+set, so a program there can call `den tool lazygit` and get a tab in its own
+project's window (the tool starts in the current directory).
 
 ## Use your own editor and tools
 
@@ -126,11 +126,15 @@ With `-- argv` the tab runs that command under the given name. Calling
 
 ### Open a set of tools with every project
 
-`[[project.autostart]]` lists the tools den starts whenever it opens a project
-that has no live sessions (`den open` without `-- cmd`, and `den restore`).
-The first entry becomes the window's first tab, the others follow as tabs.
-When autostart is configured it replaces `[launcher] command`; `den open dir
--- cmd` always bypasses both.
+`[[project.autostart]]` lists the tools den starts when it opens a project
+that has no live sessions. The first entry becomes the window's first tab,
+the others follow as tabs. When autostart is configured it replaces
+`[launcher] command`; `den open dir -- cmd` always bypasses both.
+
+Which entries start depends on how you ask: `den restore` and `den open`
+from a panel or key binding (no terminal) start every entry. `den open` run
+inside a terminal attaches only the first entry in that terminal; the other
+tools are opened later with `den tool` or `den restore`.
 
 ```toml
 [[project.autostart]]
@@ -196,7 +200,7 @@ unnoticed - run `den config check` after every edit.
 | `[launcher] command` | `"nvim"` | program for new project sessions (one word) |
 | `[tab_title] mode` | `"tool"` | `keep`, `tool` or `icon` |
 | `[tab_title.icons]` | empty | map of tool name to icon text |
-| `[[project.autostart]] name, cmd` | none | tools started by `den restore` for an empty project |
+| `[[project.autostart]] name, cmd` | none | tools started when a project with no live sessions is opened |
 
 Other files den uses:
 
@@ -214,10 +218,13 @@ den adds no credentials and opens no ports.
 ```
 den host add panda@server       # once per host
 den ssh panda@server            # a shell that lives in the server's zmx
-den open server:~/Git/proj      # a project on the server
-den list --host server
-den focus server/<session>
+den open panda@server:~/Git/proj      # a project on the server
+den list --host panda@server
+den focus panda@server/<session>
 ```
+
+Hosts are matched by the exact string you registered: if you added
+`panda@server`, every later command uses `panda@server`, not `server`.
 
 `den host add`:
 
@@ -236,7 +243,7 @@ liveness but no working/blocked status.
 Using two PCs: run `den host add` on each side. Session names embed a hash of
 the absolute project path, so `den open proj` finds the other machine's
 session only if the project lives at the same absolute path on both. Otherwise
-address it explicitly (`den focus pcA/<session>`).
+address it explicitly (`den focus user@pcA/<session>`).
 
 ## Status badges for your tools
 

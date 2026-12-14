@@ -6,11 +6,7 @@ use den_protocol::{CaptureFormat, ErrorCode, Reply, Request};
 use std::io::{IsTerminal, Read, Write};
 
 #[derive(Parser)]
-#[command(
-    name = "den",
-    version,
-    about = "niri-native session multiplexer client"
-)]
+#[command(name = "den", version, about = "niri-native session manager client")]
 struct Cli {
     #[command(subcommand)]
     command: Command,
