@@ -1,7 +1,7 @@
 mod client;
 
 use clap::{Parser, Subcommand};
-use client::{daemon_down_message, events_stream, exit_code, print_reply, request};
+use client::{events_stream, exit_code, print_reply, request};
 use den_protocol::{CaptureFormat, ErrorCode, Reply, Request};
 use std::io::{IsTerminal, Read, Write};
 
@@ -169,8 +169,8 @@ fn main() -> std::process::ExitCode {
     );
     let reply = match request(req) {
         Ok(reply) => reply,
-        Err(_) => {
-            eprintln!("den: {}", daemon_down_message());
+        Err(down) => {
+            eprintln!("den: {down}");
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -377,8 +377,8 @@ fn run_host_add(user_at_host: &str, fingerprint: Option<&str>) -> std::process::
         // Without a fingerprint the daemon only scans the host keys (as ssh
         // will connect: ~/.ssh/config applies) and returns them unconfirmed.
         None => match send(None) {
-            Err(_) => {
-                eprintln!("den: {}", daemon_down_message());
+            Err(down) => {
+                eprintln!("den: {down}");
                 return std::process::ExitCode::FAILURE;
             }
             Ok(Reply::Err(error)) if error.code == ErrorCode::Unconfirmed => {
@@ -395,8 +395,8 @@ fn run_host_add(user_at_host: &str, fingerprint: Option<&str>) -> std::process::
     };
     match send(Some(fingerprint)) {
         Ok(reply) => print_host_add(user_at_host, &reply),
-        Err(_) => {
-            eprintln!("den: {}", daemon_down_message());
+        Err(down) => {
+            eprintln!("den: {down}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -461,8 +461,8 @@ fn confirm_host_keys(user_at_host: &str, keys: &[String]) -> Result<String, Stri
 fn run_events(since: Option<u64>, json: bool) -> std::process::ExitCode {
     let stream = match events_stream(since) {
         Ok(stream) => stream,
-        Err(_) => {
-            eprintln!("den: {}", daemon_down_message());
+        Err(down) => {
+            eprintln!("den: {down}");
             return std::process::ExitCode::FAILURE;
         }
     };
@@ -736,8 +736,8 @@ fn pick() -> Result<Option<Request>, String> {
         host: None,
     }) {
         Ok(reply) => reply,
-        Err(_) => {
-            eprintln!("den: {}", daemon_down_message());
+        Err(down) => {
+            eprintln!("den: {down}");
             std::process::exit(1);
         }
     };

@@ -1998,14 +1998,34 @@ pub async fn serve<S: Sessions + 'static>(
     let listener = UnixListener::bind(socket_path).map_err(|e| e.to_string())?;
     let perms = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
+    let uid = den_protocol::socket::current_uid().map_err(|e| e.to_string())?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
     daemon.start_background();
     spawn_window_open_restore(daemon.clone());
     loop {
-        let (stream, _) = match listener.accept().await {
-            Ok(s) => s,
-            Err(e) => return Err(e.to_string()),
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            // Transient (EMFILE, ECONNABORTED, ...): one failed accept must
+            // not take the daemon down.
+            Err(e) => {
+                tracing::warn!("accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
         };
+        // Requests can open windows and run commands: only this user may
+        // talk to the daemon, whatever the socket's file mode says.
+        match stream.peer_cred() {
+            Ok(cred) if cred.uid() == uid => {}
+            Ok(cred) => {
+                tracing::warn!("refused a connection from uid {}", cred.uid());
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!("refused a connection without peer credentials: {e}");
+                continue;
+            }
+        }
         let daemon = daemon.clone();
         tokio::spawn(async move {
             let (rd, mut wr) = stream.into_split();

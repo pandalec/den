@@ -1,25 +1,49 @@
 use den_protocol::{Reply, Request};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 
-pub fn socket_path() -> PathBuf {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    socket_path_in(&runtime)
-}
-
-fn socket_path_in(runtime: &std::path::Path) -> PathBuf {
-    runtime.join("den.sock")
-}
-
+/// The daemon cannot be reached, or must not be trusted.
 #[derive(Debug)]
-pub struct DaemonDown;
+pub struct DaemonDown {
+    /// Set when a socket exists but failed the ownership checks.
+    untrusted: Option<String>,
+}
+
+impl DaemonDown {
+    fn down() -> Self {
+        Self { untrusted: None }
+    }
+}
+
+impl std::fmt::Display for DaemonDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.untrusted {
+            Some(why) => write!(f, "{why}"),
+            None => write!(f, "{}", daemon_down_message()),
+        }
+    }
+}
+
+/// Connects to the daemon after checking that the socket and its directory
+/// belong to this user: replies can make the CLI run commands.
+fn connect() -> Result<UnixStream, DaemonDown> {
+    let path = den_protocol::socket::socket_path().map_err(|e| DaemonDown {
+        untrusted: Some(e.to_string()),
+    })?;
+    match den_protocol::socket::check_socket(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(DaemonDown::down()),
+        Err(e) => {
+            return Err(DaemonDown {
+                untrusted: Some(e.to_string()),
+            });
+        }
+    }
+    UnixStream::connect(&path).map_err(|_| DaemonDown::down())
+}
 
 pub fn request(request: Request) -> Result<Reply, DaemonDown> {
-    let stream = UnixStream::connect(socket_path()).map_err(|_| DaemonDown)?;
-    request_on(stream, request)
+    request_on(connect()?, request)
 }
 
 pub fn request_on(mut stream: UnixStream, request: Request) -> Result<Reply, DaemonDown> {
@@ -27,14 +51,16 @@ pub fn request_on(mut stream: UnixStream, request: Request) -> Result<Reply, Dae
     payload.push('\n');
     stream
         .write_all(payload.as_bytes())
-        .map_err(|_| DaemonDown)?;
+        .map_err(|_| DaemonDown::down())?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|_| DaemonDown)?;
+    reader
+        .read_line(&mut line)
+        .map_err(|_| DaemonDown::down())?;
     if line.is_empty() {
-        return Err(DaemonDown);
+        return Err(DaemonDown::down());
     }
-    serde_json::from_str(&line).map_err(|_| DaemonDown)
+    serde_json::from_str(&line).map_err(|_| DaemonDown::down())
 }
 
 pub fn daemon_down_message() -> String {
@@ -42,11 +68,11 @@ pub fn daemon_down_message() -> String {
 }
 
 pub fn events_stream(since: Option<u64>) -> Result<impl Iterator<Item = String>, DaemonDown> {
-    let mut stream = UnixStream::connect(socket_path()).map_err(|_| DaemonDown)?;
+    let mut stream = connect()?;
     let request = serde_json::to_string(&Request::Events { since }).expect("request serializes");
     stream
         .write_all(format!("{request}\n").as_bytes())
-        .map_err(|_| DaemonDown)?;
+        .map_err(|_| DaemonDown::down())?;
     let reader = BufReader::new(stream);
     Ok(reader.lines().map(|l| l.expect("event stream line")))
 }
@@ -86,7 +112,7 @@ mod tests {
     fn client_round_trips_a_request_over_the_socket() {
         let dir = std::env::temp_dir().join(format!("den-cli-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = socket_path_in(&dir);
+        let path = dir.join("den.sock");
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).unwrap();
 
@@ -111,11 +137,11 @@ mod tests {
 
     #[test]
     fn daemon_down_maps_to_hint() {
-        let dir = std::env::temp_dir().join("den-cli-nonexistent-den-test");
-        let path = socket_path_in(&dir);
-        let stream = UnixStream::connect(&path);
-        assert!(stream.is_err());
-        assert!(daemon_down_message().contains("den daemon"));
+        assert!(DaemonDown::down().to_string().contains("den daemon"));
+        let untrusted = DaemonDown {
+            untrusted: Some("refusing /x: it is owned by uid 0".to_string()),
+        };
+        assert!(untrusted.to_string().contains("refusing"));
     }
 
     #[test]

@@ -29,16 +29,10 @@ fn state_path() -> PathBuf {
     base.join("den").join("registry.json")
 }
 
-fn socket_path() -> PathBuf {
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    runtime.join("den.sock")
-}
-
 async fn run() -> Result<(), String> {
     let config = Config::load(&Config::path()).map_err(|e| format!("config: {e:?}"))?;
-    let socket = socket_path();
+    let socket = den_protocol::socket::socket_path().map_err(|e| format!("socket: {e}"))?;
+    den_protocol::socket::prepare_socket_dir(&socket).map_err(|e| format!("socket: {e}"))?;
 
     if socket.exists() && UnixStream::connect(&socket).is_ok() {
         return Err(format!(
