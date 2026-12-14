@@ -532,7 +532,10 @@ keys - all work because ssh itself is the transport.
 **Honest limits:** anyone with your key sees your sessions (by design - same
 person, same trust); ControlMaster shares one auth across channels (standard
 ssh tradeoff, user-scoped sockets); remote sessions are as private as the
-remote machine. den's added attack surface over `s host` today is
+remote machine; text passed to `den send` travels as a `zmx send` argument,
+so it is visible in `/proc/<pid>/cmdline` (locally and on the host) while the
+command runs - do not send secrets on a shared machine (zmx has no stdin
+form for `send`). den's added attack surface over `s host` today is
 approximately zero: no custom crypto, no stored secrets, no telemetry.
 
 ### 14.1 Flaws to prevent
