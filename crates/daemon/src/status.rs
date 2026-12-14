@@ -11,6 +11,8 @@ use tokio::task::JoinHandle;
 /// ones are kept (see [`status_from_osc`]).
 const OSC_START: &[u8] = b"\x1b]";
 const MAX_PAYLOAD: usize = 4096;
+/// Read size for tail streams: heavy output arrives in few large reads.
+const READ_CHUNK: usize = 32 * 1024;
 
 /// Status a tool reports while it needs the user (a desktop notification).
 pub const STATUS_BLOCKED: &str = "blocked";
@@ -19,10 +21,13 @@ pub const STATUS_BLOCKED: &str = "blocked";
 /// are consumed; an incomplete trailing sequence stays in `buf` until more
 /// output arrives.
 pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
-    extract_osc(buf)
-        .iter()
-        .filter_map(|payload| status_from_osc(payload))
-        .collect()
+    let mut out = Vec::new();
+    extract_osc(buf, |payload| {
+        if let Some(status) = status_from_osc(payload) {
+            out.push(status);
+        }
+    });
+    out
 }
 
 /// Maps one OSC payload (without introducer and terminator) to a status:
@@ -33,16 +38,20 @@ pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
 /// - `9;<text>` and `777;notify;...`: desktop notifications, which agents send
 ///   when they wait for the user: blocked
 pub fn status_from_osc(payload: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(payload);
-    let (code, rest) = text.split_once(';')?;
+    // Most OSCs (titles, cwd reports) are not status-bearing: reject them on
+    // the raw bytes before any UTF-8 decoding or allocation.
+    let sep = memchr::memchr(b';', payload)?;
+    let (code, rest) = (&payload[..sep], &payload[sep + 1..]);
     match code {
-        "7501" => Some(rest.to_string()),
-        "9" => match rest.strip_prefix("4;") {
-            Some(progress) => progress_status(progress).map(str::to_string),
+        b"7501" => Some(String::from_utf8_lossy(rest).into_owned()),
+        b"9" => match rest.strip_prefix(b"4;") {
+            Some(progress) => {
+                progress_status(&String::from_utf8_lossy(progress)).map(str::to_string)
+            }
             None => Some(STATUS_BLOCKED.to_string()),
         },
-        "777" => rest
-            .starts_with("notify;")
+        b"777" => rest
+            .starts_with(b"notify;")
             .then(|| STATUS_BLOCKED.to_string()),
         _ => None,
     }
@@ -58,61 +67,63 @@ fn progress_status(progress: &str) -> Option<&'static str> {
     }
 }
 
-fn extract_osc(buf: &mut Vec<u8>) -> Vec<Vec<u8>> {
-    let mut out = Vec::new();
+/// Calls `found` with every complete OSC payload in `buf` (borrowed, no
+/// copy) and removes what was consumed.
+fn extract_osc(buf: &mut Vec<u8>, mut found: impl FnMut(&[u8])) {
+    let mut at = 0;
     loop {
-        let Some(start) = find(buf, OSC_START) else {
-            let keep = buf.len().min(OSC_START.len() - 1);
-            buf.drain(..buf.len() - keep);
+        let Some(start) = find_osc_start(&buf[at..]).map(|i| at + i) else {
+            // A lone trailing ESC may be the first half of an introducer.
+            let keep = usize::from(buf.last() == Some(&0x1b));
+            at = buf.len() - keep;
             break;
         };
         let from = start + OSC_START.len();
         let mut terminator = None;
         let mut aborted = None;
-        let mut j = from;
-        while j < buf.len() {
-            match buf[j] {
-                0x07 => {
-                    terminator = Some((j, 1));
-                    break;
-                }
+        if let Some(i) = memchr::memchr2(0x07, 0x1b, &buf[from..]) {
+            let j = from + i;
+            if buf[j] == 0x07 {
+                terminator = Some((j, 1));
+            } else if j + 1 == buf.len() {
                 // A trailing ESC may be the first half of ST: wait for more bytes.
-                0x1b if j + 1 == buf.len() => break,
-                0x1b if buf[j + 1] == b'\\' => {
-                    terminator = Some((j, 2));
-                    break;
-                }
+            } else if buf[j + 1] == b'\\' {
+                terminator = Some((j, 2));
+            } else {
                 // Any other escape cancels the OSC; the escape starts new output.
-                0x1b => {
-                    aborted = Some(j);
-                    break;
-                }
-                _ => j += 1,
+                aborted = Some(j);
             }
         }
-        if let Some(at) = aborted {
-            buf.drain(..at);
+        if let Some(abort_at) = aborted {
+            at = abort_at;
             continue;
         }
         match terminator {
             Some((end, len)) => {
-                out.push(buf[from..end].to_vec());
-                buf.drain(..end + len);
+                found(&buf[from..end]);
+                at = end + len;
             }
-            None if buf.len() - start > MAX_PAYLOAD => {
-                buf.drain(..from);
-            }
+            None if buf.len() - start > MAX_PAYLOAD => at = from,
             None => {
-                buf.drain(..start);
+                at = start;
                 break;
             }
         }
     }
-    out
+    // One move for everything consumed.
+    buf.drain(..at);
 }
 
-fn find(buf: &[u8], needle: &[u8]) -> Option<usize> {
-    buf.windows(needle.len()).position(|w| w == needle)
+fn find_osc_start(buf: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = memchr::memchr(0x1b, &buf[from..]) {
+        let at = from + i;
+        if buf.get(at + 1) == Some(&b']') {
+            return Some(at);
+        }
+        from = at + 1;
+    }
+    None
 }
 
 #[async_trait]
@@ -260,7 +271,7 @@ impl StatusTracker {
         id: u64,
     ) {
         use tokio::io::AsyncReadExt;
-        let mut raw = [0u8; 4096];
+        let mut raw = vec![0u8; READ_CHUNK];
         let mut buf: Vec<u8> = Vec::new();
         loop {
             match stream.read(&mut raw).await {
@@ -312,6 +323,22 @@ mod tests {
         out.extend(extract_statuses(&mut chunk));
         buf.extend(chunk);
         out
+    }
+
+    #[test]
+    fn introducer_split_after_the_escape_survives() {
+        let mut buf = b"output \x1b".to_vec();
+        assert_eq!(extract(&mut buf), Vec::<String>::new());
+        buf.extend_from_slice(b"]7501;idle\x07");
+        assert_eq!(extract(&mut buf), vec!["idle".to_string()]);
+    }
+
+    #[test]
+    fn non_status_osc_and_plain_escapes_are_skipped() {
+        let mut buf =
+            b"\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b]7;file:///x\x07\x1b]7501;idle\x07".to_vec();
+        assert_eq!(extract(&mut buf), vec!["idle".to_string()]);
+        assert!(buf.is_empty());
     }
 
     #[test]

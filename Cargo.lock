@@ -246,6 +246,7 @@ dependencies = [
  "async-trait",
  "den-protocol",
  "jwalk",
+ "memchr",
  "niri-ipc",
  "rand",
  "serde",

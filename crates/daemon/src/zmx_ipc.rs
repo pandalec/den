@@ -102,7 +102,7 @@ impl AsyncRead for IpcTailStream {
                     None => Ok(()),
                 });
             }
-            let mut scratch = [0u8; 4096];
+            let mut scratch = [0u8; 32 * 1024];
             let mut read_buf = ReadBuf::new(&mut scratch);
             match Pin::new(&mut self.socket).poll_read(cx, &mut read_buf) {
                 Poll::Ready(Ok(())) => {
