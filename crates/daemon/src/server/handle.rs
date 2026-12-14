@@ -748,8 +748,35 @@ pub(super) fn remote_error(error: RemoteError) -> ApiError {
     }
 }
 
+/// How long a directory scan answers further `dirs` requests.
+const DIRS_TTL: Duration = Duration::from_secs(30);
+
+type DirsCache = std::sync::Mutex<Option<(std::ffi::OsString, std::time::Instant, Vec<String>)>>;
+
+/// The last successful scan, with the home directory it was taken for.
+static DIRS_CACHE: DirsCache = std::sync::Mutex::new(None);
+
 pub(super) async fn scan_dirs() -> Vec<String> {
     let home = std::env::var_os("HOME").unwrap_or_default();
+    if let Some((cached_home, at, dirs)) = DIRS_CACHE.lock().expect("dirs cache lock").as_ref()
+        && *cached_home == home
+        && at.elapsed() < DIRS_TTL
+    {
+        return dirs.clone();
+    }
+    let walked = walk_home(home.clone()).await;
+    match walked {
+        Ok(dirs) => {
+            *DIRS_CACHE.lock().expect("dirs cache lock") =
+                Some((home, std::time::Instant::now(), dirs.clone()));
+            dirs
+        }
+        // A failed scan is not cached: the next request retries.
+        Err(_) => Vec::new(),
+    }
+}
+
+async fn walk_home(home: std::ffi::OsString) -> Result<Vec<String>, tokio::task::JoinError> {
     tokio::task::spawn_blocking(move || {
         let excludes = [
             ".cache",
@@ -786,5 +813,4 @@ pub(super) async fn scan_dirs() -> Vec<String> {
             .collect()
     })
     .await
-    .unwrap_or_default()
 }
