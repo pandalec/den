@@ -11,24 +11,29 @@ compositor.
 ## Why den exists
 
 den is what is left after three workarounds, each fixing the weakness of the
-one before:
+one before. The dates come from the author's dotfiles history.
 
-1. **Neovim with toggleterm.** The editor hosted its TUIs (lazygit, yazi,
-   a shell) in terminal splits. Restarting Neovim killed every one of them.
-2. **Neovim in a terminal tab, TUIs in more tabs**, held together by shell
-   scripts. Better to navigate, but the TUIs still belonged to Neovim's
-   process tree: restart the editor and the sessions went with it.
-3. **zmx.** It keeps the PTYs alive on its own, so a session survives its
-   window, its terminal and Neovim. That fixed the dying sessions and
-   created new glue: shell functions to create, attach and focus, a Neovim
-   plugin to place tabs, and a panel (noctalia) that polled zmx and guessed
-   which window belonged to which session.
+1. **Neovim with toggleterm** (in the config since August 2025). The editor
+   hosted its TUIs - lazygit, yazi, a shell - in terminal splits. Restarting
+   Neovim killed every one of them.
+2. **Ghostty tabs driven from Neovim** (October to December 2026). A
+   homegrown module replaced toggleterm in October; in December the TUIs
+   moved into real Ghostty tabs, with shell wrappers, a tab registry that
+   survives `:restart` and a watchdog that probed the Neovim socket. The
+   TUIs were still owned by Neovim's process tree, so a restart or a crash
+   still took them down.
+3. **zmx** (9 December 2026). It keeps PTYs alive on its own, so a session
+   outlives its window, its terminal and Neovim. That fixed the dying
+   sessions and added glue: 33 "workspace:" commits in three days for zmx
+   timeouts, retries and start-up gates, shell functions to create, attach
+   and focus, and a panel (noctalia) that polled zmx and had to guess which
+   window belonged to which session.
 
 By then the real problem was visible: the control plane lived in Neovim and
 in shell scripts. Every question - "which window is this session in", "is
 that tool still running", "reopen the project" - was answered by glue that
-only worked while the editor was alive. The first commit of this repository
-is the design document that lists those couplings (`n.fish`, `__zmx_resume`,
+only worked while the editor was alive. The design doc, written on 13
+December, lists those couplings (`n.fish`, `__zmx_resume`,
 `workspace/tabs.lua`, labels that encode which Neovim owns a tool) and two
 findings that made the case: Ghostty's `present-surface` reports success for
 any surface ID, so "focus the session" could silently focus nothing, and zmx
@@ -37,8 +42,10 @@ itself was never the weak part ([design doc, section 1](docs/den-design.md#1-pro
 den moves that control plane into one small daemon that owns the registry,
 watches the compositor (niri window IDs, not terminal pointers) and speaks
 one socket protocol. Editor, panel, scripts and agents are all just
-clients. The glue is gone, and Neovim is one configurable launcher among
-others - so restarting it is boring again.
+clients. Once den ran, the author's Neovim setup dropped
+`tabs.lua`, `zmx.lua` and the start-up gate - 434 lines removed, 184 added -
+and became a thin den client. Neovim is one configurable launcher among
+others, so restarting it is boring again.
 
 ## What it is
 
