@@ -199,11 +199,12 @@ pub struct ZmxSessions;
 
 impl ZmxSessions {
     async fn run(&self, argv: &[String]) -> Result<std::process::Output, String> {
-        tokio::process::Command::new(&argv[0])
-            .args(&argv[1..])
-            .output()
-            .await
-            .map_err(|e| e.to_string())
+        crate::process::output(
+            crate::process::command(argv)?,
+            None,
+            crate::process::LOCAL_TIMEOUT,
+        )
+        .await
     }
 }
 
@@ -290,17 +291,15 @@ impl Sessions for ZmxSessions {
         env: &[(String, String)],
         argv: &[String],
     ) -> Result<(), String> {
-        let command = tokio::process::Command::new(&argv[0])
-            .args(&argv[1..])
+        let mut command = crate::process::command(argv)?;
+        command
             .envs(env.iter().cloned())
             .env_remove("ZMX_SESSION")
             .env_remove("GHOSTTY_SURFACE_ID")
-            .current_dir(dir.unwrap_or(std::path::Path::new("/")))
-            .output()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !command.status.success() {
-            return Err(String::from_utf8_lossy(&command.stderr).to_string());
+            .current_dir(dir.unwrap_or(std::path::Path::new("/")));
+        let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT).await?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).to_string());
         }
         Ok(())
     }

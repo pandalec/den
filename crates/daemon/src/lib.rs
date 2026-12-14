@@ -6,6 +6,7 @@ pub mod env;
 pub mod fsutil;
 pub mod hosts;
 pub mod naming;
+pub mod process;
 pub mod registry;
 pub mod remote;
 pub mod server;

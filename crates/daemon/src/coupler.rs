@@ -82,6 +82,8 @@ impl NiriState {
     }
 }
 
+/// A hung compositor must not hang focus or snapshot requests.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_millis(200);
 const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -104,6 +106,20 @@ impl NiriCoupler {
     }
 
     async fn request(
+        &self,
+        request: niri_ipc::Request,
+    ) -> Result<niri_ipc::Response, CouplerError> {
+        tokio::time::timeout(REQUEST_TIMEOUT, self.request_unbounded(request))
+            .await
+            .map_err(|_| {
+                CouplerError::Unavailable(format!(
+                    "niri did not answer within {}s",
+                    REQUEST_TIMEOUT.as_secs()
+                ))
+            })?
+    }
+
+    async fn request_unbounded(
         &self,
         request: niri_ipc::Request,
     ) -> Result<niri_ipc::Response, CouplerError> {

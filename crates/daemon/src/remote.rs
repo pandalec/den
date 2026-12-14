@@ -163,6 +163,11 @@ pub fn ssh_opts() -> Vec<String> {
         "BatchMode=yes".to_string(),
         "-o".to_string(),
         "ConnectTimeout=5".to_string(),
+        // Notice a dead link in ~15 s instead of hanging on it.
+        "-o".to_string(),
+        "ServerAliveInterval=5".to_string(),
+        "-o".to_string(),
+        "ServerAliveCountMax=3".to_string(),
         "-o".to_string(),
         "ControlMaster=auto".to_string(),
         "-o".to_string(),
@@ -234,22 +239,12 @@ impl Runner for ProcessRunner {
         argv: &[String],
         stdin: Option<Vec<u8>>,
     ) -> Result<std::process::Output, String> {
-        let mut command = tokio::process::Command::new(&argv[0]);
-        command.args(&argv[1..]);
-        if stdin.is_some() {
-            command.stdin(std::process::Stdio::piped());
-        }
-        command.stdout(std::process::Stdio::piped());
-        command.stderr(std::process::Stdio::piped());
-        let mut child = command.spawn().map_err(|e| e.to_string())?;
-        if let Some(bytes) = stdin {
-            use tokio::io::AsyncWriteExt;
-            if let Some(mut handle) = child.stdin.take() {
-                handle.write_all(&bytes).await.map_err(|e| e.to_string())?;
-                handle.shutdown().await.map_err(|e| e.to_string())?;
-            }
-        }
-        child.wait_with_output().await.map_err(|e| e.to_string())
+        let timeout = if argv.first().is_some_and(|p| p == "scp") {
+            crate::process::TRANSFER_TIMEOUT
+        } else {
+            crate::process::REMOTE_TIMEOUT
+        };
+        crate::process::output(crate::process::command(argv)?, stdin, timeout).await
     }
 }
 
