@@ -20,8 +20,10 @@ and guessed which window belonged to which session.
 The real problem was that the control plane lived in Neovim and in shell
 scripts, and only worked while the editor was alive. den moves it into one
 small daemon that owns the registry, watches the compositor and speaks one
-socket protocol. Editor, panel, scripts and agents are all clients, the glue
-is gone, and Neovim is one configurable launcher among others - so
+socket protocol. Editor, panel, scripts and agents are all clients. Some glue
+remains - tools still call each other through small scripts (see
+[integrations](integrations/)) - but it is thin and no longer decides where
+sessions live. Neovim is one configurable launcher among others, so
 restarting it is boring again. The couplings it replaces and the findings
 behind it are in the [design doc](docs/den-design.md#1-problem).
 
@@ -93,7 +95,7 @@ name = "files"
 cmd = "yazi"
 ```
 
-```
+```bash
 den tool yazi          # any program is a tool tab
 den tool lazygit
 ```
@@ -133,7 +135,7 @@ dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
 `NIRI_SOCKET`, session bus), so it starts from niri, not from a bare
 systemd unit. For systemd supervision use [dist/den.service](dist/den.service)
 (source install; the Arch package ships its own `den.service` for `/usr/bin`)
-*and* import the environment first:
+_and_ import the environment first:
 
 ```kdl
 spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
