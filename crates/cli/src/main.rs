@@ -216,7 +216,7 @@ fn run_attach(attach: &serde_json::Value) -> bool {
     if let Some(title) = title
         && std::io::stdout().is_terminal()
     {
-        print!("\x1b]0;{title}\x07");
+        print!("{}", osc_title(title));
         use std::io::Write;
         let _ = std::io::stdout().flush();
     }
@@ -549,7 +549,7 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
     {
         use std::io::Write;
         for _ in 0..5 {
-            print!("\x1b]0;{title}\x07");
+            print!("{}", osc_title(&title));
             let _ = std::io::stdout().flush();
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
@@ -557,6 +557,14 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
     let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
     eprintln!("den: gate: could not exec {}: {err}", cmd[0]);
     std::process::ExitCode::FAILURE
+}
+
+/// OSC 0 (set window title) for `title`, with control characters dropped:
+/// a BEL or ESC inside would end the sequence early and let the rest of
+/// the title through as terminal escapes.
+fn osc_title(title: &str) -> String {
+    let clean: String = title.chars().filter(|c| !c.is_control()).collect();
+    format!("\x1b]0;{clean}\x07")
 }
 
 // zmx session-socket IPC: 8-byte header (tag, protocol version, u16
@@ -792,7 +800,15 @@ fn pick() -> Result<Option<Request>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{event_line, resolve_dir};
+    use super::{event_line, osc_title, resolve_dir};
+
+    #[test]
+    fn osc_title_cannot_be_escaped() {
+        let osc = osc_title("den:ab x\x07\x1b]52;c;cHduZWQ=\x07");
+        assert_eq!(osc, "\x1b]0;den:ab x]52;c;cHduZWQ=\x07");
+        assert_eq!(osc.matches('\x07').count(), 1);
+        assert_eq!(osc.matches('\x1b').count(), 1);
+    }
 
     #[test]
     fn resolve_dir_makes_relative_dirs_absolute_and_keeps_remote_ones() {

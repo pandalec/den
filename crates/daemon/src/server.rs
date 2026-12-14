@@ -657,7 +657,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .unwrap_or_else(|| display.clone()),
             None => display.clone(),
         };
-        let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
+        let title = crate::token::title_for(&token, &tab);
         let mut labels = Vec::new();
         if let Some(tool) = tool_name {
             labels.push(("kind".to_string(), "tool".to_string()));
@@ -913,7 +913,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(host) => ssh_attach_argv(host, tool_session, &labels, command),
         });
         let attach = wrapped;
-        let title = self.config.tab_title.title_for(display);
+        let title = self
+            .config
+            .tab_title
+            .title_for(display)
+            .map(|t| crate::token::sanitize(&t));
         let argv = ghostty_tab_argv(&surface, title.as_deref(), &attach);
         let env = env_for(tool_session, Some(project_name), SessionKind::Tool);
         {
@@ -1200,7 +1204,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .title_with_icon(&program, display)
             .unwrap_or_else(|| display.to_string());
-        let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
+        let title = crate::token::title_for(&token, &tab);
         let attach = zmx_attach_argv(session, labels, argv, true);
         let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
         wrapped.extend(attach);
@@ -1446,7 +1450,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .unwrap_or_else(|| display.clone()),
                         None => display.clone(),
                     };
-                    let title = format!("{}{token} {tab}", crate::token::TITLE_PREFIX);
+                    let title = crate::token::title_for(&token, &tab);
                     return Ok(Reply::ok(serde_json::json!({
                         "session": session,
                         "existing": !members.is_empty(),

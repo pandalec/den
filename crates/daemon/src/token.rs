@@ -43,6 +43,9 @@ impl fmt::Display for Token {
 
 pub const TITLE_PREFIX: &str = "den:";
 
+/// The window title carrying `token`. The display part is sanitized: it
+/// ends up inside an OSC 0 sequence, where a BEL or ESC from a directory
+/// or tool name would end the sequence and inject terminal escapes.
 pub fn title_for(token: &Token, display: &str) -> String {
     format!("{TITLE_PREFIX}{token} {}", sanitize(display))
 }
@@ -71,6 +74,13 @@ mod tests {
         let t = Token(0xdead_beef);
         let title = title_for(&t, "my proj");
         assert_eq!(token_from_title(&title), Some(t));
+    }
+
+    #[test]
+    fn titles_never_carry_control_characters() {
+        let title = title_for(&Token(1), "x\x07\x1b]52;c;cHduZWQ=\x07\u{9b}y");
+        assert!(!title.chars().any(char::is_control), "{title:?}");
+        assert!(title.ends_with("y"));
     }
 
     #[test]
