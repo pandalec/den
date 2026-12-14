@@ -248,7 +248,7 @@ Naming stays zmx-compatible (existing sessions must keep working):
 
 **Launchers** make nvim optional: `den open <dir>` uses the configured
 launcher for the directory (default nvim, overridable per-path or via
-`-- <cmd>`; `den open ~/Git/foo -- helix` just works).
+`-- <cmd>`; `den open ~/Git/foo -- fish` just works).
 
 ## 6. CLI (v1)
 

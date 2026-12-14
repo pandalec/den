@@ -99,7 +99,7 @@ default is `nvim`. Change it in `~/.config/den/den.toml`:
 
 ```toml
 [launcher]
-command = "hx"        # helix
+command = "fish"      # a plain shell instead of an editor
 ```
 
 `command` is the program (on `PATH`) plus optional arguments. Written as a
@@ -108,12 +108,12 @@ paths and arguments may contain spaces:
 
 ```toml
 [launcher]
-command = "hx --config /home/me/.config/helix/work.toml"
+command = "nvim --clean"
 # or
-command = ["hx", "--config", "/home/me/My Configs/work.toml"]
+command = ["nvim", "-u", "/home/me/My Configs/init.lua"]
 ```
 
-You can also give the command per call: `den open ~/Git/foo -- hx`.
+You can also give the command per call: `den open ~/Git/foo -- fish`.
 
 ### Pick the tools
 
@@ -122,10 +122,10 @@ with nothing to register:
 
 ```
 den tool yazi          # file manager as a tab
-den tool nnn
+den tool scooter       # search and replace
 den tool lazygit
 den tool shell         # your $SHELL
-den tool build ~/Git/foo -- cargo watch -x test     # custom argv, tab named "build"
+den tool build ~/Git/foo -- cargo build     # custom argv, tab named "build"
 ```
 
 With `-- argv` the tab runs that command under the given name. Calling
@@ -151,11 +151,11 @@ attaches only the first entry in that terminal and starts no others.
 ```toml
 [[project.autostart]]
 name = "editor"
-cmd = "hx"
+cmd = "nvim"
 
 [[project.autostart]]
 name = "files"
-cmd = "nnn"
+cmd = "yazi"
 ```
 
 `cmd` follows the same rule as the launcher: a string is split on whitespace
@@ -172,13 +172,19 @@ name = "neovim"
 cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
 ```
 
-### Switching from nvim + yazi to helix + nnn
+### Changing what runs
 
 | you want | change |
 | --- | --- |
-| helix instead of neovim | `[launcher] command = "hx"` and/or the `autostart` entry |
-| nnn instead of yazi | `den tool nnn` - or rebind the key that runs `den tool yazi` |
+| a plain shell instead of the editor | `[launcher] command = "fish"` and/or the `autostart` entry |
+| another editor setup | `[launcher] command = "nvim --clean"`, or an array with a config path |
+| another file manager or tool tab | `den tool <program>` - or rebind the key that runs `den tool yazi` |
 | other tab icons | `[tab_title.icons]`, one line per tool name |
+
+The examples in this guide use neovim, yazi, lazygit, scooter, jitui, gratui
+and fish, the tools the author runs. den only starts the command you give it,
+so another editor or file manager follows the same pattern, but nothing else
+has been tried here.
 
 Run `den config check`, then `den config reload`. Sessions that are already
 running keep running their old program; new ones use the new settings.

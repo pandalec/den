@@ -69,11 +69,11 @@ commands in a config file:
 ```toml
 # ~/.config/den/den.toml
 [launcher]
-command = "hx"                      # the editor for new project sessions
+command = "nvim"                    # the program for new project sessions
 
 [[project.autostart]]               # tools opened with every project
 name = "files"
-cmd = "nnn"
+cmd = "yazi"
 ```
 
 ```
@@ -81,7 +81,9 @@ den tool yazi          # any program is a tool tab
 den tool lazygit
 ```
 
-Swapping neovim for helix or yazi for nnn is a one-line change. See the
+Changing the launcher (for example to a plain shell: `command = "fish"`) or
+the tool tabs is a one-line change. The examples are the tools the author
+runs; any other program follows the same pattern. See the
 [how-to](docs/howto.md) for the complete configuration reference.
 
 ## Install & run
