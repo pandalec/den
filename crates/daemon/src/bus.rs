@@ -62,6 +62,11 @@ impl EventBus {
         event
     }
 
+    /// Live events only, without replaying the ring.
+    pub fn live(&self) -> broadcast::Receiver<Event> {
+        self.inner.live.subscribe()
+    }
+
     pub fn latest_seq(&self) -> u64 {
         self.inner.state.lock().expect("bus lock").next_seq - 1
     }

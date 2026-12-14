@@ -1835,28 +1835,7 @@ pub async fn serve<S: Sessions + 'static>(
     let perms = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
-    {
-        let daemon = daemon.clone();
-        let subscription = daemon.bus.subscribe(None);
-        let mut live = subscription.live;
-        tokio::spawn(async move {
-            while let Ok(event) = live.recv().await {
-                let den_protocol::Event::WindowOpened { session, .. } = event else {
-                    continue;
-                };
-                if session.contains('/') || session.contains(':') {
-                    continue;
-                }
-                if daemon.recently_spawned(&session).await {
-                    continue;
-                }
-                let (_, errors) = daemon.restore_members(None, &session).await;
-                for error in errors {
-                    tracing::warn!("auto-restore {session}: {error}");
-                }
-            }
-        });
-    }
+    spawn_window_open_restore(daemon.clone());
     loop {
         let (stream, _) = match listener.accept().await {
             Ok(s) => s,
@@ -1886,6 +1865,40 @@ pub async fn serve<S: Sessions + 'static>(
             }
         });
     }
+}
+
+/// Restores a project's detached tool tabs whenever its window opens. A
+/// lagging subscription only skips events; it must never end the task,
+/// or auto-restore would stop silently for the rest of the daemon's life.
+fn spawn_window_open_restore<S: Sessions + 'static>(
+    daemon: Arc<Daemon<S>>,
+) -> tokio::task::JoinHandle<()> {
+    let mut live = daemon.bus.live();
+    tokio::spawn(async move {
+        loop {
+            let event = match live.recv().await {
+                Ok(event) => event,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    tracing::warn!("auto-restore lagged, {missed} events skipped");
+                    continue;
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            let Event::WindowOpened { session, .. } = event else {
+                continue;
+            };
+            if session.contains('/') || session.contains(':') {
+                continue;
+            }
+            if daemon.recently_spawned(&session).await {
+                continue;
+            }
+            let (_, errors) = daemon.restore_members(None, &session).await;
+            for error in errors {
+                tracing::warn!("auto-restore {session}: {error}");
+            }
+        }
+    })
 }
 
 async fn write_event(wr: &mut tokio::net::unix::OwnedWriteHalf, event: &Event) -> bool {
@@ -4384,6 +4397,32 @@ mod tests {
         .collect();
         assert_eq!(seqs, vec![3, 4]);
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn window_open_restore_survives_a_lagging_subscription() {
+        let mut detached = tool_session("abcd1234-den:lazygit");
+        detached.clients = 0;
+        let daemon = tool_daemon(vec![session("abcd1234-den", 1), detached], "abcd1234-den").await;
+        let task = spawn_window_open_restore(daemon.clone());
+        // The task has not run yet (current-thread runtime): overflow its
+        // subscription before it reads anything.
+        for _ in 0..(crate::bus::LIVE_CAPACITY + 50) {
+            daemon.bus.publish(|seq| Event::SessionUpdated {
+                seq,
+                session: "noise".to_string(),
+            });
+        }
+        daemon.bus.publish(|seq| Event::WindowOpened {
+            seq,
+            session: "abcd1234-den".to_string(),
+        });
+        crate::testutil::eventually("detached tool tab restored", || {
+            !daemon.sessions.launches.lock().unwrap().is_empty()
+        })
+        .await;
+        assert!(!task.is_finished());
+        task.abort();
     }
 
     #[tokio::test]
