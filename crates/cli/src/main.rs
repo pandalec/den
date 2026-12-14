@@ -593,14 +593,7 @@ fn session_has_client(session: &str) -> bool {
 fn build_request(command: &Command) -> Result<Option<Request>, String> {
     let request = match command {
         Command::Open { dir, cmd, window } => {
-            let dir = dir
-                .clone()
-                .or_else(|| {
-                    std::env::current_dir()
-                        .ok()
-                        .map(|d| d.display().to_string())
-                })
-                .ok_or_else(|| "no directory and no cwd".to_string())?;
+            let dir = resolve_dir(dir.as_deref())?;
             Request::Open {
                 dir: Some(dir),
                 cmd: cmd.clone(),
@@ -618,11 +611,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             argv,
         } => Request::Tool {
             name: name.clone(),
-            dir: Some(dir.clone().unwrap_or_else(|| {
-                std::env::current_dir()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_default()
-            })),
+            dir: Some(resolve_dir(dir.as_deref())?),
             argv: argv.clone(),
             env: env.clone(),
         },
@@ -706,6 +695,31 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
     Ok(Some(request))
 }
 
+/// Turns a user-supplied directory into the absolute form the daemon
+/// hashes project names from. Existing directories are canonicalized (like
+/// the cwd default, which the kernel reports symlink-free); `host:path`
+/// stays as is; anything else is made absolute lexically, so a project that
+/// only exists on another machine can still roam to it.
+fn resolve_dir(dir: Option<&str>) -> Result<String, String> {
+    let cwd = || std::env::current_dir().map_err(|e| format!("no usable cwd: {e}"));
+    let Some(dir) = dir else {
+        return Ok(cwd()?.display().to_string());
+    };
+    let path = std::path::Path::new(dir);
+    if path.exists() {
+        return std::fs::canonicalize(path)
+            .map(|p| p.display().to_string())
+            .map_err(|e| format!("{dir}: {e}"));
+    }
+    if den_protocol::split_remote_dir(dir).is_some() {
+        return Ok(dir.to_string());
+    }
+    let absolute = cwd()?.join(path);
+    den_protocol::normalize_dir(&absolute)
+        .map(|p| p.display().to_string())
+        .ok_or_else(|| format!("cannot resolve directory {dir}"))
+}
+
 fn pick() -> Result<Option<Request>, String> {
     let reply = match request(Request::List {
         kind: None,
@@ -768,7 +782,23 @@ fn pick() -> Result<Option<Request>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::event_line;
+    use super::{event_line, resolve_dir};
+
+    #[test]
+    fn resolve_dir_makes_relative_dirs_absolute_and_keeps_remote_ones() {
+        let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        assert_eq!(resolve_dir(Some(".")).unwrap(), cwd.display().to_string());
+        assert_eq!(resolve_dir(None).unwrap(), cwd.display().to_string());
+        assert_eq!(
+            resolve_dir(Some("pandale.de:~/Git/den")).unwrap(),
+            "pandale.de:~/Git/den"
+        );
+        assert_eq!(
+            resolve_dir(Some("no/such/./dir/")).unwrap(),
+            cwd.join("no/such/dir").display().to_string()
+        );
+        assert_eq!(resolve_dir(Some("/no/such/den/")).unwrap(), "/no/such/den");
+    }
 
     #[test]
     fn event_line_renders_kind_and_detail() {

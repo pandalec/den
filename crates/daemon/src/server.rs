@@ -362,12 +362,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn parse_remote_dir(&self, dir: &str) -> Result<Option<(String, String)>, ApiError> {
-        let Some((host, path)) = dir.split_once(':') else {
+        let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
             return Ok(None);
         };
-        if host.contains('/') || path.starts_with("//") || host.is_empty() || path.is_empty() {
-            return Ok(None);
-        }
         if !self.host_state.hosts.read().await.contains(host) {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
@@ -1221,7 +1218,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         "existing": false
                     })));
                 }
-                let path = PathBuf::from(&dir);
+                let path = local_dir(&dir)?;
                 let name = naming::project_name(&path);
                 let roaming = self.find_remote_project(&name).await?;
                 if let Some(host) = roaming {
@@ -1574,7 +1571,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             } => {
                 let dir =
                     dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
-                let path = PathBuf::from(&dir);
+                let path = local_dir(&dir)?;
                 let project = naming::project_name(&path);
                 let tool_session = naming::tool_name(&project, &name);
                 let command = if argv.is_empty() {
@@ -1723,6 +1720,17 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
     }
+}
+
+/// The local project directory of an `open`/`tool` request, in the
+/// normalized form project names are hashed from.
+fn local_dir(dir: &str) -> Result<PathBuf, ApiError> {
+    den_protocol::normalize_dir(Path::new(dir)).ok_or_else(|| {
+        ApiError::new(
+            ErrorCode::NotFound,
+            format!("directory must be an absolute path: {dir:?}"),
+        )
+    })
 }
 
 fn remote_error(error: RemoteError) -> ApiError {
@@ -2603,6 +2611,38 @@ mod tests {
         let launches = daemon.sessions.launches.lock().unwrap();
         assert_eq!(launches.len(), 1, "reattach window launched");
         assert_eq!(launches[0][0], "ghostty");
+    }
+
+    #[tokio::test]
+    async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
+        let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+        let reply = ask(
+            &daemon,
+            Request::Open {
+                dir: Some(".".to_string()),
+                cmd: vec![],
+                attach: true,
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("relative dir must be refused, got {reply:?}");
+        };
+        assert_eq!(error.code, ErrorCode::NotFound);
+
+        let session_of = |reply: Reply| match reply {
+            Reply::Ok(value) => value["session"].as_str().unwrap().to_string(),
+            Reply::Err(e) => panic!("expected ok, got {e:?}"),
+        };
+        let open = |dir: &str| Request::Open {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+            attach: true,
+        };
+        let plain = session_of(ask(&daemon, open("/home/p/den")).await);
+        assert_eq!(plain, naming::project_name(Path::new("/home/p/den")));
+        assert_eq!(session_of(ask(&daemon, open("/home/p/den/")).await), plain);
+        assert_eq!(session_of(ask(&daemon, open("/home/p/./den")).await), plain);
     }
 
     #[tokio::test]

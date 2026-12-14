@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -277,5 +278,65 @@ impl Event {
             | Event::StatusChanged { seq, .. }
             | Event::Gap { seq, .. } => *seq,
         }
+    }
+}
+
+/// Splits a remote project address `host:path` (as in `den open
+/// pandale.de:~/Git/den`) into host and path. Local paths never match: a
+/// host part containing `/` is a local path with a colon in it.
+pub fn split_remote_dir(dir: &str) -> Option<(&str, &str)> {
+    let (host, path) = dir.split_once(':')?;
+    let local = host.is_empty() || host.contains('/') || path.is_empty() || path.starts_with("//");
+    (!local).then_some((host, path))
+}
+
+/// Lexically normalizes an absolute directory: drops `.` components,
+/// duplicate and trailing slashes, and resolves `..` against the path
+/// itself. Project identity hashes this form, so `/a/den`, `/a/den/` and
+/// `/a/./den` are the same project. Returns `None` for relative paths,
+/// which have no meaning to the daemon (its cwd is not the client's).
+pub fn normalize_dir(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_dirs_split_only_on_a_host_prefix() {
+        assert_eq!(
+            split_remote_dir("pandale.de:~/Git/den"),
+            Some(("pandale.de", "~/Git/den"))
+        );
+        assert_eq!(split_remote_dir("/tmp/a:b"), None);
+        assert_eq!(split_remote_dir("/home/p/den"), None);
+        assert_eq!(split_remote_dir(":x"), None);
+        assert_eq!(split_remote_dir("host:"), None);
+        assert_eq!(split_remote_dir("https://example"), None);
+    }
+
+    #[test]
+    fn normalize_dir_is_lexical_and_absolute_only() {
+        let n = |p: &str| normalize_dir(Path::new(p)).map(|p| p.display().to_string());
+        assert_eq!(n("/a/den/").as_deref(), Some("/a/den"));
+        assert_eq!(n("/a/./den//").as_deref(), Some("/a/den"));
+        assert_eq!(n("/a/b/../den").as_deref(), Some("/a/den"));
+        assert_eq!(n("/..").as_deref(), Some("/"));
+        assert_eq!(n("."), None);
+        assert_eq!(n("den"), None);
     }
 }
