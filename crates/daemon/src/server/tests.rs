@@ -226,6 +226,13 @@ impl Runner for CannedRunner {
 async fn remote_daemon(
     responses: Vec<(&'static str, std::process::Output)>,
 ) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_config(responses, Config::default()).await
+}
+
+async fn remote_daemon_with_config(
+    responses: Vec<(&'static str, std::process::Output)>,
+    config: Config,
+) -> Arc<Daemon<FakeSessions>> {
     let dir = crate::testutil::unique_dir("remote");
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
@@ -253,7 +260,7 @@ async fn remote_daemon(
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        config,
         vec![],
         EventBus::default(),
         HostState {
@@ -3384,6 +3391,7 @@ async fn client_open_project_makes_a_window_and_remembers_the_project() {
             den_protocol::ClientRequest::OpenProject {
                 project: "abcd1234-den".to_string(),
                 members: vec!["abcd1234-den:nvim".to_string()],
+                from: None,
             },
         )
         .await;
@@ -3402,6 +3410,100 @@ async fn client_open_project_makes_a_window_and_remembers_the_project() {
     );
 }
 
+fn icon_config() -> Config {
+    let mut config = Config::default();
+    config.tab_title.mode = crate::config::TabTitleMode::Icon;
+    config
+        .tab_title
+        .icons
+        .insert("neovim".to_string(), "\u{e7b5}".to_string());
+    config
+}
+
+#[tokio::test]
+async fn client_open_project_reuses_the_window_of_the_asking_tab() {
+    let daemon = remote_daemon(vec![]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den:neovim", 10, 0)]).await;
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: "ssh-desktop".to_string(),
+            surface: Some("0xabc".to_string()),
+            pid: None,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:neovim".to_string()],
+                from: Some("ssh-desktop".to_string()),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(
+        launches[0].contains(&"--surface-id=0xabc".to_string()),
+        "{launches:?}"
+    );
+    assert!(
+        !launches[0].contains(&"+new-window".to_string()),
+        "{launches:?}"
+    );
+    assert!(launches[0].contains(&"abcd1234-den:neovim".to_string()));
+}
+
+#[tokio::test]
+async fn client_open_project_asks_for_a_window_when_the_asking_tab_is_unknown() {
+    let daemon = remote_daemon_with_config(vec![], icon_config()).await;
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:neovim".to_string()],
+                from: Some("ssh-newproject-123".to_string()),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(
+        launches[0].contains(&"+new-window".to_string()),
+        "{launches:?}"
+    );
+    let title = launches[0]
+        .iter()
+        .find(|a| a.starts_with("--title="))
+        .expect("window title");
+    assert!(title.starts_with("--title=den:"), "{title}");
+    assert!(title.contains("\u{e7b5}  neovim"), "{title}");
+}
+
+#[tokio::test]
+async fn client_open_project_refuses_a_hostile_asking_tab() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:neovim".to_string()],
+                from: Some("../x".to_string()),
+            },
+        )
+        .await;
+    assert!(reply.is_err(), "{reply:?}");
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn client_requests_cannot_name_other_hosts_projects_or_foreign_sessions() {
     use den_protocol::ClientRequest as C;
@@ -3413,6 +3515,7 @@ async fn client_requests_cannot_name_other_hosts_projects_or_foreign_sessions() 
             C::OpenProject {
                 project: "abcd1234-den".to_string(),
                 members: vec!["abcd1234-den".to_string()],
+                from: None,
             },
         )
         .await;
@@ -3431,6 +3534,7 @@ async fn client_requests_cannot_name_other_hosts_projects_or_foreign_sessions() 
                 C::OpenProject {
                     project: "abcd1234-den".to_string(),
                     members: members.clone(),
+                    from: None,
                 },
             )
             .await;
@@ -3680,11 +3784,17 @@ async fn a_routed_open_of_a_new_project_plans_its_sessions_and_hands_them_to_the
     let name = naming::project_name(std::path::Path::new("/home/p/newproj"));
     let request: den_protocol::ClientRequest =
         serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
-    let den_protocol::ClientRequest::OpenProject { project, members } = request else {
+    let den_protocol::ClientRequest::OpenProject {
+        project,
+        members,
+        from,
+    } = request
+    else {
         panic!("expected open-project");
     };
     assert_eq!(project, name);
     assert!(!members.is_empty());
+    assert_eq!(from, None, "an open that does not attach opens a window");
     // Each planned member is created by the host's own attach-session.
     let Reply::Ok(attach) = ask(
         &daemon,
@@ -3701,6 +3811,38 @@ async fn a_routed_open_of_a_new_project_plans_its_sessions_and_hands_them_to_the
     assert_eq!(attach["existing"], false);
     assert_eq!(attach["attach"]["dir"], "/home/p/newproj");
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_routed_open_that_attaches_names_the_asking_tab() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let (route, seen) = fake_route("route-open-attach").await;
+    daemon.bind_route("ssh-newproject-123", route).await;
+    let reply = ask(
+        &daemon,
+        Request::Routed {
+            from: "ssh-newproject-123".to_string(),
+            request: Box::new(Request::Open {
+                dir: Some("/home/p/newproj".to_string()),
+                cmd: vec![],
+                attach: true,
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::OpenProject {
+            project: naming::project_name(std::path::Path::new("/home/p/newproj")),
+            members: vec![naming::project_name(std::path::Path::new(
+                "/home/p/newproj"
+            ))],
+            from: Some("ssh-newproject-123".to_string()),
+        }
+    );
 }
 
 #[tokio::test]

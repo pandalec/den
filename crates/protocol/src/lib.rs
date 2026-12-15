@@ -161,10 +161,13 @@ pub enum Request {
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
     /// Open a project of the host: its first member as a window, the rest
-    /// as tabs of it.
+    /// as tabs of it. `from`, when the ask came from a terminal, is the
+    /// session whose window gets the first member instead.
     OpenProject {
         project: String,
         members: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
     },
     /// A tab for `session` (a member of an opened project).
     EnsureTab { project: String, session: String },
@@ -497,5 +500,30 @@ mod tests {
         assert_eq!(n("/..").as_deref(), Some("/"));
         assert_eq!(n("."), None);
         assert_eq!(n("den"), None);
+    }
+
+    #[test]
+    fn open_project_tolerates_a_peer_without_the_asking_tab() {
+        let older: ClientRequest = serde_json::from_str(
+            r#"{"op":"open-project","project":"abcd1234-den","members":["abcd1234-den:nvim"]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            older,
+            ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:nvim".to_string()],
+                from: None,
+            }
+        );
+        let newer = ClientRequest::OpenProject {
+            project: "abcd1234-den".to_string(),
+            members: vec!["abcd1234-den:nvim".to_string()],
+            from: Some("ssh-desktop".to_string()),
+        };
+        assert_eq!(
+            serde_json::to_string(&newer).unwrap(),
+            r#"{"op":"open-project","project":"abcd1234-den","members":["abcd1234-den:nvim"],"from":"ssh-desktop"}"#
+        );
     }
 }

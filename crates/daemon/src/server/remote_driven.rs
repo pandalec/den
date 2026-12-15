@@ -620,7 +620,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         }
         let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
-        self.open_remote_project_window(host, project, &names)
+        self.open_remote_project_window(host, project, &names, None)
             .await?;
         Ok(Reply::ok(serde_json::json!({
             "session": format!("{host}/{project}"),
@@ -636,6 +636,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: &str,
         project: &str,
         member: &str,
+    ) -> Result<(), ApiError> {
+        let surface = self.remote_project_surface(host, project);
+        self.open_remote_tab_on(host, member, surface.as_deref())
+            .await
+    }
+
+    pub(super) async fn open_remote_tab_on(
+        &self,
+        host: &str,
+        member: &str,
+        surface: Option<&str>,
     ) -> Result<(), ApiError> {
         let display = match member.rsplit_once(':') {
             Some((_, tool)) if !tool.is_empty() => tool.to_string(),
@@ -655,9 +666,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .title_for(&display)
             .map(|t| crate::token::sanitize(&t));
-        match self.remote_project_surface(host, project) {
+        match surface {
             Some(surface) => {
-                let argv = terminal.new_tab_argv(&surface, title.as_deref(), &wrapper);
+                let argv = terminal.new_tab_argv(surface, title.as_deref(), &wrapper);
                 // Two concurrent `+new-tab` calls race and one tab is lost.
                 let _serialized = self.tab_launch.lock().await;
                 self.sessions
@@ -668,7 +679,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => {
                 let address = format!("{host}/{member}");
                 let token = self.registry.launch(&address).await?;
-                let window_title = crate::token::title_for(&token, &display);
+                let tab = title.unwrap_or_else(|| display.clone());
+                let window_title = crate::token::title_for(&token, &tab);
                 let argv = terminal.new_window_argv(Some(&window_title), None, &wrapper);
                 self.sessions
                     .launch(&window_title, None, &[], &argv)
@@ -858,7 +870,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
         match request {
-            ClientRequest::OpenProject { project, members } => {
+            ClientRequest::OpenProject {
+                project,
+                members,
+                from,
+            } => {
                 check_session_name(&project)?;
                 if project.contains(':')
                     || members.is_empty()
@@ -873,15 +889,19 @@ impl<S: Sessions + 'static> Daemon<S> {
                 for member in &members {
                     check_session_name(member)?;
                 }
+                let mut first_surface = None;
+                if let Some(from) = &from {
+                    check_session_name(from)?;
+                    first_surface = self.remote_session_surface(host, from);
+                }
                 self.spend_client_budget(host, members.len())?;
                 self.opened
                     .lock_or_recover()
                     .insert((host.to_string(), project.clone()));
-                // A fresh window: forget what an older one registered.
                 self.remote_tabs
                     .lock_or_recover()
                     .retain(|(h, _), tab| !(h == host && tab.project == project));
-                self.open_remote_project_window(host, &project, &members)
+                self.open_remote_project_window(host, &project, &members, first_surface)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
@@ -963,18 +983,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    /// The first member as a window, the rest as tabs once that window's
-    /// wrapper has reported its surface.
     async fn open_remote_project_window(
         &self,
         host: &str,
         project: &str,
         members: &[String],
+        first_surface: Option<String>,
     ) -> Result<(), ApiError> {
         let Some((first, rest)) = members.split_first() else {
             return Ok(());
         };
-        self.open_remote_tab(host, project, first).await?;
+        self.open_remote_tab_on(host, first, first_surface.as_deref())
+            .await?;
+        if rest.is_empty() {
+            return Ok(());
+        }
         for _ in 0..40 {
             if self.remote_project_surface(host, project).is_some() {
                 break;
@@ -1090,7 +1113,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .await
             }
             Request::Focus { session } => self.routed_focus(&route, &session).await,
-            Request::Open { dir, cmd, .. } => self.routed_open(&route, dir, cmd).await,
+            Request::Open {
+                dir, cmd, attach, ..
+            } => self.routed_open(&route, from, dir, cmd, attach).await,
             _ => Err(RouteFail::Local),
         };
         match routed {
@@ -1243,8 +1268,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn routed_open(
         &self,
         route: &str,
+        from: &str,
         dir: Option<String>,
         cmd: Vec<String>,
+        attach: bool,
     ) -> Result<Reply, RouteFail> {
         let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "open requires a directory"))?;
         if self.parse_remote_dir(&dir).await?.is_some() {
@@ -1270,6 +1297,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             &ClientRequest::OpenProject {
                 project: name.clone(),
                 members,
+                from: attach.then(|| from.to_string()),
             },
         )
         .await?;

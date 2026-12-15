@@ -224,7 +224,9 @@ and tabs are drawn here. The host dend decides, this dend draws
 - The picker of `den ssh` starts with `+ new project`. It opens a tab whose
   session is `ssh-newproject-<pid>`; the host runs the fixed built-in
   `den pick-dir` in it (fzf over `den dirs`, then `den open`, routed to the
-  client's screen). The tab ends with the picker.
+  client's screen). The first project opens in the picker tab's own window
+  (the terminal that ran `den ssh`); folders picked with `--multi` after the
+  first each open a window. The tab ends with the picker.
 - Taking a project back (opened on the host again): the host ends the
   `zmx attach` processes the client screens hold (it records the pid of each
   `attach-session` connection and checks `/proc/<pid>/cmdline` first), asks
@@ -259,7 +261,7 @@ never a command line or a surface id.
 
 | op             | fields                | does                                                              |
 | -------------- | --------------------- | ----------------------------------------------------------------- |
-| `open-project` | `project`, `members`  | first member as a window, the others as tabs                      |
+| `open-project` | `project`, `members`, `from` (the asking session, when its ask came from a terminal) | first member in the asking tab's window, else a window; the others as tabs |
 | `ensure-tab`   | `project`, `session`  | a tab for a member of a project opened from that host             |
 | `focus-tab`    | `session`             | bring the tab of a session forward                                |
 | `close`        | `project`             | close the tabs of a project here (it is open elsewhere now)       |
