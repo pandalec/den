@@ -1,5 +1,8 @@
 # AUR package: den-session
 
+Nothing is published yet: the AUR has no `den-session` and no
+`den-session-bin`. These files are ready for the first upload.
+
 The AUR's `den` is an unrelated Python tool. It also installs `/usr/bin/den`.
 For this reason the package of this project is called `den-session` (it
 declares `conflicts=(den)`). The installed programs are still `den` and
