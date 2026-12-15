@@ -306,6 +306,18 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
+    /// A host with no entry in the polled table has not been polled yet;
+    /// without this the picker right after `den host add` sees no projects.
+    pub(super) async fn host_table_or_fetch(&self, host: &str) {
+        if self.table.read().await.host_table(host).is_some() {
+            return;
+        }
+        match self.host_state.remotes.list(host).await {
+            Ok(sessions) => self.host_poll_ok(host, sessions).await,
+            Err(e) => tracing::debug!("list {host}: {}", e.message()),
+        }
+    }
+
     /// The projects of `host` as seen in the polled table, oldest first:
     /// `(project, attached, sessions)`.
     pub(super) async fn host_projects(&self, host: &str) -> Vec<(String, bool, usize)> {
@@ -366,6 +378,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             );
             return None;
         }
+        self.host_table_or_fetch(host).await;
         let projects = self.host_projects(host).await;
         let projects: Vec<serde_json::Value> = projects
             .into_iter()

@@ -3354,6 +3354,39 @@ async fn ssh_to_a_den_host_offers_its_projects_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn ssh_to_a_host_never_polled_still_offers_its_projects() {
+    // `den ssh` right after `den host add` beats the poller's first pass; a
+    // table with no entry for the host is "not known yet", not "no projects".
+    let daemon = remote_daemon(vec![
+        ("ping --json", ok_output(&ping_json(true))),
+        (
+            "zmx",
+            ok_output(
+                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=project\tdir=/home/p\n",
+            ),
+        ),
+    ])
+    .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["mode"], "den");
+    let projects = value["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    assert_eq!(projects[0]["name"], "abcd1234-den");
+    assert_eq!(projects[0]["sessions"], 1);
+}
+
+#[tokio::test]
 async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_asked() {
     // No den on the host (the probe command fails).
     let daemon = remote_daemon(vec![("ping --json", fail_output("den: not found"))]).await;
