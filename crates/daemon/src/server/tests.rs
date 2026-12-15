@@ -264,7 +264,7 @@ async fn remote_daemon_with_config(
         vec![],
         EventBus::default(),
         HostState {
-            remotes: SshRemotes::with_runner(runner),
+            remotes: SshRemotes::with_runner_and_cache(runner, dir.join("cache")),
             hosts: RwLock::new(Hosts {
                 hosts: vec!["testhost".to_string()],
             }),
@@ -1012,6 +1012,7 @@ async fn host_add_provisions_and_registers() {
         Request::HostAdd {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
         },
     )
     .await;
@@ -1047,6 +1048,7 @@ async fn host_add_refuses_to_overwrite_an_unparsable_hosts_file() {
         Request::HostAdd {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
         },
     )
     .await;
@@ -1075,6 +1077,7 @@ async fn host_add_keeps_hosts_added_to_the_file_since_startup() {
         Request::HostAdd {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
         },
     )
     .await;
@@ -1095,6 +1098,7 @@ async fn option_shaped_hosts_never_reach_ssh() {
         Request::HostAdd {
             user_at_host: "-oProxyCommand=touch /tmp/pwned".to_string(),
             fingerprint: None,
+            zmx: None,
         },
     ] {
         let Reply::Err(error) = ask(&daemon, request).await else {
@@ -1106,12 +1110,17 @@ async fn option_shaped_hosts_never_reach_ssh() {
 }
 
 #[tokio::test]
-async fn host_add_pushes_zmx_when_absent_and_verifies() {
+async fn host_add_lets_a_host_without_zmx_fetch_its_release() {
+    let sha = "d".repeat(64);
     let mut responses = host_key_responses(None);
     responses.extend([
-        ("newhost.de command -v zmx", ok_output("")),
-        ("sh -c command -v zmx", ok_output("/usr/bin/zmx")),
-        ("uname -m", ok_output("x86_64")),
+        ("sh -c zmx version", ok_output("zmx\t\t1.0.2\n")),
+        (")\" version", ok_output("")),
+        ("uname -s -m", ok_output("Linux aarch64")),
+        (
+            "releases/download",
+            ok_output(&format!("{sha}\nzmx\t\t1.0.2\n")),
+        ),
     ]);
     let daemon = remote_daemon(responses).await;
     let reply = ask(
@@ -1119,6 +1128,7 @@ async fn host_add_pushes_zmx_when_absent_and_verifies() {
         Request::HostAdd {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
         },
     )
     .await;
@@ -1126,6 +1136,57 @@ async fn host_add_pushes_zmx_when_absent_and_verifies() {
         panic!("expected ok, got {reply:?}");
     };
     assert_eq!(value["zmx_pushed"], true);
+    assert_eq!(value["zmx_version"], "1.0.2");
+    assert!(
+        value["zmx_note"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("fetched 1.0.2")),
+        "{value}"
+    );
+}
+
+/// The host is mine even when nothing can be installed there: registration
+/// must not fail on a missing capability.
+#[tokio::test]
+async fn host_add_registers_even_when_zmx_cannot_be_installed() {
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("sh -c zmx version", ok_output("zmx\t\t1.0.2\n")),
+        (")\" version", ok_output("")),
+        ("uname -s -m", fail_output("")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["registered"], true);
+    assert_eq!(value["zmx_pushed"], false);
+    let warnings = value["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(|w| w.as_str())
+            .any(|w| w.contains("no zmx release")),
+        "{value}"
+    );
+    assert!(
+        daemon
+            .host_state
+            .hosts
+            .read()
+            .await
+            .contains("panda@newhost.de")
+            || daemon.host_state.hosts.read().await.contains("newhost.de")
+    );
 }
 
 #[tokio::test]
@@ -1136,6 +1197,7 @@ async fn host_add_without_confirmation_returns_scanned_keys_only() {
         Request::HostAdd {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: None,
+            zmx: None,
         },
     )
     .await;
@@ -1171,6 +1233,7 @@ async fn host_add_pins_the_confirmed_key_of_an_unknown_host() {
         Request::HostAdd {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
         },
     )
     .await;
@@ -1195,6 +1258,7 @@ async fn host_add_accepts_a_host_whose_ssh_config_discards_known_hosts() {
         Request::HostAdd {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
         },
     )
     .await
@@ -1222,6 +1286,7 @@ async fn host_add_refuses_fingerprint_mismatch() {
         Request::HostAdd {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some("SHA256:totallydifferent".to_string()),
+            zmx: None,
         },
     )
     .await;
@@ -1284,6 +1349,7 @@ async fn host_add_unreachable_host_is_exit_two() {
         Request::HostAdd {
             user_at_host: "dead.host".to_string(),
             fingerprint: None,
+            zmx: None,
         },
     )
     .await;

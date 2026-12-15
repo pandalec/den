@@ -69,6 +69,7 @@ fn request_host_add_wire_shape_is_stable() {
     let request = Request::HostAdd {
         user_at_host: "panda@pandale.de".to_string(),
         fingerprint: Some("SHA256:abcdefghijklmnopqrstuvwxyz0123456789abcdefghij".to_string()),
+        zmx: None,
     };
     assert_eq!(wire(&request), fixture("request-host-add.json"));
     let parsed: Request = serde_json::from_value(fixture("request-host-add.json")).unwrap();
@@ -80,6 +81,7 @@ fn request_host_add_wire_shape_is_stable() {
         Request::HostAdd {
             user_at_host: "pandale.de".to_string(),
             fingerprint: None,
+            zmx: None,
         }
     );
 }

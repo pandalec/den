@@ -130,6 +130,10 @@ pub enum Request {
         user_at_host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fingerprint: Option<String>,
+        /// A zmx binary to copy there instead of the release the host would
+        /// fetch (an own build, or a host without egress).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        zmx: Option<String>,
     },
     Dirs,
     Send {

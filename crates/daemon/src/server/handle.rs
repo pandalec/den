@@ -533,6 +533,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::HostAdd {
                 user_at_host,
                 fingerprint,
+                zmx,
             } => {
                 check_host(&user_at_host)?;
                 crate::fsutil::ensure_private_dir(&crate::remote::ssh_cache_dir())
@@ -540,7 +541,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let info = self
                     .host_state
                     .remotes
-                    .provision(&user_at_host, fingerprint.as_deref())
+                    .provision(&user_at_host, fingerprint.as_deref(), zmx.as_deref())
                     .await
                     .map_err(remote_error)?;
                 let mut hosts = self.host_state.hosts.write().await;
@@ -573,6 +574,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "host": user_at_host,
                     "linger": info.linger,
                     "zmx_pushed": info.zmx_pushed,
+                    "zmx_version": info.zmx_version,
+                    "zmx_note": info.zmx_note,
                     "terminfo_pushed": info.terminfo_pushed,
                     "warnings": info.warnings,
                     "registered": true,

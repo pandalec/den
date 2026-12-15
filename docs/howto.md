@@ -200,10 +200,29 @@ session name is `<host>/<name>`, and a unique suffix works here too.
    ssh already knows the host, in which case there is nothing to pin.
 3. It checks `loginctl enable-linger` and warns you if sessions would die on
    logout.
-4. It copies your local `zmx` binary to the host when the host has none, and
-   installs the Ghostty terminfo entry. The zmx copy needs the same CPU
-   architecture (otherwise den stops and asks you to install zmx there
-   yourself); a terminfo push that fails is only a warning.
+4. It gets `zmx` onto the host and installs the Ghostty terminfo entry.
+   zmx comes from the host itself when it can: the host downloads the
+   upstream release that matches your `zmx version` for its own architecture,
+   checks the release checksum, and installs it in `~/.local/bin`. den
+   remembers that checksum in `~/.cache/den/zmx/<version>/<arch>.sha256` and
+   checks every later host of the same pair against it, so a second host is
+   verified against the bytes the first one was verified against. When the
+   host cannot download (no curl or wget, no route out), den copies your
+   local binary if the architecture matches, and otherwise only warns: the
+   host is registered, its sessions just will not survive your laptop. A
+   terminfo push that fails is a warning too. `den host add --zmx PATH` copies
+   that binary instead of fetching anything.
+
+Registration is a statement about the machine, not about a single command:
+after it, den may leave zmx there and keep sessions running on it. A host you
+do not register gets nothing written to it - there is no mount mode yet, so
+it is the plain `den ssh` shell or your own ssh.
+
+If your `~/.ssh/config` sets `RemoteCommand` for the host (the zmx docs
+suggest `RemoteCommand zmx attach %k`), `den host add` warns: ssh refuses to
+combine a remote command with a command line, and every call den makes is one.
+den passes `RemoteCommand=none` itself, so its own calls work; a plain `ssh`
+from your shell still attaches the session.
 
 If your ssh config sends `known_hosts` to `/dev/null` for a host (often with
 `StrictHostKeyChecking no`, for lab networks), `den host add` cannot pin the

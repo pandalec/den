@@ -152,6 +152,10 @@ enum HostCommand {
         /// stdin is not a terminal
         #[arg(long)]
         fingerprint: Option<String>,
+        /// Copy this zmx binary instead of letting the host fetch its own
+        /// release (an own build, or a host without internet access)
+        #[arg(long, value_name = "PATH")]
+        zmx: Option<std::path::PathBuf>,
     },
 }
 
@@ -189,13 +193,15 @@ fn main() -> std::process::ExitCode {
         return run_events(since, json);
     }
     if let Command::Host {
-        command: HostCommand::Add {
-            user_at_host,
-            fingerprint,
-        },
+        command:
+            HostCommand::Add {
+                user_at_host,
+                fingerprint,
+                zmx,
+            },
     } = &cli.command
     {
-        return run_host_add(user_at_host, fingerprint.as_deref());
+        return run_host_add(user_at_host, fingerprint.as_deref(), zmx.as_deref());
     }
     if let Command::Gate { cmd } = &cli.command {
         return run_gate(cmd);
@@ -922,11 +928,17 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
     )
 }
 
-fn run_host_add(user_at_host: &str, fingerprint: Option<&str>) -> std::process::ExitCode {
+fn run_host_add(
+    user_at_host: &str,
+    fingerprint: Option<&str>,
+    zmx: Option<&std::path::Path>,
+) -> std::process::ExitCode {
+    let zmx = zmx.map(|p| p.display().to_string());
     let send = |fingerprint: Option<String>| {
         request(Request::HostAdd {
             user_at_host: user_at_host.to_string(),
             fingerprint,
+            zmx: zmx.clone(),
         })
     };
     let fingerprint = match fingerprint {
@@ -985,8 +997,17 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
                 "host {} registered",
                 value["host"].as_str().unwrap_or(user_at_host)
             );
-            if value["zmx_pushed"].as_bool() == Some(true) {
-                println!("  zmx binary pushed and verified");
+            let version = value["zmx_version"]
+                .as_str()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            match value["zmx_note"].as_str() {
+                Some("present") => println!("  zmx present{version}"),
+                Some(note) => println!("  zmx{version}: {note}"),
+                None if value["zmx_pushed"].as_bool() == Some(true) => {
+                    println!("  zmx binary pushed and verified{version}");
+                }
+                None => {}
             }
             for warning in value["warnings"].as_array().into_iter().flatten() {
                 if let Some(warning) = warning.as_str() {
@@ -1305,10 +1326,12 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
                 HostCommand::Add {
                     user_at_host,
                     fingerprint,
+                    zmx,
                 },
         } => Request::HostAdd {
             user_at_host: user_at_host.clone(),
             fingerprint: fingerprint.clone(),
+            zmx: zmx.as_ref().map(|p| p.display().to_string()),
         },
         Command::Pick => {
             return pick();

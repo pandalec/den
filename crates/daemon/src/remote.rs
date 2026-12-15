@@ -40,6 +40,9 @@ pub struct SshTarget {
     pub host_key_alias: Option<String>,
     pub known_hosts: PathBuf,
     pub hash_known_hosts: bool,
+    /// `RemoteCommand` from the user's ssh config: it would make every
+    /// `ssh host <cmd>` fail, so den says so instead of looking broken.
+    pub remote_command: Option<String>,
 }
 
 impl SshTarget {
@@ -64,6 +67,9 @@ impl SshTarget {
                     }
                 }
                 "hashknownhosts" => target.hash_known_hosts = value == "yes",
+                "remotecommand" if value != "none" && !value.is_empty() => {
+                    target.remote_command = Some(value.to_string());
+                }
                 _ => {}
             }
         }
@@ -79,6 +85,7 @@ impl SshTarget {
             host_key_alias: None,
             known_hosts: expand_home("~/.ssh/known_hosts"),
             hash_known_hosts: false,
+            remote_command: None,
         }
     }
 
@@ -118,12 +125,140 @@ impl HostKey {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProvisionInfo {
     pub linger: bool,
     pub zmx_pushed: bool,
+    pub zmx_version: Option<String>,
+    /// `present`, `fetched`, `copied`, or why zmx is not there.
+    pub zmx_note: Option<String>,
     pub terminfo_pushed: bool,
     pub warnings: Vec<String>,
+}
+
+struct ZmxInstall {
+    pushed: bool,
+    version: Option<String>,
+    note: String,
+}
+
+/// A host whose zmx is older or newer than this machine's still answers, but
+/// its `zmx list` output is what den parses, so say it out loud.
+fn warn_version_gap(
+    host: &str,
+    local: Option<&str>,
+    remote: Option<&str>,
+    warnings: &mut Vec<String>,
+) {
+    if let (Some(local), Some(remote)) = (local, remote)
+        && local != remote
+    {
+        warnings.push(format!(
+            "{host} runs zmx {remote}, this machine {local}: the session list there may not \
+             parse as expected (install the same version on both)"
+        ));
+    }
+}
+
+/// The release asset architecture for a `uname -m`, where zmx publishes one.
+pub fn release_arch(uname_m: &str) -> Option<&'static str> {
+    match uname_m.trim() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        "aarch64" | "arm64" => Some("aarch64"),
+        _ => None,
+    }
+}
+
+/// The version out of `zmx version` (`zmx\t\t1.0.2`).
+pub fn parse_zmx_version(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let field = line.split_whitespace().nth(1)?.trim_start_matches('v');
+        let digits = field.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && field.chars().all(|c| c.is_ascii_digit() || c == '.');
+        digits.then(|| field.to_string())
+    })
+}
+
+pub fn zmx_asset(version: &str, arch: &str) -> String {
+    format!("zmx-{version}-linux-{arch}.tar.gz")
+}
+
+fn zmx_release_url(version: &str) -> String {
+    format!("https://github.com/neurosnap/zmx/releases/download/v{version}")
+}
+
+/// Where den remembers the hash of the tarball it accepted for one version
+/// and architecture: a later host is then checked against the same bytes
+/// instead of against whatever the server happens to serve.
+pub fn zmx_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
+    cache
+        .join("zmx")
+        .join(version)
+        .join(format!("{arch}.sha256"))
+}
+
+pub fn read_zmx_pin(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let hash = text.trim();
+    (hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+pub fn write_zmx_pin(path: &Path, hash: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, format!("{hash}\n"))
+}
+
+/// The shell script that installs zmx on the host from the upstream release:
+/// no upload, the architecture the host needs, checksum verified before the
+/// tarball is unpacked, nothing left behind but the binary.
+pub fn zmx_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
+    let asset = sh_quote(&zmx_asset(version, arch));
+    let url = sh_quote(&zmx_release_url(version));
+    // The release's `.sha256` names the file by its build path, so the hash
+    // is compared as a string, not through `sha256sum -c`.
+    let check = match pin {
+        Some(pin) => format!(
+            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
+            sh_quote(pin)
+        ),
+        None => "get \"$u/$f.sha256\" \"$f.sha256\"\n\
+                 if [ \"$hash\" != \"$(cut -d' ' -f1 \"$f.sha256\")\" ]; then echo 'checksum \
+                 mismatch' >&2; exit 3; fi"
+            .to_string(),
+    };
+    format!(
+        "set -e\n\
+         d=$(mktemp -d)\n\
+         trap 'rm -rf \"$d\"' EXIT\n\
+         cd \"$d\"\n\
+         f={asset}\n\
+         u={url}\n\
+         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
+         get \"$u/$f\" \"$f\"\n\
+         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
+         {check}\n\
+         tar -xzf \"$f\"\n\
+         m=$(find . -type f -name zmx | head -n 1)\n\
+         mkdir -p \"$HOME/.local/bin\"\n\
+         cp \"$m\" \"$HOME/.local/bin/zmx\"\n\
+         chmod 755 \"$HOME/.local/bin/zmx\"\n\
+         printf '%s\\n' \"$hash\"\n\
+         env \"$HOME/.local/bin/zmx\" version"
+    )
+}
+
+/// Splits [`zmx_fetch_command`] output: the tarball hash and the version the
+/// installed binary reports.
+pub fn parse_zmx_fetch_output(text: &str) -> (Option<String>, Option<String>) {
+    let sha = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|l| l.to_ascii_lowercase());
+    (sha, parse_zmx_version(text))
 }
 
 /// Quotes `s` as one shell word that means the same to every login shell
@@ -203,6 +338,11 @@ pub fn ssh_opts() -> Vec<String> {
         format!("ControlPath={}/cm-%C", ssh_cache_dir().display()),
         "-o".to_string(),
         "ControlPersist=600".to_string(),
+        // An ssh config with `RemoteCommand` turns every `ssh host <cmd>`
+        // into "Cannot execute command-line and remote command", and every
+        // call den makes is exactly that.
+        "-o".to_string(),
+        "RemoteCommand=none".to_string(),
     ];
     opts
 }
@@ -385,7 +525,11 @@ impl Runner for ProcessRunner {
         argv: &[String],
         stdin: Option<Vec<u8>>,
     ) -> Result<std::process::Output, String> {
-        let timeout = if argv.first().is_some_and(|p| p == "scp") {
+        let transfers = argv.first().is_some_and(|p| p == "scp")
+            || argv
+                .iter()
+                .any(|a| a.contains("github.com/neurosnap/zmx/releases"));
+        let timeout = if transfers {
             crate::process::TRANSFER_TIMEOUT
         } else {
             crate::process::REMOTE_TIMEOUT
@@ -426,18 +570,28 @@ fn stderr_string(output: &std::process::Output) -> String {
 #[derive(Clone)]
 pub struct SshRemotes {
     runner: Arc<dyn Runner>,
+    cache: PathBuf,
 }
 
 impl SshRemotes {
     pub fn new() -> Self {
         Self {
             runner: Arc::new(ProcessRunner),
+            cache: ssh_cache_dir(),
         }
     }
 
     #[cfg(test)]
     pub fn with_runner(runner: Arc<dyn Runner>) -> Self {
-        Self { runner }
+        Self {
+            runner,
+            cache: ssh_cache_dir(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn with_runner_and_cache(runner: Arc<dyn Runner>, cache: PathBuf) -> Self {
+        Self { runner, cache }
     }
 
     fn remote(&self, host: &str, command: &str) -> Vec<String> {
@@ -578,6 +732,7 @@ impl SshRemotes {
         &self,
         host: &str,
         fingerprint: Option<&str>,
+        zmx_path: Option<&str>,
     ) -> Result<ProvisionInfo, RemoteError> {
         let mut warnings = Vec::new();
         let target = self.resolve(host).await;
@@ -617,6 +772,12 @@ impl SshRemotes {
         self.must_succeed(&self.remote(host, "true"), None)
             .await
             .map_err(|_| RemoteError::Unreachable(format!("{host} does not answer over ssh")))?;
+        if let Some(command) = &target.remote_command {
+            warnings.push(format!(
+                "your ssh config runs `{command}` for {host}: den cannot run commands there, \
+                 so sessions and the status poll fail (set `RemoteCommand none` for this host)"
+            ));
+        }
 
         let linger = match self
             .must_succeed(
@@ -636,22 +797,15 @@ impl SshRemotes {
             );
         }
 
-        let has_zmx = self
-            .must_succeed(&self.remote(host, "command -v zmx"), None)
-            .await
-            .map(|o| !stdout_string(&o).is_empty())
-            .unwrap_or(false);
-        let zmx_pushed = if has_zmx {
-            false
-        } else {
-            self.push_zmx(host).await?
-        };
+        let zmx = self.provision_zmx(host, zmx_path, &mut warnings).await;
 
         let terminfo_pushed = self.push_terminfo(host, &mut warnings).await;
 
         Ok(ProvisionInfo {
             linger,
-            zmx_pushed,
+            zmx_pushed: zmx.pushed,
+            zmx_version: zmx.version,
+            zmx_note: Some(zmx.note),
             terminfo_pushed,
             warnings,
         })
@@ -736,8 +890,193 @@ impl SshRemotes {
         matches!(self.runner.run(&argv, None).await, Ok(o) if o.status.success())
     }
 
-    async fn push_zmx(&self, host: &str) -> Result<bool, RemoteError> {
-        let local_zmx = self
+    /// How zmx got onto the host, and which version answers there.
+    async fn provision_zmx(
+        &self,
+        host: &str,
+        explicit: Option<&str>,
+        warnings: &mut Vec<String>,
+    ) -> ZmxInstall {
+        let local_version = self.local_zmx_version().await;
+        if let Some(path) = explicit {
+            return match self.copy_zmx(host, path).await {
+                Ok(()) => {
+                    let version = self.remote_zmx_version(host).await;
+                    warn_version_gap(host, local_version.as_deref(), version.as_deref(), warnings);
+                    ZmxInstall {
+                        pushed: true,
+                        version,
+                        note: format!("copied from {path}"),
+                    }
+                }
+                Err(e) => {
+                    warnings.push(format!("could not copy {path} to {host}: {e}"));
+                    ZmxInstall {
+                        pushed: false,
+                        version: None,
+                        note: "copy failed".to_string(),
+                    }
+                }
+            };
+        }
+        if let Some(version) = self.remote_zmx_version(host).await {
+            warn_version_gap(host, local_version.as_deref(), Some(&version), warnings);
+            return ZmxInstall {
+                pushed: false,
+                version: Some(version),
+                note: "present".to_string(),
+            };
+        }
+        let Some(local_version) = local_version else {
+            warnings.push(format!(
+                "{host} has no zmx and this machine has none to offer: sessions there will not \
+                 survive your laptop (install zmx on both)"
+            ));
+            return ZmxInstall {
+                pushed: false,
+                version: None,
+                note: "missing".to_string(),
+            };
+        };
+        let remote_arch = self
+            .must_succeed(&self.remote(host, "uname -s -m"), None)
+            .await
+            .map(|o| stdout_string(&o))
+            .unwrap_or_default();
+        let arch = release_arch(remote_arch.rsplit_once(' ').map_or("", |(_, m)| m).trim());
+        if !remote_arch.starts_with("Linux") || arch.is_none() {
+            warnings.push(format!(
+                "{host} reports `{remote_arch}`: no zmx release for it, sessions there will not \
+                 survive your laptop (install zmx there yourself)"
+            ));
+            return ZmxInstall {
+                pushed: false,
+                version: None,
+                note: "no release".to_string(),
+            };
+        }
+        let arch = arch.expect("checked");
+        let pin_path = zmx_pin_path_in(&self.cache, &local_version, arch);
+        let pin = read_zmx_pin(&pin_path);
+        let command = zmx_fetch_command(&local_version, arch, pin.as_deref());
+        match self.must_succeed(&self.remote(host, &command), None).await {
+            Ok(output) => {
+                let (sha, version) = parse_zmx_fetch_output(&stdout_string(&output));
+                if let Some(sha) = &sha
+                    && let Err(e) = write_zmx_pin(&pin_path, sha)
+                {
+                    warnings.push(format!("could not record the zmx checksum: {e}"));
+                }
+                if let Some(version) = &version
+                    && version != &local_version
+                {
+                    warnings.push(format!(
+                        "{host} reports zmx {version} after installing {local_version}"
+                    ));
+                }
+                ZmxInstall {
+                    pushed: true,
+                    version,
+                    note: format!("fetched {local_version} for {arch}"),
+                }
+            }
+            Err(e) => {
+                if let Some(pin) = &pin {
+                    warnings.push(format!(
+                        "{host}: the zmx tarball did not match the checksum {pin} this machine \
+                         accepted earlier; nothing was installed ({})",
+                        e.message()
+                    ));
+                    return ZmxInstall {
+                        pushed: false,
+                        version: None,
+                        note: "checksum mismatch".to_string(),
+                    };
+                }
+                match self.local_arch().await {
+                    Some(local_arch) if release_arch(&local_arch) == Some(arch) => {
+                        match self.copy_local_zmx(host).await {
+                            Ok(()) => {
+                                let version = self.remote_zmx_version(host).await;
+                                ZmxInstall {
+                                    pushed: true,
+                                    version,
+                                    note: "copied (the host could not download)".to_string(),
+                                }
+                            }
+                            Err(e) => {
+                                warnings.push(format!(
+                                    "{host} could not download zmx and the copy failed: {e}"
+                                ));
+                                ZmxInstall {
+                                    pushed: false,
+                                    version: None,
+                                    note: "missing".to_string(),
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        warnings.push(format!(
+                            "{host} could not download zmx and its architecture differs from this \
+                             machine, so it cannot be copied either; sessions there will not \
+                             survive your laptop ({})",
+                            e.message()
+                        ));
+                        ZmxInstall {
+                            pushed: false,
+                            version: None,
+                            note: "missing".to_string(),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    async fn local_zmx_version(&self) -> Option<String> {
+        let output = self
+            .runner
+            .run(
+                &[
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "zmx version".to_string(),
+                ],
+                None,
+            )
+            .await
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| parse_zmx_version(&stdout_string(&output)))
+            .flatten()
+    }
+
+    async fn remote_zmx_version(&self, host: &str) -> Option<String> {
+        let output = self
+            .must_succeed(&self.remote(host, &format!("{REMOTE_ZMX} version")), None)
+            .await
+            .ok()?;
+        parse_zmx_version(&stdout_string(&output))
+    }
+
+    async fn local_arch(&self) -> Option<String> {
+        let output = self
+            .runner
+            .run(&["uname".to_string(), "-m".to_string()], None)
+            .await
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| stdout_string(&output))
+            .filter(|a| !a.is_empty())
+    }
+
+    async fn local_zmx_path(&self) -> Option<String> {
+        let output = self
             .runner
             .run(
                 &[
@@ -748,39 +1087,34 @@ impl SshRemotes {
                 None,
             )
             .await
-            .map_err(|e| RemoteError::Failed(format!("local zmx not found: {e}")))?;
-        let local_path = stdout_string(&local_zmx);
-        if local_path.is_empty() {
-            return Err(RemoteError::Failed(
-                "zmx is not installed locally; nothing to push".to_string(),
-            ));
-        }
-        let local_arch = self
-            .runner
-            .run(&["uname".to_string(), "-m".to_string()], None)
-            .await
-            .map(|o| stdout_string(&o))
-            .map_err(RemoteError::Failed)?;
-        let remote_arch = self
-            .must_succeed(&self.remote(host, "uname -m"), None)
-            .await?;
-        if local_arch != stdout_string(&remote_arch) {
-            return Err(RemoteError::Failed(format!(
-                "arch mismatch: local {local_arch} vs {host} {} - install zmx there manually",
-                stdout_string(&remote_arch)
-            )));
-        }
+            .ok()?;
+        let path = stdout_string(&output);
+        (!path.is_empty()).then_some(path)
+    }
+
+    async fn copy_local_zmx(&self, host: &str) -> Result<(), String> {
+        let Some(path) = self.local_zmx_path().await else {
+            return Err("zmx is not installed locally".to_string());
+        };
+        self.copy_zmx(host, &path).await
+    }
+
+    async fn copy_zmx(&self, host: &str, path: &str) -> Result<(), String> {
         self.must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
-            .await?;
+            .await
+            .map_err(|e| e.message().to_string())?;
         let mut scp = vec!["scp".to_string()];
         scp.extend(ssh_opts());
         scp.push("--".to_string());
-        scp.push(local_path);
+        scp.push(path.to_string());
         scp.push(format!("{host}:~/.local/bin/zmx"));
-        self.must_succeed(&scp, None).await?;
+        self.must_succeed(&scp, None)
+            .await
+            .map_err(|e| e.message().to_string())?;
         self.must_succeed(&self.remote(host, &format!("{REMOTE_ZMX} list")), None)
-            .await?;
-        Ok(true)
+            .await
+            .map_err(|e| e.message().to_string())?;
+        Ok(())
     }
 
     async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> bool {
@@ -882,6 +1216,307 @@ mod tests {
             }
         }
         assert!(ran > 0, "no shell available to test with");
+    }
+
+    type Answer = Box<dyn Fn(&[String]) -> Option<(i32, String)> + Send + Sync>;
+
+    struct MockRunner {
+        answer: Answer,
+    }
+
+    impl MockRunner {
+        fn with<F>(answer: F) -> Arc<dyn Runner>
+        where
+            F: Fn(&[String]) -> Option<(i32, String)> + Send + Sync + 'static,
+        {
+            Arc::new(Self {
+                answer: Box::new(answer),
+            })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Runner for MockRunner {
+        async fn run(
+            &self,
+            argv: &[String],
+            _stdin: Option<Vec<u8>>,
+        ) -> Result<std::process::Output, String> {
+            use std::os::unix::process::ExitStatusExt;
+            let (code, stdout) = (self.answer)(argv).ok_or_else(|| "no answer".to_string())?;
+            Ok(std::process::Output {
+                status: std::process::ExitStatus::from_raw(code << 8),
+                stdout: stdout.into_bytes(),
+                stderr: Vec::new(),
+            })
+        }
+    }
+
+    fn joined(argv: &[String]) -> String {
+        argv.join(" ")
+    }
+
+    #[test]
+    fn release_arch_maps_what_zmx_publishes() {
+        assert_eq!(release_arch("x86_64"), Some("x86_64"));
+        assert_eq!(release_arch("amd64\n"), Some("x86_64"));
+        assert_eq!(release_arch("aarch64"), Some("aarch64"));
+        assert_eq!(release_arch("arm64"), Some("aarch64"));
+        assert_eq!(release_arch("riscv64"), None);
+    }
+
+    #[test]
+    fn zmx_version_comes_out_of_zmx_version() {
+        assert_eq!(parse_zmx_version("zmx\t\t1.0.2\n"), Some("1.0.2".into()));
+        assert_eq!(parse_zmx_version("zmx v0.9\n"), Some("0.9".into()));
+        assert_eq!(parse_zmx_version("socket_dir\t/run/user/1000/zmx\n"), None);
+        assert_eq!(parse_zmx_version("nothing here"), None);
+    }
+
+    #[test]
+    fn fetch_command_is_usable_shell_with_and_without_a_pin() {
+        let pin = "a".repeat(64);
+        for value in [None, Some(pin.as_str())] {
+            let command = zmx_fetch_command("1.0.2", "aarch64", value);
+            let out = std::process::Command::new("sh")
+                .args(["-n", "-c", &command])
+                .output()
+                .expect("sh");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                command.contains("zmx-1.0.2-linux-aarch64.tar.gz"),
+                "{command}"
+            );
+            assert!(command.contains("releases/download/v1.0.2"), "{command}");
+        }
+        let pinned = zmx_fetch_command("1.0.2", "aarch64", Some(&pin));
+        assert!(pinned.contains(&pin), "{pinned}");
+        assert!(pinned.contains("checksum mismatch"), "{pinned}");
+        let unpinned = zmx_fetch_command("1.0.2", "aarch64", None);
+        assert!(unpinned.contains("$f.sha256"), "{unpinned}");
+    }
+
+    /// Downloads the real release once to prove the script works end to end
+    /// (`cargo test -- --ignored zmx_fetch`). Needs network.
+    #[test]
+    #[ignore]
+    fn zmx_fetch_installs_the_release_for_this_arch() {
+        let human = std::process::Command::new("uname")
+            .arg("-m")
+            .output()
+            .expect("uname");
+        let arch = release_arch(&String::from_utf8_lossy(&human.stdout)).expect("arch");
+        let home = crate::testutil::unique_dir("zmx-fetch");
+        std::fs::create_dir_all(&home).expect("home");
+        let command = zmx_fetch_command("1.0.2", arch, None);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let (sha, version) = parse_zmx_fetch_output(&String::from_utf8_lossy(&out.stdout));
+        let sha = sha.expect("tarball hash printed");
+        assert_eq!(version.as_deref(), Some("1.0.2"));
+        assert!(home.join(".local/bin/zmx").is_file());
+        assert!(!home.join("den").exists(), "left something behind");
+
+        let pinned = zmx_fetch_command("1.0.2", arch, Some(&sha));
+        let again = std::process::Command::new("sh")
+            .args(["-c", &pinned])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        assert!(
+            again.status.success(),
+            "{}",
+            String::from_utf8_lossy(&again.stderr)
+        );
+
+        let wrong = zmx_fetch_command("1.0.2", arch, Some(&"0".repeat(64)));
+        let refused = std::process::Command::new("sh")
+            .args(["-c", &wrong])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        assert_eq!(
+            refused.status.code(),
+            Some(3),
+            "a wrong pin must be refused"
+        );
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("checksum mismatch"));
+    }
+
+    #[test]
+    fn the_pin_lives_under_the_cache_for_version_and_arch() {
+        let path = zmx_pin_path_in(Path::new("/tmp/cache/den"), "1.0.2", "aarch64");
+        assert!(path.ends_with("den/zmx/1.0.2/aarch64.sha256"), "{path:?}");
+        assert_eq!(
+            parse_zmx_fetch_output(&format!("{}\nzmx\t\t1.0.2\n", "b".repeat(64))).0,
+            Some("b".repeat(64))
+        );
+        assert_eq!(
+            parse_zmx_fetch_output("zmx\t\t1.0.2\n").1,
+            Some("1.0.2".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_that_has_zmx_keeps_it() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshRemotes::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                (line.contains("version") || line.contains("sh -c zmx version"))
+                    .then(|| (0, "zmx\t\t1.0.2\n".to_string()))
+            }),
+            cache,
+        );
+        let mut warnings = Vec::new();
+        let install = remotes
+            .provision_zmx("panda@server", None, &mut warnings)
+            .await;
+        assert_eq!(install.note, "present");
+        assert!(!install.pushed);
+        assert_eq!(install.version.as_deref(), Some("1.0.2"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn no_zmx_anywhere_is_a_warning_not_an_error() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshRemotes::with_runner_and_cache(MockRunner::with(|_| None), cache);
+        let mut warnings = Vec::new();
+        let install = remotes
+            .provision_zmx("panda@server", None, &mut warnings)
+            .await;
+        assert_eq!(install.note, "missing");
+        assert!(!install.pushed);
+        assert!(
+            warnings.iter().any(|w| w.contains("has no zmx")),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_without_zmx_fetches_its_own_release() {
+        let sha = "c".repeat(64);
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshRemotes::with_runner_and_cache(
+            MockRunner::with({
+                let sha = sha.clone();
+                move |argv| {
+                    let line = joined(argv);
+                    if line.contains("sh -c zmx version") {
+                        Some((0, "zmx\t\t1.0.2\n".to_string()))
+                    } else if line.contains("uname -s -m") {
+                        Some((0, "Linux aarch64".to_string()))
+                    } else if line.contains("releases/download") {
+                        Some((0, format!("{sha}\nzmx\t\t1.0.2\n")))
+                    } else {
+                        None
+                    }
+                }
+            }),
+            cache,
+        );
+        let mut warnings = Vec::new();
+        let install = remotes
+            .provision_zmx("panda@server", None, &mut warnings)
+            .await;
+        assert!(install.pushed);
+        assert_eq!(install.note, "fetched 1.0.2 for aarch64");
+        assert_eq!(install.version.as_deref(), Some("1.0.2"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_on_another_arch_warns_instead_of_failing() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshRemotes::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("sh -c zmx version") {
+                    Some((0, "zmx\t\t1.0.2\n".to_string()))
+                } else if line.contains("uname -s -m") {
+                    Some((0, "Linux aarch64".to_string()))
+                } else if line.contains("releases/download") {
+                    Some((1, String::new()))
+                } else if line.starts_with("uname -m") {
+                    Some((0, "x86_64".to_string()))
+                } else {
+                    None
+                }
+            }),
+            cache,
+        );
+        let mut warnings = Vec::new();
+        let install = remotes
+            .provision_zmx("panda@server", None, &mut warnings)
+            .await;
+        assert!(!install.pushed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("architecture differs from this machine")),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_zmx_binary_is_copied_instead() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshRemotes::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.starts_with("scp") || line.contains("mkdir -p") || line.contains(" list") {
+                    Some((0, String::new()))
+                } else if line.contains("version") {
+                    Some((0, "zmx\t\t1.0.2\n".to_string()))
+                } else {
+                    None
+                }
+            }),
+            cache,
+        );
+        let mut warnings = Vec::new();
+        let install = remotes
+            .provision_zmx("panda@server", Some("/opt/zmx"), &mut warnings)
+            .await;
+        assert!(install.pushed);
+        assert!(install.note.contains("/opt/zmx"), "{}", install.note);
+    }
+
+    #[test]
+    fn a_remote_command_in_the_ssh_config_is_reported() {
+        let target =
+            SshTarget::from_ssh_g("hostname server\nport 22\nremotecommand zmx attach x\n")
+                .expect("target");
+        assert_eq!(target.remote_command.as_deref(), Some("zmx attach x"));
+        let plain = SshTarget::from_ssh_g("hostname server\nport 22\nremotecommand none\n")
+            .expect("target");
+        assert_eq!(plain.remote_command, None);
+    }
+
+    #[test]
+    fn every_ssh_call_neutralises_a_remote_command() {
+        let opts = ssh_opts();
+        assert!(
+            opts.windows(2)
+                .any(|w| w[0] == "-o" && w[1] == "RemoteCommand=none"),
+            "{opts:?}"
+        );
     }
 
     #[test]
