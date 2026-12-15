@@ -5,10 +5,11 @@ Where the panda's sessions live while the panda is away.
 > [!NOTE]
 > This project was developed with the help of AI tools.
 
-The name has three meanings. A den is where a bear sleeps - and this bear
+The name has three readings. A den is where a panda sleeps - and this panda
 works in sessions, not in trees. A den is also the small room at home where
-you read and work. And D.E.N. stands for **Durable Environments for
-Niri**: sessions that stay alive when things around them break, built for
+you read and work. And D.E.N. can stand for **Durable Environments for
+Niri**, or just Durable Environment, or whatever else you make of the three
+letters: sessions that stay alive when things around them break, built for
 the compositor.
 
 ## Why den exists
@@ -29,6 +30,13 @@ scripts (see [integrations](integrations/)) - but it is thin. It no longer
 decides where sessions live. Neovim is one configurable launcher among
 others, so I can restart it and nothing breaks.
 
+What I want from it: sessions I can close and reopen without thinking about
+it; focus that the compositor confirms, not a terminal pointer; one window
+per project with the tools as tabs in it; ssh sessions that live on the
+server rather than in my terminal; and a panel that shows which agent is
+working and which build is blocked. Most of that works today. What is
+missing is under [Limits](#limits).
+
 ## What it is
 
 Not a terminal. Not a multiplexer. den replaces nothing:
@@ -45,19 +53,6 @@ the compositor, and speaks one small JSON protocol over a local socket. The
 panel, editors, scripts and agents are all clients of the same socket. den
 does not fix any editor, file manager or git UI. Today, two parts are
 fixed: the terminal (Ghostty) and the compositor (niri).
-
-## What it should be
-
-- Sessions I can close and reopen without thinking about it. Focus that is
-  always correct - the compositor confirms it, not a terminal pointer.
-- One window per project, with tools as tabs in it, managed by the
-  compositor.
-- ssh sessions that live on the server, not in my terminal. I close
-  everything, come back later, and everything is still there.
-- A panel that shows what needs me - which agent is working, which build
-  is blocked - and tells me when that changes.
-
-Most of this works today. What is missing is listed under [Limits](#limits).
 
 ## Concepts
 
