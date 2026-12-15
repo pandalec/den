@@ -139,6 +139,23 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) fn clipboard_forwards(&self) -> Vec<String> {
         let mut forwards = self.clipboard_forwards.lock_or_recover();
         forwards.retain(|sock| std::path::Path::new(sock).exists());
+        // A restarted dend (an upgrade restarts it) forgot the tabs that are
+        // still attached, and their forwards are the sockets ssh keeps in
+        // this directory: take them back, or nothing copied here is carried.
+        if let Some(dir) = self.socket_dir.get()
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("clip-") || !name.ends_with(".sock") {
+                    continue;
+                }
+                let sock = entry.path().display().to_string();
+                if !forwards.contains(&sock) {
+                    forwards.push(sock);
+                }
+            }
+        }
         let mut socks = forwards.clone();
         socks.sort();
         socks.dedup();

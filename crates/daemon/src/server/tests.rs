@@ -4707,6 +4707,24 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
 }
 
 #[tokio::test]
+async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
+    // The forwards of attached tabs are in memory only, and an upgrade
+    // restarts dend while the tabs keep their ssh: their sockets are on disk,
+    // so the bridge finds them again instead of staying silent.
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("clip-forwards");
+    std::fs::create_dir_all(&dir).unwrap();
+    daemon.socket_dir.set(dir.clone()).unwrap();
+    let tab = dir.join("clip-0123abcd-00000000000000ff.sock");
+    let _live = UnixListener::bind(&tab).unwrap();
+    let not_a_tab = dir.join("client-0123abcd.sock");
+    let _other = UnixListener::bind(&not_a_tab).unwrap();
+
+    let forwards = daemon.clipboard_forwards();
+    assert_eq!(forwards, vec![tab.display().to_string()], "{forwards:?}");
+}
+
+#[tokio::test]
 async fn a_registered_host_has_its_client_socket_without_any_open() {
     // A tab left open on that host keeps a route to this socket; a `den tool`
     // inside it must not find a dead file after this dend restarted.
