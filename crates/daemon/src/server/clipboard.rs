@@ -1,4 +1,5 @@
 //! Bridging this machine's clipboard with the machines its tabs connect to.
+//!
 //! Both sides of a remote tab read and write their own clipboard: the tool
 //! asks the host's clipboard, the screen's terminal has the client's. den
 //! carries an image across when one appears, in both directions, so a
@@ -12,8 +13,8 @@
 use super::*;
 use crate::clipboard::{Image, decode_base64, encode_base64, is_image_type};
 
-/// A clipboard write on the other side is a `wl-copy` spawn; nothing about
-/// it may hold up a keystroke here.
+/// How long the other side may take to put an image on its clipboard: a
+/// `wl-copy` spawn and an answer, not a keystroke's worth of patience.
 const CLIPBOARD_REPLY_WITHIN: Duration = Duration::from_secs(10);
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -59,12 +60,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             data: encoded.clone(),
         };
         for route in self.viewed_routes().await {
-            match self
+            if let Err(fail) = self
                 .send_route_raw(&route, &to_client, CLIPBOARD_REPLY_WITHIN)
                 .await
             {
-                Ok(_) => {}
-                Err(fail) => tracing::debug!("clipboard not sent over {route}: {}", fail.reason()),
+                tracing::debug!("clipboard not sent over {route}: {}", fail.reason());
             }
         }
         let to_host = Request::Clipboard {
@@ -72,7 +72,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             data: encoded,
         };
         for sock in self.clipboard_forwards() {
-            if let Err(why) = self.ask_forwarded(&sock, &to_host).await {
+            if let Err(why) = ask_socket(&sock, &to_host).await {
                 tracing::debug!("clipboard not sent over {sock}: {why}");
             }
         }
@@ -114,12 +114,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             if *sent == Some(fingerprint) {
                 return Ok(image.data.len());
             }
+            // Recorded before the write, so this machine's own watch of the
+            // result does not send it back; a failed write forgets it again.
             *sent = Some(fingerprint);
         }
-        self.clipboard
-            .write(&image)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+        if let Err(e) = self.clipboard.write(&image).await {
+            *self.clipboard_sent.lock_or_recover() = None;
+            return Err(ApiError::new(ErrorCode::Io, e));
+        }
         Ok(image.data.len())
     }
 
@@ -141,30 +143,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         socks.sort();
         socks.dedup();
         socks
-    }
-
-    /// One request and its reply over a socket this machine reaches through
-    /// a tab's forward (the host's own `den.sock` at the other end).
-    async fn ask_forwarded(&self, sock: &str, request: &Request) -> Result<Reply, String> {
-        let stream =
-            match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(sock)).await {
-                Ok(Ok(stream)) => stream,
-                Ok(Err(e)) => return Err(e.to_string()),
-                Err(_) => return Err("connect timed out".to_string()),
-            };
-        let (rd, mut wr) = stream.into_split();
-        let mut line = serde_json::to_string(request).expect("request serializes");
-        line.push('\n');
-        wr.write_all(line.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut lines = BufReader::new(rd).lines();
-        match tokio::time::timeout(CLIPBOARD_REPLY_WITHIN, lines.next_line()).await {
-            Ok(Ok(Some(reply))) => serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string()),
-            Ok(Ok(None)) => Err("closed without a reply".to_string()),
-            Ok(Err(e)) => Err(e.to_string()),
-            Err(_) => Err("no reply in time".to_string()),
-        }
     }
 
     /// The forward for one tab of `host`, remembering its local end so a
@@ -194,5 +172,29 @@ impl<S: Sessions + 'static> Daemon<S> {
             .lock_or_recover()
             .push(forward.local_sock.clone());
         Some(forward)
+    }
+}
+
+/// One request and its reply over a socket this machine reaches through
+/// a tab's forward (the host's own `den.sock` at the other end).
+async fn ask_socket(sock: &str, request: &Request) -> Result<Reply, String> {
+    let stream = match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(sock)).await
+    {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(e)) => return Err(e.to_string()),
+        Err(_) => return Err("connect timed out".to_string()),
+    };
+    let (rd, mut wr) = stream.into_split();
+    let mut line = serde_json::to_string(request).expect("request serializes");
+    line.push('\n');
+    wr.write_all(line.as_bytes())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut lines = BufReader::new(rd).lines();
+    match tokio::time::timeout(CLIPBOARD_REPLY_WITHIN, lines.next_line()).await {
+        Ok(Ok(Some(reply))) => serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string()),
+        Ok(Ok(None)) => Err("closed without a reply".to_string()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("no reply in time".to_string()),
     }
 }

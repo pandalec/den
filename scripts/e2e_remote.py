@@ -110,6 +110,24 @@ def clip_image():
     return None, None
 
 
+def saved_clipboard():
+    mime, data = clip_image()
+    if mime:
+        return mime, data
+    text = subprocess.run(["wl-paste", "--no-newline"], capture_output=True).stdout
+    return (None, text) if text else (None, None)
+
+
+def restore_clipboard(saved):
+    mime, data = saved
+    if mime:
+        subprocess.run(["wl-copy", "--type", mime], input=data)
+    elif data:
+        subprocess.run(["wl-copy"], input=data)
+    else:
+        subprocess.run(["wl-copy", "--clear"])
+
+
 def set_clip_image(mime, data):
     subprocess.run(["wl-copy", "--type", mime], input=data, check=True)
 
@@ -142,17 +160,28 @@ def main():
     )
     parser.add_argument("--dend", default="target/debug/dend")
     parser.add_argument("--dir", default="/tmp/den-e2e")
-    parser.add_argument("--wayland", default=os.environ.get("WAYLAND_DISPLAY", "wayland-1"))
+    parser.add_argument("--wayland", default=os.environ.get("WAYLAND_DISPLAY", ""))
     args = parser.parse_args()
 
-    wayland = os.environ.get("XDG_RUNTIME_DIR", "/run/user/1000") + "/" + args.wayland
-    if not args.wayland.startswith("/") and not os.path.exists(wayland):
+    if not os.access(args.dend, os.X_OK):
+        print(f"no dend at {args.dend} (build it first)", file=sys.stderr)
+        return 2
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        print("XDG_RUNTIME_DIR is not set", file=sys.stderr)
+        return 2
+    wayland = args.wayland
+    if not wayland:
+        print("WAYLAND_DISPLAY is not set, pass --wayland", file=sys.stderr)
+        return 2
+    if not wayland.startswith("/"):
+        wayland = os.path.join(runtime, wayland)
+    if not os.path.exists(wayland):
         print(f"no Wayland socket: {wayland}", file=sys.stderr)
         return 2
     os.environ["WAYLAND_DISPLAY"] = wayland
-    os.environ["XDG_RUNTIME_DIR"] = "/run/user/1000"
 
-    saved = clip_image()
+    saved = saved_clipboard()
     state = args.dir
     shutil.rmtree(state, ignore_errors=True)
     for sub in ("run", "cfg/den", "state", "zmx", "bin"):
@@ -264,10 +293,7 @@ def main():
         except subprocess.TimeoutExpired:
             dend.kill()
         log.close()
-        if saved[0]:
-            subprocess.run(["wl-copy", "--type", saved[0]], input=saved[1])
-        else:
-            subprocess.run(["wl-copy", "--clear"])
+        restore_clipboard(saved)
 
     print()
     if failures:

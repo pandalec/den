@@ -4768,7 +4768,7 @@ async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
 }
 
 #[tokio::test]
-async fn a_status_change_nobody_views_is_not_relayed() {
+async fn the_relay_survives_a_status_nobody_views() {
     // A session no client screen shows has no route: there is nothing to
     // send it to, and a failed send must not end the relay task.
     let tool = "abcd1234-den:vibe";
@@ -4885,6 +4885,7 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
 struct FakeClipboard {
     writes: Mutex<Vec<crate::clipboard::Image>>,
     feed: Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::clipboard::Image>>>,
+    broken: std::sync::atomic::AtomicBool,
 }
 
 #[async_trait]
@@ -4896,6 +4897,9 @@ impl crate::clipboard::Clipboard for FakeClipboard {
     }
 
     async fn write(&self, image: &crate::clipboard::Image) -> Result<(), String> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("no clipboard".to_string());
+        }
         self.writes.lock().unwrap().push(image.clone());
         Ok(())
     }
@@ -5033,6 +5037,27 @@ async fn a_clipboard_request_writes_the_image_here() {
         },
     )
     .await;
+    assert_eq!(clipboard.writes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_image_whose_write_failed_is_taken_again() {
+    // A machine without a clipboard answers with an error; the same image
+    // arriving once more must be written, not skipped as "already there".
+    let clipboard = Arc::new(FakeClipboard::default());
+    clipboard
+        .broken
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let request = Request::Clipboard {
+        mime: "image/png".to_string(),
+        data: crate::clipboard::encode_base64(b"png"),
+    };
+    assert!(matches!(ask(&daemon, request.clone()).await, Reply::Err(_)));
+    clipboard
+        .broken
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(ask(&daemon, request).await, Reply::Ok(_)));
     assert_eq!(clipboard.writes.lock().unwrap().len(), 1);
 }
 

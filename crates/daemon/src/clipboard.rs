@@ -1,5 +1,4 @@
 //! The machine's clipboard, as far as den needs it: images, both ways.
-//!
 //! ssh has no clipboard channel, so a tool that runs on a host cannot see the
 //! image the user copied on the client. den bridges the two clipboards over
 //! the tab's own connection instead: each side reads its own clipboard and
@@ -101,6 +100,7 @@ impl Clipboard for WlClipboard {
                 }
             }
             let _ = child.kill().await;
+            tracing::debug!("clipboard watch ended");
         });
         Some(rx)
     }
@@ -189,15 +189,13 @@ pub fn encode_base64(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
-        let b = [
-            chunk[0],
-            chunk.get(1).copied().unwrap_or(0),
-            chunk.get(2).copied().unwrap_or(0),
-        ];
-        let n = (u32::from(b[0]) << 16) | (u32::from(b[1]) << 8) | u32::from(b[2]);
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(ALPHABET[(n >> (18 - 6 * i) & 0x3f) as usize] as char);
+        let mut b = [0u8; 3];
+        b[..chunk.len()].copy_from_slice(chunk);
+        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
+        let chars = chunk.len() + 1;
+        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if i < chars {
+                out.push(ALPHABET[(n >> shift & 0x3f) as usize] as char);
             } else {
                 out.push('=');
             }

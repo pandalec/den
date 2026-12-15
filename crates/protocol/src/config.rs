@@ -126,11 +126,11 @@ pub struct RemoteConfig {
     /// Carry copied images between this machine and the host a tab views,
     /// so a screenshot copied on one side pastes on the other. Needs
     /// wl-clipboard on both.
-    #[serde(default = "yes")]
+    #[serde(default = "default_true")]
     pub clipboard: bool,
 }
 
-fn yes() -> bool {
+fn default_true() -> bool {
     true
 }
 
