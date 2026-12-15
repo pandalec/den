@@ -42,6 +42,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let viewed_from = self.viewed_from(&attached_local).await;
                 let windows = self.registry.alive_all().await;
                 let table = self.table.read().await;
+                // A project is attached when any of its tabs is, here or on a
+                // host: its own session has no client while only a tool tab is
+                // on screen, and a client reads that as "detached".
+                let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
+                    .iter()
+                    .filter(|(_, s)| s.clients > 0)
+                    .map(|(host, s)| (host, remote_driven::project_of(s)))
+                    .collect();
                 let mut infos = Vec::new();
                 for (host_key, session) in table.iter() {
                     let alive = match host_key {
@@ -53,6 +61,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                         naming::session_info(session, alive, host_key.map(str::to_string));
                     if host_key.is_none() {
                         info.viewed_from = viewed_from.get(&session.name).cloned();
+                    }
+                    if info.kind == SessionKind::Project
+                        && attached_projects.contains(&(host_key, info.name.clone()))
+                    {
+                        info.attached = true;
                     }
                     infos.push(info);
                 }
@@ -102,7 +115,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     project_infos.push(SessionInfo {
                         name: project.to_string(),
                         kind: SessionKind::Project,
-                        attached: alive == Some(true),
+                        attached: attached_projects.contains(&(host_key, project.to_string())),
                         viewed_from: match host_key {
                             Some(_) => None,
                             None => viewed_from

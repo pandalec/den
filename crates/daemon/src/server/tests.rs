@@ -1831,6 +1831,74 @@ async fn list_projects_of_a_host_includes_projects_that_are_only_tools() {
     assert_eq!(projects[0]["created"], 10, "the oldest member's age");
 }
 
+/// A tool session with `clients` open, labeled like zmx labels it.
+fn tool_with_clients(name: &str, project: &str, created: u64, clients: u32) -> ZmxSession {
+    let mut s = host_tool(name, project, created);
+    s.clients = clients;
+    s
+}
+
+#[tokio::test]
+async fn list_reports_a_project_attached_when_one_of_its_tabs_is() {
+    // The project's own session has no client while only a tool tab is on
+    // screen; a client that shows the project would read that as "detached".
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![
+                host_session("abcd1234-den", 10, 0),
+                tool_with_clients("abcd1234-den:neovim", "abcd1234-den", 11, 1),
+            ],
+        )
+        .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::List {
+            kind: Some("project".to_string()),
+            host: Some("testhost".to_string()),
+        },
+    )
+    .await
+    else {
+        panic!("list failed");
+    };
+    assert_eq!(value.as_array().unwrap().len(), 1, "{value}");
+    assert_eq!(value[0]["attached"], true, "{value}");
+}
+
+#[tokio::test]
+async fn list_reports_a_local_project_attached_when_one_of_its_tabs_is() {
+    let project = "abcd1234-den";
+    let daemon = test_daemon(
+        vec![
+            session(project, 0),
+            tool_with_clients("abcd1234-den:neovim", project, 11, 1),
+        ],
+        Box::new(|_| {}),
+    )
+    .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::List {
+            kind: Some("project".to_string()),
+            host: None,
+        },
+    )
+    .await
+    else {
+        panic!("list failed");
+    };
+    let projects: Vec<&serde_json::Value> = value
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["name"] == project)
+        .collect();
+    assert_eq!(projects.len(), 1, "{value}");
+    assert_eq!(projects[0]["attached"], true, "{value}");
+}
+
 #[tokio::test]
 async fn list_projects_of_a_host_does_not_repeat_one_that_has_a_session() {
     let daemon = remote_daemon(vec![]).await;
