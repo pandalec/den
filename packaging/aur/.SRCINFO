@@ -1,6 +1,6 @@
 pkgbase = den-session
 	pkgdesc = Durable session environments for niri: sessions that survive windows, daemons and compositors
-	pkgver = 0.7.1
+	pkgver = 0.7.2
 	pkgrel = 1
 	url = https://github.com/pandalec/den
 	install = den-session.install
@@ -19,7 +19,7 @@ pkgbase = den-session
 	optdepends = sshfs: mount mode, remote files with your local tools (den open --mode mount)
 	conflicts = den
 	conflicts = den-session-bin
-	source = den-0.7.1.tar.gz::https://github.com/pandalec/den/archive/refs/tags/v0.7.1.tar.gz
-	sha256sums = bc7c98112128095f29048f99e6e4437ff20c495eb1aab078264446f99e5be395
+	source = den-0.7.2.tar.gz::https://github.com/pandalec/den/archive/refs/tags/v0.7.2.tar.gz
+	sha256sums = 252f311a318b2e6911c80ba91d80f8e69d7527ea0732cde46b76d904e1375f10
 
 pkgname = den-session

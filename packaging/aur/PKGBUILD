@@ -4,7 +4,7 @@
 # /usr/bin/den, so this package is den-session and conflicts with it. The
 # binaries are still `den` and `dend`. Prebuilt variant: den-session-bin.
 pkgname=den-session
-pkgver=0.7.1
+pkgver=0.7.2
 pkgrel=1
 pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors"
 arch=(x86_64 aarch64)
@@ -21,7 +21,7 @@ optdepends=('openssh: remote hosts (den host add, den ssh)'
 conflicts=(den den-session-bin)
 install=den-session.install
 source=("den-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('bc7c98112128095f29048f99e6e4437ff20c495eb1aab078264446f99e5be395') # `updpkgsums` after bumping pkgver
+sha256sums=('252f311a318b2e6911c80ba91d80f8e69d7527ea0732cde46b76d904e1375f10') # `updpkgsums` after bumping pkgver
 
 prepare() {
   cd "den-$pkgver"
