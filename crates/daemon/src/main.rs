@@ -104,6 +104,7 @@ async fn run() -> Result<(), String> {
             if let Err(e) = daemon_for_poll.refresh_local().await {
                 tracing::warn!("zmx poll failed: {e}");
             }
+            daemon_for_poll.reconcile_mounts().await;
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });

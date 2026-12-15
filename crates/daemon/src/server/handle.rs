@@ -101,6 +101,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         created: if created == u64::MAX { 0 } else { created },
                         cwd: None,
                         host: None,
+                        mode: None,
                         display: naming::project_display(project).to_string(),
                         project: None,
                         window_alive: alive,
@@ -150,7 +151,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                     serde_json::json!({ "session": target.address(), "host": target.host }),
                 ))
             }
-            Request::Open { dir, cmd, attach } => {
+            Request::Open {
+                dir,
+                cmd,
+                attach,
+                mode,
+                reopen,
+            } => {
+                let _ = reopen;
                 let Some(dir) = dir else {
                     return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
                 };
@@ -160,16 +168,45 @@ impl<S: Sessions + 'static> Daemon<S> {
                     cmd.clone()
                 };
                 let explicit_cmd = !cmd.is_empty();
-                if let Some(remote) = self.parse_remote_dir(&dir).await? {
+                if let Some(remote) = self.resolve_remote_dir(&dir).await? {
                     let host = remote.host;
                     let remote_path = remote.path;
-                    let remote_home = remote.home.map(PathBuf::from);
+                    let remote_home = remote.home.clone().map(PathBuf::from);
                     let path = PathBuf::from(&remote_path);
                     let name = naming::project_name_in(
                         &path,
                         remote_home.as_deref(),
                         remote.machine.as_deref(),
                     );
+                    let registered = self.host_state.hosts.read().await.contains(&host);
+                    let mode = self.mode_for(&host, mode).await;
+                    if mode == den_protocol::config::HostMode::Ssh && !registered {
+                        return Err(ApiError::new(
+                            ErrorCode::NotProvisioned,
+                            format!(
+                                "host {host} is not registered: den would have to write there, so \
+                                 it can only mount it - `den open {host}:{remote_path} --mode mount`, \
+                                 or `den host add {host}` if that machine is yours"
+                            ),
+                        ));
+                    }
+                    let display = path
+                        .file_name()
+                        .map(|d| d.to_string_lossy().to_string())
+                        .unwrap_or_else(|| name.clone());
+                    if mode == den_protocol::config::HostMode::Mount {
+                        return self
+                            .open_mounted_project(
+                                &host,
+                                &name,
+                                &display,
+                                &remote_path,
+                                &argv,
+                                explicit_cmd,
+                                reopen,
+                            )
+                            .await;
+                    }
                     let target = Target {
                         host: Some(host.clone()),
                         session: name.clone(),
@@ -178,13 +215,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                         self.focus_or_reopen(&target).await?;
                         return Ok(Reply::ok(serde_json::json!({
                             "session": target.address(),
-                            "existing": true
+                            "existing": true,
+                            "mode": mode.as_str(),
                         })));
                     }
-                    let display = path
-                        .file_name()
-                        .map(|d| d.to_string_lossy().to_string())
-                        .unwrap_or_else(|| name.clone());
+                    if reopen {
+                        self.kill_project_sessions(&host, &name).await?;
+                    }
                     self.launch_remote_window(
                         &host,
                         &name,
@@ -196,7 +233,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .await?;
                     return Ok(Reply::ok(serde_json::json!({
                         "session": target.address(),
-                        "existing": false
+                        "existing": false,
+                        "mode": mode.as_str(),
                     })));
                 }
                 let path = local_dir(&dir)?;
@@ -525,6 +563,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             entry.client_socket_bound = listening;
                             hosts.push(entry);
                         }
+                        self.fill_mount_states(&mut hosts);
                         hosts
                     },
                 };
@@ -579,6 +618,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "terminfo_pushed": info.terminfo_pushed,
                     "warnings": info.warnings,
                     "registered": true,
+                })))
+            }
+            Request::MountPath { target } => {
+                let Some(remote) = self.resolve_remote_dir(&target).await? else {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("expected host:path, got {target:?}"),
+                    ));
+                };
+                let point = self.ensure_mount(&remote.host, &remote.path).await?;
+                self.keep_mount(&remote.host);
+                Ok(Reply::ok(serde_json::json!({
+                    "path": point.display().to_string(),
+                    "host": remote.host,
+                    "mode": "mount",
                 })))
             }
             Request::ConfigReload => {
@@ -824,6 +878,7 @@ pub(super) fn health_entry<'a>(
             error: None,
             client_socket: None,
             client_socket_bound: false,
+            mount: den_protocol::MountState::Absent,
         })
 }
 

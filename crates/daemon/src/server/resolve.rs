@@ -195,7 +195,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn parse_remote_dir(&self, dir: &str) -> Result<Option<RemoteDir>, ApiError> {
-        let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
+        let Some((host, _)) = den_protocol::split_remote_dir(dir) else {
             return Ok(None);
         };
         if !self.host_state.hosts.read().await.contains(host) {
@@ -204,6 +204,18 @@ impl<S: Sessions + 'static> Daemon<S> {
                 format!("host {host} is not registered - `den host add {host}` first"),
             ));
         }
+        self.resolve_remote_dir(dir).await
+    }
+
+    /// A `host:path` without asking whether the host is registered: mounting
+    /// is the one mode that must work on a foreign machine.
+    pub(super) async fn resolve_remote_dir(
+        &self,
+        dir: &str,
+    ) -> Result<Option<RemoteDir>, ApiError> {
+        let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
+            return Ok(None);
+        };
         let (path, home, machine) = self
             .host_state
             .remotes

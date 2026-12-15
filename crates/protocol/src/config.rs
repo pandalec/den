@@ -48,6 +48,71 @@ pub struct Config {
     pub project: ProjectConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
+    /// Per-host policy, keyed by `user@host` or `host`.
+    #[serde(default)]
+    pub host: BTreeMap<String, HostConfig>,
+}
+
+/// How a project on a remote host is reached. `auto` follows registration:
+/// a registered host opens over ssh (its own zmx), an unregistered one can
+/// only be mounted, because nothing may be written there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HostMode {
+    #[default]
+    Auto,
+    Ssh,
+    Mount,
+}
+
+impl HostMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostMode::Auto => "auto",
+            HostMode::Ssh => "ssh",
+            HostMode::Mount => "mount",
+        }
+    }
+}
+
+impl std::str::FromStr for HostMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "auto" => Ok(HostMode::Auto),
+            "ssh" => Ok(HostMode::Ssh),
+            "mount" => Ok(HostMode::Mount),
+            other => Err(format!("unknown mode {other:?} (auto, ssh or mount)")),
+        }
+    }
+}
+
+/// What a mount mirrors: the host user's home (default) or the whole host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MountRoot {
+    #[default]
+    Home,
+    Fs,
+}
+
+impl MountRoot {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MountRoot::Home => "home",
+            MountRoot::Fs => "fs",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostConfig {
+    #[serde(default)]
+    pub mode: HostMode,
+    #[serde(default)]
+    pub root: MountRoot,
 }
 
 /// Looks of remote tabs.
@@ -58,6 +123,19 @@ pub struct RemoteConfig {
     /// `#rgb` or `#rrggbb`. Set with OSC 11 while the tab is attached.
     #[serde(default)]
     pub colors: std::collections::BTreeMap<String, String>,
+}
+
+impl Config {
+    /// The per-host policy for `host`, looking at the exact key first and
+    /// then at the part after the `@`.
+    pub fn host_config(&self, host: &str) -> HostConfig {
+        let bare = host.rsplit_once('@').map_or(host, |(_, h)| h);
+        self.host
+            .get(host)
+            .or_else(|| self.host.get(bare))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 impl RemoteConfig {
@@ -217,7 +295,7 @@ impl Config {
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
         let value: toml::Value =
             toml::from_str::<toml::Value>(raw).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        let known = ["wm", "launcher", "tab_title", "project", "remote"];
+        let known = ["wm", "launcher", "tab_title", "project", "remote", "host"];
         if let Some(table) = value.as_table() {
             for key in table.keys() {
                 if !known.contains(&key.as_str()) {
@@ -280,6 +358,45 @@ mod tests {
         assert_eq!(argv.len(), 4);
         assert_eq!(argv[3], "/home/p/My Proj");
         assert!(argv[2].ends_with("/nvim-abcd1234.sock"));
+    }
+
+    #[test]
+    fn host_policy_defaults_to_auto_and_home() {
+        let config = Config::parse("").unwrap();
+        let policy = config.host_config("panda@server");
+        assert_eq!(policy.mode, HostMode::Auto);
+        assert_eq!(policy.root, MountRoot::Home);
+    }
+
+    #[test]
+    fn host_policy_matches_the_full_name_then_the_bare_one() {
+        let config = Config::parse(
+            "[host.\"panda@server\"]\nmode = \"mount\"\nroot = \"fs\"\n\n\
+             [host.\"nas\"]\nmode = \"ssh\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.host_config("panda@server").mode, HostMode::Mount);
+        assert_eq!(config.host_config("panda@server").root, MountRoot::Fs);
+        assert_eq!(config.host_config("nas").mode, HostMode::Ssh);
+        // A user name in the address still finds the bare entry.
+        assert_eq!(config.host_config("root@nas").mode, HostMode::Ssh);
+        assert_eq!(config.host_config("unknown").mode, HostMode::Auto);
+    }
+
+    #[test]
+    fn a_bad_mode_or_unknown_key_is_rejected() {
+        let error = Config::parse("[host.\"x\"]\nmode = \"carrier-pigeon\"\n").unwrap_err();
+        assert!(format!("{error:?}").contains("carrier-pigeon"), "{error:?}");
+        let error = Config::parse("[host.\"x\"]\nmade_up = true\n").unwrap_err();
+        assert!(format!("{error:?}").contains("made_up"), "{error:?}");
+    }
+
+    #[test]
+    fn modes_round_trip_through_their_names() {
+        for mode in [HostMode::Auto, HostMode::Ssh, HostMode::Mount] {
+            assert_eq!(mode.as_str().parse::<HostMode>().unwrap(), mode);
+        }
+        assert!("nope".parse::<HostMode>().is_err());
     }
 
     #[test]

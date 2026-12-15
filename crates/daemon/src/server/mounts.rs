@@ -1,0 +1,277 @@
+//! Mount mode: the daemon decides how a remote project is reached, keeps the
+//! sshfs mirror alive exactly as long as something works there, and reports
+//! the state of each mount.
+
+use super::*;
+use crate::mount::{self, LEASE};
+use den_protocol::MountState;
+use den_protocol::config::{HostMode, MountRoot};
+use std::path::PathBuf;
+use std::time::Instant;
+
+impl<S: Sessions + 'static> Daemon<S> {
+    /// The mode a project of `host` opens in: the flag beats the config,
+    /// `auto` follows registration (a registered host is mine, an
+    /// unregistered one may only be mounted).
+    pub(super) async fn mode_for(&self, host: &str, requested: Option<HostMode>) -> HostMode {
+        let chosen = requested.unwrap_or_else(|| self.config().host_config(host).mode);
+        match chosen {
+            HostMode::Auto => {
+                if self.host_state.hosts.read().await.contains(host) {
+                    HostMode::Ssh
+                } else {
+                    HostMode::Mount
+                }
+            }
+            mode => mode,
+        }
+    }
+
+    fn mount_root_of(&self, host: &str) -> MountRoot {
+        self.config().host_config(host).root
+    }
+
+    /// Mounts `host` if it is not mounted yet and returns where `resolved`
+    /// appears here.
+    pub(super) async fn ensure_mount(
+        &self,
+        host: &str,
+        resolved: &str,
+    ) -> Result<PathBuf, ApiError> {
+        mount::ensure(
+            &self.host_state.remotes,
+            host,
+            resolved,
+            self.mount_root_of(host),
+        )
+        .await
+        .map_err(|e| ApiError::new(ErrorCode::UnreachableHost, e))
+    }
+
+    /// `den path` keeps a mount alive without a session for a while, so
+    /// `cd $(den path host:~/x)` has something to cd into.
+    pub(super) fn keep_mount(&self, host: &str) {
+        self.mount_leases
+            .lock_or_recover()
+            .insert(host.to_string(), Instant::now());
+    }
+
+    /// Unmounts the mirrors nothing works on any more, and marks the rest.
+    /// Called from the poll loop and after a kill: a mount is derived state.
+    pub async fn reconcile_mounts(&self) {
+        let entries = mount::mounts();
+        if entries.is_empty() {
+            return;
+        }
+        let root = mount::mount_root();
+        let leases = self.mount_leases.lock_or_recover().clone();
+        let mut busy: Vec<(PathBuf, String, bool)> = Vec::new();
+        {
+            let table = self.table.read().await;
+            for entry in entries.iter().filter(|e| e.mountpoint.starts_with(&root)) {
+                let Some(host) = mount::host_of(entry) else {
+                    continue;
+                };
+                let session_here = table
+                    .local
+                    .iter()
+                    .any(|s| s.labels.get("host") == Some(&host));
+                let session_there = table
+                    .host_table(&host)
+                    .is_some_and(|sessions| !sessions.is_empty());
+                busy.push((
+                    entry.mountpoint.clone(),
+                    host,
+                    session_here || session_there,
+                ));
+            }
+        }
+        let mut health = self.host_health.lock_or_recover();
+        for (mountpoint, host, wanted) in busy {
+            let leased = leases.get(&host).is_some_and(|at| at.elapsed() < LEASE);
+            if wanted || leased {
+                let entry = health_entry(&mut health, &host);
+                entry.mount = if mount::answers(&mountpoint) {
+                    MountState::Mounted
+                } else {
+                    MountState::Stale
+                };
+                continue;
+            }
+            if let Err(e) = mount::unmount(&mountpoint) {
+                tracing::warn!("unmount {}: {e}", mountpoint.display());
+                continue;
+            }
+            tracing::info!("unmounted {host}: no session works there any more");
+            let entry = health_entry(&mut health, &host);
+            entry.mount = MountState::Absent;
+        }
+    }
+
+    /// Fills the mount state of every host `daemon status` knows about, and
+    /// adds the hosts that exist only as a mount (an unregistered one that
+    /// `den path` or mount mode reached).
+    pub(super) fn fill_mount_states(&self, hosts: &mut Vec<den_protocol::HostHealth>) {
+        let root = mount::mount_root();
+        let entries: Vec<crate::mount::MountEntry> = mount::mounts()
+            .into_iter()
+            .filter(|e| e.mountpoint.starts_with(&root))
+            .collect();
+        for health in hosts.iter_mut() {
+            let entry = entries
+                .iter()
+                .find(|e| mount::host_of(e).as_deref() == Some(health.host.as_str()));
+            health.mount = match entry {
+                Some(entry) if mount::answers(&entry.mountpoint) => MountState::Mounted,
+                Some(_) => MountState::Stale,
+                None => MountState::Absent,
+            };
+        }
+        for entry in &entries {
+            let Some(host) = mount::host_of(entry) else {
+                continue;
+            };
+            if hosts.iter().any(|h| h.host == host) {
+                continue;
+            }
+            hosts.push(den_protocol::HostHealth {
+                host,
+                reachable: false,
+                last_ok_unix: None,
+                error: None,
+                client_socket: None,
+                client_socket_bound: false,
+                mount: if mount::answers(&entry.mountpoint) {
+                    MountState::Mounted
+                } else {
+                    MountState::Stale
+                },
+            });
+        }
+    }
+
+    /// Kills every session of the project on both sides; used by `--reopen`.
+    pub(super) async fn kill_project_sessions(
+        &self,
+        host: &str,
+        project: &str,
+    ) -> Result<(), ApiError> {
+        let (local, remote) = self.project_sessions(host, project).await;
+        if !local.is_empty() {
+            self.sessions
+                .kill(&local)
+                .await
+                .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+        }
+        if !remote.is_empty() {
+            self.host_state
+                .remotes
+                .kill(host, &remote)
+                .await
+                .map_err(remote_error)?;
+        }
+        for name in local.iter().chain(remote.iter()) {
+            self.registry.drop_session(&format!("{host}/{name}")).await;
+            self.registry.drop_session(name).await;
+        }
+        Ok(())
+    }
+
+    /// Opens a remote project in mount mode: the mirror is mounted here and
+    /// the project runs as a local session in it, under the name the host's
+    /// own dend would give it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn open_mounted_project(
+        &self,
+        host: &str,
+        name: &str,
+        display: &str,
+        resolved: &str,
+        argv: &[String],
+        explicit_cmd: bool,
+        reopen: bool,
+    ) -> Result<Reply, ApiError> {
+        let point = self.ensure_mount(host, resolved).await?;
+        let alive = self.registry.alive_query(name).await;
+        let (local, remote) = self.project_sessions(host, name).await;
+        let running_locally = alive == Some(true) || !local.is_empty();
+        if running_locally && !reopen {
+            self.focus_or_reopen(&Target::local(name.to_string()))
+                .await?;
+            return Ok(Reply::ok(serde_json::json!({
+                "session": name,
+                "existing": true,
+                "mode": "mount",
+            })));
+        }
+        if !running_locally && !remote.is_empty() && !reopen {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "{name} is open on {host} over ssh; `--reopen` ends that and opens it as a \
+                     mount instead"
+                ),
+            ));
+        }
+        if reopen {
+            self.kill_project_sessions(host, name).await?;
+        }
+        let argv = if explicit_cmd {
+            argv.to_vec()
+        } else {
+            self.config().launcher.command.words()
+        };
+        let extras = TabExtras {
+            env: Vec::new(),
+            labels: vec![
+                ("host".to_string(), host.to_string()),
+                ("mode".to_string(), "mount".to_string()),
+            ],
+        };
+        self.spawn_project_window(
+            name,
+            &ProjectSpawn {
+                session: name,
+                tool_name: None,
+                icon: None,
+                dir: Some(&point),
+                argv: &argv,
+                extra: &extras,
+            },
+        )
+        .await?;
+        let _ = display;
+        Ok(Reply::ok(serde_json::json!({
+            "session": format!("{host}/{name}"),
+            "existing": false,
+            "mode": "mount",
+            "path": point.display().to_string(),
+        })))
+    }
+
+    /// A project's sessions, wherever they are.
+    pub(super) async fn project_sessions(
+        &self,
+        host: &str,
+        project: &str,
+    ) -> (Vec<String>, Vec<String>) {
+        let table = self.table.read().await;
+        let local: Vec<String> = table
+            .local
+            .iter()
+            .filter(|s| naming::is_member(s, project))
+            .map(|s| s.name.clone())
+            .collect();
+        let remote: Vec<String> = table
+            .host_table(host)
+            .map(|sessions| {
+                sessions
+                    .iter()
+                    .filter(|s| naming::is_member(s, project))
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        (local, remote)
+    }
+}

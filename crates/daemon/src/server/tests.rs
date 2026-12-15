@@ -530,13 +530,14 @@ async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
         panic!("expected ok");
     };
     let status: DaemonStatusInfo = serde_json::from_value(value).unwrap();
-    assert_eq!(status.hosts.len(), 1);
-    assert!(!status.hosts[0].reachable);
-    assert!(status.hosts[0].last_ok_unix.is_some());
-    assert_eq!(
-        status.hosts[0].error.as_deref(),
-        Some("connection timed out")
-    );
+    let host = status
+        .hosts
+        .iter()
+        .find(|h| h.host == "testhost")
+        .expect("testhost is reported");
+    assert!(!host.reachable);
+    assert!(host.last_ok_unix.is_some());
+    assert_eq!(host.error.as_deref(), Some("connection timed out"));
     daemon.host_poll_ok("testhost", vec![]).await;
     let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
         panic!("expected ok");
@@ -740,6 +741,8 @@ async fn open_spawns_the_autostart_tool_as_the_windows_first_tab() {
             dir: Some(dir.to_string()),
             cmd: vec![],
             attach: false,
+            mode: None,
+            reopen: false,
         },
     )
     .await;
@@ -782,6 +785,8 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
             dir: Some(dir.to_string()),
             cmd: vec![],
             attach: true,
+            mode: None,
+            reopen: false,
         },
     )
     .await;
@@ -847,6 +852,8 @@ async fn open_in_a_terminal_hands_back_only_the_first_autostart_tool() {
             dir: Some(dir.to_string()),
             cmd: vec![],
             attach: true,
+            mode: None,
+            reopen: false,
         },
     )
     .await;
@@ -876,6 +883,8 @@ async fn open_never_hands_a_project_to_another_machine() {
             dir: Some("/home/panda/git/den".to_string()),
             cmd: vec![],
             attach: false,
+            mode: None,
+            reopen: false,
         },
     )
     .await;
@@ -903,6 +912,8 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
             dir: Some(".".to_string()),
             cmd: vec![],
             attach: true,
+            mode: None,
+            reopen: false,
         },
     )
     .await;
@@ -919,6 +930,8 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
         dir: Some(dir.to_string()),
         cmd: vec![],
         attach: true,
+        mode: None,
+        reopen: false,
     };
     let plain = session_of(ask(&daemon, open("/home/p/den")).await);
     assert_eq!(plain, naming::project_name(Path::new("/home/p/den")));
@@ -941,6 +954,8 @@ async fn open_with_host_path_creates_remote_project() {
             dir: Some("testhost:~/Git/den".to_string()),
             cmd: vec![],
             attach: false,
+            mode: None,
+            reopen: false,
         },
     )
     .await;
@@ -980,8 +995,10 @@ async fn open_with_host_path_creates_remote_project() {
     );
 }
 
+/// An unregistered host may not be written to, so ssh mode is refused with a
+/// typed error that names both ways forward.
 #[tokio::test]
-async fn open_with_unregistered_host_is_a_typed_error() {
+async fn open_ssh_mode_on_an_unregistered_host_is_a_typed_error() {
     let daemon = remote_daemon(vec![]).await;
     let reply = ask(
         &daemon,
@@ -989,14 +1006,45 @@ async fn open_with_unregistered_host_is_a_typed_error() {
             dir: Some("other.host:~/Git/den".to_string()),
             cmd: vec![],
             attach: false,
+            mode: Some(den_protocol::config::HostMode::Ssh),
+            reopen: false,
         },
     )
     .await;
     let Reply::Err(error) = reply else {
         panic!("expected error");
     };
-    assert_eq!(error.code, ErrorCode::NotFound);
-    assert!(error.message.contains("host add"));
+    assert_eq!(error.code, ErrorCode::NotProvisioned);
+    assert!(error.message.contains("host add"), "{}", error.message);
+    assert!(error.message.contains("--mode mount"), "{}", error.message);
+}
+
+/// Without a mode an unregistered host means mount: the error then comes from
+/// the mount, not from a refusal.
+#[tokio::test]
+async fn open_an_unregistered_host_goes_for_the_mount() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("other.host:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: None,
+            reopen: false,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected error, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::UnreachableHost);
+    assert!(
+        error.message.contains("home directory") || error.message.contains("sshfs"),
+        "{}",
+        error.message
+    );
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -3853,6 +3901,8 @@ async fn a_routed_open_of_a_new_project_plans_its_sessions_and_hands_them_to_the
                 dir: Some("/home/p/newproj".to_string()),
                 cmd: vec![],
                 attach: false,
+                mode: None,
+                reopen: false,
             }),
         },
     )
@@ -3903,6 +3953,8 @@ async fn a_routed_open_that_attaches_names_the_asking_tab() {
                 dir: Some("/home/p/newproj".to_string()),
                 cmd: vec![],
                 attach: true,
+                mode: None,
+                reopen: false,
             }),
         },
     )

@@ -200,7 +200,14 @@ pub fn session_info(
         }),
         window_alive,
         labels: labels.clone(),
-        host,
+        // A local session that works on a mounted remote directory names the
+        // host it mirrors, so it is addressed like the host's own project.
+        mode: labels.get("mode").and_then(|m| m.parse().ok()),
+        host: host.or_else(|| {
+            (labels.get("mode").map(String::as_str) == Some("mount"))
+                .then(|| labels.get("host").cloned())
+                .flatten()
+        }),
     }
 }
 

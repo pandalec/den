@@ -19,7 +19,8 @@ license=(GPL-3.0-or-later)
 # existing Ghostty tab.
 depends=(gcc-libs glibc zmx niri ghostty glib2)
 optdepends=('openssh: remote hosts (den host add, den ssh)'
-            'fzf: interactive picker (den pick)')
+            'fzf: interactive picker (den pick)'
+            'sshfs: mount mode, remote files with your local tools (den open --mode mount)')
 provides=(den-session)
 conflicts=(den den-session)
 install=den-session.install

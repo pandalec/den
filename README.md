@@ -80,7 +80,7 @@ Linux, [niri](https://github.com/YaLTeR/niri),
 [Ghostty](https://ghostty.org), [zmx](https://github.com/neurosnap/zmx) and
 `gdbus` (glib2) - den uses it to bring an existing Ghostty tab forward.
 Optional: `fzf` for `den pick` and the `den ssh` project picker, `ssh`/`scp`
-for remote hosts.
+for remote hosts, `sshfs` (with fuse3) for mount mode.
 
 ## Install
 
@@ -136,7 +136,7 @@ den open ~/Git/some-project
 
 | command                                     | what it does                                                                         |
 | ------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `den open [dir] [-- cmd...]`                | focus or create the project window                                                   |
+| `den open [dir] [-- cmd...]`                | focus or create the project window (`--mode`, `--reopen` for remote projects)         |
 | `den tool <name> [dir] [-- argv...]`        | focus or create a tool tab; with no `-- argv` the tool name is the command           |
 | `den focus <session>`                       | focus the window; reopen it if it is gone                                            |
 | `den restore [project]`                     | reattach a project's window and all its tool tabs                                    |
@@ -144,6 +144,7 @@ den open ~/Git/some-project
 | `den pick`                                  | fzf picker over the session list (needs `fzf`)                                       |
 | `den kill <session...> [--project]`         | end sessions; `--project` takes the tools too                                        |
 | `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and provisions zmx there    |
+| `den path <host>:<path>`                    | mount a remote directory here and print where it is                                  |
 | `den ssh <host>`                            | a shell on a registered host that lives in that host's zmx                           |
 | `den send <session> [text...]`              | type text into a session (argv or stdin)                                             |
 | `den capture <session> [--screen] [--html]` | dump scrollback or the visible screen                                                |

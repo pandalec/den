@@ -27,6 +27,8 @@ fn request_open_wire_shape_is_stable() {
         dir: Some("/home/panda/Git/github.com/den".to_string()),
         cmd: vec!["nvim".to_string()],
         attach: false,
+        mode: None,
+        reopen: false,
     };
     assert_eq!(wire(&request), fixture("request-open.json"));
     let parsed: Request = serde_json::from_value(fixture("request-open.json")).unwrap();

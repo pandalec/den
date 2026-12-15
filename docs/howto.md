@@ -243,6 +243,59 @@ binaries and run dend on the host yourself if you want the mode below.
 zmx, so the shell dies with the window. den prints a hint about
 `den host add`.
 
+### Mount mode: the remote files here, your tools here
+
+Some hosts should not get anything installed, and some hosts are not worth a
+session on (`den host add` would be overkill). For those, den mounts the
+remote directory with sshfs and works on it locally:
+
+```bash
+den open server:~/Git/proj                 # mode from den.toml (or the registration)
+den open fremd:~/src --mode mount          # mount, whatever the config says
+den open server:~/Git/proj --reopen        # switch a running project's mode
+den path server:~/Git/proj                 # mount and print where it is
+cd "$(den path server:~/Git/proj)"         # then use your own tools there
+```
+
+The host needs an ssh account and the sftp subsystem, nothing else: no zmx,
+no den, no terminfo. den writes nothing there, which is what makes this the
+mode for machines that are not yours.
+
+**One mount per host, not per project.** The mirror lives under
+`$XDG_RUNTIME_DIR/den/mnt/<host>-<root>/`, and the remote path is appended
+below it, so `..` climbs to the host's home instead of into a dead end:
+
+```
+server:~/Git/proj   ->  $XDG_RUNTIME_DIR/den/mnt/server-home/Git/proj
+server:/etc/hosts   ->  only with root = "fs"
+```
+
+A mount exists exactly as long as a session of that host exists: dend
+reconciles it (after a kill, on its poll, after a restart) and unmounts what
+nothing works on any more. `den path` keeps its mount for thirty minutes
+without a session, so a `cd` into it has time to happen. `den daemon status`
+reports `absent`, `mounted` or `stale` per host.
+
+The mode is a property of the access, not of the project: the project keeps
+its name (the host's machine key and path), its tab color and its entry in
+`den list`, with `(mount)` behind it. A project runs in one mode at a time;
+`--reopen` ends its sessions and opens it again in the other.
+
+```toml
+[host."fremd.example"]      # or the bare host name
+mode = "mount"              # auto (default), ssh, mount
+root = "home"               # home (default) or fs
+```
+
+Without `mode`, a registered host opens over ssh and an unregistered one can
+only be mounted - that is the whole policy: registered means yours, so den
+may write there, unregistered means read-only. `--mode` overrides it per call.
+
+What a mount costs: no inotify (watchers and hot reload do not see remote
+edits), one round trip per file operation, and a rename across the mount is a
+copy. Builds belong on the host (ssh mode) or need their artifact directories
+redirected locally (`CARGO_TARGET_DIR`, `npm_config_cache`, ...).
+
 ### Use a den host from here
 
 If the host runs den (a dend inside its niri session), `den ssh` does more

@@ -24,6 +24,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{RwLock, watch};
 
 mod handle;
+mod mounts;
 mod remote_driven;
 mod resolve;
 mod socket;
@@ -115,6 +116,9 @@ pub struct Daemon<S: Sessions> {
     pub status: StatusTracker,
     /// Poll results per registered host.
     host_health: std::sync::Mutex<BTreeMap<String, den_protocol::HostHealth>>,
+    /// Mounts kept alive for `den path` without a session (host -> when it
+    /// was last asked for). In memory only: a lease dies with the daemon.
+    mount_leases: std::sync::Mutex<BTreeMap<String, std::time::Instant>>,
     /// Serializes `ghostty +new-tab` launches (see `create_tab`).
     tab_launch: tokio::sync::Mutex<()>,
     /// Held across `zmx list` and the table swap, so an older listing can
@@ -213,6 +217,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
             host_health: std::sync::Mutex::new(BTreeMap::new()),
+            mount_leases: std::sync::Mutex::new(BTreeMap::new()),
             tab_launch: tokio::sync::Mutex::new(()),
             refreshing: tokio::sync::Mutex::new(()),
             tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),

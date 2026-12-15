@@ -27,6 +27,18 @@ pub enum Request {
         cmd: Vec<String>,
         #[serde(default)]
         attach: bool,
+        /// How to reach a remote directory when the config leaves it open.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<crate::config::HostMode>,
+        /// End the project's sessions and open it again in the requested
+        /// mode. Without it den refuses to switch a running project.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        reopen: bool,
+    },
+    /// Mount a remote directory here and print the mountpoint (for
+    /// `cd $(den path server:~/Git/x)`). Keeps the mount for a while.
+    MountPath {
+        target: String,
     },
     Env {
         session: String,
@@ -321,6 +333,10 @@ pub struct SessionInfo {
     pub display: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
+    /// How the project is reached: `mount` for a local session that works on
+    /// a mounted remote directory. Absent means local files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<crate::config::HostMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_alive: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -357,6 +373,21 @@ pub struct HostHealth {
     /// failure a tab cannot recover from by itself.
     #[serde(default)]
     pub client_socket_bound: bool,
+    /// This machine's mount of the host, if it has one.
+    #[serde(default)]
+    pub mount: MountState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MountState {
+    /// No mount of the host here.
+    #[default]
+    Absent,
+    /// Mounted and answering.
+    Mounted,
+    /// Mounted, but the host side is gone (a dead sshfs, EIO on access).
+    Stale,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

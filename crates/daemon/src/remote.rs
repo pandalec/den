@@ -712,6 +712,16 @@ impl SshRemotes {
     /// directory and the host's machine key (both needed to name the project
     /// the way the host's own machine would; `None` where the host did not
     /// report one).
+    /// The host user's home directory, as the host sees it.
+    pub async fn remote_home(&self, host: &str) -> Option<String> {
+        let output = self
+            .must_succeed(&self.remote(host, "printf '%s' \"$HOME\""), None)
+            .await
+            .ok()?;
+        let home = stdout_string(&output);
+        home.starts_with('/').then_some(home)
+    }
+
     pub async fn remote_path(
         &self,
         host: &str,

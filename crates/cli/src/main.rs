@@ -21,6 +21,12 @@ enum Command {
         /// Open in a new window even when run from a terminal
         #[arg(long)]
         window: bool,
+        /// How to reach a remote directory: auto (default), ssh or mount
+        #[arg(long, value_name = "MODE")]
+        mode: Option<String>,
+        /// End the project's sessions and open it again in the requested mode
+        #[arg(long)]
+        reopen: bool,
         #[arg(last = true)]
         cmd: Vec<String>,
     },
@@ -97,6 +103,11 @@ enum Command {
         since: Option<u64>,
         #[arg(short, long)]
         json: bool,
+    },
+    /// Mount a remote directory here and print where it is
+    Path {
+        /// host:path
+        target: String,
     },
     /// Pick a session with fzf and focus it
     Pick,
@@ -772,6 +783,10 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
         return;
     };
     match command {
+        Command::Path { .. } => match value["path"].as_str() {
+            Some(path) => println!("{path}"),
+            None => println!("{value}"),
+        },
         Command::Config {
             command: ConfigCommand::Reload,
         } => {
@@ -918,8 +933,12 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
         Some(host) => format!("{host}/{}", info.name),
         None => info.name.clone(),
     };
+    let mode = match info.mode {
+        Some(mode) => format!(" ({})", mode.as_str()),
+        None => String::new(),
+    };
     format!(
-        "{:<8} {:<9} {:<4} {:<24} {}",
+        "{:<8} {:<9} {:<4} {:<24} {}{mode}",
         kind_str(&info.kind),
         state_label(info),
         window,
@@ -1215,12 +1234,24 @@ fn session_has_client(session: &str) -> bool {
 
 fn build_request(command: &Command) -> Result<Option<Request>, String> {
     let request = match command {
-        Command::Open { dir, cmd, window } => {
+        Command::Open {
+            dir,
+            cmd,
+            window,
+            mode,
+            reopen,
+        } => {
             let dir = resolve_dir(dir.as_deref())?;
+            let mode = match mode.as_deref() {
+                Some(value) => Some(value.parse::<den_protocol::config::HostMode>()?),
+                None => None,
+            };
             Request::Open {
                 dir: Some(dir),
                 cmd: cmd.clone(),
                 attach: !window && std::io::stdout().is_terminal(),
+                mode,
+                reopen: *reopen,
             }
         }
         Command::Env { session, key } => Request::Env {
@@ -1332,6 +1363,9 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
             user_at_host: user_at_host.clone(),
             fingerprint: fingerprint.clone(),
             zmx: zmx.as_ref().map(|p| p.display().to_string()),
+        },
+        Command::Path { target } => Request::MountPath {
+            target: target.clone(),
         },
         Command::Pick => {
             return pick();
@@ -1466,6 +1500,8 @@ mod tests {
             dir: Some("/p".to_string()),
             cmd: vec![],
             attach: false,
+            mode: None,
+            reopen: false,
         };
         match super::routed(open(), Some("abcd1234-den")) {
             den_protocol::Request::Routed { from, request } => {
@@ -1560,6 +1596,7 @@ mod tests {
             created: 0,
             cwd: None,
             host: host.map(str::to_string),
+            mode: None,
             display: "neovim".to_string(),
             project: None,
             window_alive: None,

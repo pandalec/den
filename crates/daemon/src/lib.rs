@@ -6,6 +6,7 @@ pub mod coupler;
 mod env;
 pub mod fsutil;
 pub mod hosts;
+pub mod mount;
 mod naming;
 mod process;
 mod registry;
