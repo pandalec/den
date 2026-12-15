@@ -1,0 +1,198 @@
+//! Bridging this machine's clipboard with the machines its tabs connect to.
+//! Both sides of a remote tab read and write their own clipboard: the tool
+//! asks the host's clipboard, the screen's terminal has the client's. den
+//! carries an image across when one appears, in both directions, so a
+//! screenshot copied on either side can be pasted on the other.
+//!
+//! - This machine views a session on a host: the image goes over the tab's
+//!   own forward (`-L` to the host's socket) as a `clipboard` request.
+//! - A client screen views one of this machine's sessions: the image goes
+//!   over that session's route as a `clipboard` client request.
+
+use super::*;
+use crate::clipboard::{Image, decode_base64, encode_base64, is_image_type};
+
+/// A clipboard write on the other side is a `wl-copy` spawn; nothing about
+/// it may hold up a keystroke here.
+const CLIPBOARD_REPLY_WITHIN: Duration = Duration::from_secs(10);
+
+impl<S: Sessions + 'static> Daemon<S> {
+    /// Starts the bridge on this machine, once. It ends only when the
+    /// daemon does: a machine with no clipboard to watch logs why and
+    /// stops.
+    pub(super) fn spawn_clipboard(daemon: Arc<Daemon<S>>) {
+        tokio::spawn(async move {
+            let Some(mut changes) = daemon.clipboard.watch().await else {
+                tracing::info!(
+                    "no clipboard to watch here (wl-clipboard missing or no Wayland session): images copied across machines stay where they are"
+                );
+                return;
+            };
+            while let Some(image) = changes.recv().await {
+                daemon.push_clipboard(&image).await;
+            }
+        });
+    }
+
+    /// Sends a new image from this machine's clipboard to every screen that
+    /// shows one of its sessions and to every host it views a session on.
+    pub(super) async fn push_clipboard(&self, image: &Image) {
+        if !self.config().remote.clipboard || !Image::is_bridgeable(&image.mime, &image.data) {
+            return;
+        }
+        let fingerprint = image.fingerprint();
+        {
+            let mut sent = self.clipboard_sent.lock_or_recover();
+            if *sent == Some(fingerprint) {
+                return;
+            }
+            *sent = Some(fingerprint);
+        }
+        tracing::debug!(
+            "carrying a {} image ({} bytes) to the other side",
+            image.mime,
+            image.data.len()
+        );
+        let encoded = encode_base64(&image.data);
+        let to_client = den_protocol::ClientRequest::Clipboard {
+            mime: image.mime.clone(),
+            data: encoded.clone(),
+        };
+        for route in self.viewed_routes().await {
+            match self
+                .send_route_raw(&route, &to_client, CLIPBOARD_REPLY_WITHIN)
+                .await
+            {
+                Ok(_) => {}
+                Err(fail) => tracing::debug!("clipboard not sent over {route}: {}", fail.reason()),
+            }
+        }
+        let to_host = Request::Clipboard {
+            mime: image.mime.clone(),
+            data: encoded,
+        };
+        for sock in self.clipboard_forwards() {
+            if let Err(why) = self.ask_forwarded(&sock, &to_host).await {
+                tracing::debug!("clipboard not sent over {sock}: {why}");
+            }
+        }
+    }
+
+    /// Writes an image another machine sent onto this machine's clipboard.
+    pub(super) async fn write_clipboard(&self, mime: &str, data: &str) -> Result<usize, ApiError> {
+        if !self.config().remote.clipboard {
+            return Err(ApiError::new(
+                ErrorCode::Unsupported,
+                "the clipboard bridge is off here (config: remote.clipboard)",
+            ));
+        }
+        if !is_image_type(mime) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!("not an image type: {mime:?}"),
+            ));
+        }
+        let bytes = decode_base64(data).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::InvalidArgument,
+                "clipboard data is not base64 of an image den carries",
+            )
+        })?;
+        if !Image::is_bridgeable(mime, &bytes) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!("image of {} bytes is not carried", bytes.len()),
+            ));
+        }
+        let image = Image {
+            mime: mime.to_string(),
+            data: bytes,
+        };
+        let fingerprint = image.fingerprint();
+        {
+            let mut sent = self.clipboard_sent.lock_or_recover();
+            if *sent == Some(fingerprint) {
+                return Ok(image.data.len());
+            }
+            *sent = Some(fingerprint);
+        }
+        self.clipboard
+            .write(&image)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::Io, e))?;
+        Ok(image.data.len())
+    }
+
+    /// The routes of the sessions client screens view here, once each.
+    async fn viewed_routes(&self) -> Vec<String> {
+        let mut routes: Vec<String> = self.routes.lock().await.values().cloned().collect();
+        routes.sort();
+        routes.dedup();
+        routes
+    }
+
+    /// The local ends of the tabs' clipboard forwards, once each. ssh
+    /// unsockets the one of a tab that ended, which is how a closed tab
+    /// leaves the list.
+    pub(super) fn clipboard_forwards(&self) -> Vec<String> {
+        let mut forwards = self.clipboard_forwards.lock_or_recover();
+        forwards.retain(|sock| std::path::Path::new(sock).exists());
+        let mut socks = forwards.clone();
+        socks.sort();
+        socks.dedup();
+        socks
+    }
+
+    /// One request and its reply over a socket this machine reaches through
+    /// a tab's forward (the host's own `den.sock` at the other end).
+    async fn ask_forwarded(&self, sock: &str, request: &Request) -> Result<Reply, String> {
+        let stream =
+            match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(sock)).await {
+                Ok(Ok(stream)) => stream,
+                Ok(Err(e)) => return Err(e.to_string()),
+                Err(_) => return Err("connect timed out".to_string()),
+            };
+        let (rd, mut wr) = stream.into_split();
+        let mut line = serde_json::to_string(request).expect("request serializes");
+        line.push('\n');
+        wr.write_all(line.as_bytes())
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut lines = BufReader::new(rd).lines();
+        match tokio::time::timeout(CLIPBOARD_REPLY_WITHIN, lines.next_line()).await {
+            Ok(Ok(Some(reply))) => serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string()),
+            Ok(Ok(None)) => Err("closed without a reply".to_string()),
+            Ok(Err(e)) => Err(e.to_string()),
+            Err(_) => Err("no reply in time".to_string()),
+        }
+    }
+
+    /// The forward for one tab of `host`, remembering its local end so a
+    /// clipboard change here knows where to go. A fresh name per tab: two
+    /// tabs of one host each keep their own forward. `None` when the host's
+    /// dend did not say where its socket lives.
+    pub(super) async fn clipboard_forward(
+        &self,
+        host: &str,
+    ) -> Option<crate::remote::ClipboardForward> {
+        if !self.config().remote.clipboard {
+            return None;
+        }
+        let probe = self.probe_host(host).await.ok().flatten()?;
+        let runtime = probe.runtime_dir?;
+        let dir = self.socket_dir.get()?;
+        let key = naming::argv_hash(&[host.to_string()]);
+        let nonce = format!("{:016x}", rand::random::<u64>());
+        let forward = crate::remote::ClipboardForward {
+            local_sock: dir
+                .join(format!("clip-{key}-{nonce}.sock"))
+                .display()
+                .to_string(),
+            remote_sock: format!("{runtime}/den.sock"),
+        };
+        self.clipboard_forwards
+            .lock_or_recover()
+            .push(forward.local_sock.clone());
+        Some(forward)
+    }
+}

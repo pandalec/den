@@ -7,6 +7,7 @@ wire format, see [protocol.md](protocol.md).
 - [Use your own editor and tools](#use-your-own-editor-and-tools)
 - [den.toml reference](#dentoml-reference)
 - [Remote hosts](#remote-hosts)
+- [Copied images across machines](#copied-images-across-machines)
 - [Status badges for your tools](#status-badges-for-your-tools)
 - [Scripts and agents](#scripts-and-agents)
 - [Making tools talk to your editor](#making-tools-talk-to-your-editor)
@@ -162,6 +163,7 @@ typos. Run `den config check` after every edit.
 | `[tab_title] mode`                                  | `"tool"` | `keep`, `tool` or `icon`                                     |
 | `[tab_title.icons]`                                 | empty    | map of tool name to icon text                                |
 | `[remote.colors]` `"user@host" = "#rrggbb"`         | none     | background color of that host's tabs (OSC 11), `#rgb` or `#rrggbb`; the bare host name works too |
+| `[remote] clipboard`                                | `true`   | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
 | `[[project.autostart]] name, cmd` (string or array) | none     | tools started when a project with no live sessions is opened |
 
 `den config reload` applies everything except `[wm] backend`, which the daemon
@@ -349,6 +351,29 @@ den list --host panda@desktop
 A project outside the home directory hashes its absolute path, still per
 machine. Nothing is shared: address a session on the other machine as
 `host/<name>`.
+
+## Copied images across machines
+
+ssh has no clipboard channel, so a tool that runs on a host reads the host's
+clipboard, not yours. den bridges the two while a remote-driven tab is open
+(see [Use a den host from here](#use-a-den-host-from-here)):
+
+- Copy a screenshot here, press your tool's paste key in a tab that runs on
+  the host: the image is on the host's clipboard and the tool finds it.
+- Copy an image inside the remote session: it lands on this machine's
+  clipboard.
+
+Both machines need `wl-clipboard` (`wl-paste`, `wl-copy`) and a Wayland
+session: den reads its own clipboard and writes the image the other side
+sent. Only images cross (text already travels with the terminal's own
+selection), only up to 16 MiB, and the same image is never sent back where it
+came from. Turn it off with `[remote] clipboard = false` in `den.toml`; then
+nothing is read from either clipboard.
+
+What does not cross: what is copied while no tab of that host is open (the
+bridge only knows a host through a tab's connection), and anything pasted
+with the terminal's own paste key into a host program that reads its stdin
+instead of the clipboard.
 
 ## Status badges for your tools
 

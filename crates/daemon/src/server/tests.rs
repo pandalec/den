@@ -233,6 +233,14 @@ async fn remote_daemon_with_config(
     responses: Vec<(&'static str, std::process::Output)>,
     config: Config,
 ) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_deps(responses, config, None).await
+}
+
+async fn remote_daemon_with_deps(
+    responses: Vec<(&'static str, std::process::Output)>,
+    config: Config,
+    clipboard: Option<Arc<dyn crate::clipboard::Clipboard>>,
+) -> Arc<Daemon<FakeSessions>> {
     let dir = crate::testutil::unique_dir("remote");
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
@@ -243,7 +251,7 @@ async fn remote_daemon_with_config(
         calls: Mutex::new(vec![]),
     });
     let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
-    Arc::new(Daemon::new(
+    let daemon = Daemon::new(
         Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
@@ -271,7 +279,12 @@ async fn remote_daemon_with_config(
             hosts_file: dir.join("hosts.toml"),
             host_watch: host_tx,
         },
-    ))
+    );
+    let daemon = match clipboard {
+        Some(clipboard) => daemon.with_clipboard(clipboard),
+        None => daemon,
+    };
+    Arc::new(daemon)
 }
 
 const TEST_FP: &str = "SHA256:testkey";
@@ -4864,4 +4877,218 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
         daemon.status.get(address).is_none(),
         "the status goes when its session leaves the host's table"
     );
+}
+
+// --- the clipboard bridge ---
+
+#[derive(Default)]
+struct FakeClipboard {
+    writes: Mutex<Vec<crate::clipboard::Image>>,
+    feed: Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::clipboard::Image>>>,
+}
+
+#[async_trait]
+impl crate::clipboard::Clipboard for FakeClipboard {
+    async fn watch(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<crate::clipboard::Image>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.feed.lock().unwrap() = Some(tx);
+        Some(rx)
+    }
+
+    async fn write(&self, image: &crate::clipboard::Image) -> Result<(), String> {
+        self.writes.lock().unwrap().push(image.clone());
+        Ok(())
+    }
+}
+
+fn image(mime: &str, data: &[u8]) -> crate::clipboard::Image {
+    crate::clipboard::Image {
+        mime: mime.to_string(),
+        data: data.to_vec(),
+    }
+}
+
+async fn clipboard_daemon(
+    config: Config,
+    clipboard: Arc<FakeClipboard>,
+) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_deps(vec![], config, Some(clipboard)).await
+}
+
+#[tokio::test]
+async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let (sock, seen) = fake_route("clip-forward").await;
+    daemon.clipboard_forwards.lock().unwrap().push(sock);
+    let png = image("image/png", b"\x89PNG not really");
+    daemon.push_clipboard(&png).await;
+    let request: Request = serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        Request::Clipboard {
+            mime: "image/png".to_string(),
+            data: crate::clipboard::encode_base64(&png.data),
+        }
+    );
+    // The same image read again is not sent again: it is already there.
+    daemon.push_clipboard(&png).await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "sent twice");
+}
+
+#[tokio::test]
+async fn an_image_copied_here_goes_to_every_screen_that_views_a_session() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let (first, first_seen) = fake_route("clip-view-1").await;
+    let (second, second_seen) = fake_route("clip-view-2").await;
+    daemon.bind_route("abcd1234-den:vibe", first).await;
+    daemon.bind_route("abcd1234-den", second).await;
+    daemon.push_clipboard(&image("image/png", b"png")).await;
+    for seen in [first_seen, second_seen] {
+        let lines = seen.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let request: den_protocol::ClientRequest = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(
+            request,
+            den_protocol::ClientRequest::Clipboard {
+                mime: "image/png".to_string(),
+                data: crate::clipboard::encode_base64(b"png"),
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_clipboard_watch_feeds_the_bridge() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let (sock, seen) = fake_route("clip-watch").await;
+    daemon.clipboard_forwards.lock().unwrap().push(sock);
+    Daemon::spawn_clipboard(daemon.clone());
+    crate::testutil::eventually("watch started", || clipboard.feed.lock().unwrap().is_some()).await;
+    clipboard
+        .feed
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .send(image("image/png", b"png"))
+        .unwrap();
+    crate::testutil::eventually("image pushed", || !seen.lock().unwrap().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_hosts_image_lands_on_this_clipboard() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let data = crate::clipboard::encode_base64(b"\x89PNG host side");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::Clipboard {
+                mime: "image/png".to_string(),
+                data,
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(
+        clipboard.writes.lock().unwrap().as_slice(),
+        [image("image/png", b"\x89PNG host side")]
+    );
+    // What was just written is not pushed back to the host that sent it.
+    let (sock, seen) = fake_route("clip-echo").await;
+    daemon.clipboard_forwards.lock().unwrap().push(sock);
+    daemon
+        .push_clipboard(&image("image/png", b"\x89PNG host side"))
+        .await;
+    assert!(seen.lock().unwrap().is_empty(), "echoed an image back");
+}
+
+#[tokio::test]
+async fn a_clipboard_request_writes_the_image_here() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let reply = ask(
+        &daemon,
+        Request::Clipboard {
+            mime: "image/png".to_string(),
+            data: crate::clipboard::encode_base64(b"png"),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["bytes"], 3);
+    assert_eq!(clipboard.writes.lock().unwrap().len(), 1);
+    // The screen sending the same image twice must not rewrite it: the
+    // second write would drop whatever was copied here in between.
+    let _ = ask(
+        &daemon,
+        Request::Clipboard {
+            mime: "image/png".to_string(),
+            data: crate::clipboard::encode_base64(b"png"),
+        },
+    )
+    .await;
+    assert_eq!(clipboard.writes.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_forward_of_a_closed_tab_is_forgotten() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let (sock, _seen) = fake_route("clip-closed").await;
+    daemon.clipboard_forwards.lock().unwrap().push(sock.clone());
+    assert_eq!(daemon.clipboard_forwards().len(), 1);
+    std::fs::remove_file(&sock).unwrap();
+    assert!(daemon.clipboard_forwards().is_empty());
+}
+
+#[tokio::test]
+async fn only_carried_images_are_written_to_the_clipboard() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let huge = vec![b'x'; crate::clipboard::MAX_IMAGE_BYTES + 1];
+    for (mime, data) in [
+        ("text/plain", crate::clipboard::encode_base64(b"hi")),
+        (
+            "image/png; rm -rf ~",
+            crate::clipboard::encode_base64(b"hi"),
+        ),
+        ("image/png", "not base64!".to_string()),
+        ("image/png", String::new()),
+        ("image/png", crate::clipboard::encode_base64(&huge)),
+    ] {
+        let reply = ask(
+            &daemon,
+            Request::Clipboard {
+                mime: mime.to_string(),
+                data,
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Err(_)), "{mime} was accepted");
+    }
+    assert!(clipboard.writes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_turned_off_bridge_writes_nothing() {
+    let clipboard = Arc::new(FakeClipboard::default());
+    let mut config = Config::default();
+    config.remote.clipboard = false;
+    let daemon = clipboard_daemon(config, clipboard.clone()).await;
+    let reply = ask(
+        &daemon,
+        Request::Clipboard {
+            mime: "image/png".to_string(),
+            data: crate::clipboard::encode_base64(b"png"),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Err(_)), "{reply:?}");
+    assert!(clipboard.writes.lock().unwrap().is_empty());
 }

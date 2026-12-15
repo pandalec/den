@@ -635,6 +635,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                     "mode": "mount",
                 })))
             }
+            Request::Clipboard { mime, data } => {
+                let bytes = self.write_clipboard(&mime, &data).await?;
+                Ok(Reply::ok(serde_json::json!({ "bytes": bytes })))
+            }
             Request::ConfigReload => {
                 let notes = self.reload_config()?;
                 Ok(Reply::ok(serde_json::json!({

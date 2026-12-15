@@ -23,6 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{RwLock, watch};
 
+mod clipboard;
 mod handle;
 mod mounts;
 mod remote_driven;
@@ -114,6 +115,15 @@ pub struct Daemon<S: Sessions> {
     pub bus: EventBus,
     pub host_state: HostState,
     pub status: StatusTracker,
+    /// This machine's own clipboard, for the bridge with the machines a tab
+    /// connects to (see `clipboard`).
+    pub clipboard: Arc<dyn crate::clipboard::Clipboard>,
+    /// The last image this dend put on a clipboard or sent to another one:
+    /// the same image read back must not start a loop.
+    clipboard_sent: std::sync::Mutex<Option<[u8; 32]>>,
+    /// Local ends of the tabs' clipboard forwards (client side): one per
+    /// open tab, removed when ssh unsockets it.
+    clipboard_forwards: std::sync::Mutex<Vec<String>>,
     /// Poll results per registered host.
     host_health: std::sync::Mutex<BTreeMap<String, den_protocol::HostHealth>>,
     /// Mounts kept alive for `den path` without a session (host -> when it
@@ -216,6 +226,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
+            clipboard: Arc::new(crate::clipboard::WlClipboard),
+            clipboard_sent: std::sync::Mutex::new(None),
+            clipboard_forwards: std::sync::Mutex::new(Vec::new()),
             host_health: std::sync::Mutex::new(BTreeMap::new()),
             mount_leases: std::sync::Mutex::new(BTreeMap::new()),
             tab_launch: tokio::sync::Mutex::new(()),
@@ -349,6 +362,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     #[cfg(test)]
     pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
         self.status = status;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_clipboard(mut self, clipboard: Arc<dyn crate::clipboard::Clipboard>) -> Self {
+        self.clipboard = clipboard;
         self
     }
 

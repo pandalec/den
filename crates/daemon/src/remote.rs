@@ -437,12 +437,25 @@ pub struct RouteForward {
     pub local_sock: String,
 }
 
+/// The local end of one tab's clipboard forward: ssh binds `local_sock` on
+/// this machine and forwards it to the host's own socket, so a clipboard
+/// push speaks to the host dend like any other client.
+pub struct ClipboardForward {
+    pub local_sock: String,
+    pub remote_sock: String,
+}
+
 /// The interactive ssh one tab of a remote project runs: a forced tty, no
 /// ControlMaster (a `-R` forward registered on a shared master would
 /// outlive the tab), host keys checked as always. The host's own den builds
 /// the session command from its own config (`attach-session`), so no
 /// command line crosses the wire - only a session name.
-pub fn ssh_tab_argv(host: &str, session: &str, route: Option<&RouteForward>) -> Vec<String> {
+pub fn ssh_tab_argv(
+    host: &str,
+    session: &str,
+    route: Option<&RouteForward>,
+    clipboard: Option<&ClipboardForward>,
+) -> Vec<String> {
     let mut argv = vec!["ssh".to_string(), "-t".to_string()];
     for opt in [
         "BatchMode=yes",
@@ -453,6 +466,15 @@ pub fn ssh_tab_argv(host: &str, session: &str, route: Option<&RouteForward>) -> 
     ] {
         argv.push("-o".to_string());
         argv.push(opt.to_string());
+    }
+    if let Some(clipboard) = clipboard {
+        argv.push("-o".to_string());
+        argv.push("StreamLocalBindUnlink=yes".to_string());
+        argv.push("-L".to_string());
+        argv.push(format!(
+            "{}:{}",
+            clipboard.local_sock, clipboard.remote_sock
+        ));
     }
     let mut command = den_remote_command(&["attach-session", session]);
     if let Some(route) = route {
@@ -1687,7 +1709,7 @@ mod tests {
 
     #[test]
     fn tab_argv_has_a_tty_no_shared_master_and_only_a_session_name() {
-        let argv = ssh_tab_argv("p@desktop", "abcd1234-den:lazygit", None);
+        let argv = ssh_tab_argv("p@desktop", "abcd1234-den:lazygit", None, None);
         assert_eq!(argv[0], "ssh");
         assert!(argv.contains(&"-t".to_string()));
         assert!(argv.contains(&"BatchMode=yes".to_string()));
@@ -1711,7 +1733,7 @@ mod tests {
             remote_sock: "/run/user/1000/den/client-ab12.sock".to_string(),
             local_sock: "/run/user/1000/den-client.sock".to_string(),
         };
-        let argv = ssh_tab_argv("p@desktop", "x; rm -rf ~", Some(&route));
+        let argv = ssh_tab_argv("p@desktop", "x; rm -rf ~", Some(&route), None);
         let r = argv.iter().position(|a| a == "-R").unwrap();
         assert_eq!(
             argv[r + 1],
@@ -1722,6 +1744,24 @@ mod tests {
         assert!(
             command.ends_with("attach-session 'x; rm -rf ~'"),
             "{command}"
+        );
+    }
+
+    #[test]
+    fn tab_argv_forwards_the_clipboard_socket_to_the_hosts_own() {
+        let clipboard = ClipboardForward {
+            local_sock: "/run/user/1000/den/clip-ab12.sock".to_string(),
+            remote_sock: "/run/user/1000/den.sock".to_string(),
+        };
+        let argv = ssh_tab_argv("p@desktop", "abcd1234-den", None, Some(&clipboard));
+        let l = argv.iter().position(|a| a == "-L").unwrap();
+        assert_eq!(
+            argv[l + 1],
+            "/run/user/1000/den/clip-ab12.sock:/run/user/1000/den.sock"
+        );
+        assert!(
+            argv.iter().any(|a| a == "StreamLocalBindUnlink=yes"),
+            "a stale socket file would keep the second tab from binding: {argv:?}"
         );
     }
 

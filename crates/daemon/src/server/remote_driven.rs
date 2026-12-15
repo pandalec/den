@@ -106,7 +106,7 @@ pub(super) enum RouteFail {
 }
 
 impl RouteFail {
-    fn reason(&self) -> &str {
+    pub(super) fn reason(&self) -> &str {
         match self {
             RouteFail::Unreachable(why) | RouteFail::Gone(why) | RouteFail::Down(why) => why,
             RouteFail::Local => "not routable",
@@ -623,7 +623,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.register_remote_tab(host, session, surface, pid).await;
         }
         let route = self.route_forward(host).await;
-        let argv = ssh_tab_argv(host, session, route.as_ref());
+        let clipboard = self.clipboard_forward(host).await;
+        let argv = ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref());
         Ok(Reply::ok(serde_json::json!({ "argv": argv })))
     }
 
@@ -1131,6 +1132,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 Ok(Reply::ok(serde_json::json!({ "closed": tabs.len() })))
             }
+            ClientRequest::Clipboard { mime, data } => {
+                let bytes = self.write_clipboard(&mime, &data).await?;
+                Ok(Reply::ok(serde_json::json!({ "bytes": bytes })))
+            }
             ClientRequest::Status { session, status } => {
                 check_session_name(&session)?;
                 let address = format!("{host}/{session}");
@@ -1275,7 +1280,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         sent
     }
 
-    async fn send_route_raw(
+    pub(super) async fn send_route_raw(
         &self,
         route: &str,
         request: &ClientRequest,

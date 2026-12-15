@@ -267,8 +267,12 @@ weakened". No telemetry, no second credential store.
   selects which one the daemon uses, but niri is the only implementation
   today, and a change needs a daemon restart. A terminal must be able to
   open a tab in an existing window.
-- Remote sessions show if they are alive, but they show no working/blocked
-  status.
+- A remote session's working/blocked status shows here only while a tab of
+  that host views it: the host's dend tails the output and relays what it
+  sees, so nothing reports a session nobody views. Copied images cross the
+  same way, in both directions, only `image/*`, only up to 16 MiB, and only
+  while such a tab is open; both machines need wl-clipboard and a Wayland
+  session.
 - Project identity is a hash of the machine (`/etc/machine-id`, else the
   hostname) and of the path relative to `$HOME` (absolute outside it). So the
   same directory on two machines is two projects. dend reads the key once, so

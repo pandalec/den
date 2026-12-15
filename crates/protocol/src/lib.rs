@@ -164,6 +164,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
     },
+    /// An image from the clipboard of the machine that views a session
+    /// here, base64: written to this machine's clipboard so a tool that runs
+    /// here finds it when it pastes. Sent over the tab's own forward.
+    Clipboard {
+        mime: String,
+        data: String,
+    },
     ConfigReload,
     DaemonStatus,
 }
@@ -194,6 +201,9 @@ pub enum ClientRequest {
     /// `session` on the host has this status now (a tool that waits for the
     /// user reports `blocked`); the screen records it as its own.
     Status { session: String, status: String },
+    /// An image from the host's clipboard, base64: put it on this screen's
+    /// clipboard, so a copy made there can be pasted here.
+    Clipboard { mime: String, data: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

@@ -116,13 +116,31 @@ pub struct HostConfig {
 }
 
 /// Looks of remote tabs.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RemoteConfig {
     /// Background color per host (`"user@host"` or just `"host"`), as
     /// `#rgb` or `#rrggbb`. Set with OSC 11 while the tab is attached.
     #[serde(default)]
     pub colors: std::collections::BTreeMap<String, String>,
+    /// Carry copied images between this machine and the host a tab views,
+    /// so a screenshot copied on one side pastes on the other. Needs
+    /// wl-clipboard on both.
+    #[serde(default = "yes")]
+    pub clipboard: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for RemoteConfig {
+    fn default() -> Self {
+        Self {
+            colors: std::collections::BTreeMap::new(),
+            clipboard: true,
+        }
+    }
 }
 
 impl Config {

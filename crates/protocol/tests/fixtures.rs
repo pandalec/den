@@ -36,6 +36,29 @@ fn request_open_wire_shape_is_stable() {
 }
 
 #[test]
+fn request_clipboard_wire_shape_is_stable() {
+    let request = Request::Clipboard {
+        mime: "image/png".to_string(),
+        data: "iVBORw0KGgo=".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("request-clipboard.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-clipboard.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn client_request_clipboard_wire_shape_is_stable() {
+    let request = ClientRequest::Clipboard {
+        mime: "image/png".to_string(),
+        data: "iVBORw0KGgo=".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("client-request-clipboard.json"));
+    let parsed: ClientRequest =
+        serde_json::from_value(fixture("client-request-clipboard.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
 fn reply_err_ambiguous_wire_shape_is_stable() {
     let reply = Reply::Err(den_protocol::ApiError::ambiguous(vec![
         "aaaa1111-lazygit".to_string(),

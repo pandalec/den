@@ -50,6 +50,7 @@ marked optional.
 | `open-remote-project` | `host`, `project`, `surface`?                                       | open a project of a den host: the caller is the first tab             |
 | `routed`        | `from`, `request`                                                         | `request`, made inside session `from` (draws on the screen it was attached from) |
 | `claim`         | `project`                                                                 | close this machine's own window of a project                          |
+| `clipboard`     | `mime`, `data` (base64)                                                   | write an image onto this machine's clipboard (see Copied images)      |
 
 Directories must be absolute. dend normalizes them lexically (`.`, `..`,
 duplicate and trailing slashes) before it hashes the project name. No op runs
@@ -85,6 +86,7 @@ The payload of `ok` depends on the op:
 | `config-reload`       | `{"path", "notes": [...]}`                                                                                                         |
 | `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`; each host carries `host`, `reachable`, `last_ok_unix`, `error`, `client_socket` and `client_socket_bound` (a listener answers there) |
 | `env`                 | `{"value"}`                                                                                                                        |
+| `clipboard`           | `{"bytes"}`                                                                                                                        |
 | `ping`                | `{"protocol_version", "version", "backend", "compositor", "runtime_dir"?}`                                                         |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
 | `remote-argv`         | `{"argv": [...]}`                                                                                                                  |
@@ -249,6 +251,10 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   attaches, then the session table); a client request timeout shorter than
   that sees the open fail while the host still finishes it. A viewer is
   identified by its pid and start time, so a reused pid is never signalled.
+- Each tab also forwards the other way: `ssh -L` binds
+  `<client runtime dir>/clip-<hash of host>.sock` here and ends at the
+  host's own `den.sock`, so this dend can send the host one `clipboard`
+  request when an image is copied here (Copied images, below).
 - `routed` carries `DEN_SESSION` of the asking shell. If that session has a
   live route, `open`, `tool` and `focus` are drawn on the client's screen
   (the host dend sends it the client requests below); otherwise, or when
@@ -268,6 +274,29 @@ never a command line or a surface id.
 | `focus-tab`    | `session`             | bring the tab of a session forward                                |
 | `close`        | `project`             | close the tabs of a project here (it is open elsewhere now)       |
 | `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
+| `clipboard`    | `mime`, `data`        | base64 image from the host's clipboard: put it on this screen's clipboard |
+
+## Copied images
+
+ssh has no clipboard channel. Both sides read and write their own clipboard:
+the tool on the host calls `wl-paste`/`wl-copy` there, the terminal in front of
+the user has the client's. dend carries an image between them when one
+appears, in the direction its transport allows:
+
+- this machine views a session on a host: `clipboard` over that tab's own
+  forward (the `-L` socket, above), one request per copied image;
+- a client screen views one of this machine's sessions: `clipboard` over that
+  session's route, one client request per copied image.
+
+Both sides then write what they received to their own clipboard. Rules:
+
+- Only `image/*` types, only payloads up to 16 MiB, base64 in one line.
+- The same image is not sent back where it came from (each side remembers
+  the fingerprint of what it wrote or just sent), so nothing loops.
+- `[remote] clipboard = false` turns both directions off; `clipboard` is then
+  answered with `unsupported` and nothing is read from either clipboard.
+- Both machines need wl-clipboard and a Wayland session. Without one the
+  bridge logs why it is not running and does nothing else.
 
 ## Environment for tools
 
