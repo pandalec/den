@@ -27,8 +27,8 @@ install=den-session.install
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-amd64.tar.gz")
 source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-arm64.tar.gz")
 # `updpkgsums` after bumping pkgver (the release also lists them in checksums.txt)
-sha256sums_x86_64=('568ee9552b37b737b23598d276dc4b29eabfed95865d14202b963ff696690263')
-sha256sums_aarch64=('c72bb5a94109b9bb563db99b86139878fe629dec0e9126065132c98257586923')
+sha256sums_x86_64=('064e2f2edf4cf0238eaaf5469606a4bd3c203f75c19283e0773c2d3ee4f06f52')
+sha256sums_aarch64=('3c49cb41c3e443c42fa424317c01b4d0d7cff9a6ca97a6ccbc26d6837e5326e4')
 
 package() {
   local _arch
