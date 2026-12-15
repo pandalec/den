@@ -249,6 +249,45 @@ impl<S: Sessions + 'static> Daemon<S> {
         })))
     }
 
+    /// Brings a mount project's mirror back before it is restored: after a
+    /// daemon restart the reconcile dropped it, and its sessions point into
+    /// a directory that has to exist again.
+    pub(super) async fn remount_project(&self, project: &str) {
+        let host = {
+            let table = self.table.read().await;
+            table
+                .local
+                .iter()
+                .filter(|s| naming::is_member(s, project))
+                .find_map(|s| {
+                    (s.labels.get("mode").map(String::as_str) == Some("mount"))
+                        .then(|| s.labels.get("host").cloned())
+                        .flatten()
+                })
+        };
+        let Some(host) = host else {
+            return;
+        };
+        let home = match self.host_state.remotes.remote_home(&host).await {
+            Ok(home) => home,
+            Err(e) => {
+                tracing::warn!(
+                    "restore of {project}: re-mount of {host} failed: {}",
+                    e.message()
+                );
+                return;
+            }
+        };
+        if let Err(e) = self.ensure_mount(&host, &home).await {
+            tracing::warn!(
+                "restore of {project}: re-mount of {host} failed: {}",
+                e.message
+            );
+            return;
+        }
+        self.keep_mount(&host);
+    }
+
     /// A project's sessions, wherever they are.
     pub(super) async fn project_sessions(
         &self,

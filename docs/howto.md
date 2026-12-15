@@ -261,6 +261,11 @@ The host needs an ssh account and the sftp subsystem, nothing else: no zmx,
 no den, no terminfo. den writes nothing there, which is what makes this the
 mode for machines that are not yours.
 
+Its host key must already be known: den connects with `BatchMode=yes` and
+never adds a key on its own, so the first contact has to be your own
+`ssh fremd` once (which also asks you the question). After that, mount mode
+works without any further paperwork.
+
 **One mount per host, not per project.** The mirror lives under
 `$XDG_RUNTIME_DIR/den/mnt/<host>-<root>/`, and the remote path is appended
 below it, so `..` climbs to the host's home instead of into a dead end:

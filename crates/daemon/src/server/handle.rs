@@ -826,6 +826,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         self.restore_members(None, &root).await
                     }
                     (None, _) => {
+                        self.remount_project(&root).await;
                         let (members, errors) = self.restore_project(&root, None).await?;
                         (members, errors)
                     }

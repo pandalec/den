@@ -28,51 +28,70 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn resolve_from_table(&self, wanted: &str) -> Result<Target, ApiError> {
         let table = self.table.read().await;
         if let Some((host, name)) = wanted.split_once('/') {
-            if !self.host_state.hosts.read().await.contains(host) {
-                return Err(ApiError::new(
-                    ErrorCode::NotFound,
-                    format!("no registered host {host} - `den host add {host}` first"),
-                ));
-            }
-            let host_sessions = table.host_table(host).ok_or_else(|| {
-                ApiError::new(
-                    ErrorCode::NotFound,
-                    format!("host {host} has no sessions yet"),
-                )
-            })?;
-            if host_sessions.iter().any(|s| s.name == name) {
-                return Ok(Target {
-                    host: Some(host.to_string()),
-                    session: name.to_string(),
-                });
-            }
-            if name.len() < SUFFIX_MIN {
-                return Err(ApiError::new(
-                    ErrorCode::NotFound,
-                    format!("session address too short (min {SUFFIX_MIN} chars): {wanted}"),
-                ));
-            }
-            let mut matches: Vec<String> = host_sessions
+            let registered = self.host_state.hosts.read().await.contains(host);
+            // A mount session runs here but belongs to the host, so it is
+            // addressed like the host's own project: same name, same prefix.
+            let mounted: Vec<String> = table
+                .local
                 .iter()
-                .filter(|s| s.name.ends_with(name))
-                .map(|s| format!("{host}/{}", s.name))
+                .filter(|s| {
+                    s.labels.get("mode").map(String::as_str) == Some("mount")
+                        && s.labels.get("host").map(String::as_str) == Some(host)
+                })
+                .map(|s| s.name.clone())
                 .collect();
-            return match matches.len() {
+            let mut candidates: Vec<Target> = Vec::new();
+            let host_sessions = table.host_table(host).unwrap_or(&Vec::new()).clone();
+            for session in &host_sessions {
+                if session.name == name {
+                    candidates.push(Target {
+                        host: Some(host.to_string()),
+                        session: session.name.clone(),
+                    });
+                }
+            }
+            for session in &mounted {
+                if *session == name {
+                    candidates.push(Target::local(session.clone()));
+                }
+            }
+            if candidates.is_empty() {
+                if name.len() < SUFFIX_MIN {
+                    return Err(ApiError::new(
+                        ErrorCode::NotFound,
+                        format!("session address too short (min {SUFFIX_MIN} chars): {wanted}"),
+                    ));
+                }
+                for session in &host_sessions {
+                    if session.name.ends_with(name) {
+                        candidates.push(Target {
+                            host: Some(host.to_string()),
+                            session: session.name.clone(),
+                        });
+                    }
+                }
+                for session in &mounted {
+                    if session.ends_with(name) {
+                        candidates.push(Target::local(session.clone()));
+                    }
+                }
+            }
+            return match candidates.len() {
+                0 if !registered => Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!(
+                        "no session matches {wanted} ({host} is not registered, so it has no \
+                         sessions of its own; a mount session would be listed as {wanted})"
+                    ),
+                )),
                 0 => Err(ApiError::new(
                     ErrorCode::NotFound,
                     format!("no session matches {wanted}"),
                 )),
-                1 => {
-                    let address = matches.remove(0);
-                    let session = address
-                        .split_once('/')
-                        .map_or(address.as_str(), |(_, name)| name);
-                    Ok(Target {
-                        host: Some(host.to_string()),
-                        session: session.to_string(),
-                    })
-                }
-                _ => Err(ApiError::ambiguous(matches)),
+                1 => Ok(candidates.remove(0)),
+                _ => Err(ApiError::ambiguous(
+                    candidates.iter().map(Target::address).collect(),
+                )),
             };
         }
         if table.local.iter().any(|s| s.name == wanted) {

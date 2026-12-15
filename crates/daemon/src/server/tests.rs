@@ -1953,6 +1953,62 @@ async fn tailed_daemon(
     (daemon, spawner)
 }
 
+fn mount_session(name: &str, host: &str) -> ZmxSession {
+    let mut session = session(name, 0);
+    session.labels = BTreeMap::from([
+        ("kind".to_string(), "project".to_string()),
+        ("mode".to_string(), "mount".to_string()),
+        ("host".to_string(), host.to_string()),
+    ]);
+    session
+}
+
+/// A mount session runs here but belongs to the host, so `host/name` finds it
+/// even though the host was never registered.
+#[tokio::test]
+async fn a_mount_session_is_addressed_by_its_host() {
+    let daemon = test_daemon(
+        vec![mount_session("abcd1234-proj", "fremd.example")],
+        Box::new(|_| {}),
+    )
+    .await;
+    for address in ["fremd.example/abcd1234-proj", "fremd.example/proj"] {
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: address.to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "{address}: {reply:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_mount_project_names_the_unregistered_host() {
+    let daemon = test_daemon(
+        vec![mount_session("abcd1234-proj", "fremd.example")],
+        Box::new(|_| {}),
+    )
+    .await;
+    let Reply::Err(error) = ask(
+        &daemon,
+        Request::Focus {
+            session: "fremd.example/otherproj".to_string(),
+        },
+    )
+    .await
+    else {
+        panic!("expected an error");
+    };
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(
+        error.message.contains("not registered"),
+        "{}",
+        error.message
+    );
+}
+
 #[tokio::test]
 async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
     let sdir = crate::testutil::unique_dir("resolve");

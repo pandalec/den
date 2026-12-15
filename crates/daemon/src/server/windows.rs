@@ -204,6 +204,22 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .map(|d| d.to_path_buf())
                     .or_else(|| crate::sessions::table_cwd_path(first));
                 let cwd = cwd_buf.as_deref().map(Path::new);
+                // A restored mount project must keep naming its host, or it
+                // would look local and lose its mount on the next reconcile.
+                let extra = TabExtras {
+                    env: Vec::new(),
+                    labels: first
+                        .labels
+                        .get("host")
+                        .filter(|_| first.labels.get("mode").map(String::as_str) == Some("mount"))
+                        .map(|host| {
+                            vec![
+                                ("host".to_string(), host.clone()),
+                                ("mode".to_string(), "mount".to_string()),
+                            ]
+                        })
+                        .unwrap_or_default(),
+                };
                 if let Err(e) = self
                     .spawn_project_window(
                         project,
@@ -213,7 +229,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                             icon: icon.as_deref(),
                             dir: cwd,
                             argv: &argv,
-                            extra: &TabExtras::default(),
+                            extra: &extra,
                         },
                     )
                     .await

@@ -224,9 +224,14 @@ pub async fn ensure(
     resolved: &str,
     root: MountRoot,
 ) -> Result<PathBuf, String> {
-    let Some(home) = runner.remote_home(host).await else {
-        return Err(format!("cannot read the home directory of {host}"));
-    };
+    let home = runner.remote_home(host).await.map_err(|e| {
+        format!(
+            "cannot read the home directory of {host}: {} - connect once with `ssh {host}` \
+             so its host key is known (den does not add host keys), or `den host add {host}` \
+             if that machine is yours",
+            e.message()
+        )
+    })?;
     let Some(source) = source_path(root, Some(&home)) else {
         return Err(format!("{host} has no home directory to mount"));
     };
@@ -244,10 +249,19 @@ pub async fn ensure(
         Ok(output) if output.status.success() => {}
         Ok(output) => {
             let _ = std::fs::remove_dir(&point);
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            let hint = if stderr.contains("Host key verification failed")
+                || stderr.contains("Permission denied")
+            {
+                format!(
+                    " - connect once with `ssh {host}` so its host key is known \
+                     (den does not add host keys)"
+                )
+            } else {
+                String::new()
+            };
             return Err(format!(
-                "sshfs could not mount {host}:{}: {}",
-                source,
-                String::from_utf8_lossy(&output.stderr).trim()
+                "sshfs could not mount {host}:{source}: {stderr}{hint}"
             ));
         }
         Err(e) => {
