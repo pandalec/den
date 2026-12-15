@@ -1,0 +1,1 @@
+{"op":"ssh","host":"panda@server","args":["-p","2222"],"attach":true}

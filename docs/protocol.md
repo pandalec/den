@@ -30,7 +30,7 @@ marked optional.
 | `focus`         | `session`                                                                 | focus the session's window, or reattach it                            |
 | `open`          | `dir`?, `cmd`? (array), `attach`? (bool)                                  | project session for `dir` (absolute, or `host:path`): focus or create |
 | `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tool session as a tab of the project window                           |
-| `ssh`           | `host`, `args`? (array), `plain`? (bool)                                  | ssh session living in the remote zmx; on a den host: project picker   |
+| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: project picker; `attach`: take the caller's terminal instead of a window |
 | `attach`        | `session`                                                                 | force a new window or tab for the session                             |
 | `restore`       | `project`?                                                                | reattach all sessions of a project                                    |
 | `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |

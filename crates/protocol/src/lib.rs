@@ -66,6 +66,10 @@ pub enum Request {
         /// Force the plain remote shell even on a host that runs den.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         plain: bool,
+        /// Attach the shell in the caller's own terminal instead of opening a
+        /// window. The caller decides: only it knows whether it has one.
+        #[serde(default)]
+        attach: bool,
     },
     /// Liveness and capability probe: protocol version, den version, whether
     /// a compositor backend runs. What `den ssh` asks a host before it

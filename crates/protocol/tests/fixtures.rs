@@ -47,6 +47,19 @@ fn request_clipboard_wire_shape_is_stable() {
 }
 
 #[test]
+fn request_ssh_wire_shape_is_stable() {
+    let request = Request::Ssh {
+        host: "panda@server".to_string(),
+        args: vec!["-p".to_string(), "2222".to_string()],
+        plain: false,
+        attach: true,
+    };
+    assert_eq!(wire(&request), fixture("request-ssh.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-ssh.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
 fn client_request_clipboard_wire_shape_is_stable() {
     let request = ClientRequest::Clipboard {
         mime: "image/png".to_string(),

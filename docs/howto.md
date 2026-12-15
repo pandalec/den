@@ -251,9 +251,13 @@ terminfo entry (den pushes it), nothing else. `den open host:path`,
 run `zmx` on the host over ssh. den does not install itself there - copy the
 binaries and run dend on the host yourself if you want the mode below.
 
-`den ssh` to a host you did not register is a plain local `ssh` session: no
-zmx, so the shell dies with the window. den prints a hint about
-`den host add`.
+`den ssh` to a host you did not register is a plain `ssh`, without a route
+and without projects or tabs on your screen, but it still runs in a local
+zmx session (`ssh-<host>`): the shell survives its window, and `den ssh` to
+the same host attaches that session again. From a terminal it takes the
+terminal; from a panel or a key binding it opens a window. den prints a hint
+about `den host add` and about `den open host:<path>`, which mounts the
+files instead when a shell is not what you want.
 
 ### Mount mode: the remote files here, your tools here
 

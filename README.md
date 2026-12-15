@@ -227,8 +227,11 @@ you confirm (nothing to pin when ssh already knows the host), checks
 `loginctl enable-linger`, copies your local `zmx` binary if the host has
 none, and installs the Ghostty terminfo entry. The second row is not
 installed for you: den never copies itself to a host. Only a registered host
-gets a zmx session; `den ssh` to any other host is a plain local `ssh`
-session, and den says so. Right after `den host add` the host has no
+gets its sessions on the host's zmx. `den ssh` to any other host is a plain
+`ssh`, but it runs in a local zmx session (`ssh-<host>`), so that shell also
+survives its window; den says so and points at `den open host:<path>` for
+files. From a terminal `den ssh` takes that terminal, from a panel or a key
+binding it opens a window. Right after `den host add` the host has no
 sessions yet; the next poll, about five seconds later, lists them.
 
 Each machine names its own projects, so nothing is shared behind your back:

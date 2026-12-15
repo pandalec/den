@@ -57,14 +57,19 @@ enum Command {
     List {
         #[arg(short, long)]
         json: bool,
-        #[arg(long)]
+        /// Only this kind: project, tool, ssh or other (project: projects only,
+        /// including projects that have tool tabs only)
+        #[arg(long, value_name = "KIND")]
         kind: Option<String>,
+        /// Only this host's sessions
         #[arg(long)]
         host: Option<String>,
     },
-    /// Kill sessions (with --project: the whole project incl. tools)
+    /// Kill sessions
     Kill {
+        /// Session names, or <host>/<name> (also <host>/<project> with --project)
         sessions: Vec<String>,
+        /// Take every tool session of the named projects too
         #[arg(long)]
         project: bool,
         /// Do not ask for confirmation at a terminal
@@ -271,9 +276,12 @@ fn main() -> std::process::ExitCode {
         return run_ssh_den(value);
     }
     if let Reply::Ok(value) = &reply
-        && matches!(cli.command, Command::Open { .. })
+        && matches!(cli.command, Command::Open { .. } | Command::Ssh { .. })
         && let Some(attach) = value.get("attach")
     {
+        if let Some(hint) = value.get("hint").and_then(|h| h.as_str()) {
+            eprintln!("den: {hint}");
+        }
         if run_attach(attach) {
             return std::process::ExitCode::SUCCESS;
         }
@@ -1273,13 +1281,17 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Restore { project } => Request::Restore {
             project: project.clone(),
         },
-        Command::Ssh { host, args } => Request::Ssh {
-            host: host.clone(),
-            args: args.clone(),
+        Command::Ssh { host, args } => {
             // The project picker needs a terminal; from a panel or a key
             // binding the plain session (in a new window) is what it was.
-            plain: !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()),
-        },
+            let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            Request::Ssh {
+                host: host.clone(),
+                args: args.clone(),
+                plain: !terminal,
+                attach: terminal,
+            }
+        }
         Command::Focus { session } => Request::Focus {
             session: session.clone(),
         },

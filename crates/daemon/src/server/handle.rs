@@ -423,7 +423,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 self.open_remote_project(&host, &project, surface.as_deref())
                     .await
             }
-            Request::Ssh { host, args, plain } => {
+            Request::Ssh {
+                host,
+                args,
+                plain,
+                attach,
+            } => {
                 check_host(&host)?;
                 let name = naming::ssh_name(&host);
                 if self.host_state.hosts.read().await.contains(&host) {
@@ -453,7 +458,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                         "existing": false
                     })));
                 }
-                if self.exists(&name).await {
+                let existing = self.exists(&name).await;
+                if existing && !attach {
                     self.focus_or_reopen(&Target::local(name.clone())).await?;
                     return Ok(Reply::ok(
                         serde_json::json!({ "session": name, "existing": true }),
@@ -467,15 +473,38 @@ impl<S: Sessions + 'static> Daemon<S> {
                     ("kind".to_string(), "ssh".to_string()),
                     ("host".to_string(), host_label.clone()),
                 ];
+                // Only a registered host can be driven; say what a plain
+                // shell here still gets you, and where files come from.
+                let hint = format!(
+                    "{host} is not registered: a plain `ssh` inside a zmx session, so it \
+                     survives the window. `den host add {host}` adds projects and tabs on this \
+                     screen; `den open {host}:<path>` mounts files instead"
+                );
+                if attach {
+                    let attach_labels = if existing {
+                        Vec::new()
+                    } else {
+                        vec!["kind=ssh".to_string(), format!("host={host_label}")]
+                    };
+                    let attach_argv = if existing { Vec::new() } else { argv };
+                    return Ok(Reply::ok(serde_json::json!({
+                        "session": name,
+                        "existing": existing,
+                        "attach": {
+                            "session": name,
+                            "labels": attach_labels,
+                            "argv": attach_argv,
+                            "env": env_args(&env),
+                        },
+                        "hint": hint,
+                    })));
+                }
                 self.launch_session(&name, &host_label, None, &labels, env, &argv)
                     .await?;
-                // Only a registered host can be driven; say how to get there.
                 Ok(Reply::ok(serde_json::json!({
                     "session": name,
                     "existing": false,
-                    "hint": format!(
-                        "{host} is not registered: `den host add {host}` enables projects and tabs on this screen when it runs den"
-                    ),
+                    "hint": hint,
                 })))
             }
             Request::Kill {
