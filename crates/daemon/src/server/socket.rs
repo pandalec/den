@@ -75,13 +75,21 @@ pub async fn serve<S: Sessions + 'static>(
                         session,
                         route,
                         client,
-                    }) => match daemon
-                        .attach_session(&session, route, client, peer_pid)
-                        .await
-                    {
-                        Ok(reply) => reply,
-                        Err(error) => Reply::Err(error),
-                    },
+                    }) => {
+                        let bound = route.clone();
+                        match daemon
+                            .attach_session(&session, route, client, peer_pid)
+                            .await
+                        {
+                            Ok(reply) => {
+                                if let Some(route) = bound {
+                                    Daemon::spawn_status_snapshot(daemon.clone(), route, session);
+                                }
+                                reply
+                            }
+                            Err(error) => Reply::Err(error),
+                        }
+                    }
                     Ok(request) => daemon.handle(request).await,
                     Err(e) => Reply::Err(ApiError::new(
                         ErrorCode::Io,

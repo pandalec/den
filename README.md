@@ -80,7 +80,9 @@ Linux, [niri](https://github.com/YaLTeR/niri),
 [Ghostty](https://ghostty.org), [zmx](https://github.com/neurosnap/zmx) and
 `gdbus` (glib2) - den uses it to bring an existing Ghostty tab forward.
 Optional: `fzf` for `den pick` and the `den ssh` project picker, `ssh`/`scp`
-for remote hosts, `sshfs` (with fuse3) for mount mode.
+for remote hosts, `sshfs` (with fuse3) for mount mode, `wl-clipboard`
+(`wl-paste`, `wl-copy`) on both machines for
+[copied images across machines](docs/howto.md#copied-images-across-machines).
 
 ## Install
 
@@ -148,7 +150,7 @@ den open ~/Git/some-project
 | `den ssh <host>`                            | a shell on a registered host that lives in that host's zmx                           |
 | `den send <session> [text...]`              | type text into a session (argv or stdin)                                             |
 | `den capture <session> [--screen] [--html]` | dump scrollback or the visible screen                                                |
-| `den status [session]`                      | idle / working / blocked state of tool sessions                                      |
+| `den status [session]`                      | idle / working / blocked state of tool sessions, remote ones as `host/name`          |
 | `den events [-j] [--since seq]`             | stream daemon events until Ctrl-C                                                    |
 | `den daemon [status]`                       | start dend / show its health as JSON                                                 |
 | `den config check [file]`                   | validate `den.toml` without the daemon                                               |

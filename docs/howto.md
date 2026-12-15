@@ -370,10 +370,15 @@ selection), only up to 16 MiB, and the same image is never sent back where it
 came from. Turn it off with `[remote] clipboard = false` in `den.toml`; then
 nothing is read from either clipboard.
 
-What does not cross: what is copied while no tab of that host is open (the
-bridge only knows a host through a tab's connection), and anything pasted
-with the terminal's own paste key into a host program that reads its stdin
-instead of the clipboard.
+Mind what that means: while a tab of a host is open, **every image you copy
+here goes to that host**, and every image copied there lands here. Images
+only, not text, and nothing is sent to a host that has no tab open.
+
+It mirrors on copy, it does not sync on connect: an image you copied before
+the tab was opened does not follow, and an image copied twice in a row is
+already known. What else does not cross: anything a host program reads from
+stdin after the terminal's own paste key, because that text never was on a
+clipboard.
 
 ## Status badges for your tools
 
@@ -387,12 +392,13 @@ dend watches the terminal output of tool sessions for status sequences. So
 | OSC 9 or OSC 777 notification            | blocked                             |
 
 ```bash
-den status                       # all tool sessions
+den status                       # all tool sessions, remote ones as host/name
 den events -j | jq 'select(.type=="status-changed")'
 ```
 
 dend watches only tool sessions (`den tool ...`). It sees only the changes
-after dend started. Tool sessions a client screen views report through the
+after dend started, and a remote status stays until the session leaves the
+host's session table. Tool sessions a client screen views report through the
 host's dend: `den status` lists them as `host/<name>`, so a tool that waits
 for you on the host shows `blocked` here too.
 
@@ -511,6 +517,7 @@ their programs.
 | `the screen that shows this session did not answer` | a tab here shows a session on another screen and that screen's dend is not listening. `den daemon status` shows each host's `client_socket` and whether it is `client_socket_bound`. Reopen the project from that host (`den ssh <host>`, then pick it) or restart dend there; the socket is bound again on the next start |
 | config problems                        | `den config check` prints the exact error; the daemon keeps the previous config when a reload fails                                                            |
 | host shows unreachable                 | `ssh -o BatchMode=yes host true` must work without prompts; `den daemon status` lists hosts it cannot reach                                                    |
+| copied images do not cross             | both machines need `wl-clipboard` and dend must run inside their Wayland session; the dend log says `no clipboard to watch here` when this end cannot read one, and `[remote] clipboard` must not be `false` |
 | remote sessions disappear on logout    | enable lingering on the host: `loginctl enable-linger $USER`                                                                                                   |
 | after upgrading, odd behavior          | restart dend: an old daemon keeps running after the binaries change                                                                                            |
 | after upgrading, a project opens twice | see [Upgrading](#upgrading)                                                                                                                                    |

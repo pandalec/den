@@ -5092,3 +5092,61 @@ async fn a_turned_off_bridge_writes_nothing() {
     assert!(matches!(reply, Reply::Err(_)), "{reply:?}");
     assert!(clipboard.writes.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
+    // The tool spoke before the tab attached; the relay loop was not
+    // listening for it. Attaching sends the status the table holds now, or
+    // `den status` here would show nothing until the tool speaks again.
+    let tool = "abcd1234-den:vibe";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    daemon.status.relay(tool, "blocked");
+    let mut attach = fake_zmx_attach(tool);
+    let (route, seen) = fake_route("route-snapshot").await;
+    daemon
+        .attach_session(tool, Some(route.clone()), None, Some(attach.id()))
+        .await
+        .unwrap();
+    Daemon::spawn_status_snapshot(daemon.clone(), route, tool.to_string());
+    crate::testutil::eventually("status snapshot", || !seen.lock().unwrap().is_empty()).await;
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::Status {
+            session: tool.to_string(),
+            status: "blocked".to_string(),
+        }
+    );
+    attach.kill().ok();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_screen_that_attaches_to_a_silent_session_gets_nothing() {
+    let tool = "abcd1234-den:vibe";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, seen) = fake_route("route-snapshot-empty").await;
+    daemon
+        .attach_session(tool, Some(route.clone()), None, Some(attach.id()))
+        .await
+        .unwrap();
+    Daemon::spawn_status_snapshot(daemon.clone(), route, tool.to_string());
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    attach.kill().ok();
+    let _ = attach.wait();
+}

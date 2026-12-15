@@ -160,6 +160,8 @@ answers with one JSON event per line until one side closes the connection.
   values.
 - `focus-changed` describes the machine that dend runs on. Remote sessions
   never report focus.
+- `status-changed` of a session on another machine carries its address
+  (`host/name`), the same form `den status` and `den focus` take.
 
 ## Compatibility rules
 
@@ -265,7 +267,11 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 The client socket speaks only `ClientRequest` (`crates/protocol`), a type of
 its own, not a subset of the ops above. Which host a request comes from is
 which socket it arrived on; the request never names a host. Names only -
-never a command line or a surface id.
+never a command line or a surface id. Two payloads are not names, and both
+are bounded before the client uses them: a `status` (display text, cleaned
+and cut to 64 characters the way `den status` shows it) and a `clipboard`
+image (an `image/*` type, at most 16 MiB, written to the clipboard and
+nowhere else).
 
 | op             | fields                | does                                                              |
 | -------------- | --------------------- | ----------------------------------------------------------------- |
@@ -284,7 +290,9 @@ the user has the client's. dend carries an image between them when one
 appears, in the direction its transport allows:
 
 - this machine views a session on a host: `clipboard` over that tab's own
-  forward (the `-L` socket, above), one request per copied image;
+  forward (the `-L` socket, above), one request per copied image; nothing is
+  sent when a tab connects, so an image copied before the tab opened does not
+  follow;
 - a client screen views one of this machine's sessions: `clipboard` over that
   session's route, one client request per copied image.
 
@@ -322,5 +330,8 @@ Example from a shell script: `printf '\e]7501;building\a'`.
 A session that a client screen views has its status tailed on the host (the
 output is there). The host relays every change over the route as `status`,
 and the client dend records it under `host/session`: `den status` and
-`den events` show `blocked` for it, like for a local session. The status goes
-when the session leaves the host's table.
+`den events` show `blocked` for it, like for a local session. A screen that
+attaches to a session gets the status the host holds at that moment, so a tab
+opened on a tool that already waits for you shows `blocked` without waiting
+for the next change. The status goes when the session leaves the host's
+table.

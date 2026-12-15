@@ -1226,18 +1226,33 @@ impl<S: Sessions + 'static> Daemon<S> {
                 };
                 // One at a time: two statuses of one session must reach the
                 // screen in the order this table saw them.
-                let request = ClientRequest::Status {
-                    session: session.clone(),
-                    status,
-                };
-                if let Err(fail) = daemon
-                    .send_route_raw(&route, &request, RELAY_REPLY_WITHIN)
-                    .await
-                {
-                    tracing::debug!("status of {session} not relayed: {}", fail.reason());
-                }
+                daemon.relay_status(&route, &session, status).await;
             }
         });
+    }
+
+    /// What a screen missed by attaching after the tool spoke: the status
+    /// this table holds now. Best effort, off the request that attached it.
+    pub(super) fn spawn_status_snapshot(daemon: Arc<Daemon<S>>, route: String, session: String) {
+        tokio::spawn(async move {
+            let Some(status) = daemon.status.get(&session) else {
+                return;
+            };
+            daemon.relay_status(&route, &session, status).await;
+        });
+    }
+
+    async fn relay_status(&self, route: &str, session: &str, status: String) {
+        let request = ClientRequest::Status {
+            session: session.to_string(),
+            status,
+        };
+        if let Err(fail) = self
+            .send_route_raw(route, &request, RELAY_REPLY_WITHIN)
+            .await
+        {
+            tracing::debug!("status of {session} not relayed: {}", fail.reason());
+        }
     }
 
     async fn route_for(&self, session: &str) -> Option<String> {

@@ -351,6 +351,38 @@ mod tests {
         assert_ne!(one.fingerprint(), other_data.fingerprint());
     }
 
+    /// A 2x2 PNG: the smallest thing wl-clipboard is happy to carry.
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00, 0xfd,
+        0xd4, 0x9a, 0x73, 0x00, 0x00, 0x00, 0x13, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8,
+        0xcf, 0xc0, 0xf0, 0x9f, 0x81, 0x01, 0x0c, 0xfe, 0x33, 0x30, 0x00, 0x0b, 0x7d, 0x02, 0xfe,
+        0x39, 0x1d, 0x21, 0x6e, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
+        0x82,
+    ];
+
+    /// The real thing, both directions of this file: what `wl-copy` gets is
+    /// what the running `wl-paste --watch` reports. It needs a clipboard to
+    /// try this on, so it is not part of a normal run.
+    #[tokio::test]
+    #[ignore = "needs a Wayland session with wl-clipboard"]
+    async fn an_image_written_here_comes_back_through_the_watch() {
+        let clipboard = WlClipboard;
+        let mut changes = clipboard.watch().await.expect("a clipboard to watch");
+        // wl-paste needs a moment before it notices changes.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let image = Image {
+            mime: "image/png".to_string(),
+            data: PNG.to_vec(),
+        };
+        clipboard.write(&image).await.expect("wl-copy");
+        let seen = tokio::time::timeout(Duration::from_secs(10), changes.recv())
+            .await
+            .expect("a clipboard change within 10s")
+            .expect("an image");
+        assert_eq!(seen, image);
+    }
+
     #[test]
     fn wl_copy_takes_the_type_as_an_argument() {
         assert_eq!(wl_copy_args("image/png"), vec!["--type", "image/png"]);

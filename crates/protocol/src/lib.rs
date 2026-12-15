@@ -179,7 +179,10 @@ pub enum Request {
 /// the reverse route socket. A type of its own, not a subset check on
 /// [`Request`]: whatever is not listed here cannot be said. Names only -
 /// never a command line, a surface id or a host (the local dend knows the
-/// host from which socket the request came in on).
+/// host from which socket the request came in on). Two payloads are not
+/// names, and both are bounded before use: a status (display text, cleaned
+/// and cut the way `den status` shows it) and a clipboard image (an
+/// `image/*` type and its bytes, which only ever reach the clipboard).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
