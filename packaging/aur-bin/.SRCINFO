@@ -1,6 +1,6 @@
 pkgbase = den-session-bin
 	pkgdesc = Durable session environments for niri: sessions that survive windows, daemons and compositors (prebuilt)
-	pkgver = 0.7.4
+	pkgver = 0.7.5
 	pkgrel = 1
 	url = https://github.com/pandalec/den
 	install = den-session.install
@@ -19,9 +19,9 @@ pkgbase = den-session-bin
 	provides = den-session
 	conflicts = den
 	conflicts = den-session
-	source_x86_64 = den-session-bin-0.7.4-x86_64.tar.gz::https://github.com/pandalec/den/releases/download/v0.7.4/den-v0.7.4-linux-amd64.tar.gz
-	sha256sums_x86_64 = 583fe48d8b2f024ab7dc74594acc3a09b360e0dc51775f3bfaf53a9e606ea711
-	source_aarch64 = den-session-bin-0.7.4-aarch64.tar.gz::https://github.com/pandalec/den/releases/download/v0.7.4/den-v0.7.4-linux-arm64.tar.gz
-	sha256sums_aarch64 = 81d055f2e10804a0682793d9cc91538d4d8a38a2abfcfe48c1b4cf0f58e5596e
+	source_x86_64 = den-session-bin-0.7.5-x86_64.tar.gz::https://github.com/pandalec/den/releases/download/v0.7.5/den-v0.7.5-linux-amd64.tar.gz
+	sha256sums_x86_64 = 1db68db9b0ea4a10a89d40a76ccbc89442fa37d65934cf483c4b94846cda6a7a
+	source_aarch64 = den-session-bin-0.7.5-aarch64.tar.gz::https://github.com/pandalec/den/releases/download/v0.7.5/den-v0.7.5-linux-arm64.tar.gz
+	sha256sums_aarch64 = d14f03aa081c4ceb1de82fdc21449b8360475369e6de58f1b4e66e1e840688fd
 
 pkgname = den-session-bin
