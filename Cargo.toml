@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/protocol", "crates/daemon", "crates/cli"]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2024"
 # Oldest compiler that builds the workspace: let-chains (1.88) and the locked
 # dependencies (sha2 needs 1.88). CI checks it; raise it deliberately.

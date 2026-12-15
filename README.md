@@ -274,8 +274,12 @@ weakened". No telemetry, no second credential store.
   a machine that has no `/etc/machine-id` names its projects from its hostname
   and renames them when that hostname changes and dend restarts. Sessions
   created before keep their names; see [Upgrading](docs/howto.md#upgrading).
-- `den host add` copies your local zmx to the host: same CPU architecture
-  only. A terminfo push that fails is a warning, not an error.
+- `den host add` prefers the host's own zmx: the host downloads the release
+  matching your `zmx version` for its architecture and checks the release
+  checksum (den pins it, so later hosts are checked against the same bytes).
+  Without egress den copies your local binary, which needs the same CPU
+  architecture. Either way the host is registered; a missing zmx or a failed
+  terminfo push is a warning, not an error.
 - `den tool --env` applies when a tab is created; an existing tab keeps the
   environment it started with.
 
