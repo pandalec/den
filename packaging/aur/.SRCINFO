@@ -16,6 +16,7 @@ pkgbase = den-session
 	depends = glib2
 	optdepends = openssh: remote hosts (den host add, den ssh)
 	optdepends = fzf: interactive picker (den pick)
+	optdepends = sshfs: mount mode, remote files with your local tools (den open --mode mount)
 	conflicts = den
 	conflicts = den-session-bin
 	source = den-0.5.1.tar.gz::https://github.com/pandalec/den/archive/refs/tags/v0.5.1.tar.gz
