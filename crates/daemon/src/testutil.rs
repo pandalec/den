@@ -50,6 +50,26 @@ pub(crate) fn unique_dir(tag: &str) -> PathBuf {
     dir
 }
 
+/// One process in a fake `/proc` tree: a `cmdline`, an `environ` and the
+/// `stat` fields the recovery reads back.
+pub(crate) fn proc_tree_entry(root: &Path, pid: u32, ppid: u32, argv: &[&str], env: &[&str]) {
+    let dir = root.join(pid.to_string());
+    std::fs::create_dir_all(&dir).expect("create fake process dir");
+    let joined = |items: &[&str]| -> Vec<u8> {
+        items
+            .iter()
+            .flat_map(|item| item.as_bytes().iter().copied().chain(std::iter::once(0)))
+            .collect()
+    };
+    std::fs::write(dir.join("cmdline"), joined(argv)).expect("write cmdline");
+    std::fs::write(dir.join("environ"), joined(env)).expect("write environ");
+    std::fs::write(
+        dir.join("stat"),
+        format!("(zmx) S {ppid} {ppid} {ppid} 0 -1 4194560 100 0 0 0 0 0 0 0 20 0 1 0 987654 0 0"),
+    )
+    .expect("write stat");
+}
+
 /// Polls `check` until it holds, failing the test after a generous timeout.
 /// Replaces fixed sleeps, which are both slow and flaky under load.
 pub(crate) async fn eventually(what: &str, mut check: impl FnMut() -> bool) {

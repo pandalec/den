@@ -19,6 +19,8 @@ const PENDING_TTL: Duration = Duration::from_secs(60);
 const MAX_MEMBERS: usize = 32;
 /// Tabs and windows one host may open here per minute.
 const CLIENT_BUDGET: usize = 60;
+/// A client's ssh is the shell, sshd-session and sshd above the attach.
+const ANCESTOR_DEPTH: usize = 4;
 
 /// A client screen that shows one of this host's sessions: the connection it
 /// attached through (its `den attach-session`, which became the `zmx attach`),
@@ -50,7 +52,11 @@ impl Viewer {
 
 /// The start time of `pid` in clock ticks since boot.
 fn proc_start(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    proc_start_in(std::path::Path::new("/proc"), pid)
+}
+
+fn proc_start_in(root: &std::path::Path, pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
     // The command name may hold spaces and parentheses: fields start after
     // the last ')'. Field 22 is the 20th after the state (field 3).
     stat.rsplit_once(')')?
@@ -641,6 +647,41 @@ impl<S: Sessions + 'static> Daemon<S> {
             .contains_key(&(host.to_string(), session.to_string()))
     }
 
+    /// Records the client screens that draw this host's sessions when this
+    /// dend has forgotten them: its tables are memory only, and an upgrade
+    /// restarts it while those tabs keep their ssh.
+    pub(super) async fn recover_viewers(&self) {
+        self.recover_viewers_from(std::path::Path::new("/proc"))
+            .await;
+    }
+
+    pub(super) async fn recover_viewers_from(&self, root: &std::path::Path) {
+        let found = live_viewers_in(root);
+        if found.is_empty() {
+            return;
+        }
+        tracing::info!(
+            "recovered {} client screens from live attaches",
+            found.len()
+        );
+        let mut viewers = self.viewers.lock().await;
+        let mut routes = self.routes.lock().await;
+        for (session, viewer) in found {
+            if viewers.len() >= MAX_VIEWERS {
+                return;
+            }
+            if viewers.contains_key(&session) {
+                continue;
+            }
+            // A forward the client's ssh kept alive answers; one it took down
+            // left nothing behind.
+            if !viewer.route.is_empty() && std::path::Path::new(&viewer.route).exists() {
+                routes.insert(session.clone(), viewer.route.clone());
+            }
+            viewers.insert(session, viewer);
+        }
+    }
+
     /// The ssh argv for one tab wrapper run; registers the tab's surface.
     pub(super) async fn remote_argv(
         &self,
@@ -944,20 +985,27 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// Whether `project` is drawn on another screen: on the client side,
-    /// one this dend opened from the host; on the host side, one with a
-    /// bound route. Automatic restores leave those alone.
+    /// one this dend opened from the host; on the host side, one a client
+    /// screen views here. Automatic restores leave those alone.
     pub(super) async fn remote_owned(&self, host: Option<&str>, project: &str) -> bool {
         match host {
             Some(host) => self
                 .opened
                 .lock_or_recover()
                 .contains(&(host.to_string(), project.to_string())),
-            None => self
-                .routes
-                .lock()
-                .await
-                .keys()
-                .any(|session| member_name(session, project)),
+            None => {
+                self.viewers
+                    .lock()
+                    .await
+                    .keys()
+                    .any(|session| member_name(session, project))
+                    || self
+                        .routes
+                        .lock()
+                        .await
+                        .keys()
+                        .any(|session| member_name(session, project))
+            }
         }
     }
 
@@ -1828,7 +1876,11 @@ const GONE_POLLS: usize = 20;
 
 /// Whether `pid` is a `zmx attach` of `session` (pids are reused).
 fn is_zmx_attach(pid: u32, session: &str) -> bool {
-    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+    is_zmx_attach_in(std::path::Path::new("/proc"), pid, session)
+}
+
+fn is_zmx_attach_in(root: &std::path::Path, pid: u32, session: &str) -> bool {
+    let Ok(raw) = std::fs::read(root.join(pid.to_string()).join("cmdline")) else {
         return false;
     };
     use std::os::unix::ffi::OsStrExt;
@@ -1925,6 +1977,95 @@ fn env_value(raw: &[u8], key: &str) -> Option<String> {
         .find_map(|entry| entry.strip_prefix(prefix.as_str()).map(str::to_string))
 }
 
+/// Client screens showing this host's sessions that no attach of this dend
+/// recorded: a tab that outlived a restart still has its `zmx attach`, and
+/// the ssh command that started it still runs above it. Their `DEN_ROUTE`
+/// only lives there - den removes it from the attach so that no session
+/// carries the route of the connection it arrived on.
+fn live_viewers_in(root: &std::path::Path) -> Vec<(String, Viewer)> {
+    let mut viewers = Vec::new();
+    let Ok(dir) = std::fs::read_dir(root) else {
+        return viewers;
+    };
+    for entry in dir.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        let Some(session) = env_value(&environ, "DEN_SESSION") else {
+            continue;
+        };
+        let Some(route) = route_of(root, pid) else {
+            continue;
+        };
+        if !is_zmx_attach_in(root, pid, &session) {
+            continue;
+        }
+        viewers.push((
+            session,
+            Viewer {
+                route,
+                client: clean_client(env_value(&environ, "DEN_CLIENT")),
+                pid: Some(pid),
+                since: std::time::Instant::now(),
+                start: proc_start_in(root, pid),
+            },
+        ));
+    }
+    viewers
+}
+
+/// `DEN_ROUTE` of `pid`: its own environment, or the command line of the
+/// shell a client's ssh started it with, a few levels up.
+fn route_of(root: &std::path::Path, pid: u32) -> Option<String> {
+    let mut current = Some(pid);
+    for _ in 0..ANCESTOR_DEPTH {
+        let pid = current?;
+        let dir = root.join(pid.to_string());
+        if let Ok(environ) = std::fs::read(dir.join("environ"))
+            && let Some(route) = env_value(&environ, "DEN_ROUTE")
+        {
+            return Some(route);
+        }
+        if let Ok(raw) = std::fs::read(dir.join("cmdline"))
+            && let Some(route) = route_in_args(&raw)
+        {
+            return Some(route);
+        }
+        current = ppid_in(root, pid);
+    }
+    None
+}
+
+/// `DEN_ROUTE=<path>` in a command line: the command a client's ssh runs is
+/// one argv word holding every assignment.
+fn route_in_args(raw: &[u8]) -> Option<String> {
+    raw.split(|b| *b == 0).find_map(|arg| {
+        let text = std::str::from_utf8(arg).ok()?;
+        text.split_whitespace().find_map(|word| {
+            word.strip_prefix("DEN_ROUTE=")
+                .filter(|route| !route.is_empty())
+                .map(str::to_string)
+        })
+    })
+}
+
+fn ppid_in(root: &std::path::Path, pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
 /// Ends a tab wrapper so its tab closes, after checking the pid still is
 /// that wrapper (pids are reused). `kill` is a command, not an FFI call.
 async fn close_wrapper(pid: &u32, host: &str, session: &str) {
@@ -2016,6 +2157,59 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_client_screen_is_found_from_the_shell_that_started_its_attach() {
+        let root = crate::testutil::unique_dir("fake-proc");
+        // A tab of a client screen: the attach it became, and the ssh command
+        // that started it, which is where the route still is.
+        crate::testutil::proc_tree_entry(
+            &root,
+            4242,
+            4241,
+            &["zmx", "attach", "abcd1234-den:neovim"],
+            &[
+                "DEN_SESSION=abcd1234-den:neovim",
+                "DEN_CLIENT=pndwrk",
+                "PATH=/usr/bin",
+            ],
+        );
+        crate::testutil::proc_tree_entry(
+            &root,
+            4241,
+            4200,
+            &[
+                "fish",
+                "-c",
+                "DEN_ROUTE=/run/user/1000/den/client-ab12.sock                  DEN_CLIENT=pndwrk den attach-session abcd1234-den:neovim",
+            ],
+            &["SHELL=/usr/bin/fish"],
+        );
+        // A tab of this machine: same attach, but nothing gave it a route.
+        crate::testutil::proc_tree_entry(
+            &root,
+            4343,
+            4200,
+            &["zmx", "attach", "abcd1234-den:shell"],
+            &["DEN_SESSION=abcd1234-den:shell", "PATH=/usr/bin"],
+        );
+        let found = live_viewers_in(&root);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (session, viewer) = &found[0];
+        assert_eq!(session, "abcd1234-den:neovim");
+        assert_eq!(viewer.route, "/run/user/1000/den/client-ab12.sock");
+        assert_eq!(viewer.client.as_deref(), Some("pndwrk"));
+        assert_eq!(viewer.pid, Some(4242));
+        assert_eq!(viewer.start, Some(987654));
+    }
+
+    #[test]
+    fn a_route_in_a_command_line_is_read_out_of_its_word() {
+        let raw = b"fish\0-c\0DEN_ROUTE=/run/x.sock DEN_CLIENT=box den attach-session s\0";
+        assert_eq!(route_in_args(raw).as_deref(), Some("/run/x.sock"));
+        assert_eq!(route_in_args(b"zmx\0attach\0s\0"), None);
+        assert_eq!(route_in_args(b"sh\0-c\0DEN_ROUTE= env\0"), None);
+    }
 
     #[test]
     fn a_wrapper_is_recognised_by_the_tail_of_its_argv() {

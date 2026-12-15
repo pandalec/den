@@ -4680,6 +4680,89 @@ async fn focusing_a_session_a_client_views_takes_the_project_back() {
     assert!(!daemon.has_viewers("abcd1234-den").await);
 }
 
+/// A client screen's tab: the `zmx attach` its ssh turned into, with the
+/// reverse-forwarded route in the command that started it.
+fn fake_client_tab(session: &str, client: &str, route: &str) -> std::process::Child {
+    let dir = crate::testutil::unique_dir("fake-client");
+    let script = dir.join("zmx");
+    std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "DEN_ROUTE={route} sh {} attach {session} den gate -- x",
+            script.display()
+        ))
+        .env("DEN_SESSION", session)
+        .env("DEN_CLIENT", client)
+        .spawn()
+        .unwrap();
+    let cmdline = format!("/proc/{}/cmdline", child.id());
+    for _ in 0..200 {
+        let raw = std::fs::read(&cmdline).unwrap_or_default();
+        if raw.windows(session.len()).any(|w| w == session.as_bytes()) {
+            return child;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().ok();
+    let _ = child.wait();
+    panic!("the fake client tab never showed its command line");
+}
+
+#[tokio::test]
+async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
+    // An upgrade restarts dend while the client's tabs keep their ssh: the
+    // listing has to name the screen that draws them, and the route has to
+    // come back, or images and routed requests have nowhere to go.
+    let project = "abcd1234-den";
+    let tool = "abcd1234-den:lazygit";
+    let mut master = session(project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master, session(tool, 1)], Box::new(|_| {})).await;
+    let (route, _seen) = fake_route("route-restart").await;
+    let mut tab = fake_client_tab(tool, "notebook", &route);
+    assert!(
+        daemon
+            .viewed_from(&attached_names(&daemon).await)
+            .await
+            .is_empty()
+    );
+    daemon.recover_viewers().await;
+    let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
+    assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
+    assert_eq!(daemon.routes.lock().await.get(tool), Some(&route));
+    assert!(daemon.remote_owned(None, project).await);
+    tab.kill().unwrap();
+    let _ = tab.wait();
+}
+
+#[tokio::test]
+async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-recorded").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route.clone()),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let (other, _seen) = fake_route("route-scan").await;
+    let mut tab = fake_client_tab(tool, "elsewhere", &other);
+    daemon.recover_viewers().await;
+    let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
+    assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
+    assert_eq!(daemon.routes.lock().await.get(tool), Some(&route));
+    tab.kill().unwrap();
+    let _ = tab.wait();
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
 #[tokio::test]
 async fn a_viewer_whose_attach_is_gone_is_forgotten() {
     // The client detached on its own: nothing marks the session as viewed

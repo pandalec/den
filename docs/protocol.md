@@ -251,9 +251,15 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   request fails with `unreachable-host` and nothing changes: the route and the
   viewer stay. A screen that refuses the connection or closes it without
   answering gets one retry after 250 ms first, for a dend that is restarting.
-- Known limits: the take-over mark and the viewer table live in the host
-  dend's memory, so a dend restart (an upgrade included) forgets them, and a
-  client whose link returns after that can attach again. A take-over waits
+- The viewer table and the routes are rebuilt when the host's dend starts: a
+  tab that outlived the restart still has its `zmx attach` (`DEN_CLIENT` and
+  `DEN_SESSION` in its environment), and the ssh command that started it, a
+  level or two above, still carries the `DEN_ROUTE=` den itself strips from
+  the attach. Listings keep saying which screen draws a session, and images
+  keep their way back, across an upgrade.
+- Known limits: the take-over mark lives in the host dend's memory, so a dend
+  restart (an upgrade included) forgets it, and a client whose link returns
+  after that can attach again. A take-over waits
   up to about 6 s in the worst case (2 s of close requests, then the ended
   attaches, then the session table); a client request timeout shorter than
   that sees the open fail while the host still finishes it. A viewer is
