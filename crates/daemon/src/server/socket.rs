@@ -25,7 +25,13 @@ pub async fn serve<S: Sessions + 'static>(
     std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
     let uid = den_protocol::socket::current_uid().map_err(|e| e.to_string())?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
+    if let Some(dir) = socket_path.parent() {
+        let _ = daemon.socket_dir.set(dir.to_path_buf());
+    }
     daemon.start_background();
+    // Before the first request: a tab left open across this restart has a
+    // route that dials these sockets.
+    daemon.bind_client_sockets().await;
     spawn_window_open_restore(daemon.clone());
     loop {
         let stream = match listener.accept().await {

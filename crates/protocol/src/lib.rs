@@ -346,6 +346,13 @@ pub struct HostHealth {
     /// Why the last poll failed, while unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// This machine's socket for that host's display route, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_socket: Option<String>,
+    /// Whether this dend listens there: a route to a stale socket is the one
+    /// failure a tab cannot recover from by itself.
+    #[serde(default)]
+    pub client_socket_bound: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

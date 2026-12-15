@@ -158,6 +158,9 @@ pub struct Daemon<S: Sessions> {
     client_budget: std::sync::Mutex<
         std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>,
     >,
+    /// The directory of the socket this dend serves; client sockets live
+    /// beside it. Empty until `serve` has bound it.
+    socket_dir: std::sync::OnceLock<PathBuf>,
     client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
     client_rx:
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
@@ -226,6 +229,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             opened: std::sync::Mutex::new(std::collections::HashSet::new()),
             client_sockets: std::sync::Mutex::new(std::collections::HashMap::new()),
             client_budget: std::sync::Mutex::new(std::collections::HashMap::new()),
+            socket_dir: std::sync::OnceLock::new(),
             client_tx,
             client_rx: std::sync::Mutex::new(Some(client_rx)),
         }
@@ -237,11 +241,30 @@ impl<S: Sessions + 'static> Daemon<S> {
             let daemon = Arc::clone(self);
             tokio::spawn(async move {
                 while let Some((host, listener)) = clients.recv().await {
-                    tokio::spawn(remote_driven::serve_client_socket(
-                        Arc::clone(&daemon),
-                        host,
-                        listener,
-                    ));
+                    let daemon = Arc::clone(&daemon);
+                    tokio::spawn(async move {
+                        // A dead acceptor must not leave a socket that only
+                        // refuses connections behind it.
+                        let served = tokio::spawn(remote_driven::serve_client_socket(
+                            Arc::clone(&daemon),
+                            host.clone(),
+                            listener,
+                        ))
+                        .await;
+                        tracing::warn!("client socket for {host} stopped: {served:?}");
+                        let mut wait = Duration::from_millis(50);
+                        for _ in 0..5 {
+                            tokio::time::sleep(wait).await;
+                            if daemon.rebind_client_socket(&host).await {
+                                return;
+                            }
+                            wait = (wait * 2).min(Duration::from_secs(2));
+                        }
+                        tracing::error!(
+                            "client socket for {host} could not be bound again; \
+                             the next remote open of that host will retry"
+                        );
+                    });
                 }
             });
         }

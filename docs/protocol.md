@@ -83,7 +83,7 @@ The payload of `ok` depends on the op:
 | `send`                | `{"sent": true}`                                                                                                                   |
 | `capture`             | `{"capture": "<text>"}`                                                                                                            |
 | `config-reload`       | `{"path", "notes": [...]}`                                                                                                         |
-| `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`    |
+| `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`; each host carries `host`, `reachable`, `last_ok_unix`, `error`, `client_socket` and `client_socket_bound` (a listener answers there) |
 | `env`                 | `{"value"}`                                                                                                                        |
 | `ping`                | `{"protocol_version", "version", "backend", "compositor", "runtime_dir"?}`                                                         |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
@@ -237,9 +237,11 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   cannot block the host. A plain `focus` of a session a client screen views
   counts as opening it here and takes the project back the same way.
 - A request made from inside a session that a client screen shows (`routed`
-  `focus`, `open`, `tool`, and `restore`) never takes its own project away
-  from that screen. If the screen does not answer, the request fails with
-  `unreachable-host` and nothing changes: the route and the viewer stay.
+  `focus`, `open` and `tool`; `restore` runs where it was asked) never takes
+  its own project away from that screen. If the screen does not answer, the
+  request fails with `unreachable-host` and nothing changes: the route and the
+  viewer stay. A screen that refuses the connection or closes it without
+  answering gets one retry after 250 ms first, for a dend that is restarting.
 - Known limits: the take-over mark and the viewer table live in the host
   dend's memory, so a dend restart (an upgrade included) forgets them, and a
   client whose link returns after that can attach again. A take-over waits

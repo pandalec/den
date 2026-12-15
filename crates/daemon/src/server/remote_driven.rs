@@ -87,18 +87,134 @@ pub(super) struct PendingSpec {
 }
 
 /// Why a routed action could not be drawn on the client screen.
+#[derive(Debug)]
 pub(super) enum RouteFail {
-    /// The route is dead (ssh gone): fall back to this machine's screen.
+    /// Nobody listens on the route and nothing was sent: that screen's dend
+    /// is gone (a restart, say), so one retry after a moment may find it.
+    Unreachable(String),
+    /// The request was sent and the screen closed without answering.
+    Gone(String),
+    /// No answer in time. The screen may only be asleep: a session it still
+    /// views keeps its route and nothing is drawn here.
     Down(String),
     /// Not a routable request after all (a remote path, say).
     Local,
     Api(ApiError),
 }
 
+impl RouteFail {
+    fn reason(&self) -> &str {
+        match self {
+            RouteFail::Unreachable(why) | RouteFail::Gone(why) | RouteFail::Down(why) => why,
+            RouteFail::Local => "not routable",
+            RouteFail::Api(error) => &error.message,
+        }
+    }
+}
+
 impl From<ApiError> for RouteFail {
     fn from(error: ApiError) -> Self {
         RouteFail::Api(error)
     }
+}
+
+/// What a unix socket path is: served, free, or something we cannot tell
+/// apart from served within the deadline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SocketState {
+    /// Someone listens there.
+    Live,
+    /// Nothing listens: the file is stale, or was never there.
+    Free,
+    /// The probe did not finish. Treated as live: never take a socket from a
+    /// daemon that may be serving it.
+    Unknown,
+}
+
+impl SocketState {
+    fn is_free(self) -> bool {
+        self == SocketState::Free
+    }
+}
+
+/// Probes `path` without blocking the daemon: a connect to a socket whose
+/// backlog is full waits forever, and an upgrade must not look like a hang.
+async fn socket_state(path: &Path) -> SocketState {
+    let path = path.to_path_buf();
+    let probe = tokio::task::spawn_blocking(move || match std::os::unix::net::UnixStream::connect(
+        &path,
+    ) {
+        Ok(_) => SocketState::Live,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            SocketState::Free
+        }
+        Err(_) => SocketState::Unknown,
+    });
+    match tokio::time::timeout(Duration::from_millis(500), probe).await {
+        Ok(Ok(state)) => state,
+        _ => SocketState::Unknown,
+    }
+}
+
+/// Binds `path` for this user only. A socket another daemon may serve is an
+/// error: taking it would send routes to the wrong dend.
+fn bind_private_socket(path: &Path, state: SocketState) -> std::io::Result<UnixListener> {
+    if !state.is_free() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AddrInUse,
+            "another daemon serves this socket",
+        ));
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let listener = UnixListener::bind(path)?;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(listener)
+}
+
+/// The `client-*.sock` sockets in `dir` that nothing serves, `keep` does not
+/// name, and that this user owns.
+async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let Ok(uid) = den_protocol::socket::current_uid() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with("client-") || !name.ends_with(".sock") {
+            continue;
+        }
+        if keep.contains(&path) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.file_type().is_socket() || meta.uid() != uid {
+            continue;
+        }
+        if socket_state(&path).await.is_free() && std::fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
 }
 
 /// Whether `session` is the project session or one of its `project:tool`
@@ -698,7 +814,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn route_forward(&self, host: &str) -> Option<RouteForward> {
         let probe = self.probe_host(host).await.ok().flatten()?;
         let runtime = probe.runtime_dir?;
-        let local = self.client_socket(host)?;
+        let local = self.client_socket(host).await?;
         let nonce = format!("{:016x}", rand::random::<u64>());
         Some(RouteForward {
             remote_sock: format!("{runtime}/den-client-{nonce}.sock"),
@@ -709,29 +825,80 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// This host's client socket, bound on first use. One socket per host:
     /// which host a request comes from is which socket it came in on, never
     /// what the request says.
-    fn client_socket(&self, host: &str) -> Option<PathBuf> {
+    pub(super) async fn client_socket(&self, host: &str) -> Option<PathBuf> {
+        if let Some(path) = self.client_sockets.lock_or_recover().get(host) {
+            return Some(path.clone());
+        }
+        let path = self.client_socket_path(host)?;
+        let state = socket_state(&path).await;
         let mut sockets = self.client_sockets.lock_or_recover();
         if let Some(path) = sockets.get(host) {
             return Some(path.clone());
         }
-        let key = naming::argv_hash(&[host.to_string()]);
-        let path = den_protocol::socket::client_socket_path(&key).ok()?;
-        let _ = std::fs::remove_file(&path);
-        let listener = match UnixListener::bind(&path) {
+        let listener = match bind_private_socket(&path, state) {
             Ok(listener) => listener,
             Err(e) => {
                 tracing::warn!("client socket {}: {e}", path.display());
-                return None;
+                return sockets.get(host).cloned();
             }
         };
-        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-            tracing::warn!("client socket {}: {e}", path.display());
-            let _ = std::fs::remove_file(&path);
-            return None;
-        }
         self.client_tx.send((host.to_string(), listener)).ok()?;
         sockets.insert(host.to_string(), path.clone());
         Some(path)
+    }
+
+    /// Where `host`'s client socket goes: next to the socket this dend serves
+    /// (`None` before that socket exists, as in tests).
+    fn client_socket_path(&self, host: &str) -> Option<PathBuf> {
+        let dir = self.socket_dir.get()?;
+        let key = naming::argv_hash(&[host.to_string()]);
+        Some(dir.join(format!("client-{key}.sock")))
+    }
+
+    /// Binds a client socket for every registered host, and removes the
+    /// sockets a previous dend left behind. A route that outlives a dend
+    /// restart (a tab still open) then finds a listener again.
+    pub(super) async fn bind_client_sockets(&self) {
+        let hosts = self.host_state.hosts.read().await.hosts.clone();
+        for host in &hosts {
+            self.client_socket(host).await;
+        }
+        self.drop_stale_client_sockets().await;
+    }
+
+    /// Forgets `host`'s socket and binds a fresh one (its acceptor stopped).
+    pub(super) async fn rebind_client_socket(&self, host: &str) -> bool {
+        self.client_sockets.lock_or_recover().remove(host);
+        self.client_socket(host).await.is_some()
+    }
+
+    /// `host`'s client socket path, and whether a listener answers there.
+    pub(super) async fn client_socket_state(&self, host: &str) -> (Option<PathBuf>, bool) {
+        let path = match self.client_socket_path(host) {
+            Some(path) => path,
+            None => return (None, false),
+        };
+        let listening = self.client_sockets.lock_or_recover().contains_key(host)
+            && socket_state(&path).await == SocketState::Live;
+        (Some(path), listening)
+    }
+
+    /// Removes `client-*.sock` files in this dend's runtime dir that nothing
+    /// serves: a stale one makes ssh report a refused connection instead of
+    /// a missing one, which is harder to read.
+    async fn drop_stale_client_sockets(&self) {
+        let Some(dir) = self.socket_dir.get().cloned() else {
+            return;
+        };
+        let bound: Vec<PathBuf> = self
+            .client_sockets
+            .lock_or_recover()
+            .values()
+            .cloned()
+            .collect();
+        for path in sweep_stale_client_sockets(&dir, &bound).await {
+            tracing::info!("removed stale client socket {}", path.display());
+        }
     }
 
     /// Whether `project` is drawn on another screen: on the client side,
@@ -1027,7 +1194,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    async fn send_route_within(
+    pub(super) async fn send_route_within(
         &self,
         route: &str,
         request: &ClientRequest,
@@ -1060,30 +1227,37 @@ impl<S: Sessions + 'static> Daemon<S> {
         request: &ClientRequest,
         reply_within: Duration,
     ) -> Result<Reply, RouteFail> {
-        let down = |what: String| RouteFail::Down(what);
         let stream =
             match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(route)).await {
                 Ok(Ok(stream)) => stream,
-                Ok(Err(e)) => return Err(down(e.to_string())),
-                Err(_) => return Err(down("connect timed out".to_string())),
+                Ok(Err(e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    return Err(RouteFail::Unreachable(e.to_string()));
+                }
+                Ok(Err(e)) => return Err(RouteFail::Down(e.to_string())),
+                Err(_) => return Err(RouteFail::Down("connect timed out".to_string())),
             };
         let (rd, mut wr) = stream.into_split();
         let mut line = serde_json::to_string(request).expect("client request serializes");
         line.push('\n');
         wr.write_all(line.as_bytes())
             .await
-            .map_err(|e| down(e.to_string()))?;
+            .map_err(|e| RouteFail::Gone(e.to_string()))?;
         let mut lines = BufReader::new(rd).lines();
         let reply = match tokio::time::timeout(reply_within, lines.next_line()).await {
             Ok(Ok(Some(reply))) => reply,
-            Ok(Ok(None)) => return Err(down("route closed".to_string())),
-            Ok(Err(e)) => return Err(down(e.to_string())),
-            Err(_) => return Err(down("route timed out".to_string())),
+            Ok(Ok(None)) => return Err(RouteFail::Gone("closed without a reply".to_string())),
+            Ok(Err(e)) => return Err(RouteFail::Gone(e.to_string())),
+            Err(_) => return Err(RouteFail::Down("no reply in time".to_string())),
         };
         match serde_json::from_str::<Reply>(&reply) {
             Ok(Reply::Err(error)) => Err(RouteFail::Api(error)),
             Ok(reply) => Ok(reply),
-            Err(e) => Err(down(format!("bad reply: {e}"))),
+            Err(e) => Err(RouteFail::Gone(format!("bad reply: {e}"))),
         }
     }
 
@@ -1101,39 +1275,62 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(route) = self.route_for(from).await else {
             return Box::pin(self.try_handle_as(request, !viewed)).await;
         };
-        let routed = match request.clone() {
-            Request::Tool {
-                name,
-                dir,
-                project,
-                argv,
-                env,
-            } => {
-                self.routed_tool(&route, name, dir, project, argv, env)
-                    .await
+        let mut attempt = 0;
+        let routed = loop {
+            let outcome = match request.clone() {
+                Request::Tool {
+                    name,
+                    dir,
+                    project,
+                    argv,
+                    env,
+                } => {
+                    self.routed_tool(&route, name, dir, project, argv, env)
+                        .await
+                }
+                Request::Focus { session } => self.routed_focus(&route, &session).await,
+                Request::Open {
+                    dir, cmd, attach, ..
+                } => self.routed_open(&route, from, dir, cmd, attach).await,
+                _ => Err(RouteFail::Local),
+            };
+            attempt += 1;
+            // A screen whose dend restarted refuses the route or drops it
+            // unanswered; it binds its socket a moment later, so one more
+            // try usually finds it. Everything here is idempotent by name.
+            match &outcome {
+                Err(RouteFail::Unreachable(_) | RouteFail::Gone(_)) if attempt == 1 => {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    continue;
+                }
+                _ => break outcome,
             }
-            Request::Focus { session } => self.routed_focus(&route, &session).await,
-            Request::Open {
-                dir, cmd, attach, ..
-            } => self.routed_open(&route, from, dir, cmd, attach).await,
-            _ => Err(RouteFail::Local),
         };
         match routed {
             Ok(reply) => Ok(reply),
             Err(RouteFail::Api(error)) => Err(error),
-            Err(RouteFail::Down(why)) if viewed => {
-                tracing::warn!("route {route} did not answer ({why}); nothing was changed");
+            Err(RouteFail::Local) => Box::pin(self.try_handle_as(request, !viewed)).await,
+            Err(fail) if viewed => {
+                // The screen still shows this session, so the project stays
+                // with it: a notebook that wakes up must not find its tabs
+                // duplicated here. Only a retry can help, and that is done.
+                tracing::warn!(
+                    "route {route} did not answer ({}); nothing was changed",
+                    fail.reason()
+                );
                 Err(ApiError::new(
                     ErrorCode::UnreachableHost,
                     "the screen that shows this session did not answer; nothing was changed",
                 ))
             }
-            Err(RouteFail::Down(why)) => {
-                tracing::warn!("route {route} is down ({why}); drawing on this screen");
+            Err(fail) => {
+                tracing::warn!(
+                    "route {route} is unusable ({}); drawing on this screen",
+                    fail.reason()
+                );
                 self.drop_route(&route).await;
                 Box::pin(self.try_handle_as(request, true)).await
             }
-            Err(RouteFail::Local) => Box::pin(self.try_handle_as(request, !viewed)).await,
         }
     }
 
@@ -1420,11 +1617,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let request = ClientRequest::Close {
                     project: project.to_string(),
                 };
-                if let Err(RouteFail::Down(why)) = self
+                if let Err(fail) = self
                     .send_route_within(route, &request, TAKE_BACK_REPLY)
                     .await
                 {
-                    tracing::debug!("take back {project}: route {route}: {why}");
+                    tracing::debug!("take back {project}: route {route}: {}", fail.reason());
                 }
             }
         };
@@ -1629,6 +1826,70 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn socket_in_dir(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = crate::testutil::unique_dir(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("client-1234.sock");
+        (dir, path)
+    }
+
+    #[tokio::test]
+    async fn a_client_socket_is_bound_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, path) = socket_in_dir("bind-private");
+        let listener = bind_private_socket(&path, SocketState::Free).expect("bound");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "not private");
+        assert_eq!(socket_state(&path).await, SocketState::Live);
+        drop(listener);
+    }
+
+    #[tokio::test]
+    async fn a_socket_another_daemon_serves_is_left_alone() {
+        let (_dir, path) = socket_in_dir("bind-live");
+        let _live = bind_private_socket(&path, SocketState::Free).expect("bound");
+        let state = socket_state(&path).await;
+        assert_eq!(state, SocketState::Live);
+        let err = bind_private_socket(&path, state).expect_err("took a live socket");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(socket_state(&path).await, SocketState::Live, "removed it");
+        // A probe that could not finish must not be read as "free" either.
+        let err = bind_private_socket(&path, SocketState::Unknown).expect_err("took it");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+    }
+
+    #[tokio::test]
+    async fn a_stale_socket_file_is_replaced() {
+        let (_dir, path) = socket_in_dir("bind-stale");
+        let listener = bind_private_socket(&path, SocketState::Free).expect("bound");
+        drop(listener);
+        assert_eq!(socket_state(&path).await, SocketState::Free);
+        let _fresh = bind_private_socket(&path, SocketState::Free).expect("rebound");
+        assert_eq!(socket_state(&path).await, SocketState::Live);
+    }
+
+    #[tokio::test]
+    async fn sweeping_keeps_bound_live_and_foreign_entries() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, bound) = socket_in_dir("sweep");
+        let stale = dir.join("client-stale.sock");
+        let other = dir.join("den.sock");
+        let plain = dir.join("client-plain.sock");
+        let _bound = bind_private_socket(&bound, SocketState::Free).expect("bound");
+        let gone = bind_private_socket(&stale, SocketState::Free).expect("bound");
+        drop(gone);
+        std::os::unix::net::UnixListener::bind(&other).unwrap();
+        std::fs::write(&plain, "not a socket").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
+        assert_eq!(removed, vec![stale.clone()], "removed the wrong files");
+        assert!(
+            bound.exists() && other.exists() && plain.exists(),
+            "removed something that is not a stale socket"
+        );
+        assert!(!stale.exists());
+    }
 
     #[test]
     fn session_names_are_one_plain_token() {

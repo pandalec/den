@@ -511,12 +511,22 @@ impl<S: Sessions + 'static> Daemon<S> {
                     sessions,
                     last_reconcile_unix: stats.last_reconcile_unix,
                     version: env!("CARGO_PKG_VERSION").to_string(),
-                    hosts: self
-                        .host_health
-                        .lock_or_recover()
-                        .values()
-                        .cloned()
-                        .collect(),
+                    hosts: {
+                        let health: Vec<den_protocol::HostHealth> = self
+                            .host_health
+                            .lock_or_recover()
+                            .values()
+                            .cloned()
+                            .collect();
+                        let mut hosts = Vec::with_capacity(health.len());
+                        for mut entry in health {
+                            let (path, listening) = self.client_socket_state(&entry.host).await;
+                            entry.client_socket = path.map(|p| p.display().to_string());
+                            entry.client_socket_bound = listening;
+                            hosts.push(entry);
+                        }
+                        hosts
+                    },
                 };
                 Ok(Reply::ok(info))
             }
@@ -558,6 +568,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     drop(hosts);
                     let _ = self.host_state.host_watch.send(list);
                 }
+                self.client_socket(&user_at_host).await;
                 Ok(Reply::ok(serde_json::json!({
                     "host": user_at_host,
                     "linger": info.linger,
@@ -808,6 +819,8 @@ pub(super) fn health_entry<'a>(
             reachable: false,
             last_ok_unix: None,
             error: None,
+            client_socket: None,
+            client_socket_bound: false,
         })
 }
 

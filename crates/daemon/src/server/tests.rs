@@ -4107,6 +4107,104 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
 }
 
 #[tokio::test]
+async fn a_registered_host_has_its_client_socket_without_any_open() {
+    // A tab left open on that host keeps a route to this socket; a `den tool`
+    // inside it must not find a dead file after this dend restarted.
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("client-sockets");
+    std::fs::create_dir_all(&dir).unwrap();
+    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.bind_client_sockets().await;
+    let (path, listening) = daemon.client_socket_state("testhost").await;
+    let path = path.expect("a socket path");
+    assert!(path.starts_with(&dir), "bound outside the runtime dir");
+    assert!(path.exists(), "not bound");
+    assert!(listening, "nothing listens on {}", path.display());
+    daemon.bind_client_sockets().await;
+    assert_eq!(
+        daemon.client_sockets.lock().unwrap().len(),
+        1,
+        "bound twice"
+    );
+}
+
+#[tokio::test]
+async fn a_route_with_no_listener_counts_as_nothing_sent() {
+    let daemon = remote_daemon(vec![]).await;
+    let dead = crate::testutil::unique_dir("route-missing").join("nobody.sock");
+    let fail = daemon
+        .send_route_within(
+            &dead.display().to_string(),
+            &den_protocol::ClientRequest::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+    assert!(
+        matches!(
+            fail,
+            Err(crate::server::remote_driven::RouteFail::Unreachable(_))
+        ),
+        "a missing socket is retried, not reported: {fail:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_route_that_closes_without_answering_is_gone() {
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("route-closed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let fail = daemon
+        .send_route_within(
+            &path.display().to_string(),
+            &den_protocol::ClientRequest::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+    assert!(
+        matches!(fail, Err(crate::server::remote_driven::RouteFail::Gone(_))),
+        "a closed route is gone, not slow: {fail:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_route_that_stays_silent_is_only_down() {
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("route-silent");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            std::mem::forget(stream);
+        }
+    });
+    let fail = daemon
+        .send_route_within(
+            &path.display().to_string(),
+            &den_protocol::ClientRequest::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        matches!(fail, Err(crate::server::remote_driven::RouteFail::Down(_))),
+        "a slow screen keeps its route: {fail:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
     // `den focus` runs inside a tab shown on a client screen (den.nvim does
     // it on every edit). A hiccup on that screen's route must neither draw
@@ -4128,13 +4226,19 @@ async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
         )
         .await
         .unwrap();
-    for request in [
-        Request::Focus {
-            session: tool.to_string(),
-        },
-        Request::Restore {
-            project: Some("abcd1234-den".to_string()),
-        },
+    for (request, drawn_on_the_route) in [
+        (
+            Request::Focus {
+                session: tool.to_string(),
+            },
+            true,
+        ),
+        (
+            Request::Restore {
+                project: Some("abcd1234-den".to_string()),
+            },
+            false,
+        ),
     ] {
         let reply = ask(
             &daemon,
@@ -4144,8 +4248,13 @@ async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
             },
         )
         .await;
-        if let Reply::Err(error) = &reply {
+        if drawn_on_the_route {
+            let Reply::Err(error) = &reply else {
+                panic!("a viewed screen keeps its project: {reply:?}");
+            };
             assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
+        } else {
+            assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
         }
     }
     assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
