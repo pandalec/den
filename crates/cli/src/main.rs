@@ -1341,8 +1341,7 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
 /// Turns a user-supplied directory into the absolute form the daemon
 /// hashes project names from. Existing directories are canonicalized (like
 /// the cwd default, which the kernel reports symlink-free); `host:path`
-/// stays as is; anything else is made absolute lexically, so a project that
-/// only exists on another machine can still roam to it.
+/// stays as is; anything else is made absolute lexically.
 fn resolve_dir(dir: Option<&str>) -> Result<String, String> {
     let cwd = || std::env::current_dir().map_err(|e| format!("no usable cwd: {e}"));
     let Some(dir) = dir else {

@@ -864,16 +864,11 @@ async fn open_in_a_terminal_hands_back_only_the_first_autostart_tool() {
 }
 
 #[tokio::test]
-async fn open_roams_to_remote_project_when_local_is_absent() {
+async fn open_never_hands_a_project_to_another_machine() {
     let daemon = remote_daemon(vec![]).await;
+    let name = naming::project_name(Path::new("/home/panda/git/den"));
     daemon
-        .set_host_table(
-            "testhost",
-            vec![session(
-                &naming::project_name(Path::new("/home/panda/git/den")),
-                1,
-            )],
-        )
+        .set_host_table("testhost", vec![session(&name, 1)])
         .await;
     let reply = ask(
         &daemon,
@@ -887,11 +882,15 @@ async fn open_roams_to_remote_project_when_local_is_absent() {
     let Reply::Ok(value) = reply else {
         panic!("expected ok, got {reply:?}");
     };
-    assert_eq!(value["existing"], true);
-    assert_eq!(value["host"], "testhost");
-    assert!(value["session"].as_str().unwrap().starts_with("testhost/"));
+    assert_eq!(
+        value["session"],
+        name.as_str(),
+        "a local session, not the host's"
+    );
+    assert_eq!(value["host"], serde_json::Value::Null);
+    assert_eq!(value["existing"], false);
     let launches = daemon.sessions.launches.lock().unwrap();
-    assert_eq!(launches.len(), 1, "reattach window launched");
+    assert_eq!(launches.len(), 1, "the local window was opened");
     assert_eq!(launches[0][0], "ghostty");
 }
 
@@ -929,9 +928,11 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
 
 #[tokio::test]
 async fn open_with_host_path_creates_remote_project() {
+    let command: &'static str =
+        Box::leak(crate::remote::remote_path_command("~/Git/den").into_boxed_str());
     let daemon = remote_daemon(vec![(
-        "cd ~/Git/den && pwd && printf '%s\\n' \"$HOME\"",
-        ok_output("/home/panda/Git/den\n/home/panda\n"),
+        command,
+        ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
     )])
     .await;
     let reply = ask(
@@ -947,15 +948,25 @@ async fn open_with_host_path_creates_remote_project() {
         panic!("expected ok, got {reply:?}");
     };
     assert_eq!(value["existing"], false);
-    // Named relative to the remote's home, so it matches a machine whose
-    // home is elsewhere.
+    // Named from the host's home, path and machine key, so the host's own
+    // dend would choose the same name.
     let expected = naming::project_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
+        Some("hostbox"),
     );
     assert_eq!(
         expected,
-        naming::project_name_in(Path::new("/Users/p/Git/den"), Some(Path::new("/Users/p")))
+        naming::project_name_in(
+            Path::new("/Users/p/Git/den"),
+            Some(Path::new("/Users/p")),
+            Some("hostbox")
+        )
+    );
+    assert_ne!(
+        expected,
+        naming::project_name(Path::new("/home/panda/Git/den")),
+        "the local machine must never name a remote project"
     );
     assert_eq!(value["session"], format!("testhost/{expected}"));
     let launches = daemon.sessions.launches.lock().unwrap();

@@ -15,21 +15,46 @@ pub fn slug(s: &str) -> String {
         .collect()
 }
 
+/// What tells two machines apart in a project name: `/etc/machine-id`, else
+/// the hostname. Read once, so a rename takes a dend restart. The same order
+/// is in `remote::remote_path_command`, which asks a host for its own key.
+pub fn machine_key() -> Option<String> {
+    static KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| {
+        read_key("/etc/machine-id")
+            .or_else(|| read_key("/proc/sys/kernel/hostname"))
+            .or_else(|| read_key("/etc/hostname"))
+    })
+    .clone()
+}
+
+fn read_key(path: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 128)
+}
+
 /// The identity of a project directory, the input of its hash: `~/<rest>`
-/// for a directory below `home`, the absolute path for anything else. Two
-/// machines with different home directories therefore agree on the name of
-/// `~/Git/den`, which is what lets a project be found across hosts.
-pub fn dir_key(dir: &Path, home: Option<&Path>) -> String {
-    if let Some(home) = home.filter(|h| h.is_absolute() && h.parent().is_some())
+/// for a directory below `home`, the absolute path for anything else, plus
+/// the machine the directory lives on. Two machines never agree on a name,
+/// so the same path on both cannot be confused.
+pub fn dir_key_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
+    let path = if let Some(home) = home.filter(|h| h.is_absolute() && h.parent().is_some())
         && let Ok(rest) = dir.strip_prefix(home)
     {
-        return if rest.as_os_str().is_empty() {
+        if rest.as_os_str().is_empty() {
             "~".to_string()
         } else {
             format!("~/{}", rest.to_string_lossy())
-        };
+        }
+    } else {
+        dir.to_string_lossy().to_string()
+    };
+    match machine.map(str::trim).filter(|m| !m.is_empty()) {
+        Some(machine) => format!("{machine}\0{path}"),
+        None => path,
     }
-    dir.to_string_lossy().to_string()
 }
 
 /// The running user's home directory, from `$HOME`.
@@ -39,13 +64,13 @@ fn local_home() -> Option<PathBuf> {
         .filter(|h| h.is_absolute())
 }
 
-pub fn dir_hash_in(dir: &Path, home: Option<&Path>) -> String {
-    let d = Sha256::digest(dir_key(dir, home).as_bytes());
+pub fn dir_hash_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
+    let d = Sha256::digest(dir_key_in(dir, home, machine).as_bytes());
     d.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn dir_hash(dir: &Path) -> String {
-    dir_hash_in(dir, local_home().as_deref())
+    dir_hash_in(dir, local_home().as_deref(), machine_key().as_deref())
 }
 
 pub fn argv_hash(argv: &[String]) -> String {
@@ -55,18 +80,18 @@ pub fn argv_hash(argv: &[String]) -> String {
     hex[..8].to_string()
 }
 
-/// The project name of `dir`, with `home` the home directory of the machine
-/// the directory lives on (the remote's for a remote project).
-pub fn project_name_in(dir: &Path, home: Option<&Path>) -> String {
+/// The project name of `dir`, with `home` and `machine` belonging to the
+/// machine the directory lives on (the remote's for a remote project).
+pub fn project_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
     let base = Path::new(dir)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_default();
-    format!("{}-{}", dir_hash_in(dir, home), slug(&base))
+    format!("{}-{}", dir_hash_in(dir, home, machine), slug(&base))
 }
 
 pub fn project_name(dir: &Path) -> String {
-    project_name_in(dir, local_home().as_deref())
+    project_name_in(dir, local_home().as_deref(), machine_key().as_deref())
 }
 
 pub fn tool_name(project: &str, tool: &str) -> String {
@@ -219,42 +244,68 @@ mod tests {
     }
 
     #[test]
-    fn projects_under_home_hash_the_same_on_machines_with_different_homes() {
+    fn a_project_name_is_the_same_on_one_machine_whatever_its_home_is() {
         let a = project_name_in(
             Path::new("/home/alice/Git/den"),
             Some(Path::new("/home/alice")),
+            Some("machine-a"),
         );
         let b = project_name_in(
             Path::new("/Users/bob/Git/den"),
             Some(Path::new("/Users/bob")),
+            Some("machine-a"),
         );
-        assert_eq!(a, b);
+        assert_eq!(a, b, "same place below a different home, same machine");
         let other = project_name_in(
             Path::new("/home/alice/Git/other"),
             Some(Path::new("/home/alice")),
+            Some("machine-a"),
         );
         assert_ne!(a, other);
     }
 
     #[test]
+    fn two_machines_never_share_a_project_name() {
+        let home = Some(Path::new("/home/panda"));
+        let dir = Path::new("/home/panda/.dotfiles");
+        let laptop = project_name_in(dir, home, Some("machine-a"));
+        let desktop = project_name_in(dir, home, Some("machine-b"));
+        assert_ne!(laptop, desktop, "the same path on two machines collides");
+        assert!(laptop.ends_with("-.dotfiles") && desktop.ends_with("-.dotfiles"));
+        let keyless = project_name_in(dir, home, None);
+        assert_ne!(keyless, laptop);
+        assert_ne!(keyless, desktop);
+    }
+
+    #[test]
     fn projects_outside_home_hash_their_absolute_path() {
         let home = Some(Path::new("/home/alice"));
+        let machine = Some("machine-a");
         assert_ne!(
-            project_name_in(Path::new("/srv/den"), home),
-            project_name_in(Path::new("/opt/den"), home)
+            project_name_in(Path::new("/srv/den"), home, machine),
+            project_name_in(Path::new("/opt/den"), home, machine)
         );
         assert_eq!(
-            project_name_in(Path::new("/srv/den"), home),
-            project_name_in(Path::new("/srv/den"), None)
+            project_name_in(Path::new("/srv/den"), home, machine),
+            project_name_in(Path::new("/srv/den"), None, machine)
         );
         // A sibling that merely starts with the home path is not inside it.
         assert_ne!(
-            project_name_in(Path::new("/home/alice2/den"), home),
-            project_name_in(Path::new("/home/alice/den"), home)
+            project_name_in(Path::new("/home/alice2/den"), home, machine),
+            project_name_in(Path::new("/home/alice/den"), home, machine)
         );
-        assert_eq!(dir_key(Path::new("/home/alice/den"), home), "~/den");
-        assert_eq!(dir_key(Path::new("/home/alice"), home), "~");
-        assert_eq!(dir_key(Path::new("/srv/den"), home), "/srv/den");
+        assert_eq!(
+            dir_key_in(Path::new("/home/alice/den"), home, machine),
+            "machine-a\0~/den"
+        );
+        assert_eq!(
+            dir_key_in(Path::new("/home/alice"), home, machine),
+            "machine-a\0~"
+        );
+        assert_eq!(
+            dir_key_in(Path::new("/srv/den"), home, machine),
+            "machine-a\0/srv/den"
+        );
     }
 
     #[test]

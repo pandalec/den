@@ -257,12 +257,21 @@ your den to open a tab or a project. It names sessions and members of a
 project, never a command line, and your den builds the command from its own
 config.
 
-To use two PCs, run `den host add` on each side. Session names contain a hash
-of the project path relative to the home directory (each machine uses its own
-home). So `den open ~/Git/proj` finds the other machine's session when the
-project sits at the same place below both homes. Projects outside the home
-directory hash their absolute path, and the paths must match exactly. In other
-cases, address the session explicitly (`den focus user@pcA/<session>`).
+To use two PCs, run `den host add` on each side. Every machine names its own
+projects, from the machine and the path relative to its own home directory. So
+the same directory on both machines is two sessions under two names, and
+nothing here can take over or hide the other machine's copy by accident. Open
+it explicitly:
+
+```bash
+den open panda@desktop:~/Git/proj      # the desktop's own project session
+den focus panda@desktop/<session>
+den list --host panda@desktop
+```
+
+A project outside the home directory hashes its absolute path, still per
+machine. Nothing is shared: address a session on the other machine as
+`host/<name>`.
 
 ## Status badges for your tools
 
@@ -378,13 +387,13 @@ dend that does not run `/usr/bin/dend` (for example one built into
 `~/.local/bin`) is left alone; restart that one yourself. If the automatic
 restart fails, the package prints a note and you run `den daemon`.
 
-From 0.2.x to the next release, the project hash changed. It now comes from
-the path relative to `$HOME`, so two machines with different home directories
-agree on names. Sessions that you created before keep their old names. `den
-open` does not find them any more. If you open the same directory, den creates
-a new project session next to the old one. Clean up once with `den list`, then
-`den kill <old-session>` (add `--project` for a project and its tools). Or
-just let the old ones end with their programs.
+Project names have changed twice. Up to 0.2.x the hash was the absolute path;
+then it became the path relative to `$HOME`; now the machine is part of it as
+well. Sessions that you created before keep the names they were started with,
+and `den open` no longer finds them: it creates a new project session next to
+the old one. Clean up once with `den list`, then `den kill <old-session>` (add
+`--project` for a project and its tools). Or just let the old ones end with
+their programs.
 
 ## Troubleshooting
 

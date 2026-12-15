@@ -65,11 +65,12 @@ fixed: the terminal (Ghostty) and the compositor (niri).
   close the window, restart the daemon or restart the compositor. The programs
   keep running. `den focus` or `den restore` brings the window back.
 - Session names look like `<hash>-<dir>` (project) and `<hash>-<dir>:<tool>`
-  (tool). The hash comes from the directory's path relative to your home
-  (`~/Git/foo`). For directories outside your home, it comes from the absolute
-  path. So the same place always maps to the same project - also on another
-  machine with a different home directory. You rarely type names. Any unique
-  suffix of at least four characters works (`den focus lazygit`).
+  (tool). The hash comes from the machine and the directory's path relative to
+  your home (`~/Git/foo`); for directories outside your home, from the absolute
+  path. So a project keeps its name wherever your home directory sits, and two
+  machines never share a name: `~/.dotfiles` on the notebook and on the desktop
+  are two projects with two windows. You rarely type names. Any unique suffix
+  of at least four characters works (`den focus lazygit`).
 - `dend` is the daemon. It owns all state. `den` is a stateless client. If
   `dend` is down, `den` says so and does nothing else.
 
@@ -222,8 +223,10 @@ gets a zmx session; `den ssh` to any other host is a plain local `ssh`
 session, and den says so. Right after `den host add` the host has no
 sessions yet; the next poll, about five seconds later, lists them.
 
-Two machines find each other's projects because session names factor out the
-home directory; see the [how-to](docs/howto.md#remote-hosts).
+Each machine names its own projects, so nothing is shared behind your back:
+`den open host:~/Git/x` opens the host's copy, `den focus host/<name>` reaches
+it again, and `den open ~/Git/x` only ever touches the machine you are on. See
+the [how-to](docs/howto.md#remote-hosts).
 
 ## Security and trust
 
@@ -265,11 +268,12 @@ weakened". No telemetry, no second credential store.
   open a tab in an existing window.
 - Remote sessions show if they are alive, but they show no working/blocked
   status.
-- Project identity is a hash of the path relative to `$HOME` (absolute
-  outside it), so two machines agree on names only when the project sits at
-  the same place below each home directory. If you upgrade from den 0.2.x,
-  projects get new names: sessions created before keep their old names, see
-  [Upgrading](docs/howto.md#upgrading).
+- Project identity is a hash of the machine (`/etc/machine-id`, else the
+  hostname) and of the path relative to `$HOME` (absolute outside it). So the
+  same directory on two machines is two projects. dend reads the key once, so
+  a machine that has no `/etc/machine-id` names its projects from its hostname
+  and renames them when that hostname changes and dend restarts. Sessions
+  created before keep their names; see [Upgrading](docs/howto.md#upgrading).
 - `den host add` copies your local zmx to the host: same CPU architecture
   only. A terminfo push that fails is a warning, not an error.
 - `den tool --env` applies when a tab is created; an existing tab keeps the

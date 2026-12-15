@@ -250,6 +250,35 @@ pub fn ssh_open_argv(
     )
 }
 
+/// `cd <path> && pwd -P`, then the host user's home, its machine key and its
+/// hostname. `$HOME` and the machine key are both needed to name a project
+/// the way the host's own dend would, so the path is printed resolved (the
+/// CLI canonicalizes a local one) and `$HOME` as it is (naming does that
+/// too). Needs `$(...)` like every other command den sends over ssh.
+pub fn remote_path_command(path: &str) -> String {
+    format!(
+        "cd {} && pwd -P && printf '%s\\n' \"$HOME\" \"$(cat /etc/machine-id 2>/dev/null || true)\" \"$(cat /proc/sys/kernel/hostname /etc/hostname 2>/dev/null || true)\"",
+        sh_quote(path)
+    )
+}
+
+/// Splits [`remote_path_command`] output: the resolved path, the host home
+/// (absolute only) and the machine key (the first non-empty of machine-id,
+/// hostname and /etc/hostname).
+pub fn parse_remote_path(text: &str) -> (String, Option<String>, Option<String>) {
+    let mut lines = text.lines();
+    let resolved = lines.next().unwrap_or_default().trim().to_string();
+    let home = lines
+        .next()
+        .map(|h| h.trim().to_string())
+        .filter(|h| h.starts_with('/'));
+    let machine = lines
+        .map(str::trim)
+        .find(|k| !k.is_empty() && k.len() <= 128)
+        .map(str::to_string);
+    (resolved, home, machine)
+}
+
 /// Where a remote `den` lives: on PATH, else the user's local bin (a
 /// non-interactive ssh often has a short PATH).
 pub const REMOTE_DEN: &str = "env \"$(command -v den || echo $HOME/.local/bin/den)\"";
@@ -525,26 +554,19 @@ impl SshRemotes {
         Ok((!value.is_empty()).then_some(value))
     }
 
-    /// Resolves `path` on the host: its absolute form and the host user's
-    /// home directory (needed to name the project the way the host's own
-    /// machine would; `None` if the host did not report one).
+    /// Resolves `path` on the host: its absolute form, the host user's home
+    /// directory and the host's machine key (both needed to name the project
+    /// the way the host's own machine would; `None` where the host did not
+    /// report one).
     pub async fn remote_path(
         &self,
         host: &str,
         path: &str,
-    ) -> Result<(String, Option<String>), RemoteError> {
-        let command = format!("cd {} && pwd && printf '%s\\n' \"$HOME\"", sh_quote(path));
+    ) -> Result<(String, Option<String>, Option<String>), RemoteError> {
         let output = self
-            .must_succeed(&self.remote(host, &command), None)
+            .must_succeed(&self.remote(host, &remote_path_command(path)), None)
             .await?;
-        let text = stdout_string(&output);
-        let mut lines = text.lines();
-        let resolved = lines.next().unwrap_or_default().trim().to_string();
-        let home = lines
-            .next()
-            .map(|h| h.trim().to_string())
-            .filter(|h| h.starts_with('/'));
-        Ok((resolved, home))
+        Ok(parse_remote_path(&stdout_string(&output)))
     }
 
     /// Provisions a host after its key is confirmed. Without a confirmed
@@ -858,6 +880,78 @@ mod tests {
                     "{shell} did not expand ~"
                 );
             }
+        }
+        assert!(ran > 0, "no shell available to test with");
+    }
+
+    #[test]
+    fn remote_path_output_splits_into_path_home_and_machine() {
+        let (path, home, machine) =
+            parse_remote_path("/home/p/Git/den\n/home/p\n98bdcd823ff74473\nhostbox\n");
+        assert_eq!(path, "/home/p/Git/den");
+        assert_eq!(home.as_deref(), Some("/home/p"));
+        assert_eq!(machine.as_deref(), Some("98bdcd823ff74473"));
+    }
+
+    #[test]
+    fn remote_path_falls_back_to_the_hostname_without_a_machine_id() {
+        let (_, home, machine) = parse_remote_path("/home/p/x\n/home/p\n\nhostbox\n");
+        assert_eq!(home.as_deref(), Some("/home/p"));
+        assert_eq!(machine.as_deref(), Some("hostbox"));
+    }
+
+    #[test]
+    fn remote_path_without_a_home_reports_none() {
+        let (path, home, machine) = parse_remote_path("/srv/x\n\nhostbox\n");
+        assert_eq!(path, "/srv/x");
+        assert_eq!(home, None, "a relative home is not a home");
+        assert_eq!(machine.as_deref(), Some("hostbox"));
+    }
+
+    /// The command ssh runs must work in every login shell it can meet, and
+    /// report the directory the way the CLI canonicalizes a local one (a
+    /// symlinked path would otherwise name the project differently on the
+    /// host than on the machine that opened it), the home and a machine key.
+    #[test]
+    fn remote_path_command_works_in_every_installed_shell() {
+        let dir = crate::testutil::unique_dir("remote-path");
+        let home = dir.join("home");
+        let project = home.join("My Dir");
+        std::fs::create_dir_all(&project).unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&project, &link).unwrap();
+        let Some(machine) = crate::naming::machine_key() else {
+            return;
+        };
+        let mut ran = 0;
+        for shell in ["sh", "bash", "dash", "zsh", "fish"] {
+            let Ok(out) = std::process::Command::new(shell)
+                .arg("-c")
+                .arg(remote_path_command(&link.display().to_string()))
+                .env("HOME", &home)
+                .output()
+            else {
+                continue;
+            };
+            assert!(
+                out.status.success(),
+                "{shell} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let (path, reported_home, reported_machine) =
+                parse_remote_path(&String::from_utf8_lossy(&out.stdout));
+            assert_eq!(path, project.display().to_string(), "{shell} path");
+            assert_eq!(
+                reported_home,
+                Some(home.display().to_string()),
+                "{shell} home"
+            );
+            assert_eq!(
+                reported_machine.as_deref(),
+                Some(machine.as_str()),
+                "{shell}"
+            );
+            ran += 1;
         }
         assert!(ran > 0, "no shell available to test with");
     }

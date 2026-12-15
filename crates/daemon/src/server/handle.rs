@@ -160,12 +160,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     cmd.clone()
                 };
                 let explicit_cmd = !cmd.is_empty();
-                if let Some(target) = self.parse_remote_dir(&dir).await? {
-                    let host = target.0;
-                    let remote_path = target.1;
-                    let remote_home = target.2.map(PathBuf::from);
+                if let Some(remote) = self.parse_remote_dir(&dir).await? {
+                    let host = remote.host;
+                    let remote_path = remote.path;
+                    let remote_home = remote.home.map(PathBuf::from);
                     let path = PathBuf::from(&remote_path);
-                    let name = naming::project_name_in(&path, remote_home.as_deref());
+                    let name = naming::project_name_in(
+                        &path,
+                        remote_home.as_deref(),
+                        remote.machine.as_deref(),
+                    );
                     let target = Target {
                         host: Some(host.clone()),
                         session: name.clone(),
@@ -199,19 +203,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let name = naming::project_name(&path);
                 if takeover {
                     self.take_back(&name).await;
-                }
-                let roaming = self.find_remote_project(&name).await?;
-                if let Some(host) = roaming {
-                    let target = Target {
-                        host: Some(host.clone()),
-                        session: name.clone(),
-                    };
-                    self.focus_or_reopen(&target).await?;
-                    return Ok(Reply::ok(serde_json::json!({
-                        "session": target.address(),
-                        "host": host,
-                        "existing": true
-                    })));
                 }
                 let alive = self.registry.alive_query(&name).await;
                 if alive == Some(true) {

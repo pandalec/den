@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// A `host:path` directory as the host sees it. Together with the host
+/// user's home directory and the host's machine key, the path names the
+/// project the way the host's own dend would, so both sides agree.
+pub(super) struct RemoteDir {
+    pub host: String,
+    pub path: String,
+    pub home: Option<String>,
+    pub machine: Option<String>,
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
         match self.resolve_from_table(wanted).await {
@@ -184,10 +194,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(project.to_string())
     }
 
-    pub(super) async fn parse_remote_dir(
-        &self,
-        dir: &str,
-    ) -> Result<Option<(String, String, Option<String>)>, ApiError> {
+    pub(super) async fn parse_remote_dir(&self, dir: &str) -> Result<Option<RemoteDir>, ApiError> {
         let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
             return Ok(None);
         };
@@ -197,33 +204,17 @@ impl<S: Sessions + 'static> Daemon<S> {
                 format!("host {host} is not registered - `den host add {host}` first"),
             ));
         }
-        let (remote_path, remote_home) = self
+        let (path, home, machine) = self
             .host_state
             .remotes
             .remote_path(host, path)
             .await
             .map_err(remote_error)?;
-        Ok(Some((host.to_string(), remote_path, remote_home)))
-    }
-
-    pub(super) async fn find_remote_project(&self, name: &str) -> Result<Option<String>, ApiError> {
-        let table = self.table.read().await;
-        let mut matches: Vec<String> = table
-            .hosts
-            .keys()
-            .filter(|host| {
-                table
-                    .host_table(host)
-                    .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
-            })
-            .cloned()
-            .collect();
-        match matches.len() {
-            0 => Ok(None),
-            1 => Ok(Some(matches.remove(0))),
-            _ => Err(ApiError::ambiguous(
-                matches.iter().map(|h| format!("{h}/{name}")).collect(),
-            )),
-        }
+        Ok(Some(RemoteDir {
+            host: host.to_string(),
+            path,
+            home,
+            machine,
+        }))
     }
 }
