@@ -350,6 +350,12 @@ your den to open a tab or a project. It names sessions and members of a
 project, never a command line, and your den builds the command from its own
 config.
 
+A tab is only opened for a project your dend shows from that host. Upgrading
+den restarts dend, which forgets that in-memory while the tabs keep running;
+your dend then takes it back from the tab wrappers themselves (their argv and
+their surface), so `den tool` inside a remote tab keeps working across an
+upgrade.
+
 To use two PCs, run `den host add` on each side. Every machine names its own
 projects, from the machine and the path relative to its own home directory. So
 the same directory on both machines is two sessions under two names, and

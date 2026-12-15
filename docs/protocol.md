@@ -284,6 +284,12 @@ nowhere else).
 | `ensure-tab`   | `project`, `session`  | a tab for a member of a project opened from that host             |
 | `focus-tab`    | `session`             | bring the tab of a session forward                                |
 | `close`        | `project`             | close the tabs of a project here (it is open elsewhere now)       |
+
+The client accepts `ensure-tab`, `focus-tab` and `close` only for projects it
+opened: sockets are per host and the host is no more trusted than that. What
+it opened is rebuilt after a restart from the tab wrappers that are still
+running (`den remote-attach <host> <session>`), so an upgrade of dend does not
+cut a running project off from its host.
 | `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
 | `clipboard`    | `mime`, `data`        | base64 image from the host's clipboard: put it on this screen's clipboard |
 

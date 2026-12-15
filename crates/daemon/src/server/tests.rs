@@ -4001,6 +4001,73 @@ async fn client_requests_cannot_name_other_hosts_projects_or_foreign_sessions() 
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
 
+/// A process whose argv tail is `den remote-attach <host> <session>`, the
+/// shape a tab wrapper has, that keeps running until it is dropped.
+struct FakeWrapper(std::process::Child);
+
+impl FakeWrapper {
+    fn start(host: &str, session: &str, surface: &str) -> Self {
+        Self(
+            std::process::Command::new("yes")
+                .args(["remote-attach", host, session])
+                .env("GHOSTTY_SURFACE_ID", surface)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn a fake tab wrapper"),
+        )
+    }
+}
+
+impl Drop for FakeWrapper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn a_tab_that_is_on_screen_reopens_its_project_after_a_dend_restart() {
+    use den_protocol::ClientRequest as C;
+    // The upgrade restarts dend: the opened set and the tab table are empty
+    // while the tabs are still there, and their wrappers do not ask again.
+    let daemon = remote_daemon(vec![]).await;
+    let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: "abcd1234-den:yazi".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(
+        daemon.remote_session_surface("testhost", "abcd1234-den:neovim"),
+        Some("0xabc123".to_string()),
+        "the wrapper's own surface is known again"
+    );
+}
+
+#[tokio::test]
+async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
+    use den_protocol::ClientRequest as C;
+    let daemon = remote_daemon(vec![]).await;
+    let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: "abcd1234-den:neovim".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(!daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn client_ensure_tab_opens_a_tab_in_the_projects_window_and_focus_brings_it_forward() {
     use den_protocol::ClientRequest as C;
@@ -4058,8 +4125,8 @@ async fn client_ensure_tab_opens_a_tab_in_the_projects_window_and_focus_brings_i
     assert!(r.is_err(), "{r:?}");
 }
 
-/// A route socket that answers every request with `ok` and records them.
-async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+/// A route socket that answers every request with `reply` and records them.
+async fn fake_route_saying(name: &str, reply: &'static str) -> (String, Arc<Mutex<Vec<String>>>) {
     let dir = crate::testutil::unique_dir(name);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("route.sock");
@@ -4077,12 +4144,18 @@ async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) {
                 let mut lines = BufReader::new(rd).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     recorded.lock().unwrap().push(line);
-                    let _ = wr.write_all(b"{\"ok\":{}}\n").await;
+                    let _ = wr.write_all(reply.as_bytes()).await;
+                    let _ = wr.write_all(b"\n").await;
                 }
             });
         }
     });
     (path.display().to_string(), seen)
+}
+
+/// A route socket that answers every request with `ok` and records them.
+async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+    fake_route_saying(name, "{\"ok\":{}}").await
 }
 
 async fn routed_tool_request(daemon: &Daemon<FakeSessions>, from: &str, project: &str) -> Reply {
@@ -4140,6 +4213,39 @@ async fn a_routed_tool_is_drawn_on_the_client_screen_not_here() {
         panic!("attach-session failed");
     };
     assert_eq!(attach["attach"]["argv"], serde_json::json!(["lazygit"]));
+}
+
+#[tokio::test]
+async fn a_tool_whose_screen_has_nothing_of_the_project_is_drawn_here() {
+    // The client screen answers "not open from ... here": its dend restarted
+    // and no tab of the project is left there. The user asked for a tool in
+    // this session, so it opens on this screen instead of failing.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    let (route, seen) = fake_route_saying(
+        "route-lost-project",
+        "{\"err\":{\"code\":\"not-found\",\"message\":\"project is not open from testhost here\"}}",
+    )
+    .await;
+    daemon.bind_route(&project, route).await;
+
+    let reply = routed_tool_request(&daemon, &project, &project).await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "the screen was asked first");
+    match reply {
+        // The refusal was not passed on: the tool ran here, where this dend
+        // has no window for the project yet (its own error, not the client's).
+        Reply::Err(error) => {
+            assert_eq!(
+                error.code,
+                den_protocol::ErrorCode::SpawnFailed,
+                "{error:?}"
+            );
+            assert!(error.message.contains("den open first"), "{error:?}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 #[tokio::test]

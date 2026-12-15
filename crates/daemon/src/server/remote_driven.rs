@@ -616,6 +616,31 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|tab| tab.surface.clone())
     }
 
+    /// Takes the tabs of `host` back from the wrappers that run on this
+    /// screen. A restarted dend (an upgrade restarts it) has an empty tab
+    /// table and an empty set of opened projects while those tabs are still
+    /// on screen, and their wrappers never ask again as long as their ssh
+    /// holds: without this, the host could not add a tab to a project the
+    /// user has open right here.
+    pub(super) async fn recover_remote_tabs(&self, host: &str) {
+        for (session, pid, surface) in live_wrappers(host) {
+            let Some(surface) = surface else {
+                continue;
+            };
+            if self.restores_remote_tab(host, &session) {
+                continue;
+            }
+            self.register_remote_tab(host, &session, &surface, Some(pid))
+                .await;
+        }
+    }
+
+    fn restores_remote_tab(&self, host: &str, session: &str) -> bool {
+        self.remote_tabs
+            .lock_or_recover()
+            .contains_key(&(host.to_string(), session.to_string()))
+    }
+
     /// The ssh argv for one tab wrapper run; registers the tab's surface.
     pub(super) async fn remote_argv(
         &self,
@@ -1090,14 +1115,19 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
             ClientRequest::EnsureTab { project, session } => {
-                self.require_opened(host, &project, &session)?;
+                self.require_opened(host, &project, &session).await?;
                 self.spend_client_budget(host, 1)?;
                 self.open_remote_tab(host, &project, &session).await?;
                 Ok(Reply::ok(serde_json::json!({ "tab": session })))
             }
             ClientRequest::FocusTab { session } => {
                 check_session_name(&session)?;
-                let Some(surface) = self.remote_session_surface(host, &session) else {
+                let mut surface = self.remote_session_surface(host, &session);
+                if surface.is_none() {
+                    self.recover_remote_tabs(host).await;
+                    surface = self.remote_session_surface(host, &session);
+                }
+                let Some(surface) = surface else {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
                         format!("no tab of {session} here"),
@@ -1117,11 +1147,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             ClientRequest::Close { project } => {
                 check_session_name(&project)?;
-                if !self
-                    .opened
-                    .lock_or_recover()
-                    .contains(&(host.to_string(), project.clone()))
-                {
+                if !self.is_opened(host, &project) {
+                    self.recover_remote_tabs(host).await;
+                }
+                if !self.is_opened(host, &project) {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
                         format!("project {project} is not open here"),
@@ -1162,21 +1191,40 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// A request may add a tab only to a project this dend opened from that
     /// host, and only for one of that project's own sessions.
-    fn require_opened(&self, host: &str, project: &str, session: &str) -> Result<(), ApiError> {
+    async fn require_opened(
+        &self,
+        host: &str,
+        project: &str,
+        session: &str,
+    ) -> Result<(), ApiError> {
         check_session_name(project)?;
         check_session_name(session)?;
-        if !member_name(session, project)
-            || !self
-                .opened
-                .lock_or_recover()
-                .contains(&(host.to_string(), project.to_string()))
-        {
+        if !member_name(session, project) {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("project {project} is not open from {host} here"),
+                format!("{session} is not a session of {project}"),
             ));
         }
-        Ok(())
+        if self.is_opened(host, project) {
+            return Ok(());
+        }
+        self.recover_remote_tabs(host).await;
+        if self.is_opened(host, project) {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorCode::NotFound,
+            format!(
+                "project {project} is not open from {host} here (no tab of it on this screen; \
+                 `den ssh {host}` opens it again)"
+            ),
+        ))
+    }
+
+    fn is_opened(&self, host: &str, project: &str) -> bool {
+        self.opened
+            .lock_or_recover()
+            .contains(&(host.to_string(), project.to_string()))
     }
 
     async fn open_remote_project_window(
@@ -1395,6 +1443,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         match routed {
             Ok(reply) => Ok(reply),
+            // The screen has nothing of this project (its tabs are gone, or
+            // its dend restarted before it took them back): while this
+            // session is not viewed from there, draw on this screen instead
+            // of failing the tool a user asked for.
+            Err(RouteFail::Api(error)) if error.code == ErrorCode::NotFound && !viewed => {
+                tracing::info!("route {route}: {} - drawing on this screen", error.message);
+                Box::pin(self.try_handle_as(request, true)).await
+            }
             Err(RouteFail::Api(error)) => Err(error),
             Err(RouteFail::Local) => Box::pin(self.try_handle_as(request, !viewed)).await,
             Err(fail) if viewed => {
@@ -1815,6 +1871,60 @@ async fn wait_gone(pids: &[u32]) {
     tracing::warn!("take back: a client attach did not end; going on");
 }
 
+/// The session of a `den remote-attach <host> <session>` argv, the process
+/// every tab of a remote project runs.
+fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
+    if args.len() < 4 {
+        return None;
+    }
+    let tail = &args[args.len() - 4..args.len() - 1];
+    if tail[0] != b"remote-attach" || tail[1] != host.as_bytes() {
+        return None;
+    }
+    std::str::from_utf8(tail[2]).ok()
+}
+
+/// The tabs of `host` that are on this screen right now, read from the
+/// wrappers themselves: `(session, pid, surface)`. The tab table is memory
+/// only, a wrapper is not.
+fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
+    let mut wrappers = Vec::new();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return wrappers;
+    };
+    let surface_var = crate::terminal::current().surface_env_var();
+    for entry in dir.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
+        let Some(session) = wrapper_session(&args, host) else {
+            continue;
+        };
+        let surface = std::fs::read(entry.path().join("environ"))
+            .ok()
+            .and_then(|raw| env_value(&raw, surface_var))
+            .filter(|value| crate::terminal::is_surface_id(value));
+        wrappers.push((session.to_string(), pid, surface));
+    }
+    wrappers
+}
+
+/// One `KEY=VALUE` out of a NUL separated `/proc/<pid>/environ`.
+fn env_value(raw: &[u8], key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    raw.split(|b| *b == 0)
+        .filter_map(|entry| std::str::from_utf8(entry).ok())
+        .find_map(|entry| entry.strip_prefix(prefix.as_str()).map(str::to_string))
+}
+
 /// Ends a tab wrapper so its tab closes, after checking the pid still is
 /// that wrapper (pids are reused). `kill` is a command, not an FFI call.
 async fn close_wrapper(pid: &u32, host: &str, session: &str) {
@@ -1822,14 +1932,7 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
         return;
     };
     let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
-    let is_wrapper = args.len() >= 4
-        && args[args.len() - 4..args.len() - 1]
-            == [
-                b"remote-attach".as_slice(),
-                host.as_bytes(),
-                session.as_bytes(),
-            ];
-    if !is_wrapper {
+    if wrapper_session(&args, host) != Some(session) {
         return;
     }
     // The first tab is the terminal where the user typed `den ssh`: its
@@ -1913,6 +2016,35 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wrapper_is_recognised_by_the_tail_of_its_argv() {
+        let argv: [&[u8]; 5] = [
+            b"den",
+            b"remote-attach",
+            b"panda@box",
+            b"abcd1234-den:neovim",
+            b"",
+        ];
+        assert_eq!(
+            wrapper_session(&argv, "panda@box"),
+            Some("abcd1234-den:neovim")
+        );
+        assert_eq!(wrapper_session(&argv, "other"), None);
+        assert_eq!(wrapper_session(&argv[..2], "panda@box"), None);
+        let shell: [&[u8]; 5] = [b"den", b"ssh", b"panda@box", b"x", b""];
+        assert_eq!(wrapper_session(&shell, "panda@box"), None);
+    }
+
+    #[test]
+    fn the_surface_comes_out_of_the_wrapper_environment() {
+        let environ = b"PATH=/usr/bin\0GHOSTTY_SURFACE_ID=0x5581a3f0\0SHELL=/bin/fish\0";
+        assert_eq!(
+            env_value(environ, "GHOSTTY_SURFACE_ID").as_deref(),
+            Some("0x5581a3f0")
+        );
+        assert_eq!(env_value(environ, "GHOSTTY_SURFACE"), None);
+    }
 
     fn socket_in_dir(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = crate::testutil::unique_dir(name);
