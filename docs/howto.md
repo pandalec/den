@@ -194,6 +194,16 @@ den matches hosts by the exact string that you registered. If you added
 `panda@server`, every later command uses `panda@server`, not `server`. A
 session name is `<host>/<name>`, and a unique suffix works here too.
 
+Projects are addressable the same way. `den list --kind project` prints
+projects only, here and on your hosts, including projects that exist only
+through their tool tabs; `--host` narrows it to one host. One command ends a
+project with every tool tab of it:
+
+```bash
+den list --kind project                     # projects only, local and remote
+den kill --project panda@server/<project>   # that project and all its tools
+```
+
 `den host add` does these steps:
 
 1. It resolves the host the way ssh will (`ssh -G`) and scans its host keys.

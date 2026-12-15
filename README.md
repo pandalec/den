@@ -142,12 +142,12 @@ den open ~/Git/some-project
 | `den tool <name> [dir] [-- argv...]`        | focus or create a tool tab; with no `-- argv` the tool name is the command           |
 | `den focus <session>`                       | focus the window; reopen it if it is gone                                            |
 | `den restore [project]`                     | reattach a project's window and all its tool tabs                                    |
-| `den list [-j] [--kind k] [--host h]`       | all sessions, local and remote                                                       |
+| `den list [-j] [--kind k] [--host h]`       | all sessions, local and remote; `--kind project` is projects only, `--host` one host |
 | `den pick`                                  | fzf picker over the session list (needs `fzf`)                                       |
-| `den kill <session...> [--project]`         | end sessions; `--project` takes the tools too                                        |
+| `den kill <session...> [--project]`         | end sessions; `--project` takes the tools too, also as `host/<project>`              |
 | `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and provisions zmx there    |
 | `den path <host>:<path>`                    | mount a remote directory here and print where it is                                  |
-| `den ssh <host>`                            | a shell on a registered host that lives in that host's zmx                           |
+| `den ssh <host>`                            | a durable shell on a host (registered: in that host's zmx)                           |
 | `den send <session> [text...]`              | type text into a session (argv or stdin)                                             |
 | `den capture <session> [--screen] [--html]` | dump scrollback or the visible screen                                                |
 | `den status [session]`                      | idle / working / blocked state of tool sessions, remote ones as `host/name`          |
@@ -160,6 +160,11 @@ den open ~/Git/some-project
 If `den open` runs with its stdout on a terminal, it attaches the session in
 that terminal. From a panel or a key binding (no terminal) it opens a new
 window. `--window` forces a window.
+
+`den list --kind project` prints projects only: a project that has tool tabs
+and no session named after it counts as one, on this machine and on a host. One
+command ends a project with all of its tools: `den kill --project <project>`,
+or `den kill --project <host>/<project>` for a project on a host.
 
 `den kill` asks for confirmation when both stdin and stderr are terminals.
 `--force` skips the question, and scripts and agents get no question at all.

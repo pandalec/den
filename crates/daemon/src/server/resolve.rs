@@ -147,6 +147,34 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    /// The root of a project that exists on `host` only through its tool
+    /// sessions: there is no session named after it to resolve, but the
+    /// project is what its tools belong to.
+    pub(super) async fn tools_only_project(&self, wanted: &str) -> Option<Target> {
+        let (host, project) = wanted.split_once('/')?;
+        if project.is_empty()
+            || project.contains(':')
+            || check_host(host).is_err()
+            || !self.host_state.hosts.read().await.contains(host)
+        {
+            return None;
+        }
+        self.host_table_or_fetch(host).await;
+        let table = self.table.read().await;
+        let prefix = format!("{project}:");
+        table
+            .host_table(host)?
+            .iter()
+            .any(|s| {
+                s.labels.get("project").map(String::as_str) == Some(project)
+                    || s.name.starts_with(&prefix)
+            })
+            .then(|| Target {
+                host: Some(host.to_string()),
+                session: project.to_string(),
+            })
+    }
+
     pub(super) async fn expand_projects(&self, targets: &[Target]) -> Vec<Target> {
         let table = self.table.read().await;
         let mut expanded: Vec<Target> = Vec::new();

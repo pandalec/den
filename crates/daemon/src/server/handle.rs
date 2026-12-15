@@ -56,51 +56,64 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                     infos.push(info);
                 }
-                let mut seen_projects: std::collections::HashSet<&str> = infos
+                let mut seen_projects: std::collections::HashSet<(Option<&str>, &str)> = infos
                     .iter()
-                    .filter(|i| i.kind == SessionKind::Project && i.host.is_none())
-                    .map(|i| i.name.as_str())
+                    .filter(|i| i.kind == SessionKind::Project)
+                    .map(|i| (i.host.as_deref(), i.name.as_str()))
                     .collect();
-                // Projects that exist only through their tool sessions, each
-                // with the oldest creation time of its members, in one pass.
-                let mut tool_projects: BTreeMap<&str, u64> = BTreeMap::new();
-                for s in &table.local {
+                // Projects that exist only through their tool sessions. Their
+                // age is the oldest member's, from any host: a project opened
+                // here and on a host shares the name.
+                let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
+                for (host_key, s) in table.iter() {
                     if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
                         && let Some(project) = s.labels.get("project")
+                        && !tool_projects.contains(&(host_key, project.as_str()))
                     {
-                        tool_projects.insert(project, u64::MAX);
+                        tool_projects.push((host_key, project.as_str()));
                     }
                 }
+                let mut oldest: BTreeMap<&str, u64> = BTreeMap::new();
                 if !tool_projects.is_empty() {
+                    let names: Vec<&str> = tool_projects.iter().map(|(_, p)| *p).collect();
                     for (_, s) in table.iter() {
                         let mut candidates: Vec<&str> = vec![s.name.as_str()];
                         candidates.extend(s.name.match_indices(':').map(|(i, _)| &s.name[..i]));
                         candidates.extend(s.labels.get("project").map(String::as_str));
                         for candidate in candidates {
-                            if let Some(created) = tool_projects.get_mut(candidate) {
+                            if names.contains(&candidate) {
+                                let created = oldest.entry(candidate).or_insert(u64::MAX);
                                 *created = (*created).min(s.created);
                             }
                         }
                     }
                 }
                 let mut project_infos = Vec::new();
-                for (project, created) in tool_projects {
-                    if !seen_projects.insert(project) {
+                for (host_key, project) in tool_projects {
+                    if !seen_projects.insert((host_key, project)) {
                         continue;
                     }
-                    let alive = windows.get(project).copied();
+                    let created = oldest.get(project).copied().unwrap_or(u64::MAX);
+                    let address = match host_key {
+                        Some(host) => format!("{host}/{project}"),
+                        None => project.to_string(),
+                    };
+                    let alive = windows.get(&address).copied();
                     project_infos.push(SessionInfo {
                         name: project.to_string(),
                         kind: SessionKind::Project,
                         attached: alive == Some(true),
-                        viewed_from: viewed_from
-                            .iter()
-                            .filter(|(s, _)| remote_driven::member_name(s, project))
-                            .map(|(_, c)| c.clone())
-                            .min(),
+                        viewed_from: match host_key {
+                            Some(_) => None,
+                            None => viewed_from
+                                .iter()
+                                .filter(|(s, _)| remote_driven::member_name(s, project))
+                                .map(|(_, c)| c.clone())
+                                .min(),
+                        },
                         created: if created == u64::MAX { 0 } else { created },
                         cwd: None,
-                        host: None,
+                        host: host_key.map(str::to_string),
                         mode: None,
                         display: naming::project_display(project).to_string(),
                         project: None,
@@ -123,7 +136,19 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             Request::Focus { session } => {
-                let target = self.resolve(&session).await?;
+                let target = match self.resolve(&session).await {
+                    Ok(target) => target,
+                    Err(e) => match self.tools_only_project(&session).await {
+                        Some(target) => target,
+                        None => return Err(e),
+                    },
+                };
+                if let Some(host) = &target.host
+                    && self.is_remote_driven(host).await
+                    && !self.host_has_session(host, &target.session).await
+                {
+                    return self.open_remote_from_panel(host, &target.session).await;
+                }
                 if takeover
                     && let Some(host) = &target.host
                     && self.is_remote_driven(host).await
@@ -458,7 +483,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             } => {
                 let mut targets = Vec::new();
                 for session in &sessions {
-                    targets.push(self.resolve(session).await?);
+                    match self.resolve(session).await {
+                        Ok(target) => targets.push(target),
+                        Err(e) if project => match self.tools_only_project(session).await {
+                            Some(target) => targets.push(target),
+                            None => return Err(e),
+                        },
+                        Err(e) => return Err(e),
+                    }
                 }
                 // The window registry is keyed by project; a project whose
                 // tabs are all tools has no zmx session of its own, so it is

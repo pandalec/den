@@ -111,6 +111,11 @@ while the session has clients and that connection lives (a project shows it
 when one of its tools does). A session with `viewed_from` is attached, but
 not on this machine's screen; `den list` prints `on <client>`.
 
+A `project` entry does not need a session named after it: a project that has
+only tool sessions is reported as a project too, with `created` of its oldest
+member and, on a host, with `host` set. `host/<project>` addresses it like any
+other project, so `kill` with `project` ends it and its tools.
+
 Payloads can get new fields. Ignore the keys you do not know.
 
 ### Error codes

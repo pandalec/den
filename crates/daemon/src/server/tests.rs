@@ -1797,6 +1797,123 @@ async fn kill_project_of_tool_only_project_drops_its_window_entry() {
     assert_eq!(daemon.registry.count().await, 0, "no stale window entry");
 }
 
+#[tokio::test]
+async fn list_projects_of_a_host_includes_projects_that_are_only_tools() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![
+                host_tool("abcd1234-den:neovim", "abcd1234-den", 10),
+                host_tool("abcd1234-den:shell", "abcd1234-den", 12),
+            ],
+        )
+        .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::List {
+            kind: Some("project".to_string()),
+            host: Some("testhost".to_string()),
+        },
+    )
+    .await
+    else {
+        panic!("list failed");
+    };
+    let projects = value.as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{value}");
+    assert_eq!(projects[0]["name"], "abcd1234-den");
+    assert_eq!(projects[0]["host"], "testhost");
+    assert_eq!(projects[0]["kind"], "project");
+    assert_eq!(projects[0]["created"], 10, "the oldest member's age");
+}
+
+#[tokio::test]
+async fn list_projects_of_a_host_does_not_repeat_one_that_has_a_session() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![
+                host_session("abcd1234-den", 10, 1),
+                host_tool("abcd1234-den:yazi", "abcd1234-den", 11),
+            ],
+        )
+        .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::List {
+            kind: Some("project".to_string()),
+            host: Some("testhost".to_string()),
+        },
+    )
+    .await
+    else {
+        panic!("list failed");
+    };
+    assert_eq!(value.as_array().unwrap().len(), 1, "{value}");
+}
+
+#[tokio::test]
+async fn kill_project_of_a_remote_project_that_is_only_tools() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![
+                host_tool("abcd1234-den:neovim", "abcd1234-den", 10),
+                host_tool("abcd1234-den:shell", "abcd1234-den", 11),
+            ],
+        )
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Kill {
+            sessions: vec!["testhost/abcd1234-den".to_string()],
+            project: true,
+            force: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(
+        value["killed"],
+        serde_json::json!([
+            "testhost/abcd1234-den:neovim",
+            "testhost/abcd1234-den:shell"
+        ])
+    );
+    assert!(
+        daemon.sessions.kills.lock().unwrap().is_empty(),
+        "killed on the host, not here"
+    );
+}
+
+#[tokio::test]
+async fn focus_opens_a_remote_project_that_is_only_tools() {
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![host_tool("abcd1234-den:neovim", "abcd1234-den", 10)],
+        )
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "testhost/abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert!(
+        !daemon.sessions.launches.lock().unwrap().is_empty(),
+        "the project's tabs open here"
+    );
+}
+
 async fn tool_daemon(table: Vec<ZmxSession>, surface_of: &str) -> Arc<Daemon<FakeSessions>> {
     tool_daemon_with_config(table, surface_of, Config::default()).await
 }
@@ -3203,6 +3320,13 @@ async fn tool_with_unknown_or_hostile_project_fails_closed() {
 fn host_session(name: &str, created: u64, clients: u32) -> ZmxSession {
     let mut s = session(name, clients);
     s.created = created;
+    s
+}
+
+fn host_tool(name: &str, project: &str, created: u64) -> ZmxSession {
+    let mut s = host_session(name, created, 0);
+    s.labels.insert("kind".to_string(), "tool".to_string());
+    s.labels.insert("project".to_string(), project.to_string());
     s
 }
 
