@@ -33,6 +33,7 @@ pub async fn serve<S: Sessions + 'static>(
     // route that dials these sockets.
     daemon.bind_client_sockets().await;
     spawn_window_open_restore(daemon.clone());
+    Daemon::spawn_status_relay(daemon.clone());
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,

@@ -267,6 +267,7 @@ never a command line or a surface id.
 | `ensure-tab`   | `project`, `session`  | a tab for a member of a project opened from that host             |
 | `focus-tab`    | `session`             | bring the tab of a session forward                                |
 | `close`        | `project`             | close the tabs of a project here (it is open elsewhere now)       |
+| `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
 
 ## Environment for tools
 
@@ -288,3 +289,9 @@ dend reads the terminal output of tool sessions. It turns these sequences into
 
 dend cuts status text at 64 characters and removes control characters.
 Example from a shell script: `printf '\e]7501;building\a'`.
+
+A session that a client screen views has its status tailed on the host (the
+output is there). The host relays every change over the route as `status`,
+and the client dend records it under `host/session`: `den status` and
+`den events` show `blocked` for it, like for a local session. The status goes
+when the session leaves the host's table.

@@ -367,7 +367,9 @@ den events -j | jq 'select(.type=="status-changed")'
 ```
 
 dend watches only tool sessions (`den tool ...`). It sees only the changes
-after dend started. It works only locally.
+after dend started. Tool sessions a client screen views report through the
+host's dend: `den status` lists them as `host/<name>`, so a tool that waits
+for you on the host shows `blocked` here too.
 
 ## Scripts and agents
 

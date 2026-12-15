@@ -149,7 +149,19 @@ fn client_request_ensure_tab_wire_shape_is_stable() {
 }
 
 #[test]
-fn a_client_request_cannot_say_anything_but_the_four_client_ops() {
+fn client_request_status_wire_shape_is_stable() {
+    let request = ClientRequest::Status {
+        session: "abcd1234-den:vibe".to_string(),
+        status: "blocked".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("client-request-status.json"));
+    let parsed: ClientRequest =
+        serde_json::from_value(fixture("client-request-status.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn a_client_request_cannot_say_anything_but_the_five_client_ops() {
     for op in ["list", "kill", "send", "open", "tool", "host-add", "events"] {
         let line = serde_json::json!({ "op": op, "session": "x", "project": "p" });
         assert!(

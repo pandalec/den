@@ -11,6 +11,9 @@ use crate::remote::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;
 
 const PROBE_TTL: Duration = Duration::from_secs(30);
+/// A relayed status is only recorded on the other screen, so an answer that
+/// takes this long is stale anyway.
+const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
 const PENDING_TTL: Duration = Duration::from_secs(60);
 /// More members than this in one request is not a project.
 const MAX_MEMBERS: usize = 32;
@@ -1128,6 +1131,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 Ok(Reply::ok(serde_json::json!({ "closed": tabs.len() })))
             }
+            ClientRequest::Status { session, status } => {
+                check_session_name(&session)?;
+                let address = format!("{host}/{session}");
+                self.status.relay(&address, &status);
+                Ok(Reply::ok(
+                    serde_json::json!({ "session": address, "status": self.status.get(&address) }),
+                ))
+            }
         }
     }
 
@@ -1180,6 +1191,49 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     // ---- the host side: draw on the screen a session was attached from ----
+
+    /// Forwards status changes of viewed sessions to the screen that shows
+    /// them. That screen gets the session's output (and its OSC 9) through
+    /// its own ssh, but not this host's status table: without the relay a
+    /// tool that waits for the user shows there as nothing at all.
+    pub(super) fn spawn_status_relay(daemon: Arc<Daemon<S>>) {
+        let mut live = daemon.bus.live();
+        tokio::spawn(async move {
+            loop {
+                let event = match live.recv().await {
+                    Ok(event) => event,
+                    // Statuses are cheap and only the newest matters per
+                    // session: a lagging relay skips, it never stops.
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                        tracing::debug!("status relay lagged, {missed} events skipped");
+                        continue;
+                    }
+                    Err(_) => return,
+                };
+                let Event::StatusChanged {
+                    session, status, ..
+                } = event
+                else {
+                    continue;
+                };
+                let Some(route) = daemon.route_for(&session).await else {
+                    continue;
+                };
+                // One at a time: two statuses of one session must reach the
+                // screen in the order this table saw them.
+                let request = ClientRequest::Status {
+                    session: session.clone(),
+                    status,
+                };
+                if let Err(fail) = daemon
+                    .send_route_raw(&route, &request, RELAY_REPLY_WITHIN)
+                    .await
+                {
+                    tracing::debug!("status of {session} not relayed: {}", fail.reason());
+                }
+            }
+        });
+    }
 
     async fn route_for(&self, session: &str) -> Option<String> {
         self.routes.lock().await.get(session).cloned()

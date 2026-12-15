@@ -487,5 +487,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         self.publish_table_diff(Some(host), &old, &sessions);
         self.auto_restore_attached(Some(host), &old, &sessions);
+        for gone in &old {
+            if !sessions.iter().any(|s| s.name == gone.name) {
+                self.status.forget(&format!("{host}/{}", gone.name));
+            }
+        }
     }
 }

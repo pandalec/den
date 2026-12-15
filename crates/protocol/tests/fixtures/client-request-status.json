@@ -1,0 +1,5 @@
+{
+  "op": "status",
+  "session": "abcd1234-den:vibe",
+  "status": "blocked"
+}

@@ -648,15 +648,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                 )),
                 Some(name) => {
                     let target = self.resolve(&name).await?;
-                    if target.host.is_some() {
-                        return Err(ApiError::new(
-                            ErrorCode::Unsupported,
-                            "remote status tailing is post-v1 - the panel reads remote state from the poll table",
-                        ));
-                    }
+                    let address = target.address();
                     Ok(Reply::ok(serde_json::json!({
-                        "session": target.session,
-                        "status": self.status.get(&target.session),
+                        "session": address,
+                        "status": self.status.get(&address),
                     })))
                 }
             },

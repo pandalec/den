@@ -191,6 +191,9 @@ pub enum ClientRequest {
     FocusTab { session: String },
     /// Close the tabs of `project` here: it is open on another screen now.
     Close { project: String },
+    /// `session` on the host has this status now (a tool that waits for the
+    /// user reports `blocked`); the screen records it as its own.
+    Status { session: String, status: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

@@ -4709,3 +4709,159 @@ async fn ssh_on_an_unregistered_host_says_how_to_register_it() {
     };
     assert!(value["hint"].as_str().unwrap().contains("den host add"));
 }
+
+#[tokio::test]
+async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
+    let tool = "abcd1234-den:vibe";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, seen) = fake_route("route-status").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    Daemon::spawn_status_relay(daemon.clone());
+    daemon.bus.publish(|seq| Event::StatusChanged {
+        seq,
+        session: tool.to_string(),
+        status: "blocked".to_string(),
+    });
+    crate::testutil::eventually("status relayed", || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("\"op\":\"status\""))
+    })
+    .await;
+    let line = seen.lock().unwrap()[0].clone();
+    assert_eq!(
+        serde_json::from_str::<den_protocol::ClientRequest>(&line).unwrap(),
+        den_protocol::ClientRequest::Status {
+            session: tool.to_string(),
+            status: "blocked".to_string(),
+        }
+    );
+    attach.kill().ok();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_status_change_nobody_views_is_not_relayed() {
+    // A session no client screen shows has no route: there is nothing to
+    // send it to, and a failed send must not end the relay task.
+    let tool = "abcd1234-den:vibe";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    Daemon::spawn_status_relay(daemon.clone());
+    for status in ["working", "blocked"] {
+        daemon.bus.publish(|seq| Event::StatusChanged {
+            seq,
+            session: tool.to_string(),
+            status: status.to_string(),
+        });
+    }
+    // The relay is still alive after events it could not place.
+    let (route, seen) = fake_route("route-status-clear").await;
+    daemon.bind_route(tool, route).await;
+    daemon.bus.publish(|seq| Event::StatusChanged {
+        seq,
+        session: tool.to_string(),
+        status: "blocked".to_string(),
+    });
+    crate::testutil::eventually("status relayed", || !seen.lock().unwrap().is_empty()).await;
+}
+
+#[tokio::test]
+async fn a_relayed_status_is_kept_as_the_remote_address() {
+    let daemon = remote_daemon(vec![]).await;
+    let mut live = daemon.bus.live();
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::Status {
+                session: "abcd1234-den:vibe".to_string(),
+                // A remote status is written to this terminal too.
+                status: "blocked\u{1b}[31m".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(
+        daemon.status.get("testhost/abcd1234-den:vibe").as_deref(),
+        Some("blocked[31m")
+    );
+    match live.try_recv() {
+        Ok(Event::StatusChanged {
+            session, status, ..
+        }) => {
+            assert_eq!(session, "testhost/abcd1234-den:vibe");
+            assert_eq!(status, "blocked[31m");
+        }
+        other => panic!("expected a status event, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_relayed_status_needs_a_plain_session_name() {
+    let daemon = remote_daemon(vec![]).await;
+    for bad in ["../x", "a/b", "-rf", "a\u{1b}[31m"] {
+        let reply = daemon
+            .handle_client(
+                "testhost",
+                den_protocol::ClientRequest::Status {
+                    session: bad.to_string(),
+                    status: "blocked".to_string(),
+                },
+            )
+            .await;
+        assert!(reply.is_err(), "{bad:?} was accepted");
+    }
+}
+
+#[tokio::test]
+async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
+    let daemon = remote_daemon(vec![]).await;
+    let address = "testhost/abcd1234-den:vibe";
+    daemon
+        .set_host_table("testhost", vec![host_session("abcd1234-den:vibe", 10, 1)])
+        .await;
+    daemon.status.relay(address, "blocked");
+    daemon
+        .set_table(vec![tool_session("abcd1234-den:vibe")])
+        .await;
+    assert_eq!(
+        daemon.status.get(address).as_deref(),
+        Some("blocked"),
+        "a local table refresh must not drop a remote status"
+    );
+    let reply = ask(
+        &daemon,
+        Request::Status {
+            session: Some(address.to_string()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"], address);
+    assert_eq!(value["status"], "blocked");
+
+    daemon.set_host_table("testhost", vec![]).await;
+    assert!(
+        daemon.status.get(address).is_none(),
+        "the status goes when its session leaves the host's table"
+    );
+}

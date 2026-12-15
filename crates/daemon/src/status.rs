@@ -48,7 +48,7 @@ const MAX_STATUS_CHARS: usize = 64;
 /// Any program in a tool session can print this sequence, and the status
 /// is later written to other terminals (`den status`, `den events`): drop
 /// control characters and bound the length.
-fn clean_status(status: String) -> String {
+pub(crate) fn clean_status(status: String) -> String {
     status
         .chars()
         .filter(|c| !c.is_control())
@@ -145,6 +145,12 @@ fn find_osc_start(buf: &[u8]) -> Option<usize> {
     None
 }
 
+/// A status key that names a session on another machine (`host/session`):
+/// neither a host nor a session name contains a `/`.
+fn is_address(key: &str) -> bool {
+    key.contains('/')
+}
+
 #[async_trait]
 pub trait TailSpawner: Send + Sync {
     async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>>;
@@ -181,6 +187,29 @@ struct Tail {
     /// Taken right after the tail's socket connected.
     connected_at: std::time::Instant,
     handle: JoinHandle<()>,
+}
+
+impl Inner {
+    /// Stores `status` for `session` and publishes the change, unless it is
+    /// the status already stored.
+    fn record(&self, session: &str, status: String) {
+        let changed = {
+            let mut statuses = self.statuses.lock_or_recover();
+            if statuses.get(session) == Some(&status) {
+                false
+            } else {
+                statuses.insert(session.to_string(), status.clone());
+                true
+            }
+        };
+        if changed {
+            self.bus.publish(|seq| Event::StatusChanged {
+                seq,
+                session: session.to_string(),
+                status,
+            });
+        }
+    }
 }
 
 impl StatusTracker {
@@ -236,7 +265,7 @@ impl StatusTracker {
         inner
             .statuses
             .lock_or_recover()
-            .retain(|name, _| wanted.contains(name.as_str()));
+            .retain(|name, _| wanted.contains(name.as_str()) || is_address(name));
         let mut tails = inner.tails.lock_or_recover();
         tails.retain(|name, tail| {
             if wanted.contains(name.as_str()) {
@@ -246,6 +275,18 @@ impl StatusTracker {
                 false
             }
         });
+    }
+
+    /// Records a status a host relayed for `host/session`. Those are not
+    /// tailed here (the host tails them), so they outlive local table
+    /// refreshes and go when their session leaves the host's table.
+    pub fn relay(&self, address: &str, status: &str) {
+        self.inner.record(address, clean_status(status.to_string()));
+    }
+
+    /// Forgets a relayed status: its session is gone from the host's table.
+    pub fn forget(&self, address: &str) {
+        self.inner.statuses.lock_or_recover().remove(address);
     }
 
     pub fn get(&self, session: &str) -> Option<String> {
@@ -294,22 +335,7 @@ impl StatusTracker {
                 Ok(n) => {
                     buf.extend_from_slice(&raw[..n]);
                     for status in extract_statuses(&mut buf) {
-                        let changed = {
-                            let mut statuses = inner.statuses.lock_or_recover();
-                            if statuses.get(session) == Some(&status) {
-                                false
-                            } else {
-                                statuses.insert(session.to_string(), status.clone());
-                                true
-                            }
-                        };
-                        if changed {
-                            inner.bus.publish(|seq| Event::StatusChanged {
-                                seq,
-                                session: session.to_string(),
-                                status: status.clone(),
-                            });
-                        }
+                        inner.record(session, status);
                     }
                 }
             }
