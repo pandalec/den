@@ -780,20 +780,7 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             let infos: Vec<den_protocol::SessionInfo> =
                 serde_json::from_value(value.clone()).unwrap_or_default();
             for info in &infos {
-                let state = state_label(info);
-                let window = match info.window_alive {
-                    Some(true) => "win",
-                    Some(false) => "-",
-                    None => "?",
-                };
-                println!(
-                    "{:<8} {:<9} {:<4} {:<24} {}",
-                    kind_str(&info.kind),
-                    state,
-                    window,
-                    info.display,
-                    info.name
-                );
+                println!("{}", list_line(info));
             }
         }
         Command::Dirs { .. } => {
@@ -911,6 +898,28 @@ fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
         den_protocol::SessionKind::Ssh => "ssh",
         den_protocol::SessionKind::Other => "other",
     }
+}
+
+/// One `den list` row: a remote session prints as `host/name`, the form
+/// `den focus` and `den kill` take.
+fn list_line(info: &den_protocol::SessionInfo) -> String {
+    let window = match info.window_alive {
+        Some(true) => "win",
+        Some(false) => "-",
+        None => "?",
+    };
+    let address = match &info.host {
+        Some(host) => format!("{host}/{}", info.name),
+        None => info.name.clone(),
+    };
+    format!(
+        "{:<8} {:<9} {:<4} {:<24} {}",
+        kind_str(&info.kind),
+        state_label(info),
+        window,
+        info.display,
+        address
+    )
 }
 
 fn run_host_add(user_at_host: &str, fingerprint: Option<&str>) -> std::process::ExitCode {
@@ -1518,7 +1527,37 @@ mod tests {
         assert_eq!(super::nested_ssh_error(Some("")), None);
     }
 
-    use super::{event_line, osc_title, resolve_dir};
+    use super::{event_line, list_line, osc_title, resolve_dir};
+
+    fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
+        den_protocol::SessionInfo {
+            name: name.to_string(),
+            kind: den_protocol::SessionKind::Tool,
+            attached: false,
+            viewed_from: None,
+            created: 0,
+            cwd: None,
+            host: host.map(str::to_string),
+            display: "neovim".to_string(),
+            project: None,
+            window_alive: None,
+            labels: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn list_rows_carry_the_host_in_the_address_form() {
+        assert!(list_line(&info("abcd1234-den:neovim", None)).ends_with("abcd1234-den:neovim"));
+        let remote = list_line(&info("39b0b07f-den-sessions:neovim", Some("desktop")));
+        assert!(
+            remote.ends_with("desktop/39b0b07f-den-sessions:neovim"),
+            "{remote}"
+        );
+        assert!(
+            remote.starts_with("tool     detached  ?    neovim"),
+            "{remote}"
+        );
+    }
 
     #[test]
     fn osc_title_cannot_be_escaped() {
