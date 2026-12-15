@@ -28,7 +28,8 @@ makepkg -f          # builds and runs the tests
 
 Commit `PKGBUILD` and `.SRCINFO` to the AUR git repository
 (`ssh://aur@aur.archlinux.org/den-session.git`). The `.SRCINFO` in this
-directory is a template. Its checksum is `SKIP` until `updpkgsums` has run.
+directory carries the checksums of the current `pkgver`, so both files must
+be regenerated together in one bump.
 
 ## Services
 

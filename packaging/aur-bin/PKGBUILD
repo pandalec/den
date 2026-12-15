@@ -8,7 +8,7 @@
 # Needs a release whose tarball also carries den.service, howto.md and
 # protocol.md (the first one after 0.3.1).
 pkgname=den-session-bin
-pkgver=0.4.5
+pkgver=0.5.1
 pkgrel=1
 pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors (prebuilt)"
 arch=(x86_64 aarch64)
@@ -25,9 +25,9 @@ conflicts=(den den-session)
 install=den-session.install
 source_x86_64=("$pkgname-$pkgver-x86_64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-amd64.tar.gz")
 source_aarch64=("$pkgname-$pkgver-aarch64.tar.gz::$url/releases/download/v$pkgver/den-v$pkgver-linux-arm64.tar.gz")
-# run `updpkgsums` after bumping pkgver (the release also lists them in checksums.txt)
-sha256sums_x86_64=('SKIP')
-sha256sums_aarch64=('SKIP')
+# `updpkgsums` after bumping pkgver (the release also lists them in checksums.txt)
+sha256sums_x86_64=('568ee9552b37b737b23598d276dc4b29eabfed95865d14202b963ff696690263')
+sha256sums_aarch64=('c72bb5a94109b9bb563db99b86139878fe629dec0e9126065132c98257586923')
 
 package() {
   local _arch
