@@ -203,8 +203,8 @@ $ socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/den.sock <<< '{"op":"events"}'
 ## Remote-driven mode
 
 A registered host that runs den can be used from this machine; its windows
-and tabs are drawn here. The host dend decides, this dend draws
-(docs/den-design.md, 13.2).
+and tabs are drawn here. The host dend decides, this dend draws. The user
+view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 
 - `den ssh <host>` asks the host `ping`. A compatible den with a compositor
   answers; `ssh` then returns `"mode": "den"` and the client picks a

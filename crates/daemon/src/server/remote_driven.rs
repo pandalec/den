@@ -1,6 +1,6 @@
 //! Remote-driven mode: a host that runs den is used from this machine. The
 //! host dend decides (projects, tools, config); this dend only draws the
-//! windows and tabs (see docs/den-design.md, 13.2).
+//! windows and tabs (docs/protocol.md, Remote-driven mode).
 //!
 //! Local surfaces of remote tabs are never read from a remote session's
 //! environment (that value is absent, or a stale id of another screen): the

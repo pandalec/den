@@ -3004,7 +3004,7 @@ async fn tool_with_unknown_or_hostile_project_fails_closed() {
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
 
-// --- remote-driven mode (docs/den-design.md 13.2) ---
+// --- remote-driven mode ---
 
 fn host_session(name: &str, created: u64, clients: u32) -> ZmxSession {
     let mut s = session(name, clients);
@@ -3372,7 +3372,7 @@ async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
     }
 }
 
-// --- client screen: the reverse route (docs/den-design.md 13.2) ---
+// --- client screen: the reverse route ---
 
 fn client_open(daemon: &Daemon<FakeSessions>, project: &str) {
     daemon

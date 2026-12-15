@@ -27,9 +27,7 @@ speaks one socket protocol. Editor, panel, scripts and agents are all
 clients. Some glue remains - tools still call each other through small
 scripts (see [integrations](integrations/)) - but it is thin. It no longer
 decides where sessions live. Neovim is one configurable launcher among
-others, so I can restart it and nothing breaks. The couplings that den
-replaces and the findings behind it are in the
-[design doc](docs/den-design.md#1-problem).
+others, so I can restart it and nothing breaks.
 
 ## What it is
 
@@ -59,62 +57,36 @@ fixed: the terminal (Ghostty) and the compositor (niri).
 - A panel that shows what needs me - which agent is working, which build
   is blocked - and tells me when that changes.
 
-## What you get
+Most of this works today. What is missing is listed under [Limits](#limits).
 
-- `den open <dir>`: a directory as a persistent session, in your editor
-  of choice or a plain shell
-- `den focus <session>`: reopen after a window close, a daemon restart, even
-  a compositor restart - the registry reconciles and the session comes back
-- `den tool <name>`: tools as tabs in the project window, one window per
-  project
-- `den ssh <host>`: remote sessions that live in the server's zmx, not in
-  your terminal
-- `den restore <project>`: everything a project owns, reattached with one
-  command
-- `den status`: what each tool session is doing (idle / working /
-  blocked), read from the terminal escapes that tools already send - OSC 9;4
-  progress (Claude Code), OSC 9 / 777 notifications - or den's own OSC 7501
-- `den host add user@host`: register a remote; you confirm its host key,
-  den pins it and provisions zmx there
-- `den config check` / `den config reload`: check den.toml without the
-  daemon, apply it without a restart
-- one JSON API and event stream on a local socket: panel, editor,
-  scripts and agents are all the same kind of client
+## Concepts
 
-den is young. It works every day for me, and I plan to keep the interfaces
-below stable. Known limits are listed under [Limits](#limits).
+- A **project** is a directory. `den open ~/Git/foo` creates the project's
+  window, or focuses it if it exists.
+- The window holds one **session** per tool. The project session runs your
+  launcher (an editor, a shell, anything). More **tool sessions** are tabs
+  in the same window (`den tool lazygit`).
+- Every session is a [zmx](https://github.com/neurosnap/zmx) session. You can
+  close the window, restart the daemon or restart the compositor. The programs
+  keep running. `den focus` or `den restore` brings the window back.
+- Session names look like `<hash>-<dir>` (project) and `<hash>-<dir>:<tool>`
+  (tool). The hash comes from the directory's path relative to your home
+  (`~/Git/foo`). For directories outside your home, it comes from the absolute
+  path. So the same place always maps to the same project - also on another
+  machine with a different home directory. You rarely type names. Any unique
+  suffix of at least four characters works (`den focus lazygit`).
+- `dend` is the daemon. It owns all state. `den` is a stateless client. If
+  `dend` is down, `den` says so and does nothing else.
 
-## Your tools, not mine
+## Requirements
 
-den has no opinion about your editor, file manager or git UI. They are
-commands in a config file:
-
-```toml
-# ~/.config/den/den.toml
-[launcher]
-command = "nvim"                    # the program for new project sessions
-
-[[project.autostart]]               # tools opened with every project
-name = "files"
-cmd = "yazi"
-```
-
-```bash
-den tool yazi          # any program is a tool tab
-den tool lazygit
-```
-
-To change the launcher (for example to a plain shell: `command = "fish"`)
-or the tool tabs, you change one line. The examples are the tools I use.
-Any other program works the same way. See the
-[how-to](docs/howto.md) for the complete configuration reference.
-
-## Install & run
-
-Requirements: Linux, [niri](https://github.com/YaLTeR/niri),
+Linux, [niri](https://github.com/YaLTeR/niri),
 [Ghostty](https://ghostty.org), [zmx](https://github.com/neurosnap/zmx) and
-`gdbus` (glib2). Optional: `fzf` for `den pick`, `ssh`/`scp` for remote
-hosts.
+`gdbus` (glib2) - den uses it to bring an existing Ghostty tab forward.
+Optional: `fzf` for `den pick` and the `den ssh` project picker, `ssh`/`scp`
+for remote hosts.
+
+## Install
 
 Arch Linux: [packaging/aur](packaging/aur/) has the PKGBUILD for the
 packages `den-session` (source build) and `den-session-bin` (prebuilt). They
@@ -137,7 +109,10 @@ den completions bash > ~/.local/share/bash-completion/completions/den
 den completions fish > ~/.config/fish/completions/den.fish
 ```
 
-Start the daemon from niri, next to your other `spawn-at-startup` entries:
+## First run
+
+Start the daemon from niri, next to your other `spawn-at-startup` entries
+in `~/.config/niri/config.kdl`:
 
 ```kdl
 spawn-at-startup "den" "daemon"
@@ -161,44 +136,163 @@ den daemon status
 den open ~/Git/some-project
 ```
 
-You find everything else - remote hosts, status badges, scripting,
-troubleshooting - in the [how-to](docs/howto.md).
+## Commands
 
-## Documentation
+| command                                     | what it does                                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `den open [dir] [-- cmd...]`                | focus or create the project window                                                   |
+| `den tool <name> [dir] [-- argv...]`        | focus or create a tool tab; with no `-- argv` the tool name is the command           |
+| `den focus <session>`                       | focus the window; reopen it if it is gone                                            |
+| `den restore [project]`                     | reattach a project's window and all its tool tabs                                    |
+| `den list [-j] [--kind k] [--host h]`       | all sessions, local and remote                                                       |
+| `den pick`                                  | fzf picker over the session list (needs `fzf`)                                       |
+| `den kill <session...> [--project]`         | end sessions; `--project` takes the tools too                                        |
+| `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and provisions zmx there    |
+| `den ssh <host>`                            | a shell on a registered host that lives in that host's zmx                           |
+| `den send <session> [text...]`              | type text into a session (argv or stdin)                                             |
+| `den capture <session> [--screen] [--html]` | dump scrollback or the visible screen                                                |
+| `den status [session]`                      | idle / working / blocked state of tool sessions                                      |
+| `den events [-j] [--since seq]`             | stream daemon events until Ctrl-C                                                    |
+| `den daemon [status]`                       | start dend / show its health as JSON                                                 |
+| `den config check [file]`                   | validate `den.toml` without the daemon                                               |
+| `den config reload`                         | make the running daemon re-read `den.toml`                                           |
+| `den completions bash\|fish`                 | print a shell completion script                                                      |
 
-- [docs/howto.md](docs/howto.md) - recipes and the `den.toml` reference
-- [integrations/](integrations/) - the yazi-to-Neovim setup as a pattern
-  you can copy
-- [docs/protocol.md](docs/protocol.md) - the socket protocol, for writing
-  clients (panels, editor plugins, scripts)
-- design: [overview](docs/den-design.md), [dend](docs/dend-design.md),
-  [CLI](docs/den-cli-design.md) - why it is built this way. If a design doc
-  and the code disagree, the code is right. Please report it.
+If `den open` runs with its stdout on a terminal, it attaches the session in
+that terminal. From a panel or a key binding (no terminal) it opens a new
+window. `--window` forces a window.
+
+`den kill` asks for confirmation when both stdin and stderr are terminals.
+`--force` skips the question, and scripts and agents get no question at all.
+Exit codes: 0 ok, 1 error, 2 host unreachable (also what a usage error from
+the argument parser returns), 3 ambiguous address (den prints the matches).
+
+Inside a den-managed session `DEN_SESSION` and `DEN_KIND` are set, and
+`DEN_PROJECT` too unless the session is an ssh shell. So a program there can
+call `den tool lazygit` and get a tab in its own project's window (the tool
+starts in the current directory).
+
+## Your tools, not mine
+
+den has no opinion about your editor, file manager or git UI. They are
+commands in a config file:
+
+`~/.config/den/den.toml`:
+
+```toml
+[launcher]
+command = "nvim"
+
+[[project.autostart]]
+name = "files"
+cmd = "yazi"
+```
+
+`command` is the program for new project sessions. Each
+`[[project.autostart]]` entry is a tool that opens with the project.
+
+```bash
+den tool yazi          # any program is a tool tab
+den tool lazygit
+```
+
+To change the launcher (for example to a plain shell: `command = "fish"`)
+or the tool tabs, you change one line. See the [how-to](docs/howto.md) for
+the complete configuration reference.
+
+## Remote hosts
+
+Everything runs over your normal `ssh` setup: keys, `ProxyJump`,
+`~/.ssh/config`. den adds no credentials and opens no ports.
+
+```
+den host add panda@server             # once per host
+den ssh panda@server                  # a shell that lives in the server's zmx
+den open panda@server:~/Git/proj      # a project on the server
+```
+
+What the host needs, and what changes with it:
+
+| on the host                                   | what you get                                                     |
+| --------------------------------------------- | ---------------------------------------------------------------- |
+| key-based ssh, `zmx`, `xterm-ghostty` terminfo | `den ssh`, `den open host:path`, `den focus`, `den list --host`  |
+| the above plus den and dend in a niri session  | the project picker of `den ssh`, project tabs on your screen, take-back both ways |
+
+`den host add` checks and provisions the first row: it pins the host key
+you confirm (nothing to pin when ssh already knows the host), checks
+`loginctl enable-linger`, copies your local `zmx` binary if the host has
+none, and installs the Ghostty terminfo entry. The second row is not
+installed for you: den never copies itself to a host. Only a registered host
+gets a zmx session; `den ssh` to any other host is a plain local `ssh`
+session, and den says so. Right after `den host add` the host has no
+sessions yet; the next poll, about five seconds later, lists them.
+
+Two machines find each other's projects because session names factor out the
+home directory; see the [how-to](docs/howto.md#remote-hosts).
+
+## Security and trust
+
+den invents no crypto and opens no ports: remote channels are plain
+`ssh`/`scp` calls, so the security model is "your ssh config, never
+weakened". No telemetry, no second credential store.
+
+- Daemon-initiated ssh calls use `BatchMode=yes`, so a host that wants a
+  password shows up as unreachable instead of hanging.
+- den never adds `StrictHostKeyChecking no` or `UserKnownHostsFile
+  /dev/null` itself. If your own ssh config already sends host keys to
+  `/dev/null` for a host, den cannot pin that host's key and warns; ssh
+  checks nothing for it with or without den.
+- `den host add` is trust on first use with eyes open: it scans the host
+  keys, you confirm one fingerprint, and den pins it - unless ssh already
+  knows the host, where den pins nothing and ssh keeps deciding. Provisioning
+  happens only in that step, never silently later.
+- The one new trust edge is the reverse socket of the den-to-den mode: a
+  host reaches a per-host socket of your local dend. That socket speaks only
+  project and tab names (`open-project`, `ensure-tab`, `focus-tab`,
+  `close`), never a command line or a host name, the local dend builds every
+  command itself, and the host is the socket it arrived on, so one host
+  cannot act for another. Anything running as you on the host, root
+  included, can use it; a compromised host can ask your screen to show its
+  own sessions, up to 60 tabs a minute.
+- `den send` passes its text as a process argument, so it is visible in the
+  process list while the command runs. Do not send secrets on a shared
+  machine.
+- The socket is user-only: `$XDG_RUNTIME_DIR/den.sock`, mode 0600, and dend
+  drops connections whose peer uid is not yours.
 
 ## Limits
 
 - den implements one compositor (niri) and one terminal (Ghostty). Each
-  sits behind a small trait (`coupler.rs`, `terminal.rs`). So another
+  sits behind a small trait (`coupler.rs`, `terminal.rs`), so another
   backend is a new implementation of that trait. `[wm] backend` in den.toml
   selects which one the daemon uses, but niri is the only implementation
-  today. A terminal must be able to open a tab in an existing window.
+  today, and a change needs a daemon restart. A terminal must be able to
+  open a tab in an existing window.
 - Remote sessions show if they are alive, but they show no working/blocked
   status.
 - Project identity is a hash of the path relative to `$HOME` (absolute
-  outside it). Two machines find each other's projects when the project
-  is at the same place below each home directory. If you upgrade from den
-  0.2.x, projects get new names: sessions created before keep their old
-  names, see [Upgrading](docs/howto.md#upgrading).
+  outside it), so two machines agree on names only when the project sits at
+  the same place below each home directory. If you upgrade from den 0.2.x,
+  projects get new names: sessions created before keep their old names, see
+  [Upgrading](docs/howto.md#upgrading).
 - `den host add` copies your local zmx to the host: same CPU architecture
-  only.
-- `den send` text is visible in the process list while the command runs.
+  only. A terminfo push that fails is a warning, not an error.
+- `den tool --env` applies when a tab is created; an existing tab keeps the
+  environment it started with.
 
-## Dependencies and trust
+## Documentation
 
-Everything else is plain local sockets and env vars. No ports, no telemetry,
-no second credential store - remote security is your ssh config, and den
-does not weaken it.
-Details are in the security section of the [design overview](docs/den-design.md).
+- [docs/howto.md](docs/howto.md) - recipes, remote hosts, the `den.toml`
+  reference, troubleshooting
+- [docs/protocol.md](docs/protocol.md) - the socket protocol, for writing
+  clients (panels, editor plugins, scripts)
+- [integrations/](integrations/) - the yazi-to-Neovim setup as a pattern
+  you can copy
+
+den is young. It works every day for me, and I mean to keep the command
+surface, the exit codes and the socket protocol stable.
+
+Where these docs and the code disagree, the code is right. Please report it.
 
 ## License
 

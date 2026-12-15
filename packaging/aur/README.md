@@ -34,7 +34,7 @@ directory is a template. Its checksum is `SKIP` until `updpkgsums` has run.
 
 The package installs `/usr/lib/systemd/user/den.service` (from
 `packaging/den.service`, `ExecStart=/usr/bin/dend`). dend still needs the niri
-session environment. See the [how-to](../../docs/howto.md#first-run).
+session environment. See [First run](../../README.md#first-run).
 
 ## den-session-bin
 
