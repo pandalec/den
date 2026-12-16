@@ -27,7 +27,9 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn resolve_from_table(&self, wanted: &str) -> Result<Target, ApiError> {
         let table = self.table.read().await;
-        if let Some((host, name)) = wanted.split_once('/') {
+        if let Some((host, name)) = wanted.split_once('/')
+            && !host.is_empty()
+        {
             let registered = self.host_state.hosts.read().await.contains(host);
             // A mount session runs here but belongs to the host, so it is
             // addressed like the host's own project: same name, same prefix.

@@ -2217,6 +2217,29 @@ async fn an_unknown_mount_project_names_the_unregistered_host() {
 }
 
 #[tokio::test]
+async fn a_filesystem_path_is_not_read_as_a_host_address() {
+    let daemon = test_daemon(
+        vec![mount_session("abcd1234-proj", "fremd.example")],
+        Box::new(|_| {}),
+    )
+    .await;
+    for wanted in ["/tmp/d1x", "/tmp/d1x/sub"] {
+        let Reply::Err(error) = ask(
+            &daemon,
+            Request::Focus {
+                session: wanted.to_string(),
+            },
+        )
+        .await
+        else {
+            panic!("expected an error for {wanted}");
+        };
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.message, format!("no session matches {wanted}"));
+    }
+}
+
+#[tokio::test]
 async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
     let sdir = crate::testutil::unique_dir("resolve");
     std::fs::create_dir_all(&sdir).unwrap();
