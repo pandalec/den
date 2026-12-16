@@ -764,6 +764,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 argv,
                 env,
             } => {
+                if name.trim().is_empty() || naming::slug(&name).is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidArgument,
+                        "a tool needs a name: den tool <name> <dir> [-- argv]",
+                    ));
+                }
                 let dir =
                     dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
                 let path = local_dir(&dir)?;

@@ -2737,6 +2737,32 @@ async fn tool_with_explicit_argv_execs_it() {
 }
 
 #[tokio::test]
+async fn a_tool_without_a_name_is_refused() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    for name in ["", "   "] {
+        let Reply::Err(error) = ask(
+            &daemon,
+            Request::Tool {
+                name: name.to_string(),
+                dir: Some(dir.to_string()),
+                project: None,
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await
+        else {
+            panic!("expected an error for {name:?}");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{name:?}");
+        assert!(error.message.contains("needs a name"), "{}", error.message);
+    }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn focus_attached_tool_presents_its_tab() {
     let dir = "/home/p/x";
     let project = naming::project_name(std::path::Path::new(dir));
