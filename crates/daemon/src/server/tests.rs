@@ -1664,10 +1664,16 @@ async fn focus_with_no_window_reopens_via_ghostty() {
     assert_eq!(launches[0][5], "DEN_SESSION=abcd1234-den");
     assert_eq!(launches[0][6], "DEN_PROJECT=abcd1234-den");
     assert_eq!(launches[0][7], "DEN_KIND=tool");
-    assert_eq!(launches[0][8], "den");
-    assert_eq!(launches[0][9], "gate");
-    assert_eq!(launches[0][11], "zmx");
-    assert_eq!(launches[0][13], "abcd1234-den");
+    assert!(
+        launches[0][8].starts_with("ZMX_TRACK_ENV=")
+            && launches[0][8].contains("GHOSTTY_SURFACE_ID"),
+        "the tab process must carry the track list: {}",
+        launches[0][8]
+    );
+    assert_eq!(launches[0][9], "den");
+    assert_eq!(launches[0][10], "gate");
+    assert_eq!(launches[0][12], "zmx");
+    assert_eq!(launches[0][14], "abcd1234-den");
 }
 
 #[tokio::test]
