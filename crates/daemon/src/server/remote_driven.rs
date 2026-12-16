@@ -1085,6 +1085,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         routes.remove(session);
                     }
                 }
+                self.save_routes(&routes);
             }
             for (session, _) in &gone {
                 self.publish_session_updated(session);
@@ -1125,11 +1126,72 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn bind_route(&self, session: &str, route: String) {
-        self.routes.lock().await.insert(session.to_string(), route);
+        let mut routes = self.routes.lock().await;
+        routes.insert(session.to_string(), route);
+        self.save_routes(&routes);
     }
 
     async fn drop_route(&self, route: &str) {
-        self.routes.lock().await.retain(|_, r| r != route);
+        let mut routes = self.routes.lock().await;
+        routes.retain(|_, r| r != route);
+        self.save_routes(&routes);
+    }
+
+    fn routes_file(&self) -> Option<PathBuf> {
+        self.socket_dir.get().map(|dir| dir.join("den-routes"))
+    }
+
+    /// The routes are in no process environment once `attach-session` handed
+    /// the session to zmx, so a restarted dend writes them down instead of
+    /// scanning for what it can no longer see.
+    fn save_routes(&self, routes: &std::collections::HashMap<String, String>) {
+        let Some(path) = self.routes_file() else {
+            return;
+        };
+        let mut text = String::new();
+        for (session, route) in routes {
+            if session.contains('\t') || route.contains('\n') {
+                continue;
+            }
+            text.push_str(session);
+            text.push('\t');
+            text.push_str(route);
+            text.push('\n');
+        }
+        if let Err(e) = std::fs::write(&path, text) {
+            tracing::warn!("routes not written to {}: {e}", path.display());
+        }
+    }
+
+    /// Puts back the routes of the tabs that are still attached: a client
+    /// keeps its clipboard and its routed opens across a restart of this
+    /// dend. A route whose socket nobody listens on is dropped.
+    pub(super) async fn recover_routes(&self) {
+        let Some(path) = self.routes_file() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let mut routes = self.routes.lock().await;
+        let mut kept = 0;
+        for line in text.lines() {
+            let Some((session, route)) = line.split_once('\t') else {
+                continue;
+            };
+            if session.is_empty() || route.is_empty() {
+                continue;
+            }
+            if socket_state(Path::new(route)).await != SocketState::Live {
+                continue;
+            }
+            routes.insert(session.to_string(), route.to_string());
+            kept += 1;
+        }
+        if kept > 0 {
+            tracing::info!("recovered {kept} routes of tabs still attached");
+        }
+        self.save_routes(&routes);
     }
 
     /// What a host's request means on this (the client) screen.

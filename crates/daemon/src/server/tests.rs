@@ -4903,6 +4903,44 @@ async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
 }
 
 #[tokio::test]
+async fn a_route_of_a_tab_still_attached_survives_a_restart() {
+    // `attach-session` hands the session to zmx, which keeps no DEN_ROUTE:
+    // after a restart the route is only in this dend's own notes.
+    let dir = crate::testutil::unique_dir("routes-restart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (route, seen) = fake_route("route-restart").await;
+    let before = remote_daemon(vec![]).await;
+    before.socket_dir.set(dir.clone()).unwrap();
+    before.bind_route("sess", route).await;
+
+    let after = remote_daemon(vec![]).await;
+    after.socket_dir.set(dir.clone()).unwrap();
+    after.recover_routes().await;
+    after.push_clipboard(&image("image/png", b"png")).await;
+    crate::testutil::eventually("the image went over the recovered route", || {
+        !seen.lock().unwrap().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_route_whose_socket_is_gone_is_forgotten() {
+    let dir = crate::testutil::unique_dir("routes-gone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let gone = dir.join("nobody-listens.sock");
+    std::fs::write(
+        dir.join("den-routes"),
+        format!("sess\t{}\n", gone.display()),
+    )
+    .unwrap();
+    let daemon = remote_daemon(vec![]).await;
+    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.recover_routes().await;
+    assert!(daemon.routes.lock().await.is_empty());
+    assert_eq!(std::fs::read_to_string(dir.join("den-routes")).unwrap(), "");
+}
+
+#[tokio::test]
 async fn a_registered_host_has_its_client_socket_without_any_open() {
     // A tab left open on that host keeps a route to this socket; a `den tool`
     // inside it must not find a dead file after this dend restarted.

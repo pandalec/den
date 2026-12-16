@@ -34,6 +34,7 @@ pub async fn serve<S: Sessions + 'static>(
     daemon.bind_client_sockets().await;
     // Listings and routes: which client screens draw this host's sessions.
     daemon.recover_viewers().await;
+    daemon.recover_routes().await;
     spawn_window_open_restore(daemon.clone());
     Daemon::spawn_status_relay(daemon.clone());
     Daemon::spawn_clipboard(daemon.clone());
