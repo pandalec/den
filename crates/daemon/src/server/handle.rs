@@ -557,6 +557,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .kill(&local)
                         .await
                         .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                    let gone: Vec<(String, bool)> =
+                        local.iter().map(|name| (name.clone(), false)).collect();
+                    if !self.settle_local(&gone).await {
+                        tracing::warn!("killed sessions are still listed: {local:?}");
+                    }
                 }
                 for (host, names) in &remote {
                     self.host_state

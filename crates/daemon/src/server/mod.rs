@@ -40,6 +40,17 @@ use socket::*;
 mod tests;
 
 const FOCUS_VERIFY_TIMEOUT: Duration = Duration::from_millis(2000);
+
+/// How long a mutating request waits for the listing to agree with it. Tests
+/// use zero: their session fake never gains the session, so waiting would only
+/// slow them down.
+fn settle_timeout() -> Duration {
+    if cfg!(test) {
+        Duration::ZERO
+    } else {
+        Duration::from_millis(1500)
+    }
+}
 const SUFFIX_MIN: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +385,33 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub async fn shutdown(&self) {
         self.status.update_table(Vec::new()).await;
         self.registry.flush().await;
+    }
+
+    /// Blocks until the local listing agrees with `wanted`, so a command that
+    /// reports success has left that state visible to the next command. The
+    /// poll loop alone would leave up to its interval in between.
+    pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
+        let deadline = std::time::Instant::now() + settle_timeout();
+        loop {
+            if self.listing_matches(wanted).await {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            if let Err(err) = self.refresh_local().await {
+                tracing::warn!("settle refresh failed: {err}");
+            }
+            tokio::time::sleep(left.min(Duration::from_millis(25))).await;
+        }
+    }
+
+    async fn listing_matches(&self, wanted: &[(String, bool)]) -> bool {
+        let table = self.table.read().await;
+        wanted
+            .iter()
+            .all(|(name, present)| table.local.iter().any(|s| &s.name == name) == *present)
     }
 
     /// Re-lists local zmx sessions and swaps the table in. Every refresh

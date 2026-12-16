@@ -155,6 +155,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .launch(&title, dir, &env, &argv)
             .await
             .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        if !self.settle_local(&[(session.to_string(), true)]).await {
+            tracing::warn!("session {session} is not listed yet; the next command may not see it");
+        }
         Ok(())
     }
 
@@ -442,6 +445,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .launch("", dir, &env, &argv)
                 .await
                 .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        }
+        if project.host.is_none() && !self.settle_local(&[(tool_session.to_string(), true)]).await {
+            tracing::warn!("tool {tool_session} is not listed yet");
         }
         self.mark_spawned(
             &Target {
@@ -756,6 +762,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .launch(&title, dir, &env, &ghostty)
             .await
             .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        if !self.settle_local(&[(session.to_string(), true)]).await {
+            tracing::warn!("session {session} is not listed yet; the next command may not see it");
+        }
         Ok(())
     }
 }
