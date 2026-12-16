@@ -551,7 +551,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         ensure_socket_parents(&argv);
         let labels = vec![
             "kind=tool".to_string(),
-            format!("tool={}", naming::slug(&tool)),
+            format!("tool={}", naming::slug(tool)),
             format!("project={}", naming::slug(&project)),
         ];
         let env = env_for(session, Some(&project), SessionKind::Tool);
@@ -796,6 +796,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             && let Some(surface) = self.remote_project_surface(host, project)
             && let Some(argv) = crate::terminal::current().present_argv(&surface)
         {
+            if let Err(e) = self.host_state.remotes.claim(host, project).await {
+                tracing::warn!("claim {project} on {host}: {}", e.message());
+            }
             self.sessions
                 .launch("", None, &[], &argv)
                 .await

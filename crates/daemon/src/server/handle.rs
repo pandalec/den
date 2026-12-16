@@ -250,6 +250,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                         session: name.clone(),
                     };
                     if self.host_has_session(&host, &name).await {
+                        if let Err(e) = self.host_state.remotes.claim(&host, &name).await {
+                            tracing::warn!("claim {name} on {host}: {}", e.message());
+                        }
                         self.focus_or_reopen(&target).await?;
                         return Ok(Reply::ok(serde_json::json!({
                             "session": target.address(),
