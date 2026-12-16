@@ -77,6 +77,10 @@ pub(super) fn clean_client(client: Option<String>) -> Option<String> {
     })
 }
 
+/// How long a wrapper this dend spawned counts as drawing its session: long
+/// enough for a panel refresh, short enough that a tab that died comes back.
+const SPAWNED_STILL_DRAWN: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The local surface of one tab of a remote project.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct RemoteTab {
@@ -1174,10 +1178,22 @@ impl<S: Sessions + 'static> Daemon<S> {
                 // A tab that already draws this session is brought forward, not
                 // spawned again: a panel that re-ensures on every refresh would
                 // otherwise add one tab per refresh.
+                let address = format!("{host}/{session}");
                 let mut known = self
                     .remote_tabs
                     .lock_or_recover()
                     .contains_key(&(host.to_string(), session.clone()));
+                if !known {
+                    // A wrapper this dend spawned never registers a surface
+                    // (only the CLI asks for its argv), so the launch itself is
+                    // the record that a tab draws the session.
+                    known = self
+                        .spawned_at
+                        .lock()
+                        .await
+                        .get(&address)
+                        .is_some_and(|at| at.elapsed() < SPAWNED_STILL_DRAWN);
+                }
                 if !known {
                     self.recover_remote_tabs(host).await;
                     known = self
