@@ -482,6 +482,7 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     let surface = std::env::var("GHOSTTY_SURFACE_ID")
         .ok()
         .filter(|s| !s.is_empty());
+    print_clean_title();
     let mut state = Reconnect::default();
     let mut code = std::process::ExitCode::SUCCESS;
     // A bad or missing den.toml only means no color: the tab must still work.
@@ -1193,10 +1194,26 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
             let _ = std::io::stdout().flush();
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
+        print_clean_title();
     }
     let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
     eprintln!("den: gate: could not exec {}: {err}", cmd[0]);
     std::process::ExitCode::FAILURE
+}
+
+/// Replaces the correlation token in the visible title with the plain one:
+/// the token is how dend finds the window, and it must not stay in what the
+/// user reads. Dend sets `DEN_TITLE_CLEAN`; absent means keep the title.
+fn print_clean_title() {
+    use std::io::Write;
+    let Ok(clean) = std::env::var("DEN_TITLE_CLEAN") else {
+        return;
+    };
+    if clean.is_empty() {
+        return;
+    }
+    print!("{}", osc_title(&clean));
+    let _ = std::io::stdout().flush();
 }
 
 /// OSC 0 (set window title) for `title`, with control characters dropped:

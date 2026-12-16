@@ -139,7 +139,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             let table = self.table.read().await;
             table.local.iter().any(|s| s.name == session)
         };
-        let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
+        let mut wrapped = vec![
+            "env".to_string(),
+            format!("DEN_TITLE={title}"),
+            format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
+        ];
         wrapped.extend(env_args(&env_for(
             session,
             Some(project),
@@ -754,7 +758,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             .unwrap_or_else(|| display.to_string());
         let title = crate::token::title_for(&token, &tab);
         let attach = zmx_attach_argv(session, labels, argv, true);
-        let mut wrapped = vec!["env".to_string(), format!("DEN_TITLE={title}")];
+        let mut wrapped = vec![
+            "env".to_string(),
+            format!("DEN_TITLE={title}"),
+            format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
+        ];
         wrapped.extend(env_args(&env));
         wrapped.extend(attach);
         let ghostty = crate::terminal::current().new_window_argv(None, dir, &wrapped);

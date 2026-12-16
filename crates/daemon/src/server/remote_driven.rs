@@ -880,6 +880,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let token = self.registry.launch(&address).await?;
                 let tab = title.unwrap_or_else(|| display.clone());
                 let window_title = crate::token::title_for(&token, &tab);
+                let mut wrapper = wrapper.clone();
+                wrapper.insert(
+                    0,
+                    format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
+                );
+                wrapper.insert(0, "env".to_string());
                 let argv = terminal.new_window_argv(Some(&window_title), None, &wrapper);
                 self.sessions
                     .launch(&window_title, None, &[], &argv)

@@ -1660,20 +1660,22 @@ async fn focus_with_no_window_reopens_via_ghostty() {
     assert_eq!(launches[0][2], "-e");
     assert_eq!(launches[0][3], "env");
     assert!(launches[0][4].starts_with("DEN_TITLE=den:"));
+    // The token is for dend; the tab shows the plain title once it is placed.
+    assert_eq!(launches[0][5], "DEN_TITLE_CLEAN=den");
     // The tool process learns its own identity (survives a restarted editor).
-    assert_eq!(launches[0][5], "DEN_SESSION=abcd1234-den");
-    assert_eq!(launches[0][6], "DEN_PROJECT=abcd1234-den");
-    assert_eq!(launches[0][7], "DEN_KIND=tool");
+    assert_eq!(launches[0][6], "DEN_SESSION=abcd1234-den");
+    assert_eq!(launches[0][7], "DEN_PROJECT=abcd1234-den");
+    assert_eq!(launches[0][8], "DEN_KIND=tool");
     assert!(
-        launches[0][8].starts_with("ZMX_TRACK_ENV=")
-            && launches[0][8].contains("GHOSTTY_SURFACE_ID"),
+        launches[0][9].starts_with("ZMX_TRACK_ENV=")
+            && launches[0][9].contains("GHOSTTY_SURFACE_ID"),
         "the tab process must carry the track list: {}",
-        launches[0][8]
+        launches[0][9]
     );
-    assert_eq!(launches[0][9], "den");
-    assert_eq!(launches[0][10], "gate");
-    assert_eq!(launches[0][12], "zmx");
-    assert_eq!(launches[0][14], "abcd1234-den");
+    assert_eq!(launches[0][10], "den");
+    assert_eq!(launches[0][11], "gate");
+    assert_eq!(launches[0][13], "zmx");
+    assert_eq!(launches[0][15], "abcd1234-den");
 }
 
 #[tokio::test]
