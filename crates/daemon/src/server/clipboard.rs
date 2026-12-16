@@ -17,6 +17,15 @@ use crate::clipboard::{Image, decode_base64, encode_base64, is_image_type};
 /// `wl-copy` spawn and an answer, not a keystroke's worth of patience.
 const CLIPBOARD_REPLY_WITHIN: Duration = Duration::from_secs(10);
 
+/// How long an image this dend put on a clipboard counts as an echo of its
+/// own write: long enough for the local watcher to read it back, short
+/// enough that copying the same picture again reaches the other side.
+const ECHO_WITHIN: Duration = Duration::from_secs(5);
+
+fn is_echo(sent: &Option<([u8; 32], std::time::Instant)>, fingerprint: [u8; 32]) -> bool {
+    sent.is_some_and(|(seen, at)| seen == fingerprint && at.elapsed() < ECHO_WITHIN)
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
     /// Starts the bridge on this machine, once. It ends only when the
     /// daemon does: a machine with no clipboard to watch logs why and
@@ -44,10 +53,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         let fingerprint = image.fingerprint();
         {
             let mut sent = self.clipboard_sent.lock_or_recover();
-            if *sent == Some(fingerprint) {
+            if is_echo(&sent, fingerprint) {
                 return;
             }
-            *sent = Some(fingerprint);
+            *sent = Some((fingerprint, std::time::Instant::now()));
         }
         tracing::debug!(
             "carrying a {} image ({} bytes) to the other side",
@@ -111,12 +120,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         let fingerprint = image.fingerprint();
         {
             let mut sent = self.clipboard_sent.lock_or_recover();
-            if *sent == Some(fingerprint) {
+            if is_echo(&sent, fingerprint) {
                 return Ok(image.data.len());
             }
             // Recorded before the write, so this machine's own watch of the
             // result does not send it back; a failed write forgets it again.
-            *sent = Some(fingerprint);
+            *sent = Some((fingerprint, std::time::Instant::now()));
         }
         if let Err(e) = self.clipboard.write(&image).await {
             *self.clipboard_sent.lock_or_recover() = None;

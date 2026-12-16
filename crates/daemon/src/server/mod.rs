@@ -129,9 +129,10 @@ pub struct Daemon<S: Sessions> {
     /// This machine's own clipboard, for the bridge with the machines a tab
     /// connects to (see `clipboard`).
     pub clipboard: Arc<dyn crate::clipboard::Clipboard>,
-    /// The last image this dend put on a clipboard or sent to another one:
-    /// the same image read back must not start a loop.
-    clipboard_sent: std::sync::Mutex<Option<[u8; 32]>>,
+    /// The last image this dend put on a clipboard or sent to another one,
+    /// with when: reading it back right away must not start a loop, while a
+    /// person copying the same picture again later is a new copy.
+    clipboard_sent: std::sync::Mutex<Option<([u8; 32], std::time::Instant)>>,
     /// Local ends of the tabs' clipboard forwards (client side): one per
     /// open tab, removed when ssh unsockets it.
     clipboard_forwards: std::sync::Mutex<Vec<String>>,

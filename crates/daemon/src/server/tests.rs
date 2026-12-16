@@ -5651,6 +5651,25 @@ async fn a_clipboard_request_writes_the_image_here() {
 }
 
 #[tokio::test]
+async fn the_same_image_copied_again_later_is_written_again() {
+    // A clip the user emptied in between must fill up again when the other
+    // screen copies the very same picture once more.
+    let clipboard = Arc::new(FakeClipboard::default());
+    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let request = Request::Clipboard {
+        mime: "image/png".to_string(),
+        data: crate::clipboard::encode_base64(b"png"),
+    };
+    assert!(matches!(ask(&daemon, request.clone()).await, Reply::Ok(_)));
+    *daemon.clipboard_sent.lock_or_recover() = Some((
+        image("image/png", b"png").fingerprint(),
+        std::time::Instant::now() - Duration::from_secs(3600),
+    ));
+    assert!(matches!(ask(&daemon, request).await, Reply::Ok(_)));
+    assert_eq!(clipboard.writes.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn an_image_whose_write_failed_is_taken_again() {
     // A machine without a clipboard answers with an error; the same image
     // arriving once more must be written, not skipped as "already there".
