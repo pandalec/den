@@ -196,8 +196,8 @@ fn bind_private_socket(path: &Path, state: SocketState) -> std::io::Result<UnixL
     Ok(listener)
 }
 
-/// The `client-*.sock` sockets in `dir` that nothing serves, `keep` does not
-/// name, and that this user owns.
+/// The socket files in `dir` that a tab's ssh or this dend left behind:
+/// nothing serves them, `keep` does not name them, and this user owns them.
 async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let Ok(uid) = den_protocol::socket::current_uid() else {
@@ -211,7 +211,10 @@ async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf
         let path = entry.path();
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if !name.starts_with("client-") || !name.ends_with(".sock") {
+        let for_a_tab = name.starts_with("client-")
+            || name.starts_with("den-client-")
+            || name.starts_with("clip-");
+        if !for_a_tab || !name.ends_with(".sock") {
             continue;
         }
         if keep.contains(&path) {
@@ -979,9 +982,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         (Some(path), listening)
     }
 
-    /// Removes `client-*.sock` files in this dend's runtime dir that nothing
-    /// serves: a stale one makes ssh report a refused connection instead of
-    /// a missing one, which is harder to read.
+    /// Removes the `client-*.sock`, `den-client-*.sock` and `clip-*.sock`
+    /// files in this dend's runtime dir that nothing serves: a stale one
+    /// makes ssh report a refused connection instead of a missing one, which
+    /// is harder to read, and one per tab piles up.
     async fn drop_stale_client_sockets(&self) {
         let Some(dir) = self.socket_dir.get().cloned() else {
             return;
@@ -1086,6 +1090,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                 }
                 self.save_routes(&routes);
+            }
+            for (_, route) in &gone {
+                let path = Path::new(route);
+                if socket_state(path).await.is_free() {
+                    let _ = std::fs::remove_file(path);
+                }
             }
             for (session, _) in &gone {
                 self.publish_session_updated(session);
@@ -2413,6 +2423,21 @@ mod tests {
             "removed something that is not a stale socket"
         );
         assert!(!stale.exists());
+    }
+
+    #[tokio::test]
+    async fn sweeping_takes_the_sockets_a_tabs_ssh_left_behind() {
+        let (dir, bound) = socket_in_dir("sweep-tabs");
+        let host_side = dir.join("den-client-0123abcd.sock");
+        let client_side = dir.join("clip-0123abcd-00000000000000ff.sock");
+        let live = dir.join("clip-0123abcd-00000000000000aa.sock");
+        for path in [&host_side, &client_side] {
+            drop(bind_private_socket(path, SocketState::Free).expect("bound"));
+        }
+        let _kept = bind_private_socket(&live, SocketState::Free).expect("bound");
+        let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
+        assert_eq!(removed.len(), 2, "{removed:?}");
+        assert!(live.exists(), "removed the socket of a live tab");
     }
 
     #[test]
