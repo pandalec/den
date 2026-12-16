@@ -176,11 +176,62 @@ pub fn watch_command() -> Vec<String> {
 
 /// A watcher whose daemon is gone keeps reading this machine's clipboard for
 /// good, and a daemon killed with SIGKILL runs no destructor to stop it: one
-/// per upgrade accumulated on a test machine. Only an orphan is a leftover;
-/// a watcher of a running daemon keeps its parent.
+/// per upgrade accumulated on a test machine. Only a watcher no live dend is
+/// the parent of is a leftover.
 fn sweep_orphans() {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return;
+    let proc = std::path::Path::new("/proc");
+    let dends = dend_pids_in(proc);
+    for pid in leftover_watchers_in(proc, &dends) {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        tracing::info!("killed clipboard watcher {pid} left behind by an earlier daemon");
+    }
+}
+
+/// The watchers of `root` that no live dend is the parent of. Under systemd
+/// such a watcher is re-parented to the user manager, not to pid 1, so only a
+/// look at the parents tells a leftover from a live one.
+fn leftover_watchers_in(
+    root: &std::path::Path,
+    dends: &std::collections::HashSet<u32>,
+) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut leftover = Vec::new();
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(cmdline) = std::fs::read(root.join(pid.to_string()).join("cmdline")) else {
+            continue;
+        };
+        if !String::from_utf8_lossy(&cmdline).contains(WATCH_MARKER) {
+            continue;
+        }
+        if parent_in(root, pid).is_some_and(|parent| dends.contains(&parent)) {
+            continue;
+        }
+        leftover.push(pid);
+    }
+    leftover
+}
+
+fn parent_in(root: &std::path::Path, pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(1)?.parse().ok()
+}
+
+fn dend_pids_in(root: &std::path::Path) -> std::collections::HashSet<u32> {
+    let mut found = std::collections::HashSet::new();
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return found;
     };
     for entry in entries.flatten() {
         let Some(pid) = entry
@@ -190,26 +241,13 @@ fn sweep_orphans() {
         else {
             continue;
         };
-        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-            continue;
-        };
-        if !String::from_utf8_lossy(&cmdline).contains(WATCH_MARKER) {
-            continue;
+        let comm =
+            std::fs::read_to_string(root.join(pid.to_string()).join("comm")).unwrap_or_default();
+        if comm.trim() == "dend" {
+            found.insert(pid);
         }
-        if parent_of(pid) != Some(1) {
-            continue;
-        }
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status();
-        tracing::info!("killed clipboard watcher {pid} left behind by an earlier daemon");
     }
-}
-
-fn parent_of(pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let rest = stat.rsplit_once(')')?.1;
-    rest.split_whitespace().nth(1)?.parse().ok()
+    found
 }
 
 /// One line of `wl-paste --watch` output (`<mime> <base64>`) as an image.
@@ -294,6 +332,91 @@ mod tests {
             script.contains(&(MAX_IMAGE_BYTES + 1).to_string()),
             "{script}"
         );
+    }
+
+    fn proc_entry(root: &std::path::Path, pid: u32, comm: &str, ppid: u32, cmdline: &str) {
+        let dir = root.join(pid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("comm"), format!("{comm}\n")).unwrap();
+        std::fs::write(dir.join("stat"), format!("{pid} ({comm}) S {ppid} 1 1 0")).unwrap();
+        std::fs::write(dir.join("cmdline"), cmdline).unwrap();
+    }
+
+    fn fake_proc(name: &str) -> std::path::PathBuf {
+        let root = crate::testutil::unique_dir(name);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn a_watcher_of_a_running_daemon_is_kept() {
+        let root = fake_proc("clip-watch-live");
+        proc_entry(
+            &root,
+            42,
+            "sh",
+            1000,
+            "sh\0-c\0wl-paste --watch # den-clip-watch",
+        );
+        proc_entry(&root, 1000, "dend", 1, "/usr/bin/dend");
+        let dends = dend_pids_in(&root);
+        assert_eq!(dends, [1000].into_iter().collect());
+        assert!(leftover_watchers_in(&root, &dends).is_empty());
+    }
+
+    #[test]
+    fn a_watcher_orphaned_to_the_user_manager_is_a_leftover() {
+        // The case the parent check has to catch: systemd re-parents the
+        // watcher of a dead dend to itself, never to pid 1.
+        let root = fake_proc("clip-watch-systemd");
+        proc_entry(
+            &root,
+            42,
+            "sh",
+            448,
+            "sh\0-c\0wl-paste --watch # den-clip-watch",
+        );
+        proc_entry(&root, 448, "systemd", 1, "/usr/lib/systemd/systemd --user");
+        let dends = dend_pids_in(&root);
+        assert!(dends.is_empty(), "systemd is not a dend");
+        assert_eq!(leftover_watchers_in(&root, &dends), [42]);
+    }
+
+    #[test]
+    fn a_watcher_orphaned_to_init_is_a_leftover() {
+        let root = fake_proc("clip-watch-init");
+        proc_entry(
+            &root,
+            42,
+            "sh",
+            1,
+            "sh\0-c\0wl-paste --watch # den-clip-watch",
+        );
+        assert_eq!(leftover_watchers_in(&root, &dend_pids_in(&root)), [42]);
+    }
+
+    #[test]
+    fn a_process_without_the_watch_marker_is_left_alone() {
+        let root = fake_proc("clip-watch-other");
+        proc_entry(&root, 42, "wl-paste", 1, "wl-paste\0--watch\0cat");
+        proc_entry(&root, 43, "sh", 1, "sh\0non-socket");
+        assert!(leftover_watchers_in(&root, &dend_pids_in(&root)).is_empty());
+    }
+
+    #[test]
+    fn a_watcher_whose_parent_is_unreadable_counts_as_a_leftover() {
+        // A process that exited between readdir and the stat read: the kill
+        // fails, which is fine; it must not be kept as a live watcher.
+        let root = fake_proc("clip-watch-gone");
+        proc_entry(
+            &root,
+            42,
+            "sh",
+            1,
+            "sh\0-c\0wl-paste --watch # den-clip-watch",
+        );
+        std::fs::remove_file(root.join("42").join("stat")).unwrap();
+        assert_eq!(leftover_watchers_in(&root, &dend_pids_in(&root)), [42]);
     }
 
     #[test]
