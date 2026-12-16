@@ -304,6 +304,9 @@ weakened". No telemetry, no second credential store.
   reference, troubleshooting
 - [docs/protocol.md](docs/protocol.md) - the socket protocol, for writing
   clients (panels, editor plugins, scripts)
+- [docs/software-test-plan.md](docs/software-test-plan.md) - how to test a
+  release, and the
+  [test description](docs/software-test-description.md)
 - [integrations/](integrations/) - the yazi-to-Neovim setup as a pattern
   you can copy
 

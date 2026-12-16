@@ -147,8 +147,10 @@ yazi = "yz"
   den looks up the icon by tool name, or by program name for a project
   session. Use a Nerd Font glyph (or any text).
 
-A project window's own title always carries den's correlation token and the
-project name; `keep` only suppresses the title of the tabs.
+A window starts out with den's correlation token in its title: that is how
+dend finds the window that belongs to a session. As soon as the tab is up, the
+tab itself sets the plain title above, so the token is not what you read. `keep`
+suppresses the title den would set for the tabs.
 
 ## den.toml reference
 
@@ -534,7 +536,7 @@ their programs.
 | `dend not running`                     | start it: `den daemon` (from niri), then `den daemon status`                                                                                                   |
 | `no supported compositor detected`     | dend was started outside the niri session: it needs `NIRI_SOCKET`; start it from niri or import the environment (see [First run](../README.md#first-run))      |
 | `den open` does nothing visible        | `RUST_LOG=debug den daemon` in a terminal, watch the log; check that `ghostty` and `zmx` are on `PATH`                                                         |
-| a tab of a project never appears       | dend could not read the new session's surface id within about two seconds; the dend log has it, and `den tool <name>` opens the tab afterwards                  |
+| a tab of a project never appears       | the terminal did not report the tab's surface id. den hands `ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,...` to the terminal it spawns so zmx records it; a terminal process started before that, or one that strips the variable, leaves dend blind. `den tool <name>` opens the tab afterwards, and restarting the terminal once fixes it |
 | `focus-unverified`                     | the compositor accepted the focus action but never reported the focus change; check `den daemon status` and the dend log, and report it with your niri version |
 | `the screen that shows this session did not answer` | a tab here shows a session on another screen and that screen's dend is not listening. `den daemon status` shows each host's `client_socket` and whether it is `client_socket_bound`. Reopen the project from that host (`den ssh <host>`, then pick it) or restart dend there; the socket is bound again on the next start |
 | config problems                        | `den config check` prints the exact error; the daemon keeps the previous config when a reload fails                                                            |
