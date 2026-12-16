@@ -551,8 +551,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         ensure_socket_parents(&argv);
         let labels = vec![
             "kind=tool".to_string(),
-            format!("tool={tool}"),
-            format!("project={project}"),
+            format!("tool={}", naming::slug(&tool)),
+            format!("project={}", naming::slug(&project)),
         ];
         let env = env_for(session, Some(&project), SessionKind::Tool);
         Ok(Reply::ok(serde_json::json!({
@@ -1645,8 +1645,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                         argv: command,
                         labels: vec![
                             "kind=tool".to_string(),
-                            format!("tool={name}"),
-                            format!("project={project}"),
+                            format!("tool={}", naming::slug(&name)),
+                            format!("project={}", naming::slug(&project)),
                         ],
                         env: vars,
                         at: std::time::Instant::now(),

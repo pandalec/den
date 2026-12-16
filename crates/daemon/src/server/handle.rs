@@ -308,8 +308,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                             if let Some(tool) = first.labels.get("tool") {
                                 labels = vec![
                                     "kind=tool".to_string(),
-                                    format!("tool={tool}"),
-                                    format!("project={name}"),
+                                    format!("tool={}", naming::slug(tool)),
+                                    format!("project={}", naming::slug(&name)),
                                 ];
                             }
                             (first.name.clone(), labels, argv)
@@ -319,8 +319,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                                 naming::tool_name(&name, &tool.name),
                                 vec![
                                     "kind=tool".to_string(),
-                                    format!("tool={}", tool.name),
-                                    format!("project={name}"),
+                                    format!("tool={}", naming::slug(&tool.name)),
+                                    format!("project={}", naming::slug(&name)),
                                 ],
                                 tool.argv_for(&path, &hash),
                             ),

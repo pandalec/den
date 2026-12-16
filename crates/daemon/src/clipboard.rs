@@ -79,6 +79,7 @@ pub struct WlClipboard;
 #[async_trait]
 impl Clipboard for WlClipboard {
     async fn watch(&self) -> Option<mpsc::UnboundedReceiver<Image>> {
+        sweep_orphans();
         let mut child = tokio::process::Command::new("wl-paste")
             .args(watch_command())
             .stdout(std::process::Stdio::piped())
@@ -148,6 +149,8 @@ impl Clipboard for WlClipboard {
 
 /// The image on the clipboard, as one line `<mime> <base64>`: nothing at all
 /// when what was copied is not an image, so a text copy costs nothing.
+const WATCH_MARKER: &str = "den-clip-watch";
+
 const WATCH_SCRIPT: &str = "t=$(wl-paste --list-types 2>/dev/null | grep -m1 '^image/') || exit 0; \
      [ -n \"$t\" ] || exit 0; printf '%s ' \"$t\"; \
      wl-paste --type \"$t\" | head -c {} | base64 -w0; echo";
@@ -162,12 +165,51 @@ pub fn wl_copy_args(mime: &str) -> Vec<String> {
 /// accepts: a larger image arrives truncated and [`Image::is_bridgeable`]
 /// drops it, instead of den carrying half a picture.
 pub fn watch_command() -> Vec<String> {
+    let script = WATCH_SCRIPT.replace("{}", &(MAX_IMAGE_BYTES + 1).to_string());
     vec![
         "--watch".to_string(),
         "sh".to_string(),
         "-c".to_string(),
-        WATCH_SCRIPT.replace("{}", &(MAX_IMAGE_BYTES + 1).to_string()),
+        format!("{script} # {WATCH_MARKER}"),
     ]
+}
+
+/// A watcher whose daemon is gone keeps reading this machine's clipboard for
+/// good, and a daemon killed with SIGKILL runs no destructor to stop it: one
+/// per upgrade accumulated on a test machine. Only an orphan is a leftover;
+/// a watcher of a running daemon keeps its parent.
+fn sweep_orphans() {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        if !String::from_utf8_lossy(&cmdline).contains(WATCH_MARKER) {
+            continue;
+        }
+        if parent_of(pid) != Some(1) {
+            continue;
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        tracing::info!("killed clipboard watcher {pid} left behind by an earlier daemon");
+    }
+}
+
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let rest = stat.rsplit_once(')')?.1;
+    rest.split_whitespace().nth(1)?.parse().ok()
 }
 
 /// One line of `wl-paste --watch` output (`<mime> <base64>`) as an image.
@@ -242,6 +284,17 @@ pub fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watcher_is_marked_so_an_orphan_can_be_found() {
+        let cmd = watch_command();
+        let script = cmd.last().unwrap();
+        assert!(script.contains(WATCH_MARKER), "{script}");
+        assert!(
+            script.contains(&(MAX_IMAGE_BYTES + 1).to_string()),
+            "{script}"
+        );
+    }
 
     #[test]
     fn base64_round_trips_every_tail_length() {

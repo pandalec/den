@@ -732,7 +732,9 @@ async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
     let argv = &launches[0];
     assert!(argv.contains(&"ssh".to_string()));
     assert!(
-        argv.last().unwrap().ends_with("attach-session ssh-testhost"),
+        argv.last()
+            .unwrap()
+            .ends_with("attach-session ssh-testhost"),
         "remote attach command, got {:?}",
         argv.last().unwrap()
     );
@@ -3443,6 +3445,40 @@ async fn tool_with_unknown_or_hostile_project_fails_closed() {
         assert!(matches!(reply, Reply::Err(_)), "{bad:?}: {reply:?}");
     }
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn every_label_den_writes_survives_zmx_validation() {
+    // zmx refuses an attach whose label value has anything but [a-zA-Z0-9-_.],
+    // and the tab then dies instead of drawing: no user input may reach it raw.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    for name in ["a; rm -rf /", "/etc/passwd", "panda@den-b", "two words"] {
+        let reply = ask(
+            &daemon,
+            Request::Tool {
+                name: name.to_string(),
+                dir: Some("/home/p/x".to_string()),
+                project: None,
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "{name:?}: {reply:?}");
+        let launches = daemon.sessions.launches.lock().unwrap();
+        let argv = launches.last().expect("a launch");
+        let at = argv.iter().position(|a| a == "--labels").expect("labels");
+        for pair in argv[at + 1].split(' ') {
+            let (_, value) = pair.split_once('=').expect("k=v");
+            assert!(
+                value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+                "{name:?} left {value:?} in the labels"
+            );
+        }
+    }
 }
 
 // --- remote-driven mode ---

@@ -412,10 +412,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             "tab target: project {} surface {surface}",
             project.address()
         );
+        // zmx accepts only [a-zA-Z0-9-_.] in a label value and refuses the whole
+        // attach otherwise: a tool name with a space or a path in it would kill
+        // the tab instead of drawing it.
         let mut labels = vec![
             ("kind".to_string(), "tool".to_string()),
-            ("tool".to_string(), display.to_string()),
-            ("project".to_string(), project_name.to_string()),
+            ("tool".to_string(), naming::slug(display)),
+            ("project".to_string(), naming::slug(project_name)),
         ];
         labels.extend(extra_labels.iter().cloned());
         let mut wrapped = Vec::new();
