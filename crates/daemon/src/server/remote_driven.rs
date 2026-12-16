@@ -1171,6 +1171,30 @@ impl<S: Sessions + 'static> Daemon<S> {
             ClientRequest::EnsureTab { project, session } => {
                 self.require_opened(host, &project, &session).await?;
                 self.spend_client_budget(host, 1)?;
+                // A tab that already draws this session is brought forward, not
+                // spawned again: a panel that re-ensures on every refresh would
+                // otherwise add one tab per refresh.
+                let mut known = self
+                    .remote_tabs
+                    .lock_or_recover()
+                    .contains_key(&(host.to_string(), session.clone()));
+                if !known {
+                    self.recover_remote_tabs(host).await;
+                    known = self
+                        .remote_tabs
+                        .lock_or_recover()
+                        .contains_key(&(host.to_string(), session.clone()));
+                }
+                if known {
+                    if let Some(surface) = self.remote_session_surface(host, &session)
+                        && let Some(argv) = crate::terminal::current().present_argv(&surface)
+                    {
+                        let _ = self.sessions.launch("", None, &[], &argv).await;
+                    }
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "tab": session, "existing": true }),
+                    ));
+                }
                 self.open_remote_tab(host, &project, &session).await?;
                 Ok(Reply::ok(serde_json::json!({ "tab": session })))
             }
