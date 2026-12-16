@@ -1,1 +1,6 @@
 /target
+/images
+
+# python bytecode from scripts/den_test
+__pycache__/
+*.pyc
