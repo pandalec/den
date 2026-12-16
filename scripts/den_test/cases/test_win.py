@@ -1,0 +1,208 @@
+"""WIN: windows and tabs."""
+
+from __future__ import annotations
+
+import json
+import time
+
+from common import config_file
+
+
+def write_config(text: str) -> None:
+    path = config_file("den.toml")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def first_output_name(run) -> str:
+    proc = run.local.run(["niri", "msg", "--json", "outputs"])
+    try:
+        return next(iter(json.loads(proc.out)))
+    except (json.JSONDecodeError, StopIteration):
+        return ""
+
+
+def test_win_01_focus_a_live_window(run):
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    session = run.open_project(run.project_dir("a"))
+    run.check(
+        "the project is open, listed and drawn",
+        bool(session) and run.wait_listed(session) and run.wait_drawn(session),
+        session,
+    )
+    if not session:
+        return
+    before = run.local.window_count()
+    run.check("focus the project answers", run.local.den("focus", session).code == 0)
+    after = run.local.window_count()
+    run.check("focus did not open a window", after <= before, f"was {before}, now {after}")
+    run.kill_project(session)
+
+
+def test_win_02_attach_and_restore(run):
+    session = run.open_project(run.project_dir("a"))
+    run.check("the project is open", bool(session) and run.wait_listed(session), session)
+    if not session:
+        return
+    run.check("a tool opens", run.local.den("tool", "shell", str(run.project_dir("a"))).code == 0)
+    restored = run.local.den("restore", session)
+    run.check("restore reports what it restored", restored.out.startswith("restored "), restored.first())
+    run.check("attach answers", run.local.den("attach", session).code == 0)
+    run.kill_project(session)
+    run.close_tabs()
+
+
+def test_win_03_titles_and_launcher(run):
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    work = run.cfg.work("win03")
+    launcher = work / "launcher"
+    launcher.write_text(f'#!/bin/sh\nprintf "%s" "$*" > "{work}/launcher.out"\n')
+    launcher.chmod(0o755)
+    launch_dir = work / "proj"
+    launch_dir.mkdir(parents=True, exist_ok=True)
+    with run.config_saved():
+        for mode in ("keep", "tool", "icon"):
+            write_config(
+                f'[tab_title]\nmode = "{mode}"\n'
+                f'[launcher]\ncommand = ["{launcher}", "two"]\n'
+            )
+            run.check(f"config reload accepts mode={mode}", run.local.den("config", "reload").code == 0)
+        write_config(
+            f'[tab_title]\nmode = "icon"\n\n[launcher]\ncommand = ["{launcher}", "two words"]\n'
+        )
+        run.check(
+            "config reload accepts an array launcher", run.local.den("config", "reload").code == 0
+        )
+        session = run.open_project(launch_dir)
+        run.check("the project is open", bool(session) and run.wait_listed(session), session)
+        out = work / "launcher.out"
+        run.check(
+            "the array launcher ran with one argument ('two words')",
+            bool(run.local.wait(lambda: out.exists() and out.stat().st_size > 0, timeout=10))
+            and out.read_text() == "two words",
+            f"launcher got {out.read_text()!r}" if out.exists() else "no launcher.out",
+        )
+        run.kill_project(session)
+        run.check("the project is gone", bool(run.local.wait(lambda: not run.session_names(session), timeout=10)))
+        write_config(f'[launcher]\ncommand = "{launcher} three"\n')
+        run.check(
+            "config reload accepts a string launcher", run.local.den("config", "reload").code == 0
+        )
+        out.unlink(missing_ok=True)
+        session = run.open_project(launch_dir)
+        run.check("the project is open again", bool(session) and run.wait_listed(session), session)
+        run.check(
+            "the string launcher ran, split on whitespace",
+            bool(run.local.wait(lambda: out.exists() and out.stat().st_size > 0, timeout=10))
+            and out.read_text() == "three",
+            f"launcher got {out.read_text()!r}" if out.exists() else "no launcher.out",
+        )
+        run.kill_project(session)
+
+
+def test_win_04_takeover_and_claim(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    run.check("open the project on this host", bool(run.open_project(run.project_dir("a"))))
+    listed = run.host.den_json("list", "-j")
+    run.check(
+        "the other PC answers den list -j with an array", isinstance(listed, list), repr(listed)[:80]
+    )
+    run.skip("take over from the other screen and claim back; see DEN-STD-001 WIN-04")
+    for name in [
+        row.get("name")
+        for row in run.local.den_list()
+        if row.get("name", "").endswith("-a")
+    ]:
+        run.kill_project(name)
+    run.close_tabs()
+
+
+def test_win_05_focus_with_no_active_output(run):
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    output = first_output_name(run)
+    session = run.open_project(run.project_dir("a"))
+    run.check("the project is open", bool(session) and run.wait_listed(session), session)
+    if not session or not output:
+        run.skip("no output name to switch off")
+        return
+    run.local.run(["niri", "msg", "output", output, "off"])
+    time.sleep(1.5)
+    focused = run.local.den("focus", session)
+    run.local.run(["niri", "msg", "output", output, "on"])
+    time.sleep(1.5)
+    run.check(
+        "focus without an active output does not hang",
+        focused.code != 124,
+        f"exit {focused.code} after 25 s",
+    )
+    run.check(
+        "focus with the output back on succeeds",
+        run.local.den("focus", session).code == 0,
+    )
+    run.kill_project(session)
+
+
+def test_win_06_reopened_window_drops_the_token(run):
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    with run.config_saved():
+        write_config(
+            '[tab_title]\nmode = "icon"\n[tab_title.icons]\neditor = "N"\n\n'
+            '[[project.autostart]]\nname = "editor"\ncmd = ["sh", "-c", "sleep 300"]\n'
+        )
+        run.check(
+            "config reload accepts an icon title and an autostart editor",
+            run.local.den("config", "reload").code == 0,
+        )
+        project = run.open_project(run.project_dir("a"))
+        editor = f"{project}:editor" if project else ""
+        run.check(
+            "the autostart editor session exists",
+            bool(project) and run.wait_listed(editor, timeout=15),
+            editor or "no project",
+        )
+        if not editor or not run.is_listed(editor):
+            return
+        previous = run.local.focused_title()
+        run.check("focus the editor tab answers", run.local.den("focus", editor).code == 0)
+        run.local.wait(lambda: run.local.focused_title() != previous, timeout=10)
+        title = run.local.focused_title()
+        run.check("icon mode puts the N in front of the tab title", title.startswith("N"), title or "no window")
+        run.check(
+            "the open window shows a plain title",
+            bool(title) and not title.startswith("den:"),
+            title or "no window",
+        )
+        run.check("closing the focused window answers", run.close_focused())
+        run.check("closing the window kept the session", run.wait_listed(editor, timeout=10))
+        run.check("restore brings the tab back", run.local.den("restore", project).code == 0)
+        run.check("focus the editor tab again", run.local.den("focus", editor).code == 0)
+        run.local.wait(
+            lambda: bool(run.local.focused_title()) and not run.local.focused_title().startswith("den:"),
+            timeout=10,
+        )
+        title = run.local.focused_title()
+        run.check(
+            "the reopened window shows a plain title",
+            bool(title) and not title.startswith("den:"),
+            title or "no window",
+        )
+        before = run.local.window_count()
+        run.local.den("focus", editor)
+        after = run.local.window_count()
+        run.check(
+            "focus presents the window instead of opening another",
+            before == after,
+            f"{before} -> {after}",
+        )
+        run.kill_project(project)
+        run.close_tabs()

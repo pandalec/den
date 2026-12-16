@@ -1,0 +1,215 @@
+"""ERR-04, ROB-01, PNL-01 and CFG-02: skew, churn, the panel socket and colours."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+from common import ROOT
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "den" / "den.toml"
+
+
+def test_err_04_version_skew_and_malformed_input(run):
+    if not run.local.has("socat"):
+        run.skip("needs socat")
+    else:
+        runtime = run.local.prep()["XDG_RUNTIME_DIR"]
+        run.local.run(
+            ["socat", "-", f"UNIX-CONNECT:{runtime}/den.sock"], input="not json\n")
+        run.check("the daemon survives a malformed request", run.local.den("daemon", "status").code == 0)
+    project = run.open_project(run.project_dir("a"))
+    run.check("the project is open", bool(project) and run.wait_listed(project), project)
+    previous = ROOT / "target" / "prev" / "den"
+    if not os.access(previous, os.X_OK):
+        run.skip_mode("no previous release CLI kept aside")
+        if project:
+            run.kill_project(project)
+        return
+    listing = run.local.run([str(previous), "list"])
+    run.check(
+        "the previous CLI lists the sessions of this daemon",
+        listing.code == 0 and ("project" in listing.text or "tool" in listing.text),
+        listing.first(),
+    )
+    status = run.local.run([str(previous), "status", project])
+    run.check(
+        "the previous CLI survives a status request",
+        status.code == 0
+        or any(word in status.text.lower() for word in ("malformed", "protocol", "no status", "no session")),
+        f"exit {status.code}: {status.first()}",
+    )
+    if project:
+        run.kill_project(project)
+
+
+def test_rob_01_many_sessions_and_churn(run):
+    root = run.project_dir("a")
+    project = run.open_project(root)
+    run.check("the project is open", bool(project) and run.wait_listed(project), project)
+    if not project:
+        return
+    opened = 0
+    for index in range(1, 11):
+        if run.local.den("tool", f"t{index}", str(root), "--", "sh", "-c", "sleep 60").code == 0:
+            opened += 1
+    run.check("10 tools opened", opened >= 10, f"{opened} of 10")
+    listed = run.local.wait(lambda: len(run.session_names(project)) >= 11, timeout=10)
+    run.check("all sessions are listed", bool(listed), f"{len(run.session_names(project))} listed")
+    run.kill_project(project)
+    run.check("the project cleaned up", bool(run.local.wait(lambda: not run.session_names(project), timeout=10)))
+
+
+def test_pnl_01_client_socket_operations(run):
+    if not run.cfg.remote or not run.local.has("socat"):
+        run.skip_mode("needs --remote USER@HOST and socat")
+        return
+    directory = f"/home/{run.cfg.remote.split('@')[0]}/proj/panel-{run.cfg.stamp}"
+    run.host.shell(f"mkdir -p '{directory}'")
+    project = run.open_remote_project(directory)
+    run.check("the host's project is drawn here", bool(project), project or "no project")
+    if not project:
+        return
+    members = [
+        row["name"].split("/", 1)[-1]
+        for row in run.local.den_list()
+        if row.get("host") == run.cfg.remote and row.get("name", "").endswith(f"panel-{run.cfg.stamp}")
+    ]
+    run.check("a client socket answers", bool(run.client_socket()), run.client_socket() or "none")
+    if not run.client_socket():
+        return
+    before = run.local.window_count()
+    run.client_request(json.dumps({"op": "close", "project": project}))
+
+    def drawn_tabs() -> list[dict]:
+        return [
+            row
+            for row in run.local.den_list()
+            if row.get("name", "").startswith(project + ":") and row.get("window_alive")
+        ]
+
+    taken_down = run.local.wait(lambda: not drawn_tabs(), timeout=10)
+    drawn = drawn_tabs()
+    run.check("close took the tool tabs down", bool(taken_down) and not drawn, f"{len(drawn)} drawn")
+    reply = run.client_request(
+        json.dumps({"op": "open-project", "project": project, "members": members[:2]})
+    )
+    reopened = run.local.wait(lambda: run.local.window_count() > before, timeout=10)
+    run.check(
+        "open-project brought the members back",
+        bool(reopened),
+        f"{before} -> {run.local.window_count()} members={members[:2]} reply={reply.strip()[:120]}",
+    )
+    first = members[0] if members else project
+    run.client_request(json.dumps({"op": "ensure-tab", "project": project, "session": first}))
+    time.sleep(3)
+    once = run.local.window_count()
+    run.client_request(json.dumps({"op": "ensure-tab", "project": project, "session": first}))
+    time.sleep(3)
+    run.check(
+        "ensure-tab twice added no second window",
+        run.local.window_count() == once,
+        f"{once} -> {run.local.window_count()}",
+    )
+    run.check("the sessions outlive the closed tabs", bool(run.local.den_list()), "no rows")
+    run.local.den("kill", "--project", "--force", project)
+    run.host.shell(f"den kill --project --force '{project}'")
+
+
+def test_cfg_02_config_reload_and_colours(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    path = config_path()
+    saved = path.read_text() if path.exists() else None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('[tab_title]\nmode = "tool"\n')
+        run.check("reload accepts a valid config", run.local.den("config", "reload").code == 0)
+        path.write_text('[wm]\nbackend = "niri"\n')
+        note = run.local.den("config", "reload")
+        run.check("reload notes that wm.backend needs a restart", "note" in note.text.lower(), note.first())
+        directory = f"/home/{run.cfg.remote.split('@')[0]}/proj/tint-{run.cfg.stamp}"
+        run.host.shell(f"mkdir -p '{directory}'")
+        member = run.open_remote_project(directory)
+        run.check("the host's project is drawn here", bool(member), member or "no project")
+        if not member:
+            return
+        path.write_text(f'[remote.colors]\n"{run.cfg.remote}" = "#112233"\n')
+        run.check("reload accepts a per-host colour", run.local.den("config", "reload").code == 0)
+        tinted = run.local.den("remote-attach", run.cfg.remote, member)
+        run.check("the tab of the host is tinted (OSC 11 #112233)", "]11;#112233" in tinted.text, tinted.first())
+        path.write_text('[tab_title]\nmode = "tool"\n')
+        run.local.den("config", "reload")
+        plain = run.local.den("remote-attach", run.cfg.remote, member)
+        run.check("without the entry the tint is gone", "]11;" not in plain.text, plain.first())
+        run.local.den("kill", "--project", "--force", member)
+        run.host.shell(f"den kill --project --force '{member}'")
+    finally:
+        if saved is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(saved)
+        run.local.den("config", "reload")
+
+
+def test_rob_02_budgets_and_viewers(run):
+    if not run.cfg.remote or not run.local.has("socat"):
+        run.skip_mode("needs --remote USER@HOST and socat")
+        return
+    directory = f"/home/{run.cfg.remote.split('@')[0]}/proj/budget-{run.cfg.stamp}"
+    run.host.shell(f"mkdir -p '{directory}'")
+    project = run.open_remote_project(directory)
+    run.check("the host's project is drawn here", bool(project), project or "no name")
+    if not project:
+        return
+    for index in range(1, 8):
+        run.host.shell(
+            f"cd '{directory}' && den tool t{index} -- sh -c 'sleep 300' >/dev/null 2>&1 || true",
+            
+        )
+
+    def rows() -> list[dict]:
+        return [
+            row
+            for row in run.local.den_list()
+            if row.get("host") and row.get("name", "").endswith(f"budget-{run.cfg.stamp}")
+        ]
+
+    if not run.local.wait(lambda: len(rows()) >= 8, timeout=10):
+        run.skip(
+            f"only {len(rows())} member(s) listed: the host refuses den tool for a project "
+            "it does not draw itself (KI-07)"
+        )
+    members = [row["name"].split("/", 1)[-1] for row in rows()][:8]
+    socket = run.client_socket()
+    if not socket or not members:
+        run.skip("no client socket or no member to spend the budget on")
+        run.kill_project(project)
+        return
+    rounds = 60 // max(len(members), 1) + 3
+    refused = 0
+    for _ in range(rounds):
+        reply = run.client_request(
+            json.dumps({"op": "open-project", "project": project, "members": members})
+        )
+        if "too many" in reply.lower():
+            refused += 1
+    run.check(
+        f"the budget refused {refused} of {rounds} requests of {len(members)} member(s)",
+        refused >= 1,
+        f"no refusal after {rounds} requests",
+    )
+    run.check(
+        "the daemon is healthy after the burst",
+        run.local.den("ping").code == 0 and isinstance(run.local.den_json("list", "-j"), list),
+    )
+    run.client_request(json.dumps({"op": "close", "project": project}))
+    run.kill_project(project)
+    run.host.shell(f"den kill --project --force '{project}' >/dev/null 2>&1 || true")
+    # The burst draws a tab per accepted request: they belong to this case.
+    run.close_tabs()

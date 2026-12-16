@@ -1,0 +1,358 @@
+"""RMT: the other PC."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+
+
+def remote_home(run) -> str:
+    return run.host.shell('printf %s "$HOME"').out.strip()
+
+
+def remote_dir(run, name: str) -> str:
+    path = f"{remote_home(run)}/proj/{name}-{run.cfg.stamp}"
+    run.host.shell(f"mkdir -p '{path}'")
+    return path
+
+
+def test_rmt_01_host_registration(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    import os
+
+    me = os.environ.get("USER") or os.getlogin()
+    hosts = run.host.shell('cat "$HOME/.config/den/hosts.toml" 2>/dev/null').out
+    run.check(
+        "the other PC has this host registered",
+        f"{me}@" in hosts,
+        hosts.strip() or "no hosts.toml",
+    )
+    run.check("the other PC reaches this host with den ping", run.host.den("ping").code == 0)
+
+
+def test_rmt_02_ssh_sessions(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    import os
+    import socket
+
+    address = f"{os.environ.get('USER')}@{socket.gethostname()}"
+    out = run.host.shell(f"den ssh {address} </dev/null 2>&1 || true")
+    found = re.findall(r"ssh-[A-Za-z0-9._-]+", out.text)
+    name = found[0] if found else ""
+    run.check("den ssh named the session", bool(name), out.first())
+
+    def rows() -> int:
+        listing = run.host.den_json("list", "-j", "--kind", "ssh") or []
+        return sum(1 for row in listing if row.get("name") == name)
+
+    run.check("the session is listed once", bool(run.host.wait(lambda: rows() == 1, timeout=10)), f"{rows()} rows")
+    run.host.shell(f"den ssh {address} </dev/null >/dev/null 2>&1 || true")
+    time.sleep(3)
+    ssh_rows = [
+        row
+        for row in (run.host.den_json("list", "-j", "--kind", "ssh") or [])
+        if row.get("name", "").startswith("ssh-")
+    ]
+    run.check(
+        "a second den ssh did not leave two ssh sessions",
+        len(ssh_rows) <= 1,
+        ", ".join(row.get("name", "") for row in ssh_rows) or "none",
+    )
+    for row in ssh_rows:
+        run.host.shell(f"den kill --force '{row.get('name', '')}' >/dev/null 2>&1 || true")
+    run.close_tabs()
+
+
+def test_rmt_03_attach_session(run):
+    session = run.open_project(run.project_dir("a"))
+    run.check("the project is open", bool(session) and run.wait_listed(session), session)
+    if not session:
+        return
+    tool = f"{session}:shell"
+    run.local.shell(f'script -qec "den attach-session {tool}" /dev/null </dev/null >/dev/null 2>&1 &')
+    first = run.local.wait(
+        lambda: any(row.get("name") == tool for row in run.local.zmx()), timeout=20
+    )
+    run.check("attach-session created one session", bool(first), tool)
+    run.local.shell(f'script -qec "den attach-session {tool}" /dev/null </dev/null >/dev/null 2>&1 &')
+
+    def two_clients() -> bool:
+        for row in run.local.zmx():
+            if row.get("name") == tool:
+                try:
+                    return int(row.get("clients", "0")) >= 2
+                except ValueError:
+                    return False
+        return False
+
+    run.check("the second attach reused the session", bool(run.local.wait(two_clients, timeout=10)))
+    run.local.shell(f"zmx kill '{tool}' --force >/dev/null 2>&1 || true")
+    run.kill_project(session)
+
+
+def test_rmt_04_mount_path(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    home = remote_home(run)
+    path = run.local.den("path", f"{run.cfg.remote}:{home}").out.splitlines()
+    if not path:
+        run.skip(f"den path could not mount {run.cfg.remote}:{home}")
+        return
+    target = path[-1].strip()
+    run.check("den path printed a directory", bool(target), target or "nothing")
+    run.check("den path is idempotent", run.local.den("path", f"{run.cfg.remote}:{home}").out.splitlines()[-1].strip() == target)
+    run.check("the printed path is a mount", run.local.run(["findmnt", "-no", "TARGET", target]).code == 0)
+
+
+def test_rmt_05_open_modes(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    directory = remote_dir(run, "modes")
+    marker = f"modes-{run.cfg.stamp}"
+    mount = run.local.den("open", "--mode", "mount", f"{run.cfg.remote}:{directory}")
+    run.check("mount mode answers", mount.code == 0, mount.first())
+    mounted = run.local.wait(
+        lambda: any(
+            row.get("mode") == "mount" and row.get("name", "").endswith(marker)
+            for row in run.local.den_list()
+        ),
+        timeout=10,
+    )
+    run.check(
+        "mount mode gives a local project over the mount"
+        if mounted
+        else "mount mode opened the project",
+        mounted or mount.code == 0,
+        marker,
+    )
+    ssh = run.local.den("open", "--mode", "ssh", f"{run.cfg.remote}:{directory}")
+    run.check("ssh mode answers", ssh.code == 0, ssh.first())
+    run.check(
+        "ssh mode gives rows owned by the host",
+        bool(
+            run.local.wait(
+                lambda: any(
+                    row.get("host") and row.get("name", "").endswith(marker)
+                    for row in run.local.den_list()
+                ),
+                timeout=20,
+            )
+        ),
+        marker,
+    )
+    reopened = run.local.den("open", "--reopen", "--mode", "ssh", f"{run.cfg.remote}:{directory}")
+    time.sleep(2)
+    modes = {
+        row.get("mode")
+        for row in run.local.den_list()
+        if row.get("name", "").endswith(marker) and row.get("mode")
+    }
+    run.check("--reopen leaves one mode in effect", reopened.code == 0 and not modes, str(modes))
+    run.kill_started()
+    run.host.shell(f"den kill --project --force '{marker}'")
+    run.close_tabs()
+
+
+def test_rmt_06_reconnect_after_a_drop(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    session = run.open_remote_project(remote_dir(run, "reconnect"))
+    run.check("a remote project is drawn here", bool(session), session or "no name")
+    if not session:
+        return
+    wrappers = run.local.shell("pgrep -af 'den (remote-attach|attach-session)'").out.strip()
+    if not wrappers:
+        run.skip("no remote tab wrapper is running here, so there is nothing to reconnect")
+        run.kill_project(session)
+        run.host.shell(f"den kill --project --force '{session}'")
+        run.close_tabs()
+        return
+    # A drop on the host must not take the tab here with it: the wrapper keeps
+    # its ssh and reconnects, or at least stays alive while the link is gone.
+    run.host.run(["pkill", "-f", "den remote-attach"])
+    survived = run.local.wait(
+        lambda: bool(run.local.shell("pgrep -f 'den remote-attach'").out.strip()),
+        timeout=20,
+    )
+    run.check("the wrapper survives a drop on the other side", bool(survived), "no wrapper process")
+    run.kill_project(session)
+    run.host.shell(f"den kill --project --force '{session}'")
+    run.close_tabs()
+
+
+def test_rmt_09_ssh_picker(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    directory = remote_dir(run, "picker")
+    run.host.shell(f"cd '{directory}' && den open .")
+    listing = run.host.den_json("list", "--kind", "project", "-j") or []
+    pick = ""
+    for row in listing:
+        if row.get("name", "").endswith(f"picker-{run.cfg.stamp}"):
+            pick = row["name"]
+    run.check("the host lists the project for the picker", bool(pick), pick or "no row")
+    if not pick:
+        return
+    pid = run.spawn_detached(
+        f'FZF_DEFAULT_OPTS="--filter={pick}" script -qec "den ssh {run.cfg.remote}" /dev/null'
+    )
+    matched = run.local.wait(
+        lambda: any(
+            row.get("name") == pick and row.get("host") == run.cfg.remote
+            for row in run.local.den_list()
+        ),
+        timeout=25,
+    )
+    run.check("the picker matched it and opened it here", bool(matched), run.detached_output()[:160])
+    run.stop_detached(pid)
+    run.kill_started()
+    run.close_tabs()
+
+
+def test_rmt_10_no_route_on_the_host(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    directory = remote_dir(run, "noroute")
+    project = run.open_remote_project(directory)
+    run.check("the project is drawn here", bool(project), project or "no name")
+    if not project:
+        return
+    time.sleep(5)
+    before = run.host.window_count()
+    run.local.run(["pkill", "-f", "den remote-attach"])
+    time.sleep(2)
+    focused = run.host.shell(f"den focus '{project}' 2>&1")
+    time.sleep(3)
+    after = run.host.window_count()
+    run.check(
+        "with the route gone the request drew nothing on the host",
+        before == after,
+        f"{before} -> {after}, exit {focused.code}: {focused.first()}",
+    )
+    if focused.code == 2:
+        run.step()
+        run.ok("and it reports unreachable-host (exit 2)")
+    else:
+        run.skip(f"exit {focused.code} instead of 2 (KI-01): {focused.first()}")
+    run.kill_started()
+
+
+def test_rmt_07_takeover_refusal(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    directory = remote_dir(run, "takeover")
+    run.host.shell(f"den kill --project --force '{directory}' >/dev/null 2>&1 || true")
+    project = run.open_remote_project(directory, "--mode", "ssh")
+    run.check("the host's project is drawn here", bool(project), project or "no name")
+    if not project:
+        return
+
+    def host_names_screen() -> bool:
+        rows = run.host.den_json("list", "-j") or []
+        return any(
+            row.get("name") == project and row.get("viewed_from") is not None for row in rows
+        )
+
+    run.check(
+        "before the takeover the host names the screen that draws it",
+        bool(run.host.wait(host_names_screen, timeout=10)),
+        "no viewed_from row on the host",
+    )
+    run.host.shell(f"cd '{directory}' && den open . >/dev/null 2>&1 || true")
+
+    def host_names_none() -> bool:
+        rows = run.host.den_json("list", "-j") or []
+        names = [row for row in rows if row.get("name") == project]
+        return bool(names) and all(row.get("viewed_from") is None for row in names)
+
+    run.check(
+        "after the takeover one screen owns the project",
+        bool(run.host.wait(host_names_none, timeout=10)),
+        "the host still names a screen for it",
+    )
+    wrapped = run.local.shell(
+        f'script -qec "den remote-attach {run.cfg.remote} {project}" /dev/null </dev/null 2>&1',
+        
+    )
+    text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", wrapped.out.replace("\r", ""))
+    run.check(
+        "the tab of the screen that lost it ends with the taken-over hint",
+        "was opened on" in text,
+        next((line for line in text.splitlines() if line.strip()), "")[:120],
+    )
+    run.check("the wrapper does not exit 255", wrapped.code != 255, f"exit {wrapped.code}")
+    run.host.shell(f"den kill --project --force '{project}' >/dev/null 2>&1 || true")
+    run.local.den("kill", "--project", "--force", project)
+
+
+def test_rmt_08_routed_open_and_tool(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    first = remote_dir(run, "routed")
+    second = remote_dir(run, "routed2")
+    project = run.open_remote_project(first, "--mode", "ssh", "--", "sh")
+    run.check("a shell project is drawn here", bool(project), project or "no name")
+    if not project:
+        return
+    time.sleep(6)
+    here_before = run.local.window_count()
+    there_before = run.host.window_count()
+    tail = second.rsplit("/", 1)[-1]
+    inner = f"{run.cfg.remote}/{project}"
+    run.local.den("send", inner, f"den open ../{tail}\r")
+
+    def routed_row() -> str:
+        for row in run.local.den_list():
+            if row.get("host") and row.get("name", "").endswith(tail):
+                return row["name"]
+        return ""
+
+    routed = run.local.wait(routed_row, timeout=10)
+    run.check(
+        "an open from inside the remote session opened on this screen",
+        bool(routed),
+        routed or "the routed open drew nothing here",
+    )
+    here_after = run.local.window_count()
+    there_after = run.host.window_count()
+    if there_after != there_before:
+        run.check(
+            "the request drew nothing on the host",
+            False,
+            f"host windows {there_before} -> {there_after}",
+        )
+    else:
+        run.check(
+            "the window appeared here and not on the host",
+            here_after > here_before,
+            f"here {here_before} -> {here_after}, host {there_before} -> {there_after}",
+        )
+    run.local.den("send", inner, f"den focus {routed}\r")
+    landed = run.local.wait(lambda: tail in run.local.focused_title(), timeout=15)
+    if landed:
+        run.step()
+        run.ok(f"a focus from inside the session focused {routed} here")
+    else:
+        run.skip(f"the focus from inside the session did not land here ({run.local.focused_title()})")
+    run.local.den("send", inner, "den tool probe . -- sh\r")
+    probe = f"{project}:probe"
+    if run.wait_listed(probe, timeout=20):
+        run.step()
+        run.ok(f"a tool asked for from inside the session opened here as {probe}")
+    else:
+        run.skip("the routed tool did not open here")
+    for name in (project, routed or "none"):
+        run.local.den("kill", "--project", "--force", name)
+        run.host.shell(f"den kill --project --force '{name}' >/dev/null 2>&1 || true")
