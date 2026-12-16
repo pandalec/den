@@ -11,7 +11,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         let title = crate::token::title_for(&token, &display);
         let attach = match &target.host {
             None => zmx_attach_argv(session, &[], &[], false),
-            Some(host) => ssh_attach_argv(host, session, &[], &[]),
+            Some(host) => {
+                let route = self.route_forward(host).await;
+                let clipboard = self.clipboard_forward(host).await;
+                crate::remote::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref())
+            }
         };
         let argv = crate::terminal::current().new_window_argv(Some(&title), None, &attach);
         self.sessions
@@ -27,15 +31,23 @@ impl<S: Sessions + 'static> Daemon<S> {
         session: &str,
         display: &str,
         dir: Option<&str>,
-        labels: &[(String, String)],
         cmd: &[String],
     ) -> Result<(), ApiError> {
         let address = format!("{host}/{session}");
         let token = self.registry.launch(&address).await?;
         let title = crate::token::title_for(&token, display);
+        let route = self.route_forward(host).await;
+        let clipboard = self.clipboard_forward(host).await;
         let attach = match dir {
-            None => ssh_attach_argv(host, session, labels, cmd),
-            Some(dir) => ssh_open_argv(host, dir, session, labels, cmd),
+            None => crate::remote::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref()),
+            Some(dir) => crate::remote::ssh_open_tab_argv(
+                host,
+                dir,
+                session,
+                route.as_ref(),
+                clipboard.as_ref(),
+                cmd,
+            ),
         };
         let argv = crate::terminal::current().new_window_argv(Some(&title), None, &attach);
         self.sessions

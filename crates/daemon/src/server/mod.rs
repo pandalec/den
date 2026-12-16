@@ -6,7 +6,7 @@ use crate::env::{env_args, env_for};
 use crate::hosts::Hosts;
 use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
-use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv, ssh_open_argv};
+use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv};
 use crate::sessions::{Sessions, ZmxSession, ensure_socket_parents, zmx_attach_argv};
 use crate::status::{StatusTracker, ZmxIpcTailSpawner};
 use crate::sync::LockExt;

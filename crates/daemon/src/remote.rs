@@ -504,6 +504,35 @@ pub fn ssh_tab_argv(
     argv
 }
 
+/// The tab of an ssh-mode open: it lets the host's own den create the project
+/// in `dir` (no window there, `den open` without a tty only restores sessions)
+/// and then attaches that session through the host's den, so the route, the
+/// clipboard forward and `DEN_CLIENT` travel with it. A plain
+/// `cd <dir> && zmx attach` would draw the session without telling the host.
+pub fn ssh_open_tab_argv(
+    host: &str,
+    dir: &str,
+    session: &str,
+    route: Option<&RouteForward>,
+    clipboard: Option<&ClipboardForward>,
+    cmd: &[String],
+) -> Vec<String> {
+    let mut argv = ssh_tab_argv(host, session, route, clipboard);
+    let launcher = if cmd.is_empty() {
+        String::new()
+    } else {
+        let words: Vec<String> = cmd.iter().map(|w| sh_quote(w)).collect();
+        format!(" -- {}", words.join(" "))
+    };
+    if let Some(command) = argv.pop() {
+        argv.push(format!(
+            "cd {} && den open .{launcher} >/dev/null 2>&1; {command}",
+            sh_quote(dir)
+        ));
+    }
+    argv
+}
+
 /// What `den ping --json` on a host reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenProbe {

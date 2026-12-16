@@ -679,12 +679,12 @@ async fn focus_remote_session_reattaches_here_over_ssh() {
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
     let ssh_idx = argv.iter().position(|a| a == "ssh").unwrap();
-    assert!(argv[ssh_idx + 1].starts_with("-o"));
+    assert_eq!(argv[ssh_idx + 1], "-t", "the tab needs a tty, got {argv:?}");
     assert!(argv.contains(&"testhost".to_string()));
     let command = argv.last().unwrap();
-    assert_eq!(
-        command,
-        "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach abcd1234-den"
+    assert!(
+        command.ends_with("attach-session abcd1234-den"),
+        "the tab attaches through the host's den, got {command}"
     );
 }
 
@@ -732,7 +732,7 @@ async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
     let argv = &launches[0];
     assert!(argv.contains(&"ssh".to_string()));
     assert!(
-        argv.last().unwrap().contains("attach --labels 'kind=ssh"),
+        argv.last().unwrap().ends_with("attach-session ssh-testhost"),
         "remote attach command, got {:?}",
         argv.last().unwrap()
     );
@@ -1001,11 +1001,13 @@ async fn open_with_host_path_creates_remote_project() {
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);
     let command = launches[0].last().unwrap();
-    assert_eq!(
-        command,
-        &format!(
-            "cd /home/panda/Git/den && exec env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels kind=project {expected} nvim"
-        )
+    assert!(
+        command.starts_with("cd /home/panda/Git/den && den open . -- nvim"),
+        "the tab lets the host create the project first, got {command}"
+    );
+    assert!(
+        command.ends_with(&format!("attach-session {expected}")),
+        "then attaches it through the host's den, got {command}"
     );
 }
 

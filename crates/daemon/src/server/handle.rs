@@ -260,15 +260,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     if reopen {
                         self.kill_project_sessions(&host, &name).await?;
                     }
-                    self.launch_remote_window(
-                        &host,
-                        &name,
-                        &display,
-                        Some(&remote_path),
-                        &[("kind".to_string(), "project".to_string())],
-                        &argv,
-                    )
-                    .await?;
+                    self.launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
+                        .await?;
                     return Ok(Reply::ok(serde_json::json!({
                         "session": target.address(),
                         "existing": false,
@@ -460,11 +453,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         })));
                     }
                     let host_label = naming::slug(&host);
-                    let labels = vec![
-                        ("kind".to_string(), "ssh".to_string()),
-                        ("host".to_string(), host_label.clone()),
-                    ];
-                    self.launch_remote_window(&host, &name, &host_label, None, &labels, &args)
+                    self.launch_remote_window(&host, &name, &host_label, None, &[])
                         .await?;
                     return Ok(Reply::ok(serde_json::json!({
                         "session": target.address(),
