@@ -138,15 +138,30 @@ impl AsyncRead for IpcTailStream {
     }
 }
 
+/// How long a zmx that accepted but does not answer holds a status tail
+/// before den gives up on it: this runs under the tracker's update lock.
+const SUBSCRIBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Subscribes to the status frames of `session`, with a deadline: a zmx that
+/// accepts the connection and then says nothing must not hold status updates
+/// for every other session.
 pub async fn subscribe_tail(session: &str) -> Option<IpcTailStream> {
-    let mut socket = UnixStream::connect(den_protocol::zmx::session_socket(session)?)
-        .await
-        .ok()?;
-    socket
-        .write_all(&den_protocol::zmx::header(den_protocol::zmx::TAG_TAIL))
-        .await
-        .ok()?;
-    Some(IpcTailStream::new(socket))
+    let path = den_protocol::zmx::session_socket(session)?;
+    let subscribe = async {
+        let mut socket = UnixStream::connect(path).await.ok()?;
+        socket
+            .write_all(&den_protocol::zmx::header(den_protocol::zmx::TAG_TAIL))
+            .await
+            .ok()?;
+        Some(IpcTailStream::new(socket))
+    };
+    match tokio::time::timeout(SUBSCRIBE_WITHIN, subscribe).await {
+        Ok(stream) => stream,
+        Err(_) => {
+            tracing::debug!("no status tail for {session}: zmx did not answer");
+            None
+        }
+    }
 }
 
 #[cfg(test)]

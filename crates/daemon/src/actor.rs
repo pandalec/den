@@ -140,6 +140,9 @@ pub struct RegistryStats {
 pub struct RegistryActor {
     cmd: mpsc::Sender<RegistryCmd>,
     focus_watch: watch::Receiver<Option<WindowId>>,
+    /// Set when the actor is gone, so the loss is reported once instead of
+    /// on every event the daemon would otherwise drop in silence.
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RegistryActor {
@@ -150,6 +153,7 @@ impl RegistryActor {
         let actor = Self {
             cmd: cmd_tx,
             focus_watch: focus_rx,
+            stopped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         let (persist_tx, persist_rx) = mpsc::unbounded_channel();
         tokio::spawn(persist_loop(state_path, persist_rx));
@@ -276,8 +280,24 @@ impl RegistryActor {
         self.focus_watch.clone()
     }
 
+    /// A compositor event the daemon does not wait for. A dead actor drops
+    /// it, and says so once: window state after that is stale, which the
+    /// user has to know about.
+    fn report_stopped(&self, what: &str) {
+        if !self
+            .stopped
+            .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            tracing::error!(
+                "the registry actor is gone: {what} is dropped from now on and window state stays as it is"
+            );
+        }
+    }
+
     pub async fn wm_event(&self, event: WmEvent) {
-        let _ = self.cmd.send(RegistryCmd::Wm(event)).await;
+        if self.cmd.send(RegistryCmd::Wm(event)).await.is_err() {
+            self.report_stopped("a compositor event");
+        }
     }
 
     pub async fn launch(&self, session: &str) -> Result<Token, RegistryStopped> {
@@ -289,12 +309,21 @@ impl RegistryActor {
     }
 
     pub async fn reconcile(&self, windows: Vec<Window>) {
-        let _ = self.cmd.send(RegistryCmd::Reconcile(windows)).await;
+        if self
+            .cmd
+            .send(RegistryCmd::Reconcile(windows))
+            .await
+            .is_err()
+        {
+            self.report_stopped("a reconcile");
+        }
     }
 
     #[cfg(test)]
     pub async fn sweep(&self) {
-        let _ = self.cmd.send(RegistryCmd::Sweep).await;
+        if self.cmd.send(RegistryCmd::Sweep).await.is_err() {
+            self.report_stopped("a sweep");
+        }
     }
 
     pub async fn focus_query(&self, session: &str) -> Result<FocusDecision, RegistryStopped> {
