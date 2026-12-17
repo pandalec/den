@@ -4959,6 +4959,31 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
 }
 
 #[tokio::test]
+async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
+    // `attach_session` sweeps through this, and it has no attached list to
+    // pass: the sweep must not depend on one.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-sweep").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(daemon.viewers.lock().await.len(), 1);
+    attach.kill().unwrap();
+    let _ = attach.wait();
+    daemon.sweep_dead_viewers().await;
+    assert!(daemon.viewers.lock().await.is_empty());
+    assert!(daemon.routes.lock().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
     // The forwards of attached tabs are in memory only, and an upgrade
     // restarts dend while the tabs keep their ssh: their sockets are on disk,

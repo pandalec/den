@@ -449,7 +449,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     ),
                 ));
             }
-            self.viewed_from(&[]).await;
+            self.sweep_dead_viewers().await;
             if self.viewers.lock().await.len() >= MAX_VIEWERS {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
@@ -1069,6 +1069,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         &self,
         attached: &[String],
     ) -> std::collections::HashMap<String, String> {
+        self.live_viewers(attached).await
+    }
+
+    /// The sweep alone, for a caller that has no listing to fill.
+    pub(super) async fn sweep_dead_viewers(&self) {
+        self.live_viewers(&[]).await;
+    }
+
+    async fn live_viewers(&self, attached: &[String]) -> std::collections::HashMap<String, String> {
         let snapshot: Vec<(String, Viewer)> = self
             .viewers
             .lock()
