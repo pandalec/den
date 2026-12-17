@@ -1015,6 +1015,28 @@ pub(crate) fn mask_value(text: &mut String, key: &str, mark: &str) {
     text.replace_range(start..end, mark);
 }
 
+pub(crate) const SESSION_HASH_MARK: &str = "HASH";
+
+/// A project name is `<8 hex>-<slug>` and the hash takes `$HOME` and the
+/// machine key in, so the golden can only carry the marker.
+pub(crate) fn mask_session_hash(text: &mut String, key: &str, suffix: &str) {
+    let needle = format!("\"{key}\": \"");
+    let Some(start) = text.find(&needle).map(|i| i + needle.len()) else {
+        return;
+    };
+    let Some(end) = text[start..].find('"').map(|i| start + i) else {
+        return;
+    };
+    let value = &text[start..end];
+    if !value.ends_with(suffix) {
+        return;
+    }
+    let head = &value[..value.len() - suffix.len()];
+    if head.len() == 8 && head.chars().all(|c| c.is_ascii_hexdigit()) {
+        text.replace_range(start..start + 8, SESSION_HASH_MARK);
+    }
+}
+
 pub(crate) fn ok_shape(label: &str, reply: &Reply) -> String {
     let Reply::Ok(value) = reply else {
         panic!("{label}: expected ok, got {reply:?}");
@@ -1026,6 +1048,8 @@ pub(crate) fn ok_shape(label: &str, reply: &Reply) -> String {
             mask_value(&mut text, "version", PING_VERSION_MARK);
             mask_value(&mut text, "runtime_dir", PING_RUNTIME_DIR_MARK);
         }
+        "open-local" => mask_session_hash(&mut text, "session", "-proj"),
+        "tool" => mask_session_hash(&mut text, "session", "-x:shell"),
         _ => {}
     }
     format!("{label}\n{text}")
@@ -1098,7 +1122,7 @@ restore
 open-local
 {
   "existing": false,
-  "session": "e44b16a9-proj"
+  "session": "HASH-proj"
 }
 config-reload
 {
@@ -1178,7 +1202,7 @@ host-add
 tool
 {
   "existing": false,
-  "session": "152fa4fd-x:shell"
+  "session": "HASH-x:shell"
 }
 attach-session
 {
