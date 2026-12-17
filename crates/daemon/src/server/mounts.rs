@@ -8,7 +8,6 @@ use crate::mount::{self, LEASE};
 use den_protocol::MountState;
 use den_protocol::config::{HostMode, MountRoot};
 use std::path::PathBuf;
-use std::time::Instant;
 
 impl<S: Sessions + 'static> Daemon<S> {
     /// The mode a project of `host` opens in: the flag beats the config,
@@ -52,9 +51,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// `den path` keeps a mount alive without a session for a while, so
     /// `cd $(den path host:~/x)` has something to cd into.
     pub(super) fn keep_mount(&self, host: &str) {
-        self.mount_leases
-            .lock_or_recover()
-            .insert(host.to_string(), Instant::now());
+        self.mount_leases.keep(host);
     }
 
     /// Unmounts the mirrors nothing works on any more, and marks the rest.
@@ -65,7 +62,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             return;
         }
         let root = mount::mount_root();
-        let leases = self.mount_leases.lock_or_recover().clone();
+        let leases = self.mount_leases.snapshot();
         let mut busy: Vec<(PathBuf, String, bool)> = Vec::new();
         {
             let table = self.table.read().await;

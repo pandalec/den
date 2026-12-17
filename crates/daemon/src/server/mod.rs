@@ -26,6 +26,7 @@ use tokio::sync::{RwLock, watch};
 mod clipboard;
 mod handle;
 mod host_registry;
+mod mount_leases;
 mod mounts;
 mod ops;
 mod remote_driven;
@@ -133,9 +134,8 @@ pub struct Daemon<S: Sessions> {
     /// Local ends of the tabs' clipboard forwards (client side): one per
     /// open tab, removed when ssh unsockets it.
     clipboard_forwards: std::sync::Mutex<Vec<String>>,
-    /// Mounts kept alive for `den path` without a session (host -> when it
-    /// was last asked for). In memory only: a lease dies with the daemon.
-    mount_leases: std::sync::Mutex<BTreeMap<String, std::time::Instant>>,
+    /// Mounts kept alive for `den path` without a session.
+    mount_leases: mount_leases::MountLeases,
     /// Serializes `ghostty +new-tab` launches (see `create_tab`).
     tab_launch: tokio::sync::Mutex<()>,
     /// Held across `zmx list` and the table swap, so an older listing can
@@ -261,7 +261,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             clipboard: Arc::new(crate::clipboard::WlClipboard),
             clipboard_sent: std::sync::Mutex::new(None),
             clipboard_forwards: std::sync::Mutex::new(Vec::new()),
-            mount_leases: std::sync::Mutex::new(BTreeMap::new()),
+            mount_leases: mount_leases::MountLeases::default(),
             tab_launch: tokio::sync::Mutex::new(()),
             refreshing: tokio::sync::Mutex::new(()),
             tool_creating: std::sync::Mutex::new(std::collections::HashSet::new()),
