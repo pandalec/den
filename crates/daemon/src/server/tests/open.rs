@@ -312,3 +312,49 @@ async fn open_an_unregistered_host_goes_for_the_mount() {
     );
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let project = naming::project_name_in(
+        Path::new("/home/panda/Git/den"),
+        Some(Path::new("/home/panda")),
+        Some("hostbox"),
+    );
+    let listing: &'static str = Box::leak(
+        format!(
+            "name={project}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\t\
+             kind=project\n"
+        )
+        .into_boxed_str(),
+    );
+    let daemon = remote_daemon(vec![
+        (
+            command,
+            ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+        ),
+        ("zmx", ok_output(listing)),
+    ])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_protocol::config::HostMode::Ssh),
+            reopen: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(
+        value["existing"], false,
+        "--reopen ends the project before it reuses it: {value}"
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "a fresh window is drawn: {launches:?}");
+}

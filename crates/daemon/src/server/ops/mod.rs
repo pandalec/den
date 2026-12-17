@@ -99,6 +99,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 fingerprint,
                 zmx,
             } => host::add(self, user_at_host, fingerprint, zmx).await,
+            Request::HostStatus { user_at_host } => host::status(self, user_at_host).await,
             Request::HostRemove { user_at_host, keep } => {
                 host::remove(self, user_at_host, keep).await
             }

@@ -383,3 +383,96 @@ async fn ssh_on_an_unregistered_host_says_how_to_register_it() {
     };
     assert!(value["hint"].as_str().unwrap().contains("den host add"));
 }
+
+#[tokio::test]
+async fn host_status_reports_the_binary_someone_deleted_by_hand() {
+    let facts = "\
+arch x86_64
+linger yes
+den_present 0
+dend_version dend 0.8.1
+dend_present 1
+zmx_version zmx 0.4.0
+zmx_present 1
+unit_present 1
+unit_active active
+";
+    let daemon = remote_daemon(vec![("sh -s", ok_output(facts))]).await;
+    let reply = ask(
+        &daemon,
+        Request::HostStatus {
+            user_at_host: "testhost".to_string(),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let status: den_protocol::reply::HostStatusReply =
+        serde_json::from_value(value).expect("host status shape");
+    assert!(status.registered);
+    assert_eq!(status.arch.as_deref(), Some("x86_64"));
+    let den = status.items.iter().find(|i| i.item == "den").unwrap();
+    assert_eq!(den.present, "missing");
+    assert!(
+        den.drift
+            .as_deref()
+            .unwrap_or_default()
+            .contains("den host update"),
+        "{den:?}"
+    );
+    let dend = status.items.iter().find(|i| i.item == "dend").unwrap();
+    assert!(dend.drift.is_none(), "{dend:?}");
+    assert_eq!(status.drift, 1, "{status:?}");
+}
+
+#[tokio::test]
+async fn host_status_names_a_version_behind_ours() {
+    let facts = "\
+arch x86_64
+linger yes
+den_version den 0.7.0
+den_present 1
+dend_version dend 0.7.0
+dend_present 1
+zmx_present 1
+unit_present 1
+unit_active active
+";
+    let daemon = remote_daemon(vec![("sh -s", ok_output(facts))]).await;
+    let reply = ask(
+        &daemon,
+        Request::HostStatus {
+            user_at_host: "testhost".to_string(),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let status: den_protocol::reply::HostStatusReply =
+        serde_json::from_value(value).expect("host status shape");
+    let den = status.items.iter().find(|i| i.item == "den").unwrap();
+    assert_eq!(den.version.as_deref(), Some("den 0.7.0"));
+    assert!(
+        den.drift.as_deref().unwrap_or_default().contains("0.7.0"),
+        "{den:?}"
+    );
+}
+
+#[tokio::test]
+async fn host_status_of_an_unreachable_host_is_an_error_not_a_table() {
+    let daemon = remote_daemon(vec![("sh -s", unreachable_output())]).await;
+    let reply = ask(
+        &daemon,
+        Request::HostStatus {
+            user_at_host: "testhost".to_string(),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected an error, got {reply:?}");
+    };
+    assert_eq!(error.code, den_protocol::ErrorCode::UnreachableHost);
+    assert!(error.message.contains("testhost"), "{error:?}");
+}

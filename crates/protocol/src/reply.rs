@@ -184,6 +184,30 @@ pub struct HostAddReply {
     pub zmx_version: Option<String>,
 }
 
+/// One provisioned thing on a host: what den wants there, what is there, and
+/// how the two differ.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostItem {
+    pub item: String,
+    pub wanted: String,
+    pub present: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostStatusReply {
+    pub host: String,
+    #[serde(default)]
+    pub registered: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+    pub items: Vec<HostItem>,
+    pub drift: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostRemoveReply {
     pub host: String,

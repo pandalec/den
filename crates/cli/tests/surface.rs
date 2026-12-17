@@ -89,6 +89,11 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
             r#"{"host":null,"session":"abcd1234-den"}"#,
         ),
         (
+            "host-status",
+            &["host", "status", "testhost"],
+            r#"{"arch":"x86_64","drift":1,"host":"testhost","items":[{"drift":"`den host update testhost` puts it back","item":"den","present":"missing","wanted":"0.8.1"},{"item":"dend","present":"installed","version":"dend 0.8.1","wanted":"0.8.1"},{"item":"unit","present":"active","wanted":"den.service"},{"item":"linger","present":"on","wanted":"on"},{"item":"arch","present":"x86_64","wanted":"x86_64"}],"registered":true}"#,
+        ),
+        (
             "attach",
             &["attach", "abcd1234-den"],
             r#"{"host":null,"session":"abcd1234-den"}"#,
@@ -221,6 +226,16 @@ protocol 1 - den VERSION - compositor yes - caps draw, zmx, tools, user-session 
 code 0
 --stdout--
 focused abcd1234-den
+--stderr--
+### host-status
+code 1
+--stdout--
+testhost [x86_64]
+  den     want VERSION  have missing: `den host update testhost` puts it back
+  dend    want VERSION  have installed (dend VERSION)
+  unit    want den.service  have active
+  linger  want on  have on
+  arch    want x86_64  have x86_64
 --stderr--
 ### attach
 code 0

@@ -194,6 +194,10 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zmx: Option<String>,
     },
+    /// What a host has against what `host-add` would put there.
+    HostStatus {
+        user_at_host: String,
+    },
     /// Forget a host and, unless `keep`, undo what `host-add` put there.
     HostRemove {
         user_at_host: String,

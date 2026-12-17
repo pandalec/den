@@ -241,6 +241,24 @@ den kill --project panda@server/<project>   # that project and all its tools
 it whether or not it is on the PATH of a login shell. If you want to type `den`
 in a shell on the server yourself, put `~/.local/bin` on that shell's PATH.
 
+`den host status [user@host]` is the other direction: one row per provisioned
+item, what den wants there, what the host has, and what differs. A host you
+deleted `~/.local/bin/den` on by hand shows it, and `den host update <host>`
+puts it back (`update` is `add` again, without the host key question when the
+key is already pinned). With no host it reports every registered one, and the
+exit code is non-zero while anything drifted, so a script can gate on it:
+
+```bash
+den host status panda@server
+# panda@server [x86_64]
+#   den     want 0.8.1  have missing: `den host update panda@server` puts it back
+#   dend    want 0.8.1  have installed (dend 0.8.1)
+#   zmx     want installed  have installed (zmx 0.4.0)
+#   unit    want den.service  have active
+#   linger  want on  have on
+#   arch    want x86_64  have x86_64
+```
+
 `den host remove <user@host>` undoes step 6 first: it stops and disables the
 unit, deletes the files it recorded as its own (den, dend, zmx and the terminfo
 entry it pushed), turns linger off again if add turned it on, and leaves

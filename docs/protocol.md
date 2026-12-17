@@ -36,6 +36,7 @@ marked optional.
 | `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |
 | `status`        | `session`?                                                                | idle / working / blocked state of tool sessions                       |
 | `host-add`      | `user_at_host`, `fingerprint`?                                            | register and provision a remote host                                  |
+| `host-status`   | `user_at_host`                                                            | what a host has against what `host-add` would put there: one row per item, one ssh round trip |
 | `dirs`          | -                                                                         | folder scan for pickers                                               |
 | `send`          | `session`, `text`?                                                        | type text into a session                                              |
 | `capture`       | `session`, `screen`? (bool), `format`? (`vt` or `html`)                   | scrollback or screen dump                                             |
@@ -86,6 +87,7 @@ The payload of `ok` depends on the op:
 | `kill`                | `{"killed": [...]}`                                                                                                                |
 | `status`              | without `session`: `{"<session>": "<status>"}`; with: `{"session", "status"}`                                                      |
 | `host-add`            | `{"host", "registered", "linger", "zmx_pushed", "terminfo_pushed", "warnings"}`                                                    |
+| `host-status`         | `{"host", "registered", "arch"?, "items": [{"item", "wanted", "present", "version"?, "drift"?}], "drift"}`; `drift` counts the items with a `drift`, and a caller gates on it being 0 |
 | `dirs`                | `{"dirs": [...]}`                                                                                                                  |
 | `send`                | `{"sent": true}`                                                                                                                   |
 | `capture`             | `{"capture": "<text>"}`                                                                                                            |

@@ -555,3 +555,63 @@ def test_rmt_13_registered_host_without_den_is_a_plain_shell(run):
         shell.code == 0,
         shell.text[:200],
     )
+
+
+def test_rmt_14_host_status_reports_drift_and_update_fixes_it(run):
+    """den host status is the third verb: what is there against what add wants.
+
+    A server whose den somebody deleted by hand shows the row, `den host update`
+    puts it back, and the second status is clean.
+    """
+    if not run.cfg.headless:
+        run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
+        return
+    bare = run.cfg.headless_machine
+    address = run.cfg.headless
+    hostname = address.rsplit("@", 1)[-1]
+    home = bare.shell('printf %s "$HOME"').out.strip()
+    den = f"{home}/.local/bin/den"
+    run.local.shell(f"ssh-keygen -R {hostname} >/dev/null 2>&1; rm -f ~/.ssh/known_hosts.old")
+    scanned = run.local.shell(
+        f"ssh -o StrictHostKeyChecking=accept-new {address} true; "
+        f"ssh-keyscan -t ed25519 {hostname} 2>/dev/null | ssh-keygen -lf - | awk '{{print $2}}'"
+    ).out.strip()
+    fingerprint = scanned.splitlines()[-1] if scanned else ""
+    if "yes" not in bare.shell(f"test -x {den} && echo yes || echo no").out:
+        added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
+        run.check("the host was registered and provisioned", added.code == 0, added.text)
+
+    status = run.local.den("host", "status", address)
+    run.check(
+        "host status names every provisioned item",
+        status.code in (0, 1)
+        and all(
+            word in status.out
+            for word in ("den", "dend", "zmx", "unit", "linger", "arch")
+        ),
+        status.text[:400],
+    )
+
+    deleted = bare.shell(f"rm -f {den} && test -x {den} || echo gone")
+    run.check("the server's den is gone by hand", "gone" in deleted.out, deleted.text)
+    drift = run.local.den("host", "status", address)
+    den_row = next(
+        (line for line in drift.out.splitlines() if line.strip().startswith("den ")),
+        "",
+    )
+    run.check(
+        "host status shows the drift and fails",
+        drift.code == 1 and "missing" in den_row and "host update" in den_row,
+        drift.text[:400],
+    )
+
+    updated = run.local.den("host", "update", address, "--fingerprint", fingerprint)
+    run.check("den host update re-applies the install", updated.code == 0, updated.text[:400])
+    again = run.local.den("host", "status", address)
+    run.check(
+        "the second status has no drift on den and exits 0",
+        again.code == 0
+        and "missing" not in again.out
+        and bare.shell(f"test -x {den} && echo yes || echo no").out.strip() == "yes",
+        again.text[:400],
+    )

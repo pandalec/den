@@ -141,6 +141,61 @@ pub struct ProvisionInfo {
     pub warnings: Vec<String>,
 }
 
+/// What a host has now, as one ssh round trip answers it: the facts
+/// `host-status` compares against what `host-add` would put there.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostFacts {
+    pub arch: Option<String>,
+    pub linger: Option<bool>,
+    pub den_present: bool,
+    pub den_version: Option<String>,
+    pub dend_present: bool,
+    pub dend_version: Option<String>,
+    pub zmx_present: bool,
+    pub zmx_version: Option<String>,
+    pub unit_present: bool,
+    pub unit_active: Option<bool>,
+    /// Whether the host has this terminal's terminfo entry; `None` when den
+    /// has no entry of its own to look for.
+    pub terminfo: Option<bool>,
+}
+
+impl HostFacts {
+    /// Reads the key/value lines the probe script prints; anything else is
+    /// ignored, so a host that answers partly still reports what it answered.
+    pub fn parse(text: &str, terminfo_asked: bool) -> Self {
+        let mut facts = HostFacts::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            let value = value.trim();
+            let flag = match value {
+                "1" | "yes" | "true" => Some(true),
+                "0" | "no" | "false" => Some(false),
+                _ => None,
+            };
+            match key {
+                "arch" if !value.is_empty() => facts.arch = Some(value.to_string()),
+                "linger" => facts.linger = flag,
+                "den_present" => facts.den_present = flag == Some(true),
+                "den_version" if !value.is_empty() => facts.den_version = Some(value.to_string()),
+                "dend_present" => facts.dend_present = flag == Some(true),
+                "dend_version" if !value.is_empty() => facts.dend_version = Some(value.to_string()),
+                "zmx_present" => facts.zmx_present = flag == Some(true),
+                "zmx_version" if !value.is_empty() => facts.zmx_version = Some(value.to_string()),
+                "unit_present" => facts.unit_present = flag == Some(true),
+                "unit_active" if !value.is_empty() => {
+                    facts.unit_active = Some(value == "active");
+                }
+                "terminfo" if terminfo_asked => facts.terminfo = flag,
+                _ => {}
+            }
+        }
+        facts
+    }
+}
+
 /// What `host-remove` took off a host, and what it left because it was there
 /// before `host-add` ran.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1263,6 +1318,43 @@ impl SshTransport {
             )),
         }
         install
+    }
+
+    /// What the host has now, in one round trip: `host-status` compares it
+    /// with what [`Self::provision`] would put there. A host that answers only
+    /// partly still reports the parts it answered, so a missing binary reads as
+    /// missing rather than as an unreachable host.
+    pub async fn facts(
+        &self,
+        host: &str,
+        terminfo: Option<&str>,
+    ) -> Result<HostFacts, RemoteError> {
+        let terminfo_line = match terminfo {
+            Some(name) => format!(
+                "if infocmp {} >/dev/null 2>&1; then echo terminfo 1; else echo terminfo 0; fi\n",
+                sh_quote(name)
+            ),
+            None => String::new(),
+        };
+        let script = format!(
+            r#"echo "arch $(uname -m)"
+echo "linger $(loginctl show-user "$USER" --property=Linger 2>/dev/null | cut -d= -f2)"
+echo "den_version $([ -x "$HOME/.local/bin/den" ] && "$HOME/.local/bin/den" --version 2>&1 | head -1)"
+echo "dend_version $([ -x "$HOME/.local/bin/dend" ] && "$HOME/.local/bin/dend" --version 2>&1 | head -1)"
+echo "zmx_version $([ -e "$HOME/.local/bin/zmx" ] && "$HOME/.local/bin/zmx" version 2>&1 | head -1)"
+if [ -e "$HOME/.local/bin/den" ]; then echo "den_present 1"; else echo "den_present 0"; fi
+if [ -e "$HOME/.local/bin/dend" ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
+if [ -e "$HOME/.local/bin/zmx" ]; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
+if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
+echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
+{terminfo_line}"#
+        );
+        let output = self
+            .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
+            .await
+            .map_err(|e| RemoteError::Unreachable(e.message().to_string()))?;
+        let facts = HostFacts::parse(&stdout_string(&output), terminfo.is_some());
+        Ok(facts)
     }
 
     /// Takes back what [`Self::provision`] recorded in the manifest: its unit,
@@ -2844,6 +2936,35 @@ mod tests {
         .unwrap();
         assert_eq!(spanning.protocol_range(), "1-2");
         assert!(spanning.speaks_our_protocol());
+    }
+
+    #[test]
+    fn host_facts_are_read_from_the_keys_the_probe_prints() {
+        let text = "\
+arch aarch64
+linger yes
+den_version den 0.8.1
+dend_version dend 0.8.1
+zmx_version zmx 0.4.0
+den_present 1
+dend_present 1
+zmx_present 1
+unit_present 1
+unit_active active
+terminfo 0
+";
+        let facts = HostFacts::parse(text, true);
+        assert_eq!(facts.arch.as_deref(), Some("aarch64"));
+        assert_eq!(facts.linger, Some(true));
+        assert_eq!(facts.den_version.as_deref(), Some("den 0.8.1"));
+        assert_eq!(facts.zmx_version.as_deref(), Some("zmx 0.4.0"));
+        assert!(facts.unit_present);
+        assert_eq!(facts.unit_active, Some(true));
+        assert_eq!(facts.terminfo, Some(false));
+        let quiet = HostFacts::parse("unit_active inactive\n", false);
+        assert_eq!(quiet.unit_active, Some(false));
+        assert_eq!(quiet.terminfo, None, "not asked, not answered");
+        assert!(!quiet.den_present);
     }
 
     #[test]

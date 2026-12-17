@@ -579,6 +579,37 @@ but no focus event followed`; with the output on the same command succeeds.
 - Automated: `RMT-12` in `scripts/den_test/cases/test_rmt.py`, run with
   `--remote panda@den-b --headless panda@den-c`.
 
+#### RMT-13 a registered host without den - `auto+headless`
+
+- Objective: a host that answers ssh but runs no den is a plain shell with a
+  reason, not a window that dies with `env: ...: No such file or directory`.
+- Preparation: `den-c` as RMT-12 leaves it, registered on `den-a`, with
+  `~/.local/bin/den` deleted by hand.
+- Procedure: `den ssh panda@den-c`; then `den ssh panda@den-c --plain`.
+- Expected: the first answers with a hint that names `den host add`, runs no
+  `den` on the host, and the tab stays open; the second is a plain shell.
+- Pass: no `env:` error on either screen, both exit 0, the hint names the way
+  back.
+- Automated: `RMT-13` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--remote panda@den-b --headless panda@den-c`.
+
+#### RMT-14 host status and update - `auto+headless`
+
+- Objective: the third direction of provisioning - what the host has against
+  what `den host add` would put there - is readable, and fixing it is one
+  command.
+- Preparation: `den-c` provisioned by `den host add` (RMT-12/RMT-13 leave it
+  registered).
+- Procedure: `den host status panda@den-c`; `rm ~/.local/bin/den` there; `den
+  host status` again; `den host update panda@den-c`; `den host status` again.
+- Expected: the first lists one row per item (den, dend, zmx, unit, linger,
+  arch) and is clean; the second names den as missing, points at `den host
+  update`, and exits 1; the update exits 0; the third is clean again and the
+  binary runs there (`test -x`).
+- Pass: the four commands behave as above and every row is on the screen.
+- Automated: `RMT-14` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--remote panda@den-b --headless panda@den-c`.
+
 ### 4.10 CLP
 
 #### CLP-01 text stays with the terminal - `auto`

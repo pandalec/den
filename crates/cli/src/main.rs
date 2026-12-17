@@ -3,6 +3,8 @@ mod client;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use client::{events_stream, exit_code, print_reply, request};
+use den_protocol::DaemonStatusInfo;
+use den_protocol::reply::HostStatusReply;
 use den_protocol::{CaptureFormat, ErrorCode, Reply, Request};
 use std::io::{IsTerminal, Read, Write};
 
@@ -171,6 +173,25 @@ enum HostCommand {
         #[arg(long, value_name = "PATH")]
         zmx: Option<std::path::PathBuf>,
     },
+    /// Show what a host has against what `add` would put there; no host means
+    /// every registered one
+    Status {
+        user_at_host: Option<String>,
+        #[arg(short, long)]
+        json: bool,
+    },
+    /// Re-apply the install on a host: what `add` does, again
+    Update {
+        user_at_host: String,
+        /// Accept this host key (SHA256:...) without asking; required when
+        /// stdin is not a terminal
+        #[arg(long)]
+        fingerprint: Option<String>,
+        /// Copy this zmx binary instead of letting the host fetch its own
+        /// release (an own build, or a host without internet access)
+        #[arg(long, value_name = "PATH")]
+        zmx: Option<std::path::PathBuf>,
+    },
     /// Take back what `add` installed there and forget the host
     Remove {
         user_at_host: String,
@@ -259,6 +280,21 @@ impl Command {
             Command::Host {
                 command:
                     HostCommand::Add {
+                        user_at_host,
+                        fingerprint,
+                        zmx,
+                    },
+            } => done(run_host_add(
+                user_at_host,
+                fingerprint.as_deref(),
+                zmx.as_deref(),
+            )),
+            Command::Host {
+                command: HostCommand::Status { user_at_host, json },
+            } => done(run_host_status(user_at_host.as_deref(), *json)),
+            Command::Host {
+                command:
+                    HostCommand::Update {
                         user_at_host,
                         fingerprint,
                         zmx,
@@ -1333,6 +1369,109 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
             eprintln!("den: {}", error.message);
             std::process::ExitCode::from(error.exit_code())
         }
+    }
+}
+
+/// `den host status`: one row per provisioned item, the drift next to it, and
+/// a non-zero exit when anything drifted, so a script can gate on it.
+fn run_host_status(user_at_host: Option<&str>, json: bool) -> std::process::ExitCode {
+    let hosts = match user_at_host {
+        Some(host) => vec![host.to_string()],
+        None => match request(Request::DaemonStatus) {
+            Ok(Reply::Ok(value)) => serde_json::from_value::<DaemonStatusInfo>(value)
+                .map(|status| status.hosts.into_iter().map(|h| h.host).collect())
+                .unwrap_or_default(),
+            Ok(Reply::Err(error)) => {
+                eprintln!("den: {}", error.message);
+                return std::process::ExitCode::from(error.exit_code());
+            }
+            Err(message) => {
+                eprintln!("den: {message}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+    };
+    if hosts.is_empty() {
+        eprintln!("den: no hosts registered: `den host add USER@HOST`");
+        return std::process::ExitCode::FAILURE;
+    }
+    let mut drifted = false;
+    for host in hosts {
+        match request(Request::HostStatus {
+            user_at_host: host.clone(),
+        }) {
+            Ok(reply) => {
+                let Reply::Ok(value) = &reply else {
+                    print_reply(&reply, json);
+                    return std::process::ExitCode::FAILURE;
+                };
+                if json {
+                    print_reply(&reply, true);
+                    continue;
+                }
+                let Ok(status) = serde_json::from_value::<HostStatusReply>(value.clone()) else {
+                    print_reply(&reply, false);
+                    continue;
+                };
+                print_host_status(&status);
+                drifted |= status.drift > 0;
+            }
+            Err(message) => {
+                eprintln!("den: {message}");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+    if drifted {
+        std::process::ExitCode::FAILURE
+    } else {
+        std::process::ExitCode::SUCCESS
+    }
+}
+
+fn print_host_status(status: &HostStatusReply) {
+    let state = if status.registered {
+        ""
+    } else {
+        " (not registered)"
+    };
+    let arch = status
+        .arch
+        .as_deref()
+        .map(|arch| format!(" [{arch}]"))
+        .unwrap_or_default();
+    println!("{}{arch}{state}", status.host);
+    let width = status
+        .items
+        .iter()
+        .map(|item| item.item.len())
+        .max()
+        .unwrap_or(0);
+    for item in &status.items {
+        let version = item
+            .version
+            .as_deref()
+            .map(|v| format!(" ({v})"))
+            .unwrap_or_default();
+        match &item.drift {
+            Some(drift) => println!(
+                "  {:width$}  want {}  have {}{version}: {drift}",
+                item.item,
+                item.wanted,
+                item.present,
+                width = width
+            ),
+            None => println!(
+                "  {:width$}  want {}  have {}{version}",
+                item.item,
+                item.wanted,
+                item.present,
+                width = width
+            ),
+        }
+    }
+    if status.drift == 0 {
+        println!("  no drift");
     }
 }
 

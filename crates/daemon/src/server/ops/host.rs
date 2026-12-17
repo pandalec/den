@@ -2,7 +2,7 @@
 
 use super::super::support::check_host;
 use super::super::*;
-use den_protocol::reply::{HostAddReply, HostRemoveReply};
+use den_protocol::reply::{HostAddReply, HostItem, HostRemoveReply, HostStatusReply};
 
 pub(super) async fn add<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -125,4 +125,156 @@ async fn deregister<S: Sessions + 'static>(
         let _ = daemon.host_state.host_watch.send(list);
     }
     Ok(removed)
+}
+
+/// `den host status`: what the host has against what `add` would put there.
+/// One ssh round trip carries every fact, so a host of a dozen items is one
+/// connection and a plan the user can read.
+pub(super) async fn status<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    user_at_host: String,
+) -> Result<Reply, ApiError> {
+    check_host(&user_at_host)?;
+    let registered = daemon.host_state.hosts.read().await.contains(&user_at_host);
+    let terminfo = crate::terminal::current().terminfo();
+    let facts = daemon
+        .host_state
+        .remotes
+        .facts(&user_at_host, terminfo)
+        .await
+        .map_err(|e| {
+            ApiError::new(
+                ErrorCode::UnreachableHost,
+                format!("{user_at_host} does not answer over ssh: {}", e.message()),
+            )
+        })?;
+    let local_version = env!("CARGO_PKG_VERSION");
+    let mut items = Vec::new();
+    items.push(binary_item(
+        "den",
+        local_version,
+        facts.den_present,
+        facts.den_version.as_deref(),
+        &user_at_host,
+    ));
+    items.push(binary_item(
+        "dend",
+        local_version,
+        facts.dend_present,
+        facts.dend_version.as_deref(),
+        &user_at_host,
+    ));
+    items.push(HostItem {
+        item: "zmx".to_string(),
+        wanted: "installed".to_string(),
+        present: if facts.zmx_present {
+            "installed"
+        } else {
+            "missing"
+        }
+        .to_string(),
+        version: facts.zmx_version.clone(),
+        drift: (!facts.zmx_present)
+            .then(|| format!("`den host add {user_at_host}` fetches it there")),
+    });
+    if let Some(name) = terminfo {
+        items.push(HostItem {
+            item: "terminfo".to_string(),
+            wanted: name.to_string(),
+            present: match facts.terminfo {
+                Some(true) => "there".to_string(),
+                Some(false) => "missing".to_string(),
+                None => "unknown".to_string(),
+            },
+            version: None,
+            drift: (facts.terminfo == Some(false))
+                .then(|| format!("`den host add {user_at_host}` writes it")),
+        });
+    }
+    items.push(HostItem {
+        item: "unit".to_string(),
+        wanted: "den.service".to_string(),
+        present: match (facts.unit_present, facts.unit_active) {
+            (false, _) => "missing",
+            (true, Some(true)) => "active",
+            (true, Some(false)) => "inactive",
+            (true, None) => "installed",
+        }
+        .to_string(),
+        version: None,
+        drift: match (facts.unit_present, facts.unit_active) {
+            (false, _) => Some(format!(
+                "nothing starts dend there: `den host add {user_at_host}`"
+            )),
+            (true, Some(false)) => Some(format!(
+                "installed but not running: `systemctl --user start den.service` on {user_at_host}, \
+                 or `den host update {user_at_host}`"
+            )),
+            _ => None,
+        },
+    });
+    items.push(HostItem {
+        item: "linger".to_string(),
+        wanted: "on".to_string(),
+        present: match facts.linger {
+            Some(true) => "on",
+            Some(false) => "off",
+            None => "unknown",
+        }
+        .to_string(),
+        version: None,
+        drift: (facts.linger == Some(false))
+            .then(|| format!("dend dies with your last logout: `den host add {user_at_host}`")),
+    });
+    let local_arch = std::env::consts::ARCH.to_string();
+    let arch = facts.arch.clone();
+    items.push(HostItem {
+        item: "arch".to_string(),
+        wanted: local_arch.clone(),
+        present: arch.clone().unwrap_or_else(|| "unknown".to_string()),
+        version: None,
+        drift: match &arch {
+            Some(arch) if arch != &local_arch => Some(format!(
+                "{arch} there, {local_arch} here: this machine's binaries cannot run there"
+            )),
+            _ => None,
+        },
+    });
+    let drift = items.iter().filter(|item| item.drift.is_some()).count();
+    Ok(Reply::ok(HostStatusReply {
+        host: user_at_host,
+        registered,
+        arch,
+        items,
+        drift,
+    }))
+}
+
+fn binary_item(
+    name: &str,
+    local_version: &str,
+    present: bool,
+    version: Option<&str>,
+    host: &str,
+) -> HostItem {
+    let reported = version.map(|line| line.trim().to_string());
+    let version_number = reported
+        .as_deref()
+        .and_then(|line| line.split_whitespace().last())
+        .map(str::to_string);
+    let drift = match (&reported, present) {
+        (None, _) => Some(format!("`den host update {host}` puts it back")),
+        (Some(_), _) if version_number.as_deref() == Some(local_version) => None,
+        (Some(_), _) => Some(format!(
+            "{} there, {local_version} here: `den host update {host}`",
+            version_number.as_deref().unwrap_or("an unknown version")
+        )),
+    };
+    HostItem {
+        item: name.to_string(),
+        wanted: local_version.to_string(),
+        present: if present { "installed" } else { "missing" }.to_string(),
+        version: reported,
+        drift,
+    }
 }
