@@ -40,7 +40,7 @@ pub struct Entry {
 #[derive(Debug, Clone)]
 struct Pending {
     session: String,
-    deadline: u64,
+    expires_at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,7 +145,7 @@ impl Registry {
             token,
             Pending {
                 session: session.to_string(),
-                deadline: now + GRACE_WINDOW_MS,
+                expires_at_ms: now + GRACE_WINDOW_MS,
             },
         );
         let window = self.entries.get(session).and_then(|e| e.window);
@@ -222,7 +222,7 @@ impl Registry {
     pub fn sweep_expired(&mut self, now: u64) {
         let mut newly_expired: Vec<(Token, Pending)> = Vec::new();
         self.pending.retain(|token, p| {
-            if p.deadline < now {
+            if p.expires_at_ms < now {
                 newly_expired.push((*token, p.clone()));
                 false
             } else {
@@ -278,7 +278,7 @@ impl Registry {
         self.expired.retain(|_, p| live(&p.session));
     }
 
-    pub fn focus(&self, session: &str) -> FocusDecision {
+    pub fn focus_decision_for(&self, session: &str) -> FocusDecision {
         match self.entries.get(session) {
             Some(e) => match e.window {
                 Some(id) => FocusDecision::FocusWindow(id),
@@ -319,7 +319,7 @@ mod tests {
         let (_, title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(7, &title)));
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(7))
         );
         assert_eq!(events.len(), 1);
@@ -332,14 +332,14 @@ mod tests {
         r.on_event(&WmEvent::Opened(window(5, &first)));
         let (_, second) = launched(&mut r, "abcd1234-proj");
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5)),
             "a second launch must not forget the window that is still open"
         );
         let events = r.on_event(&WmEvent::Opened(window(6, &second)));
         assert_eq!(events.len(), 1);
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(6))
         );
     }
@@ -350,7 +350,7 @@ mod tests {
         let (_, title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(9, &title)));
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(9))
         );
         assert_eq!(events.len(), 1);
@@ -365,7 +365,7 @@ mod tests {
         let events = r.on_event(&WmEvent::Opened(window(3, &title)));
         assert_eq!(events.len(), 1);
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(3))
         );
     }
@@ -378,7 +378,7 @@ mod tests {
         let summary = r.reconcile(&[window(3, &title)]);
         assert_eq!(summary.late_matched, 1);
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(3))
         );
     }
@@ -389,7 +389,10 @@ mod tests {
         launched(&mut r, "abcd1234-proj");
         r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
         assert_eq!(r.expired.len(), 1);
-        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
     }
 
     #[test]
@@ -399,10 +402,13 @@ mod tests {
         let (_, fresh_title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(4, &stale_title)));
         assert!(events.is_empty(), "abandoned launch must not correlate");
-        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
         r.on_event(&WmEvent::Opened(window(5, &fresh_title)));
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
         r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
@@ -431,7 +437,10 @@ mod tests {
                 session: "abcd1234-proj".to_string()
             }]
         );
-        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
     }
 
     #[test]
@@ -441,7 +450,7 @@ mod tests {
         r.on_event(&WmEvent::Opened(window(5, &title)));
         r.on_event(&WmEvent::Opened(window(5, "fish")));
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
     }
@@ -463,14 +472,17 @@ mod tests {
             }
         );
         assert_eq!(
-            r.focus("aaaa1111-one"),
+            r.focus_decision_for("aaaa1111-one"),
             FocusDecision::FocusWindow(WindowId(1))
         );
         let summary = r.reconcile(&[window(2, &t2)]);
         assert_eq!(summary.lost, 1);
-        assert_eq!(r.focus("aaaa1111-one"), FocusDecision::Reattach);
         assert_eq!(
-            r.focus("bbbb2222-two"),
+            r.focus_decision_for("aaaa1111-one"),
+            FocusDecision::Reattach
+        );
+        assert_eq!(
+            r.focus_decision_for("bbbb2222-two"),
             FocusDecision::FocusWindow(WindowId(2))
         );
     }
@@ -484,7 +496,10 @@ mod tests {
             "den:00000000000000000000000000000000 fake",
         )));
         assert!(events.is_empty());
-        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
     }
 
     #[test]
@@ -501,11 +516,14 @@ mod tests {
             }]
         );
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(8))
         );
         r.on_event(&WmEvent::Snapshot(vec![]));
-        assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
         assert_eq!(r.focused(), None);
     }
 
@@ -530,7 +548,7 @@ mod tests {
         let new_title = format!("{title} [build]");
         r.on_event(&WmEvent::Opened(window(5, &new_title)));
         assert_eq!(
-            r.focus("abcd1234-proj"),
+            r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
     }
@@ -559,7 +577,7 @@ mod tests {
         let json = serde_json::to_string(&r).unwrap();
         let back: Registry = serde_json::from_str(&json).unwrap();
         assert_eq!(
-            back.focus("abcd1234-proj"),
+            back.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
     }

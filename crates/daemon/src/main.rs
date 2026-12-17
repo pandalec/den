@@ -3,9 +3,9 @@ use den_daemon::bus::EventBus;
 use den_daemon::config::Config;
 use den_daemon::coupler::{Coupler, NiriCoupler};
 use den_daemon::hosts::{Hosts, hosts_path};
-use den_daemon::remote::SshRemotes;
 use den_daemon::server::{Daemon, serve};
-use den_daemon::sessions::{Sessions, ZmxSessions};
+use den_daemon::sessions::{Sessions, ZmxCli};
+use den_daemon::ssh::SshTransport;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -55,7 +55,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let bus = EventBus::default();
-    let registry = RegistryActor::spawn(state_path(), bus.clone()).await;
+    let registry = RegistryActor::start(state_path(), bus.clone()).await;
     let hosts = Hosts::load(&hosts_path()).map_err(|e| {
         format!(
             "hosts {}: {e} (fix the file or move it away)",
@@ -71,9 +71,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let sessions: Arc<ZmxSessions> = Arc::new(ZmxSessions);
+    let sessions: Arc<ZmxCli> = Arc::new(ZmxCli);
     let initial = sessions.list().await.unwrap_or_default();
-    let daemon: Arc<Daemon<ZmxSessions>> = Arc::new(Daemon::new(
+    let daemon: Arc<Daemon<ZmxCli>> = Arc::new(Daemon::new(
         coupler.clone(),
         sessions.clone(),
         registry.clone(),
@@ -84,7 +84,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         initial,
         bus,
         den_daemon::server::HostRegistry::new(
-            SshRemotes::new(),
+            SshTransport::new(),
             tokio::sync::RwLock::new(hosts),
             hosts_path(),
             host_tx,
@@ -138,7 +138,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         daemon_for_shutdown.shutdown.stop();
     });
 
-    den_daemon::fsutil::ensure_private_dir(&den_daemon::remote::ssh_cache_dir()).ok();
+    den_daemon::fsutil::ensure_private_dir(&den_daemon::ssh::ssh_cache_dir()).ok();
     let mut host_rx = host_rx;
     let daemon_for_hosts = daemon.clone();
     tokio::spawn(async move {

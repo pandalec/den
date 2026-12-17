@@ -7,14 +7,14 @@ pub struct TabLauncher {
     /// Held across one launch, and only around the launch itself.
     launch: tokio::sync::Mutex<()>,
     /// Names whose tab is being created right now.
-    creating: std::sync::Mutex<std::collections::HashSet<String>>,
+    tabs_in_flight: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for TabLauncher {
     fn default() -> Self {
         Self {
             launch: tokio::sync::Mutex::new(()),
-            creating: std::sync::Mutex::new(std::collections::HashSet::new()),
+            tabs_in_flight: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 }
@@ -26,7 +26,7 @@ impl TabLauncher {
     }
 
     /// Marks `name` as being created, or `None` when it already is.
-    pub fn creating(&self, name: &str) -> Option<Marked<'_>> {
-        sync::mark(&self.creating, name)
+    pub fn tabs_in_flight(&self, name: &str) -> Option<Marked<'_>> {
+        sync::mark(&self.tabs_in_flight, name)
     }
 }

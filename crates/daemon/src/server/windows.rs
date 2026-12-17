@@ -125,8 +125,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         let route = self.route_forward(host).await;
         let clipboard = self.clipboard_forward(host).await;
         match dir {
-            None => crate::remote::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref()),
-            Some(dir) => crate::remote::ssh_open_tab_argv(
+            None => crate::ssh::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref()),
+            Some(dir) => crate::ssh::ssh_open_tab_argv(
                 host,
                 dir,
                 session,
@@ -198,7 +198,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         session.clients > 0
     }
 
-    pub(super) fn tool_command(display: &str) -> Vec<String> {
+    pub(super) fn tool_argv(display: &str) -> Vec<String> {
         if display == "shell" {
             vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())]
         } else {
@@ -287,9 +287,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         members
     }
 
-    pub async fn recently_spawned(&self, address: &str) -> bool {
+    pub async fn is_recent_spawn(&self, address: &str) -> bool {
         self.restores
-            .spawned_within(address, restore_queue::RECENT_SPAWN)
+            .spawned_within(address, restore_queue::SPAWN_GRACE)
             .await
     }
 
@@ -335,7 +335,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let tool = first.labels.get("tool").cloned();
         let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
         let argv = match &tool {
-            Some(t) => Self::tool_command(t),
+            Some(t) => Self::tool_argv(t),
             None => Vec::new(),
         };
         let cwd_buf = dir
@@ -383,7 +383,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .get("tool")
                 .cloned()
                 .unwrap_or_else(|| member.name.clone());
-            let command = Self::tool_command(&display);
+            let command = Self::tool_argv(&display);
             if let Err(e) = self
                 .create_tab(
                     &Target::local(project.to_string()),
@@ -613,10 +613,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             tracing::debug!("restore of {project} already in flight");
             return (Vec::new(), Vec::new());
         };
-        self.restore_members_now(host, root).await
+        self.restore_members_locked(host, root).await
     }
 
-    pub(super) async fn restore_members_now(
+    pub(super) async fn restore_members_locked(
         &self,
         host: Option<&str>,
         root: &str,
@@ -654,7 +654,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 session: member.clone(),
             }
             .address();
-            if member_attached || self.recently_spawned(&address).await {
+            if member_attached || self.is_recent_spawn(&address).await {
                 continue;
             }
             let display = member.split(':').next_back().unwrap_or(member);
@@ -667,7 +667,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     member,
                     display,
                     None,
-                    &Self::tool_command(display),
+                    &Self::tool_argv(display),
                     &TabExtras::default(),
                 )
                 .await
@@ -743,7 +743,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Ok(());
         }
         let cwd = self.table_cwd_of(target, root).await;
-        let command = Self::tool_command(tool);
+        let command = Self::tool_argv(tool);
         self.create_tab(
             &root_target,
             &target.session,

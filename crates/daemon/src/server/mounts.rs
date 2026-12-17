@@ -26,7 +26,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    fn mount_root_of(&self, host: &str) -> MountRoot {
+    fn host_mount_root(&self, host: &str) -> MountRoot {
         self.config().host_config(host).root
     }
 
@@ -41,7 +41,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             &self.host_state.remotes,
             host,
             resolved,
-            self.mount_root_of(host),
+            self.host_mount_root(host),
         )
         .await
         .map_err(|e| ApiError::new(ErrorCode::UnreachableHost, e))
@@ -93,7 +93,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             let leased = leases.get(&host).is_some_and(|at| at.elapsed() < LEASE);
             if wanted || leased {
                 let point = mountpoint.clone();
-                let mounted = blocking(move || mount::answers(&point))
+                let mounted = blocking(move || mount::is_responsive(&point))
                     .await
                     .unwrap_or(false);
                 let state = if mounted {
@@ -139,7 +139,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             health.mount = match entry {
                 Some(entry) => {
                     let point = entry.mountpoint.clone();
-                    match blocking(move || mount::answers(&point)).await {
+                    match blocking(move || mount::is_responsive(&point)).await {
                         Some(true) => MountState::Mounted,
                         _ => MountState::Stale,
                     }
@@ -163,7 +163,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 client_socket_bound: false,
                 mount: if blocking({
                     let point = entry.mountpoint.clone();
-                    move || mount::answers(&point)
+                    move || mount::is_responsive(&point)
                 })
                 .await
                 .unwrap_or(false)

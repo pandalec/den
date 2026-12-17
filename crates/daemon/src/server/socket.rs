@@ -208,7 +208,7 @@ pub async fn serve<S: Sessions + 'static>(
     }
     tracing::info!("stopping: the accept loop has ended");
     daemon.flush_state().await;
-    for path in daemon.routes.bound_client_sockets() {
+    for path in daemon.session_routes.bound_client_sockets() {
         let _ = std::fs::remove_file(path);
     }
     let _ = std::fs::remove_file(socket_path);
@@ -243,7 +243,7 @@ pub(super) fn spawn_window_open_restore<S: Sessions + 'static>(
             if session.contains('/') || session.contains(':') {
                 continue;
             }
-            if daemon.recently_spawned(&session).await {
+            if daemon.is_recent_spawn(&session).await {
                 continue;
             }
             daemon.queue_restore(Target::local(session));

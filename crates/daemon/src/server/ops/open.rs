@@ -176,7 +176,7 @@ async fn attach_first_member<S: Sessions + 'static>(
             let argv = first
                 .labels
                 .get("tool")
-                .map(|t| Daemon::<S>::tool_command(t))
+                .map(|t| Daemon::<S>::tool_argv(t))
                 .unwrap_or_default();
             let mut labels = vec!["kind=project".to_string()];
             if let Some(tool) = first.labels.get("tool") {

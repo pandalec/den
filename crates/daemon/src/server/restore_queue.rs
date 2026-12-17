@@ -7,7 +7,7 @@ use crate::sync::{self, Marked};
 /// How long a session counts as just spawned. The session table lags by up to
 /// a poll interval, so a tab that was just created still looks detached and a
 /// restore would open it a second time.
-pub const RECENT_SPAWN: Duration = Duration::from_secs(5);
+pub const SPAWN_GRACE: Duration = Duration::from_secs(5);
 
 pub struct RestoreQueue {
     tx: tokio::sync::mpsc::UnboundedSender<Target>,

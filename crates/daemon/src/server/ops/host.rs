@@ -11,7 +11,7 @@ pub(super) async fn add<S: Sessions + 'static>(
     zmx: Option<String>,
 ) -> Result<Reply, ApiError> {
     check_host(&user_at_host)?;
-    crate::fsutil::ensure_private_dir(&crate::remote::ssh_cache_dir())?;
+    crate::fsutil::ensure_private_dir(&crate::ssh::ssh_cache_dir())?;
     let info = daemon
         .host_state
         .remotes

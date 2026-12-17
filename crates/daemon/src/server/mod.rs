@@ -6,8 +6,8 @@ use crate::env::{env_args, env_for};
 use crate::hosts::Hosts;
 use crate::naming;
 use crate::registry::{FocusDecision, WindowId};
-use crate::remote::{RemoteError, SshRemotes, ssh_attach_argv};
 use crate::sessions::{Sessions, ZmxSession, ensure_socket_parents, zmx_attach_argv};
+use crate::ssh::{RemoteError, SshTransport, ssh_attach_argv};
 use crate::status::{StatusTracker, ZmxIpcTailSpawner};
 use crate::sync::LockExt;
 use den_protocol::{
@@ -139,7 +139,7 @@ pub struct Daemon<S: Sessions> {
     /// Automatic restores: one worker, one restore per project.
     restores: restore_queue::RestoreQueue,
     /// The screens at both ends of every route (see `route_book`).
-    routes: route_book::RouteBook,
+    session_routes: route_book::RouteBook,
     /// Tells every long-lived task, and the accept loops, to stop.
     pub shutdown: shutdown::Shutdown,
     /// Shows the notifications a host relays here (this screen's own).
@@ -209,7 +209,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
             restores: restore_queue::RestoreQueue::default(),
-            routes: route_book::RouteBook::new(),
+            session_routes: route_book::RouteBook::new(),
             shutdown: shutdown::Shutdown::new(),
             notifier: Arc::new(crate::notify::DesktopNotifier),
             socket_dir: std::sync::OnceLock::new(),

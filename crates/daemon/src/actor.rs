@@ -44,7 +44,7 @@ pub enum RegistryCmd {
 /// How long the persister collects state changes before one write.
 const PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
 
-enum Persist {
+enum PersistMsg {
     Save(Vec<u8>),
     Flush(oneshot::Sender<Result<(), PersistFailed>>),
 }
@@ -57,7 +57,7 @@ pub struct PersistFailed;
 /// Writes registry snapshots off the async runtime (atomic write plus
 /// fsync), coalescing bursts into one write of the newest snapshot. Every
 /// write goes through this one task, so writes never race each other.
-async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
+async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<PersistMsg>) {
     // A snapshot stays pending until a write of it succeeded: dropping it
     // after a failed write (full disk, read-only mount) would lose it, since
     // the actor only reports state changes.
@@ -66,11 +66,11 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
     loop {
         let mut flushes: Vec<oneshot::Sender<Result<(), PersistFailed>>> = Vec::new();
         let mut closed = match rx.recv().await {
-            Some(Persist::Save(bytes)) => {
+            Some(PersistMsg::Save(bytes)) => {
                 pending = Some(bytes);
                 false
             }
-            Some(Persist::Flush(reply)) => {
+            Some(PersistMsg::Flush(reply)) => {
                 flushes.push(reply);
                 false
             }
@@ -83,8 +83,8 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
                 tokio::select! {
                     () = &mut window => break,
                     msg = rx.recv() => match msg {
-                        Some(Persist::Save(bytes)) => pending = Some(bytes),
-                        Some(Persist::Flush(reply)) => {
+                        Some(PersistMsg::Save(bytes)) => pending = Some(bytes),
+                        Some(PersistMsg::Flush(reply)) => {
                             flushes.push(reply);
                             break;
                         }
@@ -146,7 +146,7 @@ pub struct RegistryActor {
 }
 
 impl RegistryActor {
-    pub async fn spawn(state_path: PathBuf, bus: EventBus) -> Self {
+    pub async fn start(state_path: PathBuf, bus: EventBus) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
         let (focus_tx, focus_rx) = watch::channel(None);
         let registry = Registry::load_or_quarantine(&state_path);
@@ -229,7 +229,7 @@ impl RegistryActor {
                         maybe_changed = true;
                     }
                     Some(RegistryCmd::FocusQuery { session, reply }) => {
-                        let _ = reply.send(registry.focus(&session));
+                        let _ = reply.send(registry.focus_decision_for(&session));
                     }
                     Some(RegistryCmd::AliveQuery { session, reply }) => {
                         let _ = reply.send(registry.entry(&session).map(|e| e.window.is_some()));
@@ -257,7 +257,7 @@ impl RegistryActor {
                         maybe_changed = true;
                     }
                     Some(RegistryCmd::Flush { reply }) => {
-                        let _ = persist_tx.send(Persist::Flush(reply));
+                        let _ = persist_tx.send(PersistMsg::Flush(reply));
                     }
                     // Dropping persist_tx lets the persister write what is
                     // queued and stop.
@@ -266,7 +266,7 @@ impl RegistryActor {
                 if maybe_changed {
                     match registry.to_json() {
                         Ok(bytes) => {
-                            let _ = persist_tx.send(Persist::Save(bytes));
+                            let _ = persist_tx.send(PersistMsg::Save(bytes));
                         }
                         Err(e) => tracing::warn!("cannot serialize the registry: {e}"),
                     }
@@ -416,7 +416,7 @@ mod tests {
     use crate::token::title_for;
 
     async fn actor_with(state: &std::path::Path) -> RegistryActor {
-        RegistryActor::spawn(state.to_path_buf(), EventBus::default()).await
+        RegistryActor::start(state.to_path_buf(), EventBus::default()).await
     }
 
     #[tokio::test]
@@ -459,7 +459,7 @@ mod tests {
         std::fs::remove_file(&state).ok();
 
         let bus = EventBus::default();
-        let actor = RegistryActor::spawn(state, bus.clone()).await;
+        let actor = RegistryActor::start(state, bus.clone()).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor

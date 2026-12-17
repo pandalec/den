@@ -20,7 +20,7 @@ pub fn mount_root() -> PathBuf {
     if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
         return runtime.join("den").join("mnt");
     }
-    crate::remote::ssh_cache_dir().join("mnt")
+    crate::ssh::ssh_cache_dir().join("mnt")
 }
 
 pub fn slug(host: &str) -> String {
@@ -104,7 +104,7 @@ pub fn sshfs_argv(host: &str, point: &Path, source: &str) -> Vec<String> {
          -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
          -o ControlMaster=auto -o ControlPath={}/mount-%C -o ControlPersist=600 \
          -o RemoteCommand=none",
-        crate::remote::ssh_cache_dir().display()
+        crate::ssh::ssh_cache_dir().display()
     ));
     argv.push("-o".to_string());
     argv.push(format!("fsname={source}"));
@@ -214,12 +214,12 @@ pub fn unmount(point: &Path) -> Result<(), String> {
 
 /// Whether the mount answers: a stat of its root is enough, sshfs fails it
 /// once the connection is gone.
-pub fn answers(point: &Path) -> bool {
+pub fn is_responsive(point: &Path) -> bool {
     std::fs::read_dir(point).is_ok()
 }
 
 pub async fn ensure(
-    runner: &crate::remote::SshRemotes,
+    runner: &crate::ssh::SshTransport,
     host: &str,
     resolved: &str,
     root: MountRoot,
@@ -370,7 +370,7 @@ mod tests {
         let Some(host) = std::env::var("DEN_MOUNT_TEST_HOST").ok() else {
             return;
         };
-        let remotes = crate::remote::SshRemotes::new();
+        let remotes = crate::ssh::SshTransport::new();
         let home = remotes.remote_home(&host).await.expect("home of the host");
         let point = mountpoint(&host, MountRoot::Home);
         let path = ensure(&remotes, &host, &home, MountRoot::Home)
@@ -378,7 +378,7 @@ mod tests {
             .expect("mount");
         assert_eq!(path, point);
         assert!(is_mounted(&point), "{} is not mounted", point.display());
-        assert!(answers(&point), "the mount does not answer");
+        assert!(is_responsive(&point), "the mount does not answer");
         assert!(
             std::fs::read_dir(&point).is_ok_and(|mut d| d.next().is_some()),
             "the mounted home is empty"

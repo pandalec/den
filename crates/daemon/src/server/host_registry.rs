@@ -5,7 +5,7 @@ use super::support::{health_entry, unix_now};
 use super::*;
 
 pub struct HostRegistry {
-    pub remotes: SshRemotes,
+    pub remotes: SshTransport,
     pub hosts: RwLock<Hosts>,
     pub hosts_file: PathBuf,
     pub host_watch: watch::Sender<Vec<String>>,
@@ -13,13 +13,13 @@ pub struct HostRegistry {
     pub health: std::sync::Mutex<BTreeMap<String, den_protocol::HostHealth>>,
     /// Whether a registered host runs den, by host, with the time of asking.
     pub probes: tokio::sync::Mutex<
-        std::collections::HashMap<String, (std::time::Instant, Option<crate::remote::DenProbe>)>,
+        std::collections::HashMap<String, (std::time::Instant, Option<crate::ssh::DenProbe>)>,
     >,
 }
 
 impl HostRegistry {
     pub fn new(
-        remotes: SshRemotes,
+        remotes: SshTransport,
         hosts: RwLock<Hosts>,
         hosts_file: PathBuf,
         host_watch: watch::Sender<Vec<String>>,

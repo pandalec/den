@@ -17,7 +17,7 @@ pub fn slug(s: &str) -> String {
 
 /// What tells two machines apart in a project name: `/etc/machine-id`, else
 /// the hostname. Read once, so a rename takes a dend restart. The same order
-/// is in `remote::remote_path_command`, which asks a host for its own key.
+/// is in `ssh::remote_path_command`, which asks a host for its own key.
 pub fn machine_key() -> Option<String> {
     static KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {

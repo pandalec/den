@@ -226,10 +226,10 @@ impl TailSpawner for ZmxIpcTailSpawner {
 }
 
 pub struct StatusTracker {
-    inner: Arc<Inner>,
+    inner: Arc<StatusState>,
 }
 
-struct Inner {
+struct StatusState {
     bus: EventBus,
     spawner: Arc<dyn TailSpawner>,
     statuses: Mutex<HashMap<String, String>>,
@@ -241,13 +241,13 @@ struct Inner {
 }
 
 struct Tail {
-    id: u64,
+    generation: u64,
     /// Taken right after the tail's socket connected.
     connected_at: std::time::Instant,
     handle: JoinHandle<()>,
 }
 
-impl Inner {
+impl StatusState {
     /// Stores `status` for `session` and publishes the change, unless it is
     /// the status already stored.
     /// A tool in `session` asked for attention.
@@ -282,7 +282,7 @@ impl Inner {
 impl StatusTracker {
     pub fn new(bus: EventBus, spawner: Arc<dyn TailSpawner>) -> Self {
         Self {
-            inner: Arc::new(Inner {
+            inner: Arc::new(StatusState {
                 bus,
                 spawner,
                 statuses: Mutex::new(HashMap::new()),
@@ -322,7 +322,7 @@ impl StatusTracker {
             inner.tails.lock_or_recover().insert(
                 name.clone(),
                 Tail {
-                    id,
+                    generation: id,
                     connected_at,
                     handle,
                 },
@@ -386,7 +386,7 @@ impl StatusTracker {
     }
 
     async fn tail_loop(
-        inner: Arc<Inner>,
+        inner: Arc<StatusState>,
         mut stream: Pin<Box<dyn AsyncRead + Send>>,
         session: &str,
         id: u64,
@@ -413,7 +413,7 @@ impl StatusTracker {
         }
         let mut tails = inner.tails.lock_or_recover();
         // Only remove our own entry: a newer tail may have replaced it.
-        if tails.get(session).is_some_and(|t| t.id == id) {
+        if tails.get(session).is_some_and(|t| t.generation == id) {
             tails.remove(session);
         }
     }

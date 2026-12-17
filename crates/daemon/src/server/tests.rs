@@ -1,6 +1,6 @@
 use super::*;
 use crate::registry::WmEvent;
-use crate::remote::Runner;
+use crate::ssh::CommandRunner;
 use async_trait::async_trait;
 use den_protocol::{CaptureFormat, Request};
 use std::os::unix::process::ExitStatusExt;
@@ -29,7 +29,7 @@ fn fail_output(stderr: &str) -> std::process::Output {
 struct FakeRunner;
 
 #[async_trait]
-impl Runner for FakeRunner {
+impl CommandRunner for FakeRunner {
     async fn run(
         &self,
         _argv: &[String],
@@ -162,7 +162,7 @@ async fn test_daemon(
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
         snap: Mutex::new(vec![]),
@@ -189,7 +189,7 @@ async fn test_daemon(
         table,
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts {
                 hosts: vec!["testhost".to_string()],
             }),
@@ -209,7 +209,7 @@ struct CannedRunner {
 }
 
 #[async_trait]
-impl Runner for CannedRunner {
+impl CommandRunner for CannedRunner {
     async fn run(
         &self,
         argv: &[String],
@@ -248,7 +248,7 @@ async fn remote_daemon_with_deps(
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let runner = Arc::new(CannedRunner {
         responses,
         calls: Mutex::new(vec![]),
@@ -278,7 +278,7 @@ async fn remote_daemon_with_deps(
         vec![],
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner_and_cache(runner, dir.join("cache")),
+            SshTransport::with_runner_and_cache(runner, dir.join("cache")),
             RwLock::new(Hosts {
                 hosts: vec!["testhost".to_string()],
             }),
@@ -600,7 +600,7 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
         }),
-        RegistryActor::spawn(
+        RegistryActor::start(
             {
                 let dir = crate::testutil::unique_dir("status");
                 std::fs::create_dir_all(&dir).unwrap();
@@ -618,7 +618,7 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
         vec![],
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             crate::testutil::unique_dir("status-hosts").join("hosts.toml"),
             watch::channel(Vec::<String>::new()).0,
@@ -1119,7 +1119,7 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
 #[tokio::test]
 async fn open_with_host_path_creates_remote_project() {
     let command: &'static str =
-        Box::leak(crate::remote::remote_path_command("~/Git/den").into_boxed_str());
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
     let daemon = remote_daemon(vec![(
         command,
         ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
@@ -1530,7 +1530,7 @@ async fn host_add_refuses_fingerprint_mismatch() {
 async fn host_add_unreachable_host_is_exit_two() {
     struct UnreachableRunner;
     #[async_trait]
-    impl Runner for UnreachableRunner {
+    impl CommandRunner for UnreachableRunner {
         async fn run(
             &self,
             _argv: &[String],
@@ -1543,7 +1543,7 @@ async fn host_add_unreachable_host_is_exit_two() {
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry2.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
         Arc::new(FakeCoupler {
@@ -1569,7 +1569,7 @@ async fn host_add_unreachable_host_is_exit_two() {
         vec![],
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(UnreachableRunner)),
+            SshTransport::with_runner(Arc::new(UnreachableRunner)),
             RwLock::new(Hosts::default()),
             dir.join("hosts2.toml"),
             host_tx,
@@ -1647,7 +1647,7 @@ async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let reg_for_cb = registry.clone();
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
@@ -1680,7 +1680,7 @@ async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
         vec![session("abcd1234-den", 1)],
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             crate::testutil::unique_dir("focus-hosts").join("hosts.toml"),
             host_tx,
@@ -1751,7 +1751,7 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
         snap: Mutex::new(vec![crate::registry::Window {
@@ -1784,7 +1784,7 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
         vec![session("abcd1234-den", 1)],
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             crate::testutil::unique_dir("snap-hosts").join("hosts.toml"),
             host_tx,
@@ -2180,7 +2180,7 @@ async fn tool_daemon_with_config(
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let registry_cb = registry.clone();
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
@@ -2220,7 +2220,7 @@ async fn tool_daemon_with_config(
         table,
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             dir2.join("hosts.toml"),
             host_tx,
@@ -2296,7 +2296,7 @@ async fn tailed_daemon(
     std::fs::create_dir_all(&sdir).unwrap();
     let state = sdir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let spawner = Arc::new(HeldSpawner {
         calls: Mutex::new(vec![]),
     });
@@ -2331,7 +2331,7 @@ async fn tailed_daemon(
             table.clone(),
             EventBus::default(),
             HostRegistry::new(
-                SshRemotes::with_runner(Arc::new(FakeRunner)),
+                SshTransport::with_runner(Arc::new(FakeRunner)),
                 RwLock::new(Hosts::default()),
                 sdir.join("hosts.toml"),
                 host_tx,
@@ -2427,7 +2427,7 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
     std::fs::create_dir_all(&sdir).unwrap();
     let state = sdir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon = Arc::new(Daemon::new(
         Arc::new(FakeCoupler {
@@ -2453,7 +2453,7 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
         vec![],
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             sdir.join("hosts.toml"),
             host_tx,
@@ -2547,7 +2547,7 @@ async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
     std::fs::create_dir_all(&sdir).unwrap();
     let state = sdir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let reg_for_cb = registry.clone();
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
@@ -2580,7 +2580,7 @@ async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
         table,
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             sdir.join("hosts.toml"),
             host_tx,
@@ -2800,7 +2800,7 @@ async fn tool_create_in_flight_is_not_duplicated() {
     let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
     let _marked = daemon
         .tab_launcher
-        .creating(&tool)
+        .tabs_in_flight(&tool)
         .expect("nothing marks it yet");
     let reply = ask(
         &daemon,
@@ -3023,7 +3023,7 @@ async fn focus_attached_tool_presents_its_tab() {
     std::fs::create_dir_all(&sdir).unwrap();
     let state = sdir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, EventBus::default()).await;
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let reg_for_cb = registry.clone();
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
@@ -3059,7 +3059,7 @@ async fn focus_attached_tool_presents_its_tab() {
         table,
         EventBus::default(),
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             sdir.join("hosts.toml"),
             host_tx,
@@ -3667,7 +3667,7 @@ async fn events_gap_on_ring_overflow_over_socket() {
     std::fs::create_dir_all(&dir2).unwrap();
     let state = dir2.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::spawn(state, bus.clone()).await;
+    let registry = RegistryActor::start(state, bus.clone()).await;
     let daemon = Arc::new(Daemon::new(
         Arc::new(FakeCoupler {
             focused: Mutex::new(vec![]),
@@ -3692,7 +3692,7 @@ async fn events_gap_on_ring_overflow_over_socket() {
         vec![],
         bus,
         HostRegistry::new(
-            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(Arc::new(FakeRunner)),
             RwLock::new(Hosts::default()),
             dir2.join("hosts.toml"),
             watch::channel(Vec::<String>::new()).0,
@@ -3878,7 +3878,7 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
             on_focus: Box::new(|_| {}),
         }),
         Arc::new(HungListSessions),
-        RegistryActor::spawn(
+        RegistryActor::start(
             crate::testutil::unique_dir("hung-registry").join("registry.json"),
             bus.clone(),
         )
@@ -3890,7 +3890,7 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
         vec![],
         bus,
         HostRegistry::new(
-            SshRemotes::new(),
+            SshTransport::new(),
             tokio::sync::RwLock::new(hosts),
             crate::testutil::unique_dir("hung-hosts").join("hosts.toml"),
             host_tx,
@@ -4559,7 +4559,7 @@ async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
 // --- client screen: the reverse route ---
 
 fn client_open(daemon: &Daemon<FakeSessions>, project: &str) {
-    daemon.routes.mark_opened("testhost", project);
+    daemon.session_routes.mark_opened("testhost", project);
 }
 
 #[tokio::test]
@@ -4581,7 +4581,7 @@ async fn client_open_project_makes_a_window_and_remembers_the_project() {
     assert!(launches[0].contains(&"remote-attach".to_string()));
     assert!(!launches[0].iter().any(|a| a == "ssh"));
     drop(launches);
-    assert!(daemon.routes.is_opened("testhost", "abcd1234-den"));
+    assert!(daemon.session_routes.is_opened("testhost", "abcd1234-den"));
 }
 
 fn icon_config() -> Config {
@@ -5021,7 +5021,7 @@ async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
     // The local path answers (it has no window to add a tab to here, which
     // is an error of its own); what matters is the route is gone.
     let _ = reply;
-    assert!(daemon.routes.routes_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
 }
 
 #[tokio::test]
@@ -5146,7 +5146,7 @@ async fn opening_a_project_here_takes_it_back_from_the_client_screen() {
             project: project.clone()
         }
     );
-    assert!(daemon.routes.routes_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
 }
 
 /// The local sessions that have clients, as a list does before asking who
@@ -5231,7 +5231,7 @@ async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
     // The host ended the attach itself, with the client never answering.
     let status = exit_within(&mut attach, 5);
     assert!(!status.success(), "the attach should have been signalled");
-    assert!(daemon.routes.viewers_empty().await);
+    assert!(daemon.session_routes.viewers_empty().await);
     assert!(
         daemon
             .viewed_from(&attached_names(&daemon).await)
@@ -5302,7 +5302,7 @@ async fn a_project_the_host_draws_again_lifts_the_take_over() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tool_name(&project, "lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
-    daemon.routes.mark_taken_back(&project).await;
+    daemon.session_routes.mark_taken_back(&project).await;
     let (route, _seen) = fake_route("route-lift").await;
     daemon
         .send_route(
@@ -5314,7 +5314,7 @@ async fn a_project_the_host_draws_again_lifts_the_take_over() {
         )
         .await
         .ok();
-    assert!(daemon.routes.taken_back_empty().await);
+    assert!(daemon.session_routes.taken_back_empty().await);
     assert!(
         daemon
             .attach_session(&tool, Some("/run/x/r.sock".to_string()), None, None)
@@ -5405,7 +5405,7 @@ async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
     assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
     assert_eq!(
-        daemon.routes.route(tool).await.as_deref(),
+        daemon.session_routes.route(tool).await.as_deref(),
         Some(route.as_str())
     );
     assert!(daemon.remote_owned(None, project).await);
@@ -5434,7 +5434,7 @@ async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
     assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
     assert_eq!(
-        daemon.routes.route(tool).await.as_deref(),
+        daemon.session_routes.route(tool).await.as_deref(),
         Some(route.as_str())
     );
     tab.kill().unwrap();
@@ -5465,8 +5465,8 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
     attach.kill().unwrap();
     let _ = attach.wait();
     assert!(daemon.viewed_from(&local).await.is_empty());
-    assert!(daemon.routes.viewers_empty().await);
-    assert!(daemon.routes.routes_empty().await);
+    assert!(daemon.session_routes.viewers_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
 }
 
 #[tokio::test]
@@ -5486,12 +5486,12 @@ async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
         )
         .await
         .unwrap();
-    assert_eq!(daemon.routes.viewer_count().await, 1);
+    assert_eq!(daemon.session_routes.viewer_count().await, 1);
     attach.kill().unwrap();
     let _ = attach.wait();
     daemon.sweep_dead_viewers().await;
-    assert!(daemon.routes.viewers_empty().await);
-    assert!(daemon.routes.routes_empty().await);
+    assert!(daemon.session_routes.viewers_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
 }
 
 #[tokio::test]
@@ -5546,7 +5546,7 @@ async fn a_route_whose_socket_is_gone_is_forgotten() {
     let daemon = remote_daemon(vec![]).await;
     daemon.socket_dir.set(dir.clone()).unwrap();
     daemon.recover_routes().await;
-    assert!(daemon.routes.routes_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
     assert_eq!(std::fs::read_to_string(dir.join("den-routes")).unwrap(), "");
 }
 
@@ -5565,7 +5565,11 @@ async fn a_registered_host_has_its_client_socket_without_any_open() {
     assert!(path.exists(), "not bound");
     assert!(listening, "nothing listens on {}", path.display());
     daemon.bind_client_sockets().await;
-    assert_eq!(daemon.routes.client_socket_count(), 1, "bound twice");
+    assert_eq!(
+        daemon.session_routes.client_socket_count(),
+        1,
+        "bound twice"
+    );
 }
 
 #[tokio::test]
@@ -5584,7 +5588,7 @@ async fn a_route_with_no_listener_counts_as_nothing_sent() {
     assert!(
         matches!(
             fail,
-            Err(crate::server::remote_driven::RouteFail::Unreachable(_))
+            Err(crate::server::remote_driven::RouteFail::ConnectFailed(_))
         ),
         "a missing socket is retried, not reported: {fail:?}"
     );
@@ -5612,7 +5616,10 @@ async fn a_route_that_closes_without_answering_is_gone() {
         )
         .await;
     assert!(
-        matches!(fail, Err(crate::server::remote_driven::RouteFail::Gone(_))),
+        matches!(
+            fail,
+            Err(crate::server::remote_driven::RouteFail::Dropped(_))
+        ),
         "a closed route is gone, not slow: {fail:?}"
     );
 }
@@ -5639,7 +5646,10 @@ async fn a_route_that_stays_silent_is_only_down() {
         )
         .await;
     assert!(
-        matches!(fail, Err(crate::server::remote_driven::RouteFail::Down(_))),
+        matches!(
+            fail,
+            Err(crate::server::remote_driven::RouteFail::NoReply(_))
+        ),
         "a slow screen keeps its route: {fail:?}"
     );
 }
@@ -5698,13 +5708,13 @@ async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
         }
     }
     assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
-    assert!(daemon.routes.taken_back_empty().await);
+    assert!(daemon.session_routes.taken_back_empty().await);
     assert!(
         daemon.has_viewers("abcd1234-den").await,
         "the viewer was dropped"
     );
     assert!(
-        daemon.routes.route(tool).await.is_some(),
+        daemon.session_routes.route(tool).await.is_some(),
         "the route was dropped"
     );
     attach.kill().unwrap();
@@ -5723,7 +5733,7 @@ async fn a_reused_pid_is_not_signalled() {
         .attach_session(tool, Some(route), None, Some(attach.id()))
         .await
         .unwrap();
-    daemon.routes.set_viewer_start(tool, Some(1)).await;
+    daemon.session_routes.set_viewer_start(tool, Some(1)).await;
     daemon.take_back("abcd1234-den").await;
     assert!(
         attach.try_wait().unwrap().is_none(),
@@ -5737,7 +5747,7 @@ async fn a_reused_pid_is_not_signalled() {
 async fn a_failed_open_keeps_the_take_over_mark() {
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
-    daemon.routes.mark_taken_back("abcd1234-den").await;
+    daemon.session_routes.mark_taken_back("abcd1234-den").await;
     let dead = crate::testutil::unique_dir("dead-open").join("nobody.sock");
     let sent = daemon
         .send_route(
@@ -5749,7 +5759,7 @@ async fn a_failed_open_keeps_the_take_over_mark() {
         )
         .await;
     assert!(sent.is_err());
-    assert!(daemon.routes.is_taken_back("abcd1234-den").await);
+    assert!(daemon.session_routes.is_taken_back("abcd1234-den").await);
 }
 
 #[tokio::test]

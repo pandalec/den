@@ -209,9 +209,9 @@ pub fn ensure_socket_parents(argv: &[String]) {
     }
 }
 
-pub struct ZmxSessions;
+pub struct ZmxCli;
 
-impl ZmxSessions {
+impl ZmxCli {
     /// Runs `argv`; a non-zero exit is an error carrying zmx's stderr.
     async fn run(&self, argv: &[String]) -> Result<std::process::Output, SessionError> {
         let command = crate::process::command(argv)?;
@@ -224,7 +224,7 @@ impl ZmxSessions {
 }
 
 #[async_trait::async_trait]
-impl Sessions for ZmxSessions {
+impl Sessions for ZmxCli {
     async fn list(&self) -> Result<Vec<ZmxSession>, SessionError> {
         let output = self.run(&["zmx".into(), "list".into()]).await?;
         Ok(parse_list(&String::from_utf8_lossy(&output.stdout)))

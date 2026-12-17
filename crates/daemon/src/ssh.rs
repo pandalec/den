@@ -558,7 +558,7 @@ pub fn parse_ping(output: &str) -> Option<DenProbe> {
 }
 
 #[async_trait::async_trait]
-pub trait Runner: Send + Sync {
+pub trait CommandRunner: Send + Sync {
     async fn run(
         &self,
         argv: &[String],
@@ -569,7 +569,7 @@ pub trait Runner: Send + Sync {
 pub struct ProcessRunner;
 
 #[async_trait::async_trait]
-impl Runner for ProcessRunner {
+impl CommandRunner for ProcessRunner {
     async fn run(
         &self,
         argv: &[String],
@@ -621,12 +621,12 @@ fn stderr_string(output: &std::process::Output) -> String {
 }
 
 #[derive(Clone)]
-pub struct SshRemotes {
-    runner: Arc<dyn Runner>,
+pub struct SshTransport {
+    runner: Arc<dyn CommandRunner>,
     cache: PathBuf,
 }
 
-impl SshRemotes {
+impl SshTransport {
     pub fn new() -> Self {
         Self {
             runner: Arc::new(ProcessRunner),
@@ -635,7 +635,7 @@ impl SshRemotes {
     }
 
     #[cfg(test)]
-    pub fn with_runner(runner: Arc<dyn Runner>) -> Self {
+    pub fn with_runner(runner: Arc<dyn CommandRunner>) -> Self {
         Self {
             runner,
             cache: ssh_cache_dir(),
@@ -643,7 +643,7 @@ impl SshRemotes {
     }
 
     #[cfg(test)]
-    pub fn with_runner_and_cache(runner: Arc<dyn Runner>, cache: PathBuf) -> Self {
+    pub fn with_runner_and_cache(runner: Arc<dyn CommandRunner>, cache: PathBuf) -> Self {
         Self { runner, cache }
     }
 
@@ -1283,7 +1283,7 @@ impl SshRemotes {
     }
 }
 
-impl Default for SshRemotes {
+impl Default for SshTransport {
     fn default() -> Self {
         Self::new()
     }
@@ -1360,7 +1360,7 @@ mod tests {
     }
 
     impl MockRunner {
-        fn with<F>(answer: F) -> Arc<dyn Runner>
+        fn with<F>(answer: F) -> Arc<dyn CommandRunner>
         where
             F: Fn(&[String]) -> Option<(i32, String)> + Send + Sync + 'static,
         {
@@ -1371,7 +1371,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl Runner for MockRunner {
+    impl CommandRunner for MockRunner {
         async fn run(
             &self,
             argv: &[String],
@@ -1510,7 +1510,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_has_zmx_keeps_it() {
         let cache = crate::testutil::unique_dir("zmx-cache");
-        let remotes = SshRemotes::with_runner_and_cache(
+        let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with(|argv| {
                 let line = joined(argv);
                 (line.contains("version") || line.contains("sh -c zmx version"))
@@ -1528,7 +1528,7 @@ mod tests {
     #[tokio::test]
     async fn no_zmx_anywhere_is_a_warning_not_an_error() {
         let cache = crate::testutil::unique_dir("zmx-cache");
-        let remotes = SshRemotes::with_runner_and_cache(MockRunner::with(|_| None), cache);
+        let remotes = SshTransport::with_runner_and_cache(MockRunner::with(|_| None), cache);
         let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
         assert_eq!(install.note, "missing");
         assert!(!install.pushed);
@@ -1542,7 +1542,7 @@ mod tests {
     async fn a_host_without_zmx_fetches_its_own_release() {
         let sha = "c".repeat(64);
         let cache = crate::testutil::unique_dir("zmx-cache");
-        let remotes = SshRemotes::with_runner_and_cache(
+        let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with({
                 let sha = sha.clone();
                 move |argv| {
@@ -1570,7 +1570,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_fetch_on_another_arch_warns_instead_of_failing() {
         let cache = crate::testutil::unique_dir("zmx-cache");
-        let remotes = SshRemotes::with_runner_and_cache(
+        let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with(|argv| {
                 let line = joined(argv);
                 if line.contains("sh -c zmx version") {
@@ -1603,7 +1603,7 @@ mod tests {
         arch: &'static str,
         explicit: Option<&'static str>,
     ) -> String {
-        let remotes = SshRemotes::with_runner_and_cache(
+        let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with(move |argv| {
                 let line = joined(argv);
                 if line.contains("uname -s -m") {
@@ -1658,7 +1658,7 @@ mod tests {
     #[tokio::test]
     async fn an_explicit_zmx_binary_is_copied_instead() {
         let cache = crate::testutil::unique_dir("zmx-cache");
-        let remotes = SshRemotes::with_runner_and_cache(
+        let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with(|argv| {
                 let line = joined(argv);
                 if line.starts_with("scp") || line.contains("mkdir -p") || line.contains(" list") {

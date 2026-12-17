@@ -37,7 +37,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     let tab = ToolTab {
         session: naming::tool_name(&project, &name),
         command: if argv.is_empty() {
-            Daemon::<S>::tool_command(&name)
+            Daemon::<S>::tool_argv(&name)
         } else {
             argv.clone()
         },
@@ -122,7 +122,7 @@ async fn open_tab<S: Sessions + 'static>(
     tab: &ToolTab,
     env: Vec<String>,
 ) -> Result<Reply, ApiError> {
-    let Some(_creating) = daemon.tab_launcher.creating(&tab.session) else {
+    let Some(_creating) = daemon.tab_launcher.tabs_in_flight(&tab.session) else {
         return Ok(Reply::ok(SessionOpened::new(&tab.session, true)));
     };
     let mut extra_labels = Vec::new();

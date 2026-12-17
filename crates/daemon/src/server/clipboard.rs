@@ -211,7 +211,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// The routes of the sessions client screens view here, once each.
     async fn viewed_routes(&self) -> Vec<String> {
-        let mut routes: Vec<String> = self.routes.route_paths().await;
+        let mut routes: Vec<String> = self.session_routes.route_paths().await;
         routes.sort();
         routes.dedup();
         routes
@@ -232,7 +232,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn clipboard_forward(
         &self,
         host: &str,
-    ) -> Option<crate::remote::ClipboardForward> {
+    ) -> Option<crate::ssh::ClipboardForward> {
         if !self.config().remote.clipboard {
             return None;
         }
@@ -241,7 +241,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let dir = self.socket_dir.get()?;
         let key = naming::argv_hash(&[host.to_string()]);
         let nonce = format!("{:016x}", rand::random::<u64>());
-        let forward = crate::remote::ClipboardForward {
+        let forward = crate::ssh::ClipboardForward {
             local_sock: dir
                 .join(format!("clip-{key}-{nonce}.sock"))
                 .display()
