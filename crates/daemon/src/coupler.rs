@@ -2,6 +2,7 @@ use crate::registry::{Window, WindowId, WmEvent};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 #[derive(Debug, thiserror::Error)]
@@ -99,24 +100,69 @@ fn next_backoff(delay: std::time::Duration) -> std::time::Duration {
     (delay * 2).min(RECONNECT_MAX)
 }
 
-impl NiriCoupler {
-    /// The coupler for the configured `[wm] backend`. `auto` picks the
-    /// compositor this session runs under; niri is the only backend today.
-    pub fn for_backend(backend: crate::config::Backend) -> Result<Self, CouplerError> {
-        use crate::config::Backend;
-        let detected = std::env::var_os("NIRI_SOCKET").is_some();
-        match backend {
-            Backend::Niri | Backend::Auto if detected => Self::from_env(),
-            Backend::Niri => Err(CouplerError::Unavailable(
-                "wm.backend = \"niri\" but NIRI_SOCKET is not set (is dend running inside the niri session?)"
-                    .into(),
-            )),
-            Backend::Auto => Err(CouplerError::Unavailable(
-                "no supported compositor detected (NIRI_SOCKET is not set); den supports niri".into(),
-            )),
-        }
+pub struct HeadlessCoupler;
+
+impl HeadlessCoupler {
+    pub const NO_WINDOWS: &'static str =
+        "this host has no compositor: there is no window to focus or close";
+}
+
+#[async_trait]
+impl Coupler for HeadlessCoupler {
+    fn backend(&self) -> &'static str {
+        "none"
     }
 
+    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
+        Ok(Vec::new())
+    }
+
+    async fn focus(&self, _id: WindowId) -> Result<(), CouplerError> {
+        Err(CouplerError::ActionFailed(Self::NO_WINDOWS.into()))
+    }
+
+    async fn close(&self, _id: WindowId) -> Result<(), CouplerError> {
+        Err(CouplerError::ActionFailed(Self::NO_WINDOWS.into()))
+    }
+
+    async fn event_loop(
+        &self,
+        _tx: tokio::sync::mpsc::Sender<WmEvent>,
+    ) -> Result<(), CouplerError> {
+        std::future::pending::<()>().await;
+        Ok(())
+    }
+}
+
+/// The coupler for the configured `[wm] backend`. `auto` takes the compositor
+/// this session runs under and falls back to `none`, which draws nothing.
+pub fn for_backend(backend: crate::config::Backend) -> Result<Arc<dyn Coupler>, CouplerError> {
+    for_backend_with(backend, std::env::var_os("NIRI_SOCKET"))
+}
+
+fn for_backend_with(
+    backend: crate::config::Backend,
+    niri_socket: Option<std::ffi::OsString>,
+) -> Result<Arc<dyn Coupler>, CouplerError> {
+    use crate::config::Backend;
+    match (backend, niri_socket) {
+        (Backend::None, _) => Ok(Arc::new(HeadlessCoupler)),
+        (Backend::Niri | Backend::Auto, Some(socket)) => Ok(Arc::new(NiriCoupler::new(socket))),
+        (Backend::Niri, None) => Err(CouplerError::Unavailable(
+            "wm.backend = \"niri\" but NIRI_SOCKET is not set (is dend running inside the niri session?)"
+                .into(),
+        )),
+        (Backend::Auto, None) => {
+            tracing::info!(
+                "no NIRI_SOCKET: wm.backend = \"auto\" falls back to \"none\"; this host draws nothing \
+                 and its sessions are shown on the screens that ask for them"
+            );
+            Ok(Arc::new(HeadlessCoupler))
+        }
+    }
+}
+
+impl NiriCoupler {
     pub fn from_env() -> Result<Self, CouplerError> {
         let path = std::env::var_os("NIRI_SOCKET")
             .ok_or_else(|| CouplerError::Unavailable("NIRI_SOCKET is not set".into()))?;
@@ -663,5 +709,55 @@ mod tests {
         let coupler = NiriCoupler::new("/nonexistent/den-test-missing.sock");
         let err = coupler.snapshot().await.unwrap_err();
         assert!(matches!(err, CouplerError::Unavailable(_)));
+    }
+
+    #[tokio::test]
+    async fn headless_coupler_has_no_windows_and_never_ends() {
+        let coupler = HeadlessCoupler;
+        assert_eq!(coupler.backend(), "none");
+        assert_eq!(coupler.snapshot().await.unwrap(), Vec::new());
+        let refused = coupler.focus(WindowId(1)).await.unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!("compositor action failed: {}", HeadlessCoupler::NO_WINDOWS)
+        );
+        let refused = coupler.close(WindowId(1)).await.unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!("compositor action failed: {}", HeadlessCoupler::NO_WINDOWS)
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let pending = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            HeadlessCoupler.event_loop(tx),
+        )
+        .await;
+        assert!(pending.is_err(), "the event loop must never finish");
+        assert!(rx.try_recv().is_err(), "and must send no event");
+    }
+
+    #[test]
+    fn for_backend_picks_headless_or_niri() {
+        let socket = || {
+            Some(std::ffi::OsString::from(
+                "/run/user/1000/niri.wayland-1.sock",
+            ))
+        };
+        let headless = for_backend_with(crate::config::Backend::None, socket()).unwrap();
+        assert_eq!(headless.backend(), "none");
+        let headless = for_backend_with(crate::config::Backend::Auto, None).unwrap();
+        assert_eq!(headless.backend(), "none");
+        let niri = for_backend_with(crate::config::Backend::Auto, socket()).unwrap();
+        assert_eq!(niri.backend(), "niri");
+        let niri = for_backend_with(crate::config::Backend::Niri, socket()).unwrap();
+        assert_eq!(niri.backend(), "niri");
+    }
+
+    #[test]
+    fn explicit_niri_without_a_socket_still_fails() {
+        let Err(err) = for_backend_with(crate::config::Backend::Niri, None) else {
+            panic!("explicit niri without a socket must fail");
+        };
+        assert!(matches!(err, CouplerError::Unavailable(_)), "{err:?}");
     }
 }

@@ -185,6 +185,7 @@ pub enum Backend {
     #[default]
     Auto,
     Niri,
+    None,
 }
 
 impl Backend {
@@ -192,6 +193,7 @@ impl Backend {
         match self {
             Backend::Auto => "auto",
             Backend::Niri => "niri",
+            Backend::None => "none",
         }
     }
 }
@@ -433,6 +435,21 @@ mod tests {
     #[test]
     fn empty_config_is_defaults() {
         assert_eq!(Config::parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn wm_backend_keeps_its_values_and_gains_none() {
+        for (raw, backend) in [
+            ("auto", Backend::Auto),
+            ("niri", Backend::Niri),
+            ("none", Backend::None),
+        ] {
+            let config = Config::parse(&format!("[wm]\nbackend = \"{raw}\"\n")).unwrap();
+            assert_eq!(config.wm.backend, backend, "{raw}");
+            assert_eq!(backend.as_str(), raw);
+        }
+        assert_eq!(Config::default().wm.backend, Backend::Auto);
+        assert!(Config::parse("[wm]\nbackend = \"headless\"\n").is_err());
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use den_daemon::actor::RegistryActor;
 use den_daemon::bus::EventBus;
 use den_daemon::config::Config;
-use den_daemon::coupler::{Coupler, NiriCoupler};
+use den_daemon::coupler::Coupler;
 use den_daemon::hosts::{Hosts, hosts_path};
 use den_daemon::server::{Daemon, serve};
 use den_daemon::sessions::{Sessions, ZmxCli};
@@ -49,10 +49,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
-    let coupler: Arc<dyn Coupler> = match NiriCoupler::for_backend(config.wm.backend) {
-        Ok(c) => Arc::new(c),
-        Err(e) => return Err(format!("coupler: {e}").into()),
-    };
+    let coupler: Arc<dyn Coupler> =
+        den_daemon::coupler::for_backend(config.wm.backend).map_err(|e| format!("coupler: {e}"))?;
 
     let bus = EventBus::default();
     let registry = RegistryActor::start(state_path(), bus.clone()).await;
