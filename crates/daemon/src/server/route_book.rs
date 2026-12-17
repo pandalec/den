@@ -54,12 +54,14 @@ impl RouteBook {
         let mut routes = self.routes.lock().await;
         routes.insert(session.to_string(), route);
         save_routes(save, &routes);
+        drop(routes);
     }
 
     pub async fn drop_route(&self, route: &str, save: Option<&Path>) {
         let mut routes = self.routes.lock().await;
         routes.retain(|_, r| r != route);
         save_routes(save, &routes);
+        drop(routes);
     }
 
     /// Puts back the routes of the tabs that are still attached, so a client
@@ -71,6 +73,7 @@ impl RouteBook {
             routes.insert(session.clone(), route.clone());
         }
         save_routes(save, &routes);
+        drop(routes);
     }
 
     /// The routes of the sessions of `project`, once each.
@@ -154,6 +157,8 @@ impl RouteBook {
             }
         }
         save_routes(save, &routes);
+        drop(routes);
+        drop(viewers);
     }
 
     /// Takes back the viewers and routes of the screens a restart of this
@@ -177,6 +182,8 @@ impl RouteBook {
             viewers.insert(session, viewer);
         }
         save_routes(save, &routes);
+        drop(routes);
+        drop(viewers);
     }
 
     #[cfg(test)]
@@ -348,6 +355,7 @@ impl RouteBook {
             ));
         }
         spent.extend(std::iter::repeat_n(now, cost));
+        drop(budgets);
         Ok(())
     }
 }

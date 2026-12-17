@@ -43,6 +43,7 @@ impl HostRegistry {
         entry.reachable = true;
         entry.last_ok_unix = Some(unix_now());
         entry.error = None;
+        drop(health);
         recovered
     }
 
@@ -54,6 +55,7 @@ impl HostRegistry {
         let first = entry.error.is_none();
         entry.reachable = false;
         entry.error = Some(error.to_string());
+        drop(health);
         first
     }
 

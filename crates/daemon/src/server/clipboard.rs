@@ -57,8 +57,8 @@ impl ClipboardBridge {
     }
 
     pub fn forwards(&self, recovered: Option<&Path>) -> Vec<String> {
-        let mut forwards = self.forwards.lock_or_recover();
-        forwards.retain(|sock| std::path::Path::new(sock).exists());
+        let mut socks = self.forwards.lock_or_recover().clone();
+        socks.retain(|sock| std::path::Path::new(sock).exists());
         // A restarted dend (an upgrade restarts it) forgot the tabs that are
         // still attached, and their forwards are the sockets ssh keeps in
         // this directory: take them back, or nothing copied here is carried.
@@ -71,12 +71,19 @@ impl ClipboardBridge {
                     continue;
                 }
                 let sock = entry.path().display().to_string();
-                if !forwards.contains(&sock) {
-                    forwards.push(sock);
+                if !socks.contains(&sock) {
+                    socks.push(sock);
                 }
             }
         }
-        let mut socks = forwards.clone();
+        let mut live = self.forwards.lock_or_recover();
+        live.retain(|sock| std::path::Path::new(sock).exists());
+        for sock in &socks {
+            if !live.contains(sock) {
+                live.push(sock.clone());
+            }
+        }
+        drop(live);
         socks.sort();
         socks.dedup();
         socks

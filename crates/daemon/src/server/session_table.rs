@@ -38,7 +38,9 @@ impl SessionTable {
         if current.local == local {
             return None;
         }
-        Some(std::mem::replace(&mut current.local, local))
+        let old = std::mem::replace(&mut current.local, local);
+        drop(current);
+        Some(old)
     }
 
     /// The host's old listing, when it differs from `sessions`.
@@ -52,7 +54,9 @@ impl SessionTable {
         if *slot == sessions {
             return None;
         }
-        Some(std::mem::replace(slot, sessions))
+        let old = std::mem::replace(slot, sessions);
+        drop(current);
+        Some(old)
     }
 
     #[cfg(test)]

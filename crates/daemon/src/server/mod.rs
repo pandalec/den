@@ -297,6 +297,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         }
         *current = Arc::new(fresh);
+        drop(current);
         tracing::info!("config reloaded from {}", self.config_path.display());
         Ok(notes)
     }

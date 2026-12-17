@@ -59,6 +59,7 @@ impl EventBus {
         while state.ring.len() > state.ring_capacity {
             state.ring.pop_front();
         }
+        drop(state);
         let _ = self.inner.live.send(event.clone());
         event
     }

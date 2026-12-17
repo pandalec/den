@@ -85,16 +85,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
             })
             .await;
-        let mut health = self.host_state.health.lock_or_recover();
+        let mut states: Vec<(String, MountState)> = Vec::new();
         for (mountpoint, host, wanted) in busy {
             let leased = leases.get(&host).is_some_and(|at| at.elapsed() < LEASE);
             if wanted || leased {
-                let entry = health_entry(&mut health, &host);
-                entry.mount = if mount::answers(&mountpoint) {
+                let state = if mount::answers(&mountpoint) {
                     MountState::Mounted
                 } else {
                     MountState::Stale
                 };
+                states.push((host, state));
                 continue;
             }
             if let Err(e) = mount::unmount(&mountpoint) {
@@ -102,8 +102,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 continue;
             }
             tracing::info!("unmounted {host}: no session works there any more");
-            let entry = health_entry(&mut health, &host);
-            entry.mount = MountState::Absent;
+            states.push((host, MountState::Absent));
+        }
+        // A `fusermount` per mount, none of them under the health lock.
+        let mut health = self.host_state.health.lock_or_recover();
+        for (host, state) in states {
+            health_entry(&mut health, &host).mount = state;
         }
     }
 
