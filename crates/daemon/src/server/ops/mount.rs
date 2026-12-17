@@ -1,6 +1,7 @@
 //! `den path`: mount a remote directory here and print where it landed.
 
 use super::super::*;
+use den_protocol::reply::MountPathReply;
 
 pub(super) async fn path<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -14,9 +15,9 @@ pub(super) async fn path<S: Sessions + 'static>(
     };
     let point = daemon.ensure_mount(&remote.host, &remote.path).await?;
     daemon.keep_mount(&remote.host);
-    Ok(Reply::ok(serde_json::json!({
-        "path": point.display().to_string(),
-        "host": remote.host,
-        "mode": "mount",
-    })))
+    Ok(Reply::ok(MountPathReply {
+        path: point.display().to_string(),
+        host: remote.host,
+        mode: "mount".to_string(),
+    }))
 }

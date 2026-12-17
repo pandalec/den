@@ -4,6 +4,7 @@
 use super::super::support::{remote_error, scan_dirs};
 use super::super::*;
 use den_protocol::CaptureFormat;
+use den_protocol::reply::{CaptureReply, ConfigReloadReply, DirsReply, EnvReply, SendReply};
 
 pub(super) async fn send<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -29,7 +30,7 @@ pub(super) async fn send<S: Sessions + 'static>(
                 .map_err(remote_error)?;
         }
     }
-    Ok(Reply::ok(serde_json::json!({ "sent": true })))
+    Ok(Reply::ok(SendReply { sent: true }))
 }
 
 pub(super) async fn capture<S: Sessions + 'static>(
@@ -52,7 +53,7 @@ pub(super) async fn capture<S: Sessions + 'static>(
             .await
             .map_err(remote_error)?,
     };
-    Ok(Reply::ok(serde_json::json!({ "capture": output })))
+    Ok(Reply::ok(CaptureReply { capture: output }))
 }
 
 pub(super) async fn env<S: Sessions + 'static>(
@@ -72,7 +73,7 @@ pub(super) async fn env<S: Sessions + 'static>(
         .env_var(&target.session, &key)
         .await
         .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
-    Ok(Reply::ok(serde_json::json!({ "value": value })))
+    Ok(Reply::ok(EnvReply { value }))
 }
 
 /// `den events` needs the connection itself: `serve` hands it to the stream.
@@ -85,15 +86,15 @@ pub(super) fn events_not_a_request() -> Result<Reply, ApiError> {
 
 pub(super) async fn dirs() -> Result<Reply, ApiError> {
     let dirs = scan_dirs().await;
-    Ok(Reply::ok(serde_json::json!({ "dirs": dirs })))
+    Ok(Reply::ok(DirsReply { dirs }))
 }
 
 pub(super) async fn config_reload<S: Sessions + 'static>(
     daemon: &Daemon<S>,
 ) -> Result<Reply, ApiError> {
     let notes = daemon.reload_config()?;
-    Ok(Reply::ok(serde_json::json!({
-        "path": daemon.config_path.display().to_string(),
-        "notes": notes,
-    })))
+    Ok(Reply::ok(ConfigReloadReply {
+        path: daemon.config_path.display().to_string(),
+        notes,
+    }))
 }

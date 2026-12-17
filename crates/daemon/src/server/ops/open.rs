@@ -4,6 +4,7 @@ use super::super::resolve::RemoteDir;
 use super::super::support::local_dir;
 use super::super::*;
 use super::Ownership;
+use den_protocol::reply::{AttachSpec, OpenReply, SessionAttach, SessionOpened};
 
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -75,11 +76,12 @@ async fn open_on_host<S: Sessions + 'static>(
             tracing::warn!("claim {name} on {host}: {}", e.message());
         }
         daemon.focus_or_reopen(&target).await?;
-        return Ok(Reply::ok(serde_json::json!({
-            "session": target.address(),
-            "existing": true,
-            "mode": mode.as_str(),
-        })));
+        return Ok(Reply::ok(OpenReply {
+            session: target.address(),
+            existing: true,
+            mode: Some(mode.as_str().to_string()),
+            path: None,
+        }));
     }
     if reopen {
         daemon.kill_project_sessions(&host, &name).await?;
@@ -87,11 +89,12 @@ async fn open_on_host<S: Sessions + 'static>(
     daemon
         .launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
         .await?;
-    Ok(Reply::ok(serde_json::json!({
-        "session": target.address(),
-        "existing": false,
-        "mode": mode.as_str(),
-    })))
+    Ok(Reply::ok(OpenReply {
+        session: target.address(),
+        existing: false,
+        mode: Some(mode.as_str().to_string()),
+        path: None,
+    }))
 }
 
 /// A directory here: attach it in the caller's terminal, focus what is there,
@@ -112,9 +115,7 @@ async fn open_here<S: Sessions + 'static>(
     let alive = daemon.registry.alive_query(&name).await;
     if alive == Some(true) {
         daemon.focus_or_reopen(&Target::local(name.clone())).await?;
-        return Ok(Reply::ok(
-            serde_json::json!({ "session": name, "existing": true }),
-        ));
+        return Ok(Reply::ok(SessionOpened::new(&name, true)));
     }
     let members = daemon
         .table
@@ -123,9 +124,7 @@ async fn open_here<S: Sessions + 'static>(
     if let Some(member) = members.iter().find(|m| daemon.is_attached(m))
         && daemon.present_tool_tab(&member.name).await
     {
-        return Ok(Reply::ok(
-            serde_json::json!({ "session": name, "existing": true }),
-        ));
+        return Ok(Reply::ok(SessionOpened::new(&name, true)));
     }
     if attach {
         return attach_first_member(daemon, &path, &name, dir, &members, argv).await;
@@ -147,18 +146,14 @@ async fn open_here<S: Sessions + 'static>(
                 &argv,
             )
             .await?;
-        return Ok(Reply::ok(
-            serde_json::json!({ "session": name, "existing": false }),
-        ));
+        return Ok(Reply::ok(SessionOpened::new(&name, false)));
     }
     let dir_arg = Some(path.as_path());
     let (_, errors) = daemon.restore_project(&name, dir_arg).await?;
     for error in &errors {
         tracing::warn!("open {name}: {error}");
     }
-    Ok(Reply::ok(
-        serde_json::json!({ "session": name, "existing": existing }),
-    ))
+    Ok(Reply::ok(SessionOpened::new(&name, existing)))
 }
 
 /// The tab the caller's own terminal becomes: the project's first member, its
@@ -229,15 +224,17 @@ async fn attach_first_member<S: Sessions + 'static>(
         None => display.clone(),
     };
     let title = crate::token::title_for(&token, &tab);
-    Ok(Reply::ok(serde_json::json!({
-        "session": session,
-        "existing": !members.is_empty(),
-        "attach": {
-            "session": session,
-            "dir": dir,
-            "labels": labels,
-            "argv": argv,
-            "title": title,
+    Ok(Reply::ok(SessionAttach {
+        session: session.clone(),
+        existing: !members.is_empty(),
+        hint: None,
+        attach: AttachSpec {
+            session,
+            dir: Some(dir),
+            labels,
+            argv,
+            env: None,
+            title: Some(title),
         },
-    })))
+    }))
 }

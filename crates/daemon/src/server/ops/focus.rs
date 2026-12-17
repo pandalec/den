@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::{Ownership, Route};
+use den_protocol::reply::SessionFocus;
 
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -23,7 +24,8 @@ pub(super) async fn run<S: Sessions + 'static>(
         Route::Local => {}
     }
     daemon.focus_or_reopen(&target).await?;
-    Ok(Reply::ok(
-        serde_json::json!({ "session": target.address(), "host": target.host }),
-    ))
+    Ok(Reply::ok(SessionFocus {
+        session: target.address(),
+        host: target.host,
+    }))
 }

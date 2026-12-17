@@ -2,6 +2,7 @@
 
 use super::super::support::{check_host, remote_error};
 use super::super::*;
+use den_protocol::reply::HostAddReply;
 
 pub(super) async fn add<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -44,14 +45,14 @@ pub(super) async fn add<S: Sessions + 'static>(
         let _ = daemon.host_state.host_watch.send(list);
     }
     daemon.client_socket(&user_at_host).await;
-    Ok(Reply::ok(serde_json::json!({
-        "host": user_at_host,
-        "linger": info.linger,
-        "zmx_pushed": info.zmx_pushed,
-        "zmx_version": info.zmx_version,
-        "zmx_note": info.zmx_note,
-        "terminfo_pushed": info.terminfo_pushed,
-        "warnings": info.warnings,
-        "registered": true,
-    })))
+    Ok(Reply::ok(HostAddReply {
+        host: user_at_host,
+        linger: info.linger,
+        registered: true,
+        terminfo_pushed: info.terminfo_pushed,
+        warnings: info.warnings,
+        zmx_note: info.zmx_note,
+        zmx_pushed: info.zmx_pushed,
+        zmx_version: info.zmx_version,
+    }))
 }

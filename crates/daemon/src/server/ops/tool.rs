@@ -2,6 +2,7 @@
 
 use super::super::support::local_dir;
 use super::super::*;
+use den_protocol::reply::SessionOpened;
 
 /// What a `den tool` request resolved to before anything was opened.
 struct ToolTab {
@@ -114,9 +115,7 @@ async fn present_or_refresh<S: Sessions + 'static>(
             )
             .await?;
     }
-    Ok(Some(Reply::ok(
-        serde_json::json!({ "session": tab.session, "existing": true }),
-    )))
+    Ok(Some(Reply::ok(SessionOpened::new(&tab.session, true))))
 }
 
 async fn open_tab<S: Sessions + 'static>(
@@ -125,9 +124,7 @@ async fn open_tab<S: Sessions + 'static>(
     env: Vec<String>,
 ) -> Result<Reply, ApiError> {
     let Some(_creating) = daemon.tab_launcher.creating(&tab.session) else {
-        return Ok(Reply::ok(
-            serde_json::json!({ "session": tab.session, "existing": true }),
-        ));
+        return Ok(Reply::ok(SessionOpened::new(&tab.session, true)));
     };
     let mut extra_labels = Vec::new();
     if let Some(hash) = &tab.args_label {
@@ -153,7 +150,5 @@ async fn open_tab<S: Sessions + 'static>(
             },
         )
         .await?;
-    Ok(Reply::ok(
-        serde_json::json!({ "session": tab.session, "existing": false }),
-    ))
+    Ok(Reply::ok(SessionOpened::new(&tab.session, false)))
 }

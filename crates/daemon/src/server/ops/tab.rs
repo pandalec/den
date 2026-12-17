@@ -2,6 +2,7 @@
 
 use super::super::support::check_host;
 use super::super::*;
+use den_protocol::reply::{ClaimReply, RemoteTabGoneReply, SessionFocus};
 
 pub(super) async fn attach<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -9,9 +10,10 @@ pub(super) async fn attach<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     let target = daemon.resolve(&session).await?;
     daemon.attach_window(&target).await?;
-    Ok(Reply::ok(
-        serde_json::json!({ "session": target.address(), "host": target.host }),
-    ))
+    Ok(Reply::ok(SessionFocus {
+        session: target.address(),
+        host: target.host,
+    }))
 }
 
 /// The connection is the `den attach-session` that becomes the `zmx attach`:
@@ -46,7 +48,7 @@ pub(super) async fn claim<S: Sessions + 'static>(
     // A fresh open on the client screen: its tabs may attach again.
     daemon.routes.lift_taken_back(&project).await;
     daemon.claim_local_window(&project).await;
-    Ok(Reply::ok(serde_json::json!({ "claimed": project })))
+    Ok(Reply::ok(ClaimReply { claimed: project }))
 }
 
 pub(super) async fn remote_tab_gone<S: Sessions + 'static>(
@@ -56,5 +58,5 @@ pub(super) async fn remote_tab_gone<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     check_host(&host)?;
     daemon.forget_remote_tab(&host, &session);
-    Ok(Reply::ok(serde_json::json!({ "forgot": true })))
+    Ok(Reply::ok(RemoteTabGoneReply { forgot: true }))
 }

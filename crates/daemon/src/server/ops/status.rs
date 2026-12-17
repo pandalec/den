@@ -1,6 +1,7 @@
 //! `den status` and `den daemon status`: what is running, and how it is doing.
 
 use super::super::*;
+use den_protocol::reply::SessionStatus;
 
 pub(super) async fn daemon_status<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -42,10 +43,10 @@ pub(super) async fn run<S: Sessions + 'static>(
         Some(name) => {
             let target = daemon.resolve(&name).await?;
             let address = target.address();
-            Ok(Reply::ok(serde_json::json!({
-                "session": address,
-                "status": daemon.status.get(&address),
-            })))
+            Ok(Reply::ok(SessionStatus {
+                session: address.clone(),
+                status: daemon.status.get(&address),
+            }))
         }
     }
 }

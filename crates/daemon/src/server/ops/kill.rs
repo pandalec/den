@@ -2,6 +2,7 @@
 
 use super::super::support::remote_error;
 use super::super::*;
+use den_protocol::reply::KillReply;
 
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -65,5 +66,5 @@ pub(super) async fn run<S: Sessions + 'static>(
         }
     }
     let killed: Vec<String> = targets.iter().map(Target::address).collect();
-    Ok(Reply::ok(serde_json::json!({ "killed": killed })))
+    Ok(Reply::ok(KillReply { killed }))
 }

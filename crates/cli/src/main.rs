@@ -265,14 +265,15 @@ fn main() -> std::process::ExitCode {
     {
         return run_ssh_den(value);
     }
-    if let Reply::Ok(value) = &reply
-        && matches!(cli.command, Command::Open { .. } | Command::Ssh { .. })
-        && let Some(attach) = value.get("attach")
+    if matches!(cli.command, Command::Open { .. } | Command::Ssh { .. })
+        && let Reply::Ok(value) = &reply
+        && let Ok(reply) =
+            serde_json::from_value::<den_protocol::reply::SessionAttach>(value.clone())
     {
-        if let Some(hint) = value.get("hint").and_then(|h| h.as_str()) {
+        if let Some(hint) = &reply.hint {
             eprintln!("den: {hint}");
         }
-        if run_attach(attach) {
+        if run_attach(&reply.attach) {
             return std::process::ExitCode::SUCCESS;
         }
         return std::process::ExitCode::FAILURE;
@@ -281,29 +282,18 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(exit_code(&reply))
 }
 
-fn run_attach(attach: &serde_json::Value) -> bool {
+fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
     use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
-    let Some(session) = attach.get("session").and_then(|s| s.as_str()) else {
+    let session = &attach.session;
+    if session.is_empty() {
         eprintln!("den: open attach reply has no session");
         return false;
-    };
-    let dir = attach.get("dir").and_then(|d| d.as_str());
-    let title = attach.get("title").and_then(|t| t.as_str());
-    let labels: Vec<&str> = attach
-        .get("labels")
-        .and_then(|l| l.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    let argv: Vec<String> = attach
-        .get("argv")
-        .and_then(|a| a.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    }
+    let dir = attach.dir.as_deref();
+    let title = attach.title.as_deref();
+    let labels: Vec<&str> = attach.labels.iter().map(String::as_str).collect();
+    let argv = attach.argv.clone();
     if let Some(title) = title
         && std::io::stdout().is_terminal()
     {
@@ -332,11 +322,9 @@ fn run_attach(attach: &serde_json::Value) -> bool {
     // The route is a fact about this connection, not about the session:
     // the session must not carry it into later attaches.
     cmd.env_remove("DEN_ROUTE");
-    if let Some(vars) = attach.get("env").and_then(|e| e.as_array()) {
-        for var in vars.iter().filter_map(|v| v.as_str()) {
-            if let Some((key, value)) = var.split_once('=') {
-                cmd.env(key, value);
-            }
+    for var in attach.env.iter().flatten() {
+        if let Some((key, value)) = var.split_once('=') {
+            cmd.env(key, value);
         }
     }
     let err = cmd.exec();
@@ -409,10 +397,14 @@ fn run_attach_session(session: &str) -> std::process::ExitCode {
         }
     };
     match &reply {
-        Reply::Ok(value) => match value.get("attach") {
-            Some(attach) if run_attach(attach) => std::process::ExitCode::SUCCESS,
-            _ => std::process::ExitCode::FAILURE,
-        },
+        Reply::Ok(value) => {
+            let attach =
+                serde_json::from_value::<den_protocol::reply::SessionAttach>(value.clone());
+            match attach {
+                Ok(attach) if run_attach(&attach.attach) => std::process::ExitCode::SUCCESS,
+                _ => std::process::ExitCode::FAILURE,
+            }
+        }
         Reply::Err(_) => {
             print_reply(&reply, false);
             std::process::ExitCode::from(exit_code(&reply))
@@ -499,15 +491,16 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
             }
         };
         let argv: Vec<String> = match &reply {
-            Reply::Ok(value) => value
-                .get("argv")
-                .and_then(|a| a.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            Reply::Ok(value) => {
+                match serde_json::from_value::<den_protocol::reply::RemoteArgvReply>(value.clone())
+                {
+                    Ok(reply) => reply.argv,
+                    Err(e) => {
+                        eprintln!("den: the daemon sent no ssh command: {e}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                }
+            }
             Reply::Err(_) => {
                 print_reply(&reply, false);
                 return std::process::ExitCode::from(exit_code(&reply));
@@ -582,12 +575,12 @@ fn run_pick_dir() -> std::process::ExitCode {
         return std::process::ExitCode::from(exit_code(&reply));
     };
     let home = std::env::var("HOME").unwrap_or_default();
-    let mut dirs: Vec<String> = value["dirs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|d| d.as_str())
-        .filter(|d| *d != home)
+    let dirs = serde_json::from_value::<den_protocol::reply::DirsReply>(value.clone())
+        .map(|reply| reply.dirs)
+        .unwrap_or_default();
+    let mut dirs: Vec<String> = dirs
+        .iter()
+        .filter(|d| **d != home)
         .map(|d| d.strip_prefix(&format!("{home}/")).unwrap_or(d).to_string())
         .collect();
     dirs.sort();
@@ -657,7 +650,7 @@ fn run_pick_dir() -> std::process::ExitCode {
 }
 
 /// The project picker of `den ssh` on a host that runs den: projects only.
-fn pick_project(projects: &[serde_json::Value]) -> Result<Option<String>, String> {
+fn pick_project(projects: &[den_protocol::reply::RemoteProject]) -> Result<Option<String>, String> {
     let mut fzf = std::process::Command::new("fzf")
         .args([
             "--delimiter",
@@ -675,17 +668,15 @@ fn pick_project(projects: &[serde_json::Value]) -> Result<Option<String>, String
         let stdin = fzf.stdin.as_mut().expect("fzf stdin");
         let _ = writeln!(stdin, "{NEW_PROJECT}\t+ new project");
         for project in projects {
-            let name = project["name"].as_str().unwrap_or_default();
-            let state = if project["attached"].as_bool() == Some(true) {
+            let state = if project.attached {
                 "attached"
             } else {
                 "detached"
             };
             let _ = writeln!(
                 stdin,
-                "{name}\t{}\t{state}\t{} sessions",
-                project["display"].as_str().unwrap_or(name),
-                project["sessions"].as_u64().unwrap_or(0)
+                "{}\t{}\t{state}\t{} sessions",
+                project.name, project.display, project.sessions
             );
         }
     }
@@ -709,19 +700,22 @@ fn run_ssh_den(value: &serde_json::Value) -> std::process::ExitCode {
         eprintln!("den: den ssh needs a terminal to pick a project");
         return std::process::ExitCode::FAILURE;
     }
-    let host = value["host"].as_str().unwrap_or_default();
-    let projects = value["projects"].as_array().cloned().unwrap_or_default();
-    if projects.is_empty() {
+    let Ok(reply) = serde_json::from_value::<den_protocol::reply::DenModeReply>(value.clone())
+    else {
+        print_reply(&Reply::Ok(value.clone()), false);
+        return std::process::ExitCode::FAILURE;
+    };
+    let host = &reply.host;
+    if reply.projects.is_empty() {
         // Nothing to pick: a shell on the host (with a route, so `n` works).
-        let shell = value["shell"].as_str().unwrap_or_default();
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
         let err = std::process::Command::new(program)
-            .args(["remote-attach", host, shell])
+            .args(["remote-attach", host, &reply.shell])
             .exec();
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;
     }
-    let project = match pick_project(&projects) {
+    let project = match pick_project(&reply.projects) {
         Ok(Some(project)) => project,
         Ok(None) => return std::process::ExitCode::SUCCESS,
         Err(message) => {
@@ -754,16 +748,16 @@ fn run_ssh_den(value: &serde_json::Value) -> std::process::ExitCode {
         print_reply(&reply, false);
         return std::process::ExitCode::from(exit_code(&reply));
     };
-    for error in value["errors"].as_array().into_iter().flatten() {
-        if let Some(error) = error.as_str() {
-            eprintln!("den: {error}");
-        }
+    let Ok(opened) =
+        serde_json::from_value::<den_protocol::reply::OpenRemoteProjectReply>(value.clone())
+    else {
+        print_reply(&reply, false);
+        return std::process::ExitCode::FAILURE;
+    };
+    for error in &opened.errors {
+        eprintln!("den: {error}");
     }
-    let argv: Vec<&str> = value["attach"]["argv"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
-        .unwrap_or_default();
-    let Some((_, args)) = argv.split_first() else {
+    let Some((_, args)) = opened.attach.argv.split_first() else {
         eprintln!("den: the daemon sent no attach command");
         return std::process::ExitCode::FAILURE;
     };
@@ -791,21 +785,28 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
     let Reply::Ok(value) = reply else {
         return;
     };
+    use den_protocol::reply::{
+        CaptureReply, ConfigReloadReply, DirsReply, MountPathReply, PingReply, RestoreReply,
+        SessionFocus, SessionOpened, SessionStatus,
+    };
     match command {
-        Command::Path { .. } => match value["path"].as_str() {
-            Some(path) => println!("{path}"),
-            None => println!("{value}"),
-        },
+        Command::Path { .. } => {
+            match serde_json::from_value::<MountPathReply>(value.clone()).ok() {
+                Some(reply) => println!("{}", reply.path),
+                None => println!("{value}"),
+            }
+        }
         Command::Config {
             command: ConfigCommand::Reload,
-        } => {
-            println!("reloaded {}", value["path"].as_str().unwrap_or("den.toml"));
-            for note in value["notes"].as_array().into_iter().flatten() {
-                if let Some(note) = note.as_str() {
+        } => match serde_json::from_value::<ConfigReloadReply>(value.clone()).ok() {
+            Some(reply) => {
+                println!("reloaded {}", reply.path);
+                for note in &reply.notes {
                     eprintln!("  note: {note}");
                 }
             }
-        }
+            None => print_reply(reply, json),
+        },
         Command::List { .. } => {
             let infos: Vec<den_protocol::SessionInfo> =
                 serde_json::from_value(value.clone()).unwrap_or_default();
@@ -814,101 +815,77 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             }
         }
         Command::Dirs { .. } => {
-            if let Some(dirs) = value.get("dirs").and_then(|d| d.as_array()) {
-                for dir in dirs {
-                    if let Some(dir) = dir.as_str() {
-                        println!("{dir}");
-                    }
-                }
+            let dirs = serde_json::from_value::<DirsReply>(value.clone())
+                .ok()
+                .map(|reply| reply.dirs);
+            for dir in dirs.iter().flatten() {
+                println!("{dir}");
             }
         }
         Command::Capture { .. } => {
-            if let Some(capture) = value.get("capture").and_then(|c| c.as_str()) {
-                print!("{capture}");
+            if let Ok(reply) = serde_json::from_value::<CaptureReply>(value.clone()) {
+                print!("{}", reply.capture);
             }
         }
-        Command::Open { .. } => {
-            let session = value.get("session").and_then(|s| s.as_str());
-            let existing = value.get("existing").and_then(|e| e.as_bool());
-            match (session, existing) {
-                (Some(session), Some(true)) => println!("{session} already open"),
-                (Some(session), Some(false)) => println!("opened {session}"),
-                _ => print_reply(reply, json),
-            }
-        }
-        Command::Ping { .. } => {
-            println!(
-                "protocol {} - den {} - compositor {}",
-                value["protocol_version"],
-                value["version"].as_str().unwrap_or("?"),
-                if value["compositor"].as_bool() == Some(true) {
-                    "yes"
-                } else {
-                    "no"
-                }
-            );
-        }
-        Command::Ssh { .. } => {
-            if let Some(hint) = value.get("hint").and_then(|h| h.as_str()) {
+        Command::Open { .. } | Command::Ssh { .. } | Command::Tool { .. } => {
+            let Some(opened) = serde_json::from_value::<SessionOpened>(value.clone()).ok() else {
+                print_reply(reply, json);
+                return;
+            };
+            if let Some(hint) = &opened.hint {
                 eprintln!("den: {hint}");
             }
-            let session = value.get("session").and_then(|s| s.as_str());
-            let existing = value.get("existing").and_then(|e| e.as_bool());
-            match (session, existing) {
-                (Some(session), Some(true)) => println!("{session} already open"),
-                (Some(session), Some(false)) => println!("opened {session}"),
-                _ => print_reply(reply, json),
+            if opened.existing {
+                println!("{} already open", opened.session);
+            } else {
+                println!("opened {}", opened.session);
             }
         }
+        Command::Ping { .. } => match serde_json::from_value::<PingReply>(value.clone()).ok() {
+            Some(reply) => println!(
+                "protocol {} - den {} - compositor {}",
+                reply.protocol_version,
+                reply.version,
+                if reply.compositor { "yes" } else { "no" }
+            ),
+            None => print_reply(reply, json),
+        },
         Command::Focus { .. } | Command::Attach { .. } => {
-            let session = value.get("session").and_then(|s| s.as_str());
-            match session {
-                Some(session) => println!("focused {session}"),
+            match serde_json::from_value::<SessionFocus>(value.clone()).ok() {
+                Some(reply) => println!("focused {}", reply.session),
                 None => print_reply(reply, json),
             }
         }
-        Command::Restore { .. } => {
-            let restored = value
-                .get("restored")
-                .and_then(|r| r.as_array())
-                .map(|names| names.iter().filter_map(|n| n.as_str()).collect::<Vec<_>>());
-            let errors = value
-                .get("errors")
-                .and_then(|e| e.as_array())
-                .map(|errs| errs.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>());
-            match (restored, errors) {
-                (Some(restored), Some(errors)) => {
-                    for name in &restored {
-                        println!("restored {name}");
-                    }
-                    for error in &errors {
-                        eprintln!("den: {error}");
-                    }
+        Command::Restore { .. } => match serde_json::from_value::<RestoreReply>(value.clone()).ok()
+        {
+            Some(reply) => {
+                for name in &reply.restored {
+                    println!("restored {name}");
                 }
-                _ => print_reply(reply, json),
+                for error in &reply.errors {
+                    eprintln!("den: {error}");
+                }
             }
-        }
-        Command::Tool { .. } => {
-            let session = value.get("session").and_then(|s| s.as_str());
-            let existing = value.get("existing").and_then(|e| e.as_bool());
-            match (session, existing) {
-                (Some(session), Some(true)) => println!("{session} already open"),
-                (Some(session), Some(false)) => println!("opened {session}"),
-                _ => print_reply(reply, json),
-            }
-        }
+            None => print_reply(reply, json),
+        },
         Command::Status { session, .. } => {
-            if session.is_none()
-                && let Some(statuses) = value.as_object()
-            {
+            if session.is_none() {
+                let statuses =
+                    serde_json::from_value::<std::collections::BTreeMap<String, String>>(
+                        value.clone(),
+                    )
+                    .unwrap_or_default();
                 if statuses.is_empty() {
                     eprintln!("den: {NO_STATUS_HINT}");
                 }
-                for (name, status) in statuses {
-                    println!("{:<32} {}", name, status.as_str().unwrap_or(""));
+                for (name, status) in &statuses {
+                    println!("{:<32} {}", name, status);
                 }
-            } else if let Some(status) = value.get("status").and_then(|s| s.as_str()) {
-                println!("{status}");
+            } else if let Ok(reply) = serde_json::from_value::<SessionStatus>(value.clone()) {
+                match reply.status {
+                    Some(status) => println!("{status}"),
+                    None => eprintln!("den: {NO_STATUS_HINT}"),
+                }
             } else {
                 eprintln!("den: {NO_STATUS_HINT}");
             }
@@ -1021,26 +998,26 @@ fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
 fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
     match reply {
         Reply::Ok(value) => {
-            println!(
-                "host {} registered",
-                value["host"].as_str().unwrap_or(user_at_host)
-            );
-            let version = value["zmx_version"]
-                .as_str()
+            let Ok(reply) =
+                serde_json::from_value::<den_protocol::reply::HostAddReply>(value.clone())
+            else {
+                println!("host {user_at_host} registered");
+                return std::process::ExitCode::SUCCESS;
+            };
+            println!("host {} registered", reply.host);
+            let version = reply
+                .zmx_version
+                .as_deref()
                 .map(|v| format!(" {v}"))
                 .unwrap_or_default();
-            match value["zmx_note"].as_str() {
+            match reply.zmx_note.as_deref() {
                 Some("present") => println!("  zmx present{version}"),
                 Some(note) => println!("  zmx{version}: {note}"),
-                None if value["zmx_pushed"].as_bool() == Some(true) => {
-                    println!("  zmx binary pushed and verified{version}");
-                }
+                None if reply.zmx_pushed => println!("  zmx binary pushed and verified{version}"),
                 None => {}
             }
-            for warning in value["warnings"].as_array().into_iter().flatten() {
-                if let Some(warning) = warning.as_str() {
-                    eprintln!("  warning: {warning}");
-                }
+            for warning in &reply.warnings {
+                eprintln!("  warning: {warning}");
             }
             std::process::ExitCode::SUCCESS
         }

@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::{Ownership, Route};
+use den_protocol::reply::RestoreReply;
 
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -50,7 +51,5 @@ pub(super) async fn run<S: Sessions + 'static>(
             (members, errors)
         }
     };
-    Ok(Reply::ok(
-        serde_json::json!({ "restored": restored, "errors": errors }),
-    ))
+    Ok(Reply::ok(RestoreReply { restored, errors }))
 }

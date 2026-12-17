@@ -2,6 +2,7 @@
 
 use super::super::support::check_host;
 use super::super::*;
+use den_protocol::reply::{AttachSpec, SessionAttach, SessionOpened};
 
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -22,26 +23,18 @@ pub(super) async fn run<S: Sessions + 'static>(
         };
         if daemon.host_has_session(&host, &name).await {
             daemon.focus_or_reopen(&target).await?;
-            return Ok(Reply::ok(serde_json::json!({
-                "session": target.address(),
-                "existing": true
-            })));
+            return Ok(Reply::ok(SessionOpened::new(target.address(), true)));
         }
         let host_label = naming::slug(&host);
         daemon
             .launch_remote_window(&host, &name, &host_label, None, &[])
             .await?;
-        return Ok(Reply::ok(serde_json::json!({
-            "session": target.address(),
-            "existing": false
-        })));
+        return Ok(Reply::ok(SessionOpened::new(target.address(), false)));
     }
     let existing = daemon.exists(&name).await;
     if existing && !attach {
         daemon.focus_or_reopen(&Target::local(name.clone())).await?;
-        return Ok(Reply::ok(
-            serde_json::json!({ "session": name, "existing": true }),
-        ));
+        return Ok(Reply::ok(SessionOpened::new(&name, true)));
     }
     let mut argv = vec!["ssh".to_string(), host.clone()];
     argv.extend(args);
@@ -65,24 +58,21 @@ pub(super) async fn run<S: Sessions + 'static>(
             vec!["kind=ssh".to_string(), format!("host={host_label}")]
         };
         let attach_argv = if existing { Vec::new() } else { argv };
-        return Ok(Reply::ok(serde_json::json!({
-            "session": name,
-            "existing": existing,
-            "attach": {
-                "session": name,
-                "labels": attach_labels,
-                "argv": attach_argv,
-                "env": env_args(&env),
+        return Ok(Reply::ok(SessionAttach {
+            session: name.clone(),
+            existing,
+            hint: Some(hint),
+            attach: AttachSpec {
+                session: name,
+                labels: attach_labels,
+                argv: attach_argv,
+                env: Some(env_args(&env)),
+                ..AttachSpec::default()
             },
-            "hint": hint,
-        })));
+        }));
     }
     daemon
         .launch_session(&name, &host_label, None, &labels, env, &argv)
         .await?;
-    Ok(Reply::ok(serde_json::json!({
-        "session": name,
-        "existing": false,
-        "hint": hint,
-    })))
+    Ok(Reply::ok(SessionOpened::new(&name, false).with_hint(hint)))
 }

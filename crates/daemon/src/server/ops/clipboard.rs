@@ -1,6 +1,7 @@
 //! The clipboard a tab's ssh forwards into this machine.
 
 use super::super::*;
+use den_protocol::reply::ClipboardReply;
 
 pub(super) async fn put<S: Sessions + 'static>(
     daemon: &Daemon<S>,
@@ -8,5 +9,5 @@ pub(super) async fn put<S: Sessions + 'static>(
     data: String,
 ) -> Result<Reply, ApiError> {
     let bytes = daemon.write_clipboard(&mime, &data).await?;
-    Ok(Reply::ok(serde_json::json!({ "bytes": bytes })))
+    Ok(Reply::ok(ClipboardReply { bytes }))
 }

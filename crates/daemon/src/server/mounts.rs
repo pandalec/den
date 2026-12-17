@@ -224,11 +224,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         if running_locally && !reopen {
             self.focus_or_reopen(&Target::local(name.to_string()))
                 .await?;
-            return Ok(Reply::ok(serde_json::json!({
-                "session": name,
-                "existing": true,
-                "mode": "mount",
-            })));
+            return Ok(Reply::ok(den_protocol::reply::OpenReply {
+                session: name.to_string(),
+                existing: true,
+                mode: Some("mount".to_string()),
+                path: None,
+            }));
         }
         if !running_locally && !remote.is_empty() && !reopen {
             return Err(ApiError::new(
@@ -266,12 +267,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             },
         )
         .await?;
-        Ok(Reply::ok(serde_json::json!({
-            "session": format!("{host}/{name}"),
-            "existing": false,
-            "mode": "mount",
-            "path": point.display().to_string(),
-        })))
+        Ok(Reply::ok(den_protocol::reply::OpenReply {
+            session: format!("{host}/{name}"),
+            existing: false,
+            mode: Some("mount".to_string()),
+            path: Some(point.display().to_string()),
+        }))
     }
 
     /// Brings a mount project's mirror back before it is restored: after a

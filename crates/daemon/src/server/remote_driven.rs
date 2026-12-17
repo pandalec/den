@@ -287,13 +287,13 @@ pub(super) fn project_of(session: &ZmxSession) -> String {
 
 impl<S: Sessions + 'static> Daemon<S> {
     pub(super) fn ping(&self) -> Reply {
-        Reply::ok(serde_json::json!({
-            "protocol_version": PROTOCOL_VERSION,
-            "version": env!("CARGO_PKG_VERSION"),
-            "backend": self.coupler.backend(),
-            "compositor": self.coupler.backend() != "none",
-            "runtime_dir": std::env::var("XDG_RUNTIME_DIR").ok(),
-        }))
+        Reply::ok(den_protocol::reply::PingReply {
+            protocol_version: PROTOCOL_VERSION,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            backend: self.coupler.backend().to_string(),
+            compositor: self.coupler.backend() != "none",
+            runtime_dir: std::env::var("XDG_RUNTIME_DIR").ok(),
+        })
     }
 
     /// Whether `host` runs a compatible den, cached for a short while so a
@@ -415,25 +415,25 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         self.host_table_or_fetch(host).await;
         let projects = self.host_projects(host).await;
-        let projects: Vec<serde_json::Value> = projects
+        let projects: Vec<den_protocol::reply::RemoteProject> = projects
             .into_iter()
-            .map(|(name, attached, sessions)| {
-                serde_json::json!({
-                    "name": name,
-                    "display": naming::project_display(&name),
-                    "attached": attached,
-                    "sessions": sessions,
-                })
-            })
+            .map(
+                |(name, attached, sessions)| den_protocol::reply::RemoteProject {
+                    display: naming::project_display(&name).to_string(),
+                    name,
+                    attached,
+                    sessions,
+                },
+            )
             .collect();
         // With no project to pick, the terminal becomes a shell on the host
         // that still has a route, so `n` there opens a project on this screen.
-        Some(Reply::ok(serde_json::json!({
-            "mode": "den",
-            "host": host,
-            "projects": projects,
-            "shell": naming::ssh_name(host),
-        })))
+        Some(Reply::ok(den_protocol::reply::DenModeReply {
+            host: host.to_string(),
+            mode: "den".to_string(),
+            projects,
+            shell: naming::ssh_name(host),
+        }))
     }
 
     /// Create-or-attach by name, on this (the host) side. The command of a
@@ -721,7 +721,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let route = self.route_forward(host).await;
         let clipboard = self.clipboard_forward(host).await;
         let argv = ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref());
-        Ok(Reply::ok(serde_json::json!({ "argv": argv })))
+        Ok(Reply::ok(den_protocol::reply::RemoteArgvReply { argv }))
     }
 
     /// The master of the project becomes the calling terminal; the other
@@ -770,14 +770,23 @@ impl<S: Sessions + 'static> Daemon<S> {
                 errors.push(format!("{}: {}", member.name, e.message));
             }
         }
-        Ok(Reply::ok(serde_json::json!({
-            "session": format!("{host}/{master_name}"),
-            "attach": {
-                "argv": ["den", "remote-attach", host, master_name],
+        Ok(Reply::ok(den_protocol::reply::OpenRemoteProjectReply {
+            session: format!("{host}/{master_name}"),
+            attach: den_protocol::reply::AttachArgv {
+                argv: vec![
+                    "den".to_string(),
+                    "remote-attach".to_string(),
+                    host.to_string(),
+                    master_name.clone(),
+                ],
             },
-            "tabs": members.iter().skip(1).map(|m| m.name.clone()).collect::<Vec<_>>(),
-            "errors": errors,
-        })))
+            tabs: members
+                .iter()
+                .skip(1)
+                .map(|m| m.name.clone())
+                .collect::<Vec<_>>(),
+            errors,
+        }))
     }
 
     /// True when `host` can be driven remotely (den on it, with a
@@ -811,9 +820,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .launch("", None, &[], &argv)
                 .await
                 .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-            return Ok(Reply::ok(
-                serde_json::json!({ "session": format!("{host}/{project}"), "host": host }),
-            ));
+            return Ok(Reply::ok(den_protocol::reply::RemotePanelReply {
+                session: format!("{host}/{project}"),
+                host: host.to_string(),
+                restored: None,
+                errors: None,
+            }));
         }
         let members = self.host_members(host, project).await;
         if members.is_empty() {
@@ -834,12 +846,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
         self.open_remote_project_window(host, project, &names, None)
             .await?;
-        Ok(Reply::ok(serde_json::json!({
-            "session": format!("{host}/{project}"),
-            "host": host,
-            "restored": names.iter().map(|n| format!("{host}/{n}")).collect::<Vec<_>>(),
-            "errors": errors,
-        })))
+        Ok(Reply::ok(den_protocol::reply::RemotePanelReply {
+            session: format!("{host}/{project}"),
+            host: host.to_string(),
+            restored: Some(names.iter().map(|n| format!("{host}/{n}")).collect()),
+            errors: Some(errors),
+        }))
     }
 
     /// One more tab (or window) running the wrapper for `member`.
