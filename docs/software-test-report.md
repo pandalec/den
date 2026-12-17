@@ -101,5 +101,8 @@ that record them appear in the passes above. No new deviation was found.
 
 ## Manual residue
 
-None: after the restart pass both machines listed no session, den-c was left as RMT-14
-leaves it (provisioned and registered), and no case failed its cleanliness check.
+Checked by hand after the restart pass: den-a and den-b list no session, and no case
+failed its cleanliness check. den-c keeps the den, dend and zmx binaries and an active
+`den.service` that the RMT cases installed; it is not registered on den-a
+(`hosts.toml` lists only `panda@den-b`), so the next run starts from a bare server
+again.
