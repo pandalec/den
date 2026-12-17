@@ -152,7 +152,7 @@ pub struct Daemon<S: Sessions> {
     /// still looks detached; restores skip anything spawned this recently.
     spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// Project addresses with a member restore in flight.
-    restoring: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    restoring: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Automatic restores (project attached, window opened) run on one
     /// background worker, off the poll loop and never two at a time.
     restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
@@ -273,7 +273,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             refreshing: tokio::sync::Mutex::new(()),
             tool_creating: std::sync::Mutex::new(std::collections::HashSet::new()),
             spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            restoring: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            restoring: std::sync::Mutex::new(std::collections::HashSet::new()),
             restore_tx,
             restore_rx: std::sync::Mutex::new(Some(restore_rx)),
             remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),

@@ -3034,6 +3034,44 @@ async fn overlapping_and_repeated_restores_open_one_tab() {
 }
 
 #[tokio::test]
+async fn a_dropped_restore_does_not_block_the_next_one() {
+    let table = vec![
+        session("abcd1234-den", 1),
+        session("abcd1234-den:lazygit", 0),
+    ];
+    let daemon = tool_daemon(table, "abcd1234-den").await;
+
+    // The member tab launch is serialized: holding that lock parks the
+    // restore after it marked the project, and the timeout drops it.
+    let stalled = daemon.tab_launch.lock().await;
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        daemon.restore_members(None, "abcd1234-den"),
+    )
+    .await;
+    assert!(
+        dropped.is_err(),
+        "the restore is parked behind the held lock"
+    );
+    drop(stalled);
+
+    let (members, errors) = daemon.restore_members(None, "abcd1234-den").await;
+    assert_eq!(
+        members,
+        vec![
+            "abcd1234-den".to_string(),
+            "abcd1234-den:lazygit".to_string()
+        ]
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(
+        daemon.sessions.launches.lock().unwrap().len(),
+        1,
+        "a restore dropped mid-flight must not leave its project marked"
+    );
+}
+
+#[tokio::test]
 async fn set_table_auto_restore_skips_attached_members_and_detached_projects() {
     let daemon = tool_daemon(
         vec![

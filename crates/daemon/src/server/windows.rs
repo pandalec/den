@@ -499,13 +499,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             tracing::debug!("restore of {project} skipped: it lives on another screen");
             return (Vec::new(), Vec::new());
         }
-        if !self.restoring.lock().await.insert(project.clone()) {
+        let Some(_restoring) = mark(&self.restoring, &project) else {
             tracing::debug!("restore of {project} already in flight");
             return (Vec::new(), Vec::new());
-        }
-        let result = self.restore_members_now(host, root).await;
-        self.restoring.lock().await.remove(&project);
-        result
+        };
+        self.restore_members_now(host, root).await
     }
 
     pub(super) async fn restore_members_now(
