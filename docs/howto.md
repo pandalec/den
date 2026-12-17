@@ -234,7 +234,10 @@ den kill --project panda@server/<project>   # that project and all its tools
    up an aarch64 server. When the host cannot download (no curl or wget, no
    route out) den copies its own binaries, which only works on the same
    architecture; on another one it says so and leaves the host as it was.
-   `den host add` prints which of the two happened. Then it installs
+   `den host add` prints which of the two happened. The repository den is
+   released from is private, so a host without credentials for it cannot
+   download and den copies instead; on a public fork the fetch is what runs.
+   Then it installs
    `~/.config/systemd/user/den.service`, a user unit that runs dend with
    `Restart=on-failure`. On a host without a compositor session it enables and
    starts that unit, so the host is drivable right away; on a host that runs a

@@ -255,8 +255,9 @@ pub fn release_arch(uname_m: &str) -> Option<&'static str> {
     }
 }
 
-/// Where den publishes its own release assets.
-pub const DEN_RELEASE_REPO: &str = "pandale/den";
+/// Where den publishes its own release assets: the repository this build is
+/// released from, so `host add` fetches the tarball the release job uploaded.
+pub const DEN_RELEASE_REPO: &str = "pandalec/den";
 
 /// The release asset architecture for den: the release names the same
 /// machines amd64 and arm64.
@@ -2248,6 +2249,30 @@ mod tests {
 
     fn joined(argv: &[String]) -> String {
         argv.join(" ")
+    }
+
+    #[test]
+    fn the_fetch_command_names_the_release_this_repo_publishes() {
+        // The repository is private, so a host without credentials cannot
+        // download; the URL still has to name the assets the release job
+        // uploads, or the fallback copies for no reason at all.
+        let command = den_fetch_command("0.8.1", "amd64", None);
+        assert!(
+            command.contains("https://github.com/pandalec/den/releases/download/v0.8.1"),
+            "{command}"
+        );
+        assert!(
+            command.contains("den-v0.8.1-linux-amd64.tar.gz"),
+            "{command}"
+        );
+        assert!(command.contains("checksums.txt"), "{command}");
+        assert_eq!(den_asset("0.8.1", "arm64"), "den-v0.8.1-linux-arm64.tar.gz");
+        assert_eq!(den_release_arch("aarch64"), Some("arm64"));
+        assert_eq!(den_release_arch("x86_64"), Some("amd64"));
+        assert_eq!(den_release_arch("riscv64"), None);
+        let pinned = den_fetch_command("0.8.1", "amd64", Some("abc123"));
+        assert!(pinned.contains("abc123"), "{pinned}");
+        assert!(!pinned.contains("checksums.txt"), "{pinned}");
     }
 
     #[test]

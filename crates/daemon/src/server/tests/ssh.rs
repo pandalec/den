@@ -386,8 +386,11 @@ async fn ssh_on_an_unregistered_host_says_how_to_register_it() {
 
 #[tokio::test]
 async fn host_status_reports_the_binary_someone_deleted_by_hand() {
-    let facts = "\
-arch x86_64
+    // The arch line names this machine, so the arch row never drifts on any
+    // runner and the count below means the deleted binary and nothing else.
+    let facts = format!(
+        "\
+arch {}
 linger yes
 den_present 0
 dend_version dend 0.8.1
@@ -396,8 +399,10 @@ zmx_version zmx 0.4.0
 zmx_present 1
 unit_present 1
 unit_active active
-";
-    let daemon = remote_daemon(vec![("sh -s", ok_output(facts))]).await;
+",
+        std::env::consts::ARCH
+    );
+    let daemon = remote_daemon(vec![("sh -s", ok_output(&facts))]).await;
     let reply = ask(
         &daemon,
         Request::HostStatus {
@@ -411,7 +416,7 @@ unit_active active
     let status: den_protocol::reply::HostStatusReply =
         serde_json::from_value(value).expect("host status shape");
     assert!(status.registered);
-    assert_eq!(status.arch.as_deref(), Some("x86_64"));
+    assert_eq!(status.arch.as_deref(), Some(std::env::consts::ARCH));
     let den = status.items.iter().find(|i| i.item == "den").unwrap();
     assert_eq!(den.present, "missing");
     assert!(
@@ -428,8 +433,9 @@ unit_active active
 
 #[tokio::test]
 async fn host_status_names_a_version_behind_ours() {
-    let facts = "\
-arch x86_64
+    let facts = format!(
+        "\
+arch {}
 linger yes
 den_version den 0.7.0
 den_present 1
@@ -438,8 +444,10 @@ dend_present 1
 zmx_present 1
 unit_present 1
 unit_active active
-";
-    let daemon = remote_daemon(vec![("sh -s", ok_output(facts))]).await;
+",
+        std::env::consts::ARCH
+    );
+    let daemon = remote_daemon(vec![("sh -s", ok_output(&facts))]).await;
     let reply = ask(
         &daemon,
         Request::HostStatus {
