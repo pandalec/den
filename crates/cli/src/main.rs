@@ -431,24 +431,31 @@ fn tool_request(
 }
 
 fn kill_request(sessions: &[String], project: bool, force: bool) -> Result<Request, String> {
-    if !force && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
-        let what = sessions.join(", ");
-        let scope = if project {
-            " and every tool session of those projects"
-        } else {
-            ""
-        };
-        if !ask_yes_no(&format!("kill {what}{scope}?"))
-            .map_err(|e| format!("cannot read the answer: {e}"))?
-        {
-            return Err("aborted".to_string());
-        }
-    }
+    confirm_kill(sessions, project, force)?;
     Ok(Request::Kill {
         sessions: sessions.to_vec(),
         project,
         force,
     })
+}
+
+fn confirm_kill(sessions: &[String], project: bool, force: bool) -> Result<(), String> {
+    if force || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return Ok(());
+    }
+    let what = sessions.join(", ");
+    let scope = if project {
+        " and every tool session of those projects"
+    } else {
+        ""
+    };
+    if ask_yes_no(&format!("kill {what}{scope}?"))
+        .map_err(|e| format!("cannot read the answer: {e}"))?
+    {
+        Ok(())
+    } else {
+        Err("aborted".to_string())
+    }
 }
 
 fn send_request(session: &str, text: &[String]) -> Result<Request, String> {
@@ -562,7 +569,7 @@ fn routed(request: Request, from: Option<&str>) -> Request {
 /// host's own dend turns the name into the session (and its command).
 /// `attached`, `detached`, or `on laptop` when another screen shows the
 /// session over `den ssh` (it has no window on this machine).
-fn state_label(info: &den_protocol::SessionInfo) -> String {
+fn view_state(info: &den_protocol::SessionInfo) -> String {
     match &info.viewed_from {
         Some(client) => format!("on {client}"),
         None if info.attached => "attached".to_string(),
@@ -743,7 +750,7 @@ const NEW_PROJECT: &str = "+new";
 
 /// The session of the "new project" tab: the host runs `den pick-dir` in it.
 /// The pid keeps two clients (or two tries) apart.
-fn new_project_session() -> String {
+fn new_project_tab_session() -> String {
     format!("ssh-newproject-{}", std::process::id())
 }
 
@@ -946,7 +953,7 @@ fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitC
     if project == NEW_PROJECT {
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
         let err = std::process::Command::new(program)
-            .args(["remote-attach", host, &new_project_session()])
+            .args(["remote-attach", host, &new_project_tab_session()])
             .exec();
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;
@@ -1118,15 +1125,6 @@ const NO_STATUS_HINT: &str = "no status reported yet - tool sessions report one 
      OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tool that \
      is idle since dend started shows nothing)";
 
-fn kind_str(kind: &den_protocol::SessionKind) -> &'static str {
-    match kind {
-        den_protocol::SessionKind::Project => "project",
-        den_protocol::SessionKind::Tool => "tool",
-        den_protocol::SessionKind::Ssh => "ssh",
-        den_protocol::SessionKind::Other => "other",
-    }
-}
-
 /// One `den list` row: a remote session prints as `host/name`, the form
 /// `den focus` and `den kill` take.
 fn list_line(info: &den_protocol::SessionInfo) -> String {
@@ -1145,8 +1143,8 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
     };
     format!(
         "{:<8} {:<9} {:<4} {:<24} {}{mode}",
-        kind_str(&info.kind),
-        state_label(info),
+        info.kind.as_str(),
+        view_state(info),
         window,
         info.display,
         address
@@ -1508,7 +1506,7 @@ fn pick() -> Result<Option<Request>, String> {
         serde_json::from_value(value).map_err(|e| e.to_string())?;
     let rows: Vec<String> = infos
         .iter()
-        .map(|info| format!("{}\t{}\t{}", info.name, info.display, state_label(info)))
+        .map(|info| format!("{}\t{}\t{}", info.name, info.display, view_state(info)))
         .collect();
     let lines = match fzf_pick(
         &[

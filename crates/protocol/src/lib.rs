@@ -375,6 +375,15 @@ pub enum SessionKind {
 }
 
 impl SessionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Tool => "tool",
+            Self::Ssh => "ssh",
+            Self::Other => "other",
+        }
+    }
+
     /// The word a `Request::List` filter carries, so the stringly form stops
     /// crossing the wire. The names are the ones serde writes.
     pub fn from_wire(word: &str) -> Option<Self> {
