@@ -614,8 +614,21 @@ pub fn ssh_tab_argv(
     }
     argv.push("--".to_string());
     argv.push(host.to_string());
-    argv.push(command);
+    argv.push(remote_tab_command(&command));
     argv
+}
+
+/// The remote command of a tab, kept readable when it fails: the reason stays
+/// on screen until a key is pressed instead of the tab closing on its way out,
+/// which is what makes a failed remote command unreadable today.
+pub fn remote_tab_command(command: &str) -> String {
+    format!(
+        "sh -c {}",
+        sh_quote(&format!(
+            "{command} || {{ code=$?; printf '\\n[den] the remote command failed (exit %s); \
+             press enter to close\\n' \"$code\"; read -r _ || true; }}"
+        ))
+    )
 }
 
 /// The tab of an ssh-mode open: it lets the host's own den create the project
@@ -1979,6 +1992,42 @@ mod tests {
         );
     }
 
+    fn run_shell(command: &str) -> (i32, String, String) {
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(command)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("sh runs");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    #[test]
+    fn a_failing_tab_command_says_why_and_waits() {
+        let (code, stdout, stderr) = run_shell(&remote_tab_command("false"));
+        assert_eq!(code, 0, "the wrapper itself must not fail: {stderr}");
+        assert!(
+            stdout.contains("[den] the remote command failed (exit 1)"),
+            "{stdout:?}"
+        );
+
+        let (code, stdout, _) = run_shell(&remote_tab_command("printf 'it worked'"));
+        assert_eq!(code, 0);
+        assert_eq!(stdout, "it worked", "a working command is untouched");
+    }
+
+    #[test]
+    fn a_tab_command_survives_quotes_and_dollars() {
+        let inner = "printf '%s' \"a b\" ; printf '%s' \"$HOME\" >/dev/null";
+        let (code, stdout, stderr) = run_shell(&remote_tab_command(inner));
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "a b");
+    }
+
     #[test]
     fn den_version_comes_out_of_den_version() {
         assert_eq!(parse_den_version("den 0.8.0\n"), Some("0.8.0".into()));
@@ -2607,10 +2656,16 @@ mod tests {
         );
         let dash = argv.iter().position(|a| a == "--").unwrap();
         assert_eq!(argv[dash + 1], "p@desktop");
-        assert_eq!(
-            argv.last().unwrap(),
-            "env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den:lazygit"
+        let command = argv.last().unwrap();
+        assert!(command.starts_with("sh -c "), "{command}");
+        assert!(
+            command.contains(
+                "env \"$(command -v den || echo $HOME/.local/bin/den)\" \
+                 attach-session abcd1234-den:lazygit"
+            ),
+            "{command}"
         );
+        assert!(command.contains("read -r _ || true"), "{command}");
     }
 
     #[test]
@@ -2626,10 +2681,16 @@ mod tests {
             "/run/user/1000/den/client-ab12.sock:/run/user/1000/den-client.sock"
         );
         let command = argv.last().unwrap();
-        assert!(command.starts_with("DEN_ROUTE=/run/user/1000/den/client-ab12.sock "));
+        assert!(command.starts_with("sh -c "), "{command}");
         assert!(
-            command.ends_with("attach-session 'x; rm -rf ~'"),
+            command.contains("DEN_ROUTE=/run/user/1000/den/client-ab12.sock "),
             "{command}"
+        );
+        assert!(command.contains("attach-session"), "{command}");
+        assert!(command.contains("x; rm -rf ~"), "{command}");
+        assert!(
+            command.ends_with("read -r _ || true; }'"),
+            "the tab keeps its wrapper: {command}"
         );
     }
 

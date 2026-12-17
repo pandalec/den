@@ -4,7 +4,7 @@
 # /usr/bin/den, so this package is den-session and conflicts with it. The
 # binaries are still `den` and `dend`. Prebuilt variant: den-session-bin.
 pkgname=den-session
-pkgver=0.8.0
+pkgver=0.8.1
 pkgrel=1
 pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors"
 arch=(x86_64 aarch64)

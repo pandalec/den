@@ -160,6 +160,15 @@ pub(crate) fn ok_output(stdout: &str) -> std::process::Output {
     }
 }
 
+/// What ssh itself exits with when it cannot reach the host.
+pub(crate) fn unreachable_output() -> std::process::Output {
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(255 << 8),
+        stdout: Vec::new(),
+        stderr: b"ssh: connect to host: Connection timed out".to_vec(),
+    }
+}
+
 pub(crate) fn fail_output(stderr: &str) -> std::process::Output {
     std::process::Output {
         status: std::process::ExitStatus::from_raw(1),
@@ -1156,7 +1165,8 @@ open-remote-ssh
 ssh-plain-new
 {
   "existing": false,
-  "session": "testhost/ssh-testhost"
+  "hint": "no den on testhost: `den host add testhost` installs it. This shell is a plain ssh, wrapped in zmx so it survives the window",
+  "session": "ssh-testhost"
 }
 remote-argv
 {
@@ -1175,7 +1185,7 @@ remote-argv
     "ControlPath=none",
     "--",
     "testhost",
-    "env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den"
+    "sh -c 'env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den || { code=$?; printf '\"'\"''\"\\\\\"'n[den] the remote command failed (exit %s); press enter to close'\"\\\\\"'n'\"'\"' \"$code\"; read -r _ || true; }'"
   ]
 }
 open-remote-project

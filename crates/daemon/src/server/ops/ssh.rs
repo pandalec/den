@@ -13,8 +13,36 @@ pub(super) async fn run<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     check_host(&host)?;
     let name = naming::ssh_name(&host);
-    if daemon.host_state.hosts.read().await.contains(&host) {
-        if !plain && let Some(reply) = daemon.den_mode_reply(&host).await {
+    let registered = daemon.host_state.hosts.read().await.contains(&host);
+    let probe = match registered {
+        true => Some(daemon.probe_host(&host).await),
+        false => None,
+    };
+    if let Some(Err(error)) = &probe {
+        return Err(ApiError::new(
+            ErrorCode::UnreachableHost,
+            format!("{host} does not answer over ssh: {}", error.message),
+        ));
+    }
+    // A registered host is only driven from here when its den speaks this
+    // machine's protocol: anything else is a plain ssh shell, and saying why
+    // beats starting a tab that dies with `env: ... no such file`.
+    let shell_only = match &probe {
+        Some(Ok(Some(den))) if den.protocol_version == den_protocol::PROTOCOL_VERSION => None,
+        Some(Ok(Some(den))) => Some(format!(
+            "{host} runs den with protocol {}, this machine {}: upgrade the older one. This \
+             shell is a plain ssh, wrapped in zmx so it survives the window",
+            den.protocol_version,
+            den_protocol::PROTOCOL_VERSION
+        )),
+        Some(Ok(None)) => Some(format!(
+            "no den on {host}: `den host add {host}` installs it. This shell is a plain ssh, \
+             wrapped in zmx so it survives the window"
+        )),
+        _ => None,
+    };
+    if registered && !plain && shell_only.is_none() {
+        if let Some(reply) = daemon.den_mode_reply(&host).await {
             return Ok(reply);
         }
         let target = Target {
@@ -44,13 +72,13 @@ pub(super) async fn run<S: Sessions + 'static>(
         ("kind".to_string(), "ssh".to_string()),
         ("host".to_string(), host_label.clone()),
     ];
-    // Only a registered host can be driven; say what a plain
-    // shell here still gets you, and where files come from.
-    let hint = format!(
-        "{host} is not registered: a plain `ssh` inside a zmx session, so it \
-         survives the window. `den host add {host}` adds projects and tabs on this \
-         screen; `den open {host}:<path>` mounts files instead"
-    );
+    let hint = shell_only.clone().unwrap_or_else(|| {
+        format!(
+            "{host} is not registered: a plain `ssh` inside a zmx session, so it \
+             survives the window. `den host add {host}` adds projects and tabs on this \
+             screen; `den open {host}:<path>` mounts files instead"
+        )
+    });
     if attach {
         let attach_labels = if existing {
             Vec::new()

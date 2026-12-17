@@ -3,7 +3,30 @@ use crate::server::*;
 use crate::testutil::*;
 
 #[tokio::test]
-async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
+async fn ssh_to_a_registered_host_that_runs_den_offers_its_projects() {
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["mode"], "den", "{value}");
+    assert_eq!(value["host"], "testhost");
+}
+
+#[tokio::test]
+async fn ssh_to_a_registered_host_without_den_stays_a_plain_shell() {
+    // No answer to `ping --json`: the host has no den (or none this machine
+    // can drive), so nothing may run `den` there - that is the raw
+    // `env: ...: No such file or directory` in a window.
     let daemon = remote_daemon(vec![]).await;
     let reply = ask(
         &daemon,
@@ -18,19 +41,37 @@ async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
     let Reply::Ok(value) = reply else {
         panic!("expected ok, got {reply:?}");
     };
-    assert_eq!(value["session"], "testhost/ssh-testhost");
+    assert_eq!(value["session"], "ssh-testhost");
+    let hint = value["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("no den on testhost"), "{value}");
+    assert!(hint.contains("den host add testhost"), "{value}");
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);
     let argv = &launches[0];
-    assert!(argv.contains(&"ssh".to_string()));
+    assert!(argv.iter().any(|a| a == "ssh"), "{argv:?}");
     assert!(
-        argv.last()
-            .unwrap()
-            .ends_with("attach-session ssh-testhost"),
-        "remote attach command, got {:?}",
-        argv.last().unwrap()
+        !argv.iter().any(|a| a.contains("attach-session")),
+        "a host without den must not be asked to run den: {argv:?}"
     );
-    assert!(!argv.iter().any(|a| a == "zmx"), "no local zmx wrap");
+}
+
+#[tokio::test]
+async fn ssh_to_an_unreachable_registered_host_answers_instead_of_drawing() {
+    let daemon = remote_daemon(vec![("ping --json", unreachable_output())]).await;
+    let Reply::Err(error) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await
+    else {
+        panic!("an unreachable host must not be drawn");
+    };
+    assert_eq!(error.code, ErrorCode::UnreachableHost, "{error:?}");
 }
 
 #[tokio::test]

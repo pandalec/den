@@ -73,10 +73,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let Some(host) = mount::host_of(entry) else {
                         continue;
                     };
-                    let session_here = table
-                        .local
-                        .iter()
-                        .any(|s| s.labels.get("host") == Some(&host));
+                    let session_here = table.local.iter().any(|s| {
+                        s.labels
+                            .get("host")
+                            .and_then(|value| naming::label_text(value))
+                            .as_deref()
+                            == Some(host.as_str())
+                    });
                     let session_there = table
                         .host_table(&host)
                         .is_some_and(|sessions| !sessions.is_empty());
@@ -243,7 +246,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let extras = TabExtras {
             env: Vec::new(),
             labels: vec![
-                ("host".to_string(), host.to_string()),
+                ("host".to_string(), naming::label_value(host)),
                 ("mode".to_string(), "mount".to_string()),
             ],
         };
@@ -280,7 +283,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .filter(|s| naming::is_member(s, project))
                     .find_map(|s| {
                         (s.labels.get("mode").map(String::as_str) == Some("mount"))
-                            .then(|| s.labels.get("host").cloned())
+                            .then(|| s.labels.get("host").and_then(|v| naming::label_text(v)))
                             .flatten()
                     })
             })

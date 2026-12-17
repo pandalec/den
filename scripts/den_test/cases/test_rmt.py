@@ -491,3 +491,44 @@ def test_rmt_12_bare_server_install(run):
     )
     hosts = run.local.shell('cat "$HOME/.config/den/hosts.toml" 2>/dev/null').out
     run.check("the host is gone from hosts.toml", address not in hosts, hosts.strip() or "empty")
+
+
+def test_rmt_13_registered_host_without_den_is_a_plain_shell(run):
+    """A host that answers ssh but runs no den gets a plain shell, not `env: ...`."""
+    if not run.cfg.headless:
+        run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
+        return
+    bare = run.cfg.headless_machine
+    address = run.cfg.headless
+    hostname = address.rsplit("@", 1)[-1]
+    home = bare.shell('printf %s "$HOME"').out.strip()
+    den = f"{home}/.local/bin/den"
+    run.local.shell(f"ssh-keygen -R {hostname} >/dev/null 2>&1; rm -f ~/.ssh/known_hosts.old")
+    scanned = run.local.shell(
+        f"ssh -o StrictHostKeyChecking=accept-new {address} true; "
+        f"ssh-keyscan -t ed25519 {hostname} 2>/dev/null | ssh-keygen -lf - | awk '{{print $2}}'"
+    ).out.strip()
+    fingerprint = scanned.splitlines()[-1] if scanned else ""
+    if "yes" not in bare.shell(f"test -x {den} && echo yes || echo no").out:
+        added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
+        run.check("the host was registered and provisioned", added.code == 0, added.text)
+    removed = bare.shell(f"rm -f {den} && test -x {den} || echo gone")
+    run.check("the server no longer runs den", "gone" in removed.out, removed.text)
+    shell = run.local.den("ssh", address, "--plain")
+    run.check(
+        "den ssh --plain still gives a shell",
+        shell.code == 0,
+        shell.text[:200],
+    )
+    windowed = run.local.den("ssh", address)
+    run.check(
+        "den ssh to a host without den answers instead of running den there",
+        windowed.code == 0 and "env:" not in windowed.text,
+        windowed.text[:300],
+    )
+    hint = windowed.text
+    run.check(
+        "the answer names the way back: den host add",
+        "den host add" in hint or "no den on" in hint,
+        hint[:300],
+    )

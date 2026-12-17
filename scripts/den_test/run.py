@@ -63,6 +63,7 @@ PLAN: list[tuple[str, str]] = [
     ("RMT-10", "no route on the host"),
     ("RMT-11", "session host without a compositor"),
     ("RMT-12", "host add on a bare server"),
+    ("RMT-13", "a host without den"),
     ("CLP-01", "text stays with the terminal"),
     ("CLP-02", "images both ways"),
     ("CLP-03", "images after a restart"),

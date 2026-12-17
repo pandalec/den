@@ -24,7 +24,7 @@ async fn focus_remote_session_reattaches_here_over_ssh() {
     assert!(argv.contains(&"testhost".to_string()));
     let command = argv.last().unwrap();
     assert!(
-        command.ends_with("attach-session abcd1234-den"),
+        command.contains("attach-session abcd1234-den"),
         "the tab attaches through the host's den, got {command}"
     );
 }

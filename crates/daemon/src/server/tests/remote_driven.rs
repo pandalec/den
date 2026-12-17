@@ -126,7 +126,7 @@ async fn remote_argv_registers_the_tabs_surface_and_builds_a_name_only_ssh() {
     assert!(
         argv.last()
             .unwrap()
-            .ends_with("attach-session abcd1234-den:yazi")
+            .contains("attach-session abcd1234-den:yazi")
     );
     assert_eq!(
         daemon.remote_project_surface("testhost", "abcd1234-den"),

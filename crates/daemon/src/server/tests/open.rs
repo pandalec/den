@@ -256,7 +256,7 @@ async fn open_with_host_path_creates_remote_project() {
         "the tab lets the host create the project first, got {command}"
     );
     assert!(
-        command.ends_with(&format!("attach-session {expected}")),
+        command.contains(&format!("attach-session {expected}")),
         "then attaches it through the host's den, got {command}"
     );
 }

@@ -15,6 +15,40 @@ pub fn slug(s: &str) -> String {
         .collect()
 }
 
+/// A zmx label value may only carry `[A-Za-z0-9-_.]`, and zmx refuses the whole
+/// session otherwise. Everything else, the separator included, is written as
+/// `_xx` (hex), so the value survives a round trip through the label.
+pub fn label_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("_{byte:02x}"));
+        }
+    }
+    out
+}
+
+/// The text behind [`label_value`], or `None` when the value was not written
+/// by it.
+pub fn label_text(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'_' {
+            let hex = value.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+            continue;
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
 /// What tells two machines apart in a project name: `/etc/machine-id`, else
 /// the hostname. Read once, so a rename takes a dend restart. The same order
 /// is in `ssh::remote_path_command`, which asks a host for its own key.
@@ -214,6 +248,31 @@ pub fn session_info(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_label_carries_any_text_zmx_accepts() {
+        for text in [
+            "panda@den-b",
+            "root@10.20.30.0",
+            "a_b.c-d",
+            "",
+            "u:/x y",
+            "ünïcode",
+        ] {
+            let value = label_value(text);
+            assert!(
+                value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
+                "{text:?} became {value:?}"
+            );
+            assert_eq!(label_text(&value).as_deref(), Some(text), "{value:?}");
+        }
+        assert_eq!(label_value("panda@den-b"), "panda_40den-b");
+        assert_eq!(label_text("plain"), Some("plain".into()));
+        assert_eq!(label_text("half_2"), None);
+        assert_eq!(label_text("bad_zz"), None);
+    }
 
     #[test]
     fn membership_and_display() {

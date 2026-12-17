@@ -108,7 +108,7 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
     assert!(
         argv.last()
             .unwrap()
-            .ends_with(&format!("attach-session {project}:lazygit"))
+            .contains(&format!("attach-session {project}:lazygit"))
     );
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
