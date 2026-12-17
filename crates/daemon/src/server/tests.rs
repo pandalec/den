@@ -521,7 +521,7 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
     let daemon = remote_daemon(vec![]).await;
     daemon
@@ -3271,7 +3271,7 @@ async fn list_synthesizes_tool_only_projects_with_their_oldest_member() {
     assert_eq!(synthesized[0]["created"], 50);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_table_cannot_queue_unbounded_auto_restores() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     let mut rx = daemon.restores.take_worker().expect("worker not started");
@@ -3433,7 +3433,7 @@ async fn events_gap_on_ring_overflow_over_socket() {
     server.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn window_open_restore_survives_a_lagging_subscription() {
     let mut detached = tool_session("abcd1234-den:lazygit");
     detached.clients = 0;
@@ -3460,7 +3460,7 @@ async fn window_open_restore_survives_a_lagging_subscription() {
     task.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn socket_round_trip_and_permissions() {
     let dir = crate::testutil::unique_dir("sock");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3491,7 +3491,7 @@ async fn socket_round_trip_and_permissions() {
 
 /// The stop signal is the whole shutdown: the accept loop ends, `serve`
 /// returns, and the sockets this run bound go with it.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_signal_ends_the_accept_loop_and_takes_its_sockets() {
     let dir = crate::testutil::unique_dir("stop");
     std::fs::create_dir_all(&dir).unwrap();
@@ -3511,7 +3511,7 @@ async fn a_stop_signal_ends_the_accept_loop_and_takes_its_sockets() {
 }
 
 /// The tasks `serve` starts stop too, rather than being dropped mid-work.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_signal_ends_the_restore_task() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     let restore = spawn_window_open_restore(daemon.clone());
@@ -3523,7 +3523,146 @@ async fn a_stop_signal_ends_the_restore_task() {
     );
 }
 
-#[tokio::test]
+/// A backend whose listing never answers: the request behind it must not
+/// wait, and the daemon must stay usable.
+struct HungListSessions;
+
+#[async_trait]
+impl Sessions for HungListSessions {
+    async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
+        std::future::pending().await
+    }
+    async fn env_var(
+        &self,
+        _session: &str,
+        _key: &str,
+    ) -> Result<Option<String>, crate::sessions::SessionError> {
+        Ok(None)
+    }
+    async fn kill(&self, _names: &[String]) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+    async fn send(&self, _session: &str, _text: &str) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+    async fn capture(
+        &self,
+        _session: &str,
+        _screen: bool,
+        _format: den_protocol::CaptureFormat,
+    ) -> Result<String, crate::sessions::SessionError> {
+        Ok(String::new())
+    }
+    async fn launch(
+        &self,
+        _title: &str,
+        _dir: Option<&std::path::Path>,
+        _env: &[(String, String)],
+        _argv: &[String],
+    ) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listing_that_never_answers_does_not_block_resolve() {
+    let bus = EventBus::new(64, 64);
+    let hosts = Hosts::default();
+    let (host_tx, _host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
+    let daemon = Arc::new(Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(HungListSessions),
+        RegistryActor::spawn(
+            crate::testutil::unique_dir("hung-registry").join("registry.json"),
+            bus.clone(),
+        )
+        .await,
+        Config::default(),
+        vec![],
+        bus,
+        HostRegistry::new(
+            SshRemotes::new(),
+            tokio::sync::RwLock::new(hosts),
+            crate::testutil::unique_dir("hung-hosts").join("hosts.toml"),
+            host_tx,
+        ),
+    ));
+    // A listing that never answers holds the refresh latch.
+    let hung = {
+        let daemon = daemon.clone();
+        tokio::spawn(async move { daemon.refresh_local().await })
+    };
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let asked = tokio::time::timeout(Duration::from_secs(5), daemon.resolve("nosuch")).await;
+    assert!(asked.is_ok(), "resolve must not sit behind a listing");
+    assert!(asked.unwrap().is_err(), "there is no such session");
+    hung.abort();
+}
+
+/// A route whose screen takes the request and never answers it.
+async fn silent_route(name: &str) -> String {
+    let dir = crate::testutil::unique_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            held.push(stream);
+        }
+    });
+    path.display().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_route_that_never_answers_does_not_hold_the_status_relay() {
+    let hung_session = "abcd1234-den:slow";
+    let live_session = "abcd1234-den:vibe";
+    let daemon = tool_daemon(
+        vec![
+            session("abcd1234-den", 1),
+            session(hung_session, 1),
+            session(live_session, 1),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    let hung_route = silent_route("route-silent").await;
+    daemon.bind_route(hung_session, hung_route).await;
+    let (live_route, seen) = fake_route("route-live").await;
+    daemon.bind_route(live_session, live_route).await;
+    Daemon::spawn_status_relay(daemon.clone());
+
+    // The silent screen is asked first, and the live one must not wait for it.
+    for (session, status) in [(hung_session, "working"), (live_session, "blocked")] {
+        daemon.bus.publish(|seq| Event::StatusChanged {
+            seq,
+            session: session.to_string(),
+            status: status.to_string(),
+        });
+    }
+    let relayed = tokio::time::timeout(Duration::from_secs(3), async {
+        crate::testutil::eventually("the live route sees its status", || {
+            !seen.lock().unwrap().is_empty()
+        })
+        .await;
+    })
+    .await;
+    assert!(
+        relayed.is_ok(),
+        "a silent screen must not hold another session's status"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_daemon_refuses_takeover() {
     let dir = crate::testutil::unique_dir("take");
     std::fs::create_dir_all(&dir).unwrap();
@@ -5568,7 +5707,7 @@ async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
     let _ = attach.wait();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_relay_survives_a_status_nobody_views() {
     // A session no client screen shows has no route: there is nothing to
     // send it to, and a failed send must not end the relay task.
@@ -5720,7 +5859,7 @@ async fn clipboard_daemon(
     remote_daemon_with_deps(vec![], config, Some(clipboard)).await
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
     let clipboard = Arc::new(FakeClipboard::default());
     let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
@@ -5741,7 +5880,7 @@ async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
     assert_eq!(seen.lock().unwrap().len(), 1, "sent twice");
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_image_copied_here_goes_to_every_screen_that_views_a_session() {
     let clipboard = Arc::new(FakeClipboard::default());
     let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;

@@ -95,7 +95,7 @@ mod tests {
         assert_eq!(out.stdout, big, "a full pipe in both directions");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_hung_child_times_out_and_is_killed() {
         let dir = crate::testutil::unique_dir("process");
         std::fs::create_dir_all(&dir).unwrap();

@@ -668,7 +668,7 @@ mod tests {
         assert_eq!(spawner.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_tails_connected_before_a_listing_were_counted_by_it() {
         let spawner = Arc::new(YieldingSpawner {
             calls: std::sync::atomic::AtomicUsize::new(0),

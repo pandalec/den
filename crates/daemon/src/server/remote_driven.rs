@@ -1354,6 +1354,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) fn spawn_status_relay(daemon: Arc<Daemon<S>>) {
         let mut live = daemon.bus.live();
         let mut stopping = daemon.shutdown.stopping();
+        let pending: Arc<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+            Arc::default();
+        let relaying: Arc<std::sync::Mutex<std::collections::HashSet<String>>> = Arc::default();
         tokio::spawn(async move {
             loop {
                 let event = tokio::select! {
@@ -1376,12 +1379,30 @@ impl<S: Sessions + 'static> Daemon<S> {
                 else {
                     continue;
                 };
-                let Some(route) = daemon.display_route(&session).await else {
+                // A screen that does not answer holds its own relay for the
+                // deadline and nobody else's: the newest status per session
+                // waits in `pending`, one flusher per session keeps their
+                // order.
+                pending.lock_or_recover().insert(session.clone(), status);
+                if !relaying.lock_or_recover().insert(session.clone()) {
                     continue;
-                };
-                // One at a time: two statuses of one session must reach the
-                // screen in the order this table saw them.
-                daemon.relay_status(&route, &session, status).await;
+                }
+                let daemon = Arc::clone(&daemon);
+                let pending = Arc::clone(&pending);
+                let relaying = Arc::clone(&relaying);
+                tokio::spawn(async move {
+                    loop {
+                        let status = pending.lock_or_recover().remove(&session);
+                        let Some(status) = status else {
+                            break;
+                        };
+                        let Some(route) = daemon.display_route(&session).await else {
+                            continue;
+                        };
+                        daemon.relay_status(&route, &session, status).await;
+                    }
+                    relaying.lock_or_recover().remove(&session);
+                });
             }
         });
     }

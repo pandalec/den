@@ -153,6 +153,10 @@ pub struct Daemon<S: Sessions> {
 /// Upper bound of automatic restores queued by one table update.
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
 
+/// How long a caller waits for the listing in flight before answering from
+/// the table it has: a request must never sit behind a `zmx list`.
+const REFRESH_LATCH_WITHIN: Duration = Duration::from_millis(1500);
+
 #[derive(Default)]
 struct TabExtras {
     env: Vec<(String, String)>,
@@ -377,7 +381,15 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// Re-lists local zmx sessions and swaps the table in. Every refresh
     /// (poll loop, request handlers) goes through here.
     pub async fn refresh_local(&self) -> Result<(), crate::sessions::SessionError> {
-        let _serialized = self.table.refreshing().await;
+        // A listing that has been running this long is not going to answer
+        // soon: its caller publishes whatever it finds, so waiting here would
+        // only hold this request behind it.
+        let Ok(_serialized) =
+            tokio::time::timeout(REFRESH_LATCH_WITHIN, self.table.refreshing()).await
+        else {
+            tracing::debug!("a listing is already in flight; not waiting for it");
+            return Ok(());
+        };
         let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
         self.set_listed_table(table, listed_at).await;

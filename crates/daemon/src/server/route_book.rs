@@ -395,7 +395,7 @@ mod tests {
 
     /// `adopt_viewers` and `forget_gone` take `viewers` and `routes` in the
     /// same order, so two of them at once must finish instead of deadlocking.
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_two_locks_are_taken_in_one_order() {
         let book = std::sync::Arc::new(RouteBook::new());
         book.add_viewer("abcd1234-den", viewer("/run/x/one.sock"))
