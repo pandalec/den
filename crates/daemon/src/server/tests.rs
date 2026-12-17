@@ -6288,3 +6288,533 @@ async fn a_screen_that_attaches_to_a_silent_session_gets_nothing() {
     attach.kill().ok();
     let _ = attach.wait();
 }
+
+const PING_VERSION_MARK: &str = "VERSION";
+const PING_RUNTIME_DIR_MARK: &str = "RUNTIME_DIR";
+const CONFIG_PATH_MARK: &str = "CONFIG_PATH";
+
+fn mask_value(text: &mut String, key: &str, mark: &str) {
+    let prefix = format!("\"{key}\": \"");
+    let Some(start) = text.find(&prefix) else {
+        return;
+    };
+    let start = start + prefix.len();
+    let end = start + text[start..].find('"').expect("a closing quote");
+    text.replace_range(start..end, mark);
+}
+
+fn ok_shape(label: &str, reply: &Reply) -> String {
+    let Reply::Ok(value) = reply else {
+        panic!("{label}: expected ok, got {reply:?}");
+    };
+    let mut text = serde_json::to_string_pretty(value).unwrap();
+    match label {
+        "config-reload" => mask_value(&mut text, "path", CONFIG_PATH_MARK),
+        "ping" => {
+            mask_value(&mut text, "version", PING_VERSION_MARK);
+            mask_value(&mut text, "runtime_dir", PING_RUNTIME_DIR_MARK);
+        }
+        _ => {}
+    }
+    format!("{label}\n{text}")
+}
+
+fn join_shapes(shapes: Vec<(&str, String)>) -> String {
+    shapes
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
+async fn every_data_bearing_reply_keeps_its_shape() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
+    let mut local = Vec::new();
+    for (label, request) in [
+        (
+            "list",
+            Request::List {
+                kind: None,
+                host: None,
+            },
+        ),
+        ("status-all", Request::Status { session: None }),
+        (
+            "status-one",
+            Request::Status {
+                session: Some("abcd1234-den".to_string()),
+            },
+        ),
+        (
+            "send",
+            Request::Send {
+                session: "abcd1234-den".to_string(),
+                text: Some("hi".to_string()),
+            },
+        ),
+        (
+            "capture",
+            Request::Capture {
+                session: "abcd1234-den".to_string(),
+                screen: true,
+                format: CaptureFormat::Vt,
+            },
+        ),
+        (
+            "env",
+            Request::Env {
+                session: "abcd1234-den".to_string(),
+                key: "FOO".to_string(),
+            },
+        ),
+        (
+            "focus",
+            Request::Focus {
+                session: "abcd1234-den".to_string(),
+            },
+        ),
+        (
+            "attach",
+            Request::Attach {
+                session: "abcd1234-den".to_string(),
+            },
+        ),
+        (
+            "claim",
+            Request::Claim {
+                project: "abcd1234-den".to_string(),
+            },
+        ),
+        (
+            "kill",
+            Request::Kill {
+                sessions: vec!["abcd1234-den".to_string()],
+                project: false,
+                force: true,
+            },
+        ),
+        (
+            "restore",
+            Request::Restore {
+                project: Some("abcd1234-den".to_string()),
+            },
+        ),
+        (
+            "open-local",
+            Request::Open {
+                dir: Some("/tmp/proj".to_string()),
+                cmd: vec![],
+                attach: false,
+                mode: None,
+                reopen: false,
+            },
+        ),
+        ("config-reload", Request::ConfigReload),
+        (
+            "remote-tab-gone",
+            Request::RemoteTabGone {
+                host: "testhost".to_string(),
+                session: "abcd1234-den".to_string(),
+            },
+        ),
+        ("ping", Request::Ping),
+    ] {
+        local.push((label, ok_shape(label, &ask(&daemon, request).await)));
+    }
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("loginctl", ok_output("Linger=yes")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+        ("pwd -P", ok_output("/home/p/Git/den\n/home/p\nbox\n")),
+        ("ping --json", fail_output("den: not found")),
+    ]);
+    let remote = remote_daemon(responses).await;
+    put_host_table(&remote, vec![host_session("abcd1234-den", 10, 1)]).await;
+    for (label, request) in [
+        (
+            "open-remote-ssh",
+            Request::Open {
+                dir: Some("testhost:/home/p/Git/den".to_string()),
+                cmd: vec![],
+                attach: false,
+                mode: None,
+                reopen: false,
+            },
+        ),
+        (
+            "ssh-plain-new",
+            Request::Ssh {
+                host: "testhost".to_string(),
+                args: vec![],
+                plain: true,
+                attach: false,
+            },
+        ),
+        (
+            "remote-argv",
+            Request::RemoteArgv {
+                host: "testhost".to_string(),
+                session: "abcd1234-den".to_string(),
+                surface: None,
+                pid: None,
+            },
+        ),
+        (
+            "open-remote-project",
+            Request::OpenRemoteProject {
+                host: "testhost".to_string(),
+                project: "abcd1234-den".to_string(),
+                surface: None,
+            },
+        ),
+        (
+            "host-add",
+            Request::HostAdd {
+                user_at_host: "panda@newhost.de".to_string(),
+                fingerprint: Some(TEST_FP.to_string()),
+                zmx: None,
+            },
+        ),
+    ] {
+        local.push((label, ok_shape(label, &ask(&remote, request).await)));
+    }
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = tool_daemon(vec![session(&project, 1)], &project).await;
+    local.push((
+        "tool",
+        ok_shape(
+            "tool",
+            &ask(
+                &tool,
+                Request::Tool {
+                    name: "shell".to_string(),
+                    dir: Some("/home/p/x".to_string()),
+                    project: None,
+                    argv: vec![],
+                    env: vec![],
+                },
+            )
+            .await,
+        ),
+    ));
+    let mut member = session("abcd1234-den:yazi", 1);
+    member.cwd = Some("file:///home/p/x".to_string());
+    let attached = test_daemon(vec![member], Box::new(|_| {})).await;
+    local.push((
+        "attach-session",
+        ok_shape(
+            "attach-session",
+            &ask(
+                &attached,
+                Request::AttachSession {
+                    session: "abcd1234-den:yazi".to_string(),
+                    route: None,
+                    client: None,
+                },
+            )
+            .await,
+        ),
+    ));
+    let clip = remote_daemon_with_deps(
+        vec![],
+        Config::default(),
+        Some(Arc::new(FakeClipboard {
+            writes: Mutex::new(vec![]),
+            feed: Mutex::new(None),
+            broken: std::sync::atomic::AtomicBool::new(false),
+        })),
+    )
+    .await;
+    local.push((
+        "clipboard",
+        ok_shape(
+            "clipboard",
+            &ask(
+                &clip,
+                Request::Clipboard {
+                    mime: "image/png".to_string(),
+                    data: "aGk=".to_string(),
+                },
+            )
+            .await,
+        ),
+    ));
+    let plain_host = test_daemon(vec![session("ssh-otherhost", 0)], Box::new(|_| {})).await;
+    for (label, request) in [
+        (
+            "ssh-attach-existing",
+            Request::Ssh {
+                host: "otherhost".to_string(),
+                args: vec![],
+                plain: false,
+                attach: true,
+            },
+        ),
+        (
+            "ssh-attach-new",
+            Request::Ssh {
+                host: "freshhost".to_string(),
+                args: vec!["uptime".to_string()],
+                plain: false,
+                attach: true,
+            },
+        ),
+    ] {
+        local.push((label, ok_shape(label, &ask(&plain_host, request).await)));
+    }
+    let mut den_responses = host_key_responses(None);
+    den_responses.extend([
+        ("ping --json", ok_output(&ping_json(true))),
+        (
+            "zmx",
+            ok_output(
+                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=project\tdir=/home/p\n",
+            ),
+        ),
+    ]);
+    let den_host = remote_daemon(den_responses).await;
+    local.push((
+        "ssh-den-mode",
+        ok_shape(
+            "ssh-den-mode",
+            &ask(
+                &den_host,
+                Request::Ssh {
+                    host: "testhost".to_string(),
+                    args: vec![],
+                    plain: false,
+                    attach: false,
+                },
+            )
+            .await,
+        ),
+    ));
+    assert_eq!(join_shapes(local), GOLDEN_REPLY_SHAPES);
+}
+
+const GOLDEN_REPLY_SHAPES: &str = r#"list
+[
+  {
+    "attached": true,
+    "created": 1700000000,
+    "display": "den",
+    "kind": "project",
+    "name": "abcd1234-den"
+  }
+]
+status-all
+{}
+status-one
+{
+  "session": "abcd1234-den",
+  "status": null
+}
+send
+{
+  "sent": true
+}
+capture
+{
+  "capture": "screen dump"
+}
+env
+{
+  "value": null
+}
+focus
+{
+  "host": null,
+  "session": "abcd1234-den"
+}
+attach
+{
+  "host": null,
+  "session": "abcd1234-den"
+}
+claim
+{
+  "claimed": "abcd1234-den"
+}
+kill
+{
+  "killed": [
+    "abcd1234-den"
+  ]
+}
+restore
+{
+  "errors": [],
+  "restored": [
+    "abcd1234-den"
+  ]
+}
+open-local
+{
+  "existing": false,
+  "session": "e44b16a9-proj"
+}
+config-reload
+{
+  "notes": [],
+  "path": "CONFIG_PATH"
+}
+remote-tab-gone
+{
+  "forgot": true
+}
+ping
+{
+  "backend": "fake",
+  "compositor": true,
+  "protocol_version": 1,
+  "runtime_dir": "RUNTIME_DIR",
+  "version": "VERSION"
+}
+open-remote-ssh
+{
+  "existing": false,
+  "mode": "ssh",
+  "session": "testhost/453a484a-den"
+}
+ssh-plain-new
+{
+  "existing": false,
+  "session": "testhost/ssh-testhost"
+}
+remote-argv
+{
+  "argv": [
+    "ssh",
+    "-t",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=5",
+    "-o",
+    "ServerAliveInterval=5",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-o",
+    "ControlPath=none",
+    "--",
+    "testhost",
+    "env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den"
+  ]
+}
+open-remote-project
+{
+  "attach": {
+    "argv": [
+      "den",
+      "remote-attach",
+      "testhost",
+      "abcd1234-den"
+    ]
+  },
+  "errors": [],
+  "session": "testhost/abcd1234-den",
+  "tabs": []
+}
+host-add
+{
+  "host": "panda@newhost.de",
+  "linger": true,
+  "registered": true,
+  "terminfo_pushed": true,
+  "warnings": [
+    "panda@newhost.de has no zmx and this machine has none to offer: sessions there will not survive your laptop (install zmx on both)"
+  ],
+  "zmx_note": "missing",
+  "zmx_pushed": false,
+  "zmx_version": null
+}
+tool
+{
+  "existing": false,
+  "session": "152fa4fd-x:shell"
+}
+attach-session
+{
+  "attach": {
+    "argv": [],
+    "env": [
+      "DEN_SESSION=abcd1234-den:yazi",
+      "DEN_PROJECT=abcd1234-den",
+      "DEN_KIND=tool",
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+    ],
+    "labels": [],
+    "session": "abcd1234-den:yazi"
+  },
+  "existing": true,
+  "session": "abcd1234-den:yazi"
+}
+clipboard
+{
+  "bytes": 2
+}
+ssh-attach-existing
+{
+  "attach": {
+    "argv": [],
+    "env": [
+      "DEN_SESSION=ssh-otherhost",
+      "DEN_KIND=ssh",
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+    ],
+    "labels": [],
+    "session": "ssh-otherhost"
+  },
+  "existing": true,
+  "hint": "otherhost is not registered: a plain `ssh` inside a zmx session, so it survives the window. `den host add otherhost` adds projects and tabs on this screen; `den open otherhost:<path>` mounts files instead",
+  "session": "ssh-otherhost"
+}
+ssh-attach-new
+{
+  "attach": {
+    "argv": [
+      "ssh",
+      "freshhost",
+      "uptime"
+    ],
+    "env": [
+      "DEN_SESSION=ssh-freshhost",
+      "DEN_KIND=ssh",
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+    ],
+    "labels": [
+      "kind=ssh",
+      "host=freshhost"
+    ],
+    "session": "ssh-freshhost"
+  },
+  "existing": false,
+  "hint": "freshhost is not registered: a plain `ssh` inside a zmx session, so it survives the window. `den host add freshhost` adds projects and tabs on this screen; `den open freshhost:<path>` mounts files instead",
+  "session": "ssh-freshhost"
+}
+ssh-den-mode
+{
+  "host": "testhost",
+  "mode": "den",
+  "projects": [
+    {
+      "attached": true,
+      "display": "den",
+      "name": "abcd1234-den",
+      "sessions": 1
+    }
+  ],
+  "shell": "ssh-testhost"
+}"#;
+
+#[tokio::test]
+async fn the_dirs_reply_carries_one_list_of_paths() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(&daemon, Request::Dirs).await else {
+        panic!("expected ok");
+    };
+    let object = value.as_object().expect("an object");
+    assert_eq!(object.len(), 1, "{value}");
+    assert!(object["dirs"].is_array(), "{value}");
+}
