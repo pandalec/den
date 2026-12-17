@@ -233,6 +233,7 @@ impl Command {
                 | Command::Ping { json: true }
                 | Command::Dirs { json: true }
                 | Command::Status { json: true, .. }
+                | Command::Events { json: true, .. }
         )
     }
 
@@ -1769,7 +1770,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_listing_commands_answer_json() {
+    fn only_the_listing_commands_answer_json() {
         assert!(Command::Ping { json: true }.wants_json());
         assert!(Command::Dirs { json: true }.wants_json());
         assert!(
@@ -1787,7 +1788,21 @@ mod tests {
             }
             .wants_json()
         );
+        assert!(
+            Command::Events {
+                since: None,
+                json: true
+            }
+            .wants_json()
+        );
         assert!(!Command::Ping { json: false }.wants_json());
+        assert!(
+            !Command::Events {
+                since: Some(1),
+                json: false
+            }
+            .wants_json()
+        );
         assert!(
             !Command::Status {
                 session: Some("a".to_string()),
