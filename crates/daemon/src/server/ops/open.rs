@@ -129,6 +129,9 @@ async fn open_here<S: Sessions + 'static>(
     if attach {
         return attach_first_member(daemon, &path, &name, dir, &members, argv).await;
     }
+    if !daemon.can_draw() {
+        return Err(no_screen());
+    }
     let existing = !members.is_empty();
     if !existing && explicit_cmd {
         let display = path

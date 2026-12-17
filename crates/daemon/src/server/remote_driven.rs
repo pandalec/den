@@ -132,8 +132,8 @@ impl RouteFail {
         matches!(self, RouteFail::ConnectFailed(_) | RouteFail::Dropped(_))
     }
 
-    fn disposition(self, viewed: bool) -> Disposition {
-        match self {
+    fn disposition(self, viewed: bool, can_draw: bool) -> Disposition {
+        let disposition = match self {
             RouteFail::Local => Disposition::AsLocal,
             RouteFail::Api(error) if error.code == ErrorCode::NotFound && !viewed => {
                 Disposition::DrawHere
@@ -141,6 +141,12 @@ impl RouteFail {
             RouteFail::Api(error) => Disposition::Answer(error),
             _ if viewed => Disposition::Refuse,
             _ => Disposition::DrawHereAfterDropping,
+        };
+        match disposition {
+            Disposition::DrawHere | Disposition::DrawHereAfterDropping if !can_draw => {
+                Disposition::Refuse
+            }
+            other => other,
         }
     }
 }
@@ -1714,7 +1720,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             Ok(reply) => Ok(reply),
             Err(fail) => {
                 let reason = fail.reason().to_string();
-                match fail.disposition(viewed) {
+                match fail.disposition(viewed, self.can_draw()) {
                     Disposition::Answer(error) => Err(error),
                     Disposition::AsLocal => {
                         Box::pin(self.dispatch(request, ownership_for(viewed))).await
@@ -1736,10 +1742,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         tracing::warn!(
                             "route {route} did not answer ({reason}); nothing was changed"
                         );
-                        Err(ApiError::new(
-                            ErrorCode::UnreachableHost,
-                            "the screen that shows this session did not answer; nothing was changed",
-                        ))
+                        Err(no_screen())
                     }
                     Disposition::DrawHereAfterDropping => {
                         tracing::warn!(
@@ -2642,62 +2645,91 @@ mod tests {
         fn not_found() -> RouteFail {
             RouteFail::Api(ApiError::new(ErrorCode::NotFound, "no such session"))
         }
-        let table: Vec<(RouteFail, bool, Disposition)> = vec![
-            (RouteFail::Local, true, Disposition::AsLocal),
-            (RouteFail::Local, false, Disposition::AsLocal),
-            (not_found(), false, Disposition::DrawHere),
+        let table: Vec<(RouteFail, bool, bool, Disposition)> = vec![
+            (RouteFail::Local, true, true, Disposition::AsLocal),
+            (RouteFail::Local, false, true, Disposition::AsLocal),
+            (RouteFail::Local, false, false, Disposition::AsLocal),
+            (not_found(), false, true, Disposition::DrawHere),
             (
                 not_found(),
+                true,
                 true,
                 Disposition::Answer(ApiError::new(ErrorCode::NotFound, "no such session")),
             ),
             (
                 RouteFail::Api(ApiError::new(ErrorCode::Io, "boom")),
                 false,
+                true,
                 Disposition::Answer(ApiError::new(ErrorCode::Io, "boom")),
             ),
             (
                 RouteFail::Api(ApiError::new(ErrorCode::Io, "boom")),
                 true,
+                true,
                 Disposition::Answer(ApiError::new(ErrorCode::Io, "boom")),
             ),
             (
                 RouteFail::ConnectFailed("gone".to_string()),
                 true,
+                true,
                 Disposition::Refuse,
             ),
             (
                 RouteFail::Dropped("closed".to_string()),
                 true,
+                true,
                 Disposition::Refuse,
             ),
             (
                 RouteFail::NoReply("timeout".to_string()),
+                true,
                 true,
                 Disposition::Refuse,
             ),
             (
                 RouteFail::ConnectFailed("gone".to_string()),
                 false,
+                true,
                 Disposition::DrawHereAfterDropping,
             ),
             (
                 RouteFail::Dropped("closed".to_string()),
                 false,
+                true,
                 Disposition::DrawHereAfterDropping,
             ),
             (
                 RouteFail::NoReply("timeout".to_string()),
                 false,
+                true,
                 Disposition::DrawHereAfterDropping,
             ),
+            (not_found(), false, false, Disposition::Refuse),
+            (
+                RouteFail::ConnectFailed("gone".to_string()),
+                false,
+                false,
+                Disposition::Refuse,
+            ),
+            (
+                RouteFail::Dropped("closed".to_string()),
+                false,
+                false,
+                Disposition::Refuse,
+            ),
+            (
+                RouteFail::NoReply("timeout".to_string()),
+                false,
+                false,
+                Disposition::Refuse,
+            ),
         ];
-        for (fail, viewed, want) in table {
+        for (fail, viewed, can_draw, want) in table {
             let reason = fail.reason().to_string();
             assert_eq!(
-                fail.disposition(viewed),
+                fail.disposition(viewed, can_draw),
                 want,
-                "viewed={viewed} reason={reason}"
+                "viewed={viewed} can_draw={can_draw} reason={reason}"
             );
         }
     }

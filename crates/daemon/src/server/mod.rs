@@ -51,6 +51,16 @@ mod tests;
 
 const FOCUS_VERIFY_TIMEOUT: Duration = Duration::from_millis(2000);
 
+/// The refusal of every action that would have to draw on this machine: a
+/// daemon on backend `none` has no screen, and a route that leads nowhere is
+/// the same case seen from the other side.
+fn no_screen() -> ApiError {
+    ApiError::new(
+        ErrorCode::UnreachableHost,
+        "the screen that shows this session did not answer; nothing was changed",
+    )
+}
+
 /// How long a mutating request waits for the listing to agree with it. Tests
 /// use zero: their session fake never gains the session, so waiting would only
 /// slow them down.
@@ -180,6 +190,11 @@ struct ProjectSpawn<'a> {
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
+    /// Whether this machine has a screen to put windows and tabs on.
+    pub(super) fn can_draw(&self) -> bool {
+        self.coupler.backend() != "none"
+    }
+
     pub fn new(
         coupler: Arc<dyn Coupler>,
         sessions: Arc<S>,

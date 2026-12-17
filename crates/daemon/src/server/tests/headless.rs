@@ -1,0 +1,114 @@
+use super::*;
+use crate::server::*;
+use crate::testutil::*;
+
+fn drawn_nothing(reply: Reply) -> ApiError {
+    match reply {
+        Reply::Err(error) => error,
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+}
+
+fn assert_nothing_to_answer_with(error: &ApiError) {
+    assert_eq!(error.code, ErrorCode::UnreachableHost, "{error:?}");
+    assert_eq!(
+        error.message,
+        "the screen that shows this session did not answer; nothing was changed"
+    );
+    assert_eq!(error.exit_code(), 2);
+}
+
+#[tokio::test]
+async fn a_headless_daemon_opens_no_window_and_no_tab() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = headless_daemon(vec![master]).await;
+
+    let error = drawn_nothing(
+        ask(
+            &daemon,
+            Request::Open {
+                dir: Some("/home/p/x".to_string()),
+                cmd: vec![],
+                attach: false,
+                mode: None,
+                reopen: false,
+            },
+        )
+        .await,
+    );
+    assert_nothing_to_answer_with(&error);
+
+    let error = drawn_nothing(
+        ask(
+            &daemon,
+            Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some("/home/p/x".to_string()),
+                project: None,
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await,
+    );
+    assert_nothing_to_answer_with(&error);
+
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "no terminal was started here"
+    );
+}
+
+#[tokio::test]
+async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let mut tool = host_session(&format!("{project}:lazygit"), 20, 0);
+    tool.labels.insert("project".to_string(), project.clone());
+    let daemon = headless_daemon(vec![master]).await;
+    put_host_table(&daemon, vec![tool]).await;
+
+    let Reply::Ok(attach) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: format!("{project}:lazygit"),
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("attach-session failed on a headless daemon");
+    };
+    assert_eq!(attach["attach"]["argv"], serde_json::json!(["lazygit"]));
+
+    let Reply::Ok(argv) = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: format!("{project}:lazygit"),
+            surface: Some("0x77".to_string()),
+            pid: None,
+        },
+    )
+    .await
+    else {
+        panic!("remote-argv failed on a headless daemon");
+    };
+    let argv: Vec<&str> = argv["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(argv[0], "ssh");
+    assert!(
+        argv.last()
+            .unwrap()
+            .ends_with(&format!("attach-session {project}:lazygit"))
+    );
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}

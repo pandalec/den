@@ -62,6 +62,9 @@ enum WindowKind<'a> {
 
 impl<S: Sessions + 'static> Daemon<S> {
     async fn launch_window(&self, spawn: WindowSpawn<'_>) -> Result<(), ApiError> {
+        if !self.can_draw() {
+            return Err(no_screen());
+        }
         let WindowSpawn {
             address,
             display,
@@ -175,6 +178,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn present_tool_tab(&self, session: &str) -> bool {
+        if !self.can_draw() {
+            return false;
+        }
         let terminal = crate::terminal::current();
         let Ok(Some(surface)) = self
             .sessions
@@ -469,6 +475,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         command: &[String],
         extra: &TabExtras,
     ) -> Result<(), ApiError> {
+        if !self.can_draw() {
+            return Err(no_screen());
+        }
         let (extra_env, extra_labels) = (&extra.env, &extra.labels);
         if project.host.is_none() {
             ensure_socket_parents(command);

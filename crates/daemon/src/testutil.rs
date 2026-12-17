@@ -301,16 +301,27 @@ pub(crate) async fn test_daemon(
     table: Vec<ZmxSession>,
     on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
 ) -> Arc<Daemon<FakeSessions>> {
-    let dir = crate::testutil::unique_dir("server");
-    std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
     let coupler = Arc::new(FakeCoupler {
         focused: Mutex::new(vec![]),
         snap: Mutex::new(vec![]),
         on_focus,
     });
+    daemon_with_coupler(table, coupler).await
+}
+
+pub(crate) async fn headless_daemon(table: Vec<ZmxSession>) -> Arc<Daemon<FakeSessions>> {
+    daemon_with_coupler(table, Arc::new(crate::coupler::HeadlessCoupler)).await
+}
+
+pub(crate) async fn daemon_with_coupler(
+    table: Vec<ZmxSession>,
+    coupler: Arc<dyn Coupler>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("server");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::start(state, EventBus::default()).await;
     let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
     Arc::new(Daemon::new(
         coupler,

@@ -1,6 +1,7 @@
 mod basic;
 mod clipboard;
 mod focus;
+mod headless;
 mod host;
 mod kill;
 mod list;
