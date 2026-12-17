@@ -3276,12 +3276,7 @@ async fn list_synthesizes_tool_only_projects_with_their_oldest_member() {
 #[tokio::test]
 async fn host_table_cannot_queue_unbounded_auto_restores() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
-    let mut rx = daemon
-        .restore_rx
-        .lock()
-        .unwrap()
-        .take()
-        .expect("worker not started");
+    let mut rx = daemon.restores.take_worker().expect("worker not started");
     let hostile: Vec<ZmxSession> = (0..50)
         .map(|i| {
             let mut s = session(&format!("abcd{i:04}-den"), 1);

@@ -187,9 +187,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub async fn recently_spawned(&self, address: &str) -> bool {
-        let map = self.spawned_at.lock().await;
-        map.get(address)
-            .is_some_and(|at| at.elapsed() < RECENT_SPAWN)
+        self.restores
+            .spawned_within(address, restore_queue::RECENT_SPAWN)
+            .await
     }
 
     pub(super) async fn restore_project(
@@ -497,7 +497,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             tracing::debug!("restore of {project} skipped: it lives on another screen");
             return (Vec::new(), Vec::new());
         }
-        let Some(_restoring) = crate::sync::mark(&self.restoring, &project) else {
+        let Some(_restoring) = self.restores.mark(&project) else {
             tracing::debug!("restore of {project} already in flight");
             return (Vec::new(), Vec::new());
         };

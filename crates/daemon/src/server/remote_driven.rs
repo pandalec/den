@@ -1285,11 +1285,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                     // (only the CLI asks for its argv), so the launch itself is
                     // the record that a tab draws the session.
                     known = self
-                        .spawned_at
-                        .lock()
-                        .await
-                        .get(&address)
-                        .is_some_and(|at| at.elapsed() < SPAWNED_STILL_DRAWN);
+                        .restores
+                        .spawned_within(&address, SPAWNED_STILL_DRAWN)
+                        .await;
                 }
                 if !known {
                     self.recover_remote_tabs(host).await;

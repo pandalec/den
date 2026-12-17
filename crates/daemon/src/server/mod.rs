@@ -31,6 +31,7 @@ mod mounts;
 mod ops;
 mod remote_driven;
 mod resolve;
+mod restore_queue;
 mod socket;
 mod support;
 mod tab_launcher;
@@ -142,16 +143,8 @@ pub struct Daemon<S: Sessions> {
     /// Held across `zmx list` and the table swap, so an older listing can
     /// never overwrite a newer one.
     refreshing: tokio::sync::Mutex<()>,
-    /// When a window or tab was last created, by session address. The
-    /// session table lags by up to a poll interval, so a just-created tab
-    /// still looks detached; restores skip anything spawned this recently.
-    spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
-    /// Project addresses with a member restore in flight.
-    restoring: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// Automatic restores (project attached, window opened) run on one
-    /// background worker, off the poll loop and never two at a time.
-    restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
-    restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
+    /// Automatic restores: one worker, one restore per project.
+    restores: restore_queue::RestoreQueue,
     /// Local surfaces of the tabs of remote projects (see `remote_driven`).
     remote_tabs:
         std::sync::Mutex<std::collections::HashMap<(String, String), remote_driven::RemoteTab>>,
@@ -189,8 +182,6 @@ pub struct Daemon<S: Sessions> {
 /// Upper bound of automatic restores queued by one table update.
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
 
-const RECENT_SPAWN: Duration = Duration::from_secs(5);
-
 #[derive(Default)]
 struct TabExtras {
     env: Vec<(String, String)>,
@@ -216,7 +207,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         bus: EventBus,
         host_state: HostRegistry,
     ) -> Self {
-        let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
         let (client_tx, client_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             coupler,
@@ -238,10 +228,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
             refreshing: tokio::sync::Mutex::new(()),
-            spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            restoring: std::sync::Mutex::new(std::collections::HashSet::new()),
-            restore_tx,
-            restore_rx: std::sync::Mutex::new(Some(restore_rx)),
+            restores: restore_queue::RestoreQueue::default(),
             remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
             routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             viewers: tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -290,7 +277,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
             });
         }
-        let Some(mut rx) = self.restore_rx.lock_or_recover().take() else {
+        let Some(mut rx) = self.restores.take_worker() else {
             return;
         };
         let daemon = Arc::clone(self);
@@ -317,14 +304,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn queue_restore(&self, target: Target) {
-        let _ = self.restore_tx.send(target);
+        self.restores.queue(target);
     }
 
     async fn mark_spawned(&self, address: &str) {
-        self.spawned_at
-            .lock()
-            .await
-            .insert(address.to_string(), std::time::Instant::now());
+        self.restores.mark_spawned(address).await;
     }
 
     /// Where `config-reload` reads from (default: Config::path()).
