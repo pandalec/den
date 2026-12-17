@@ -1350,10 +1350,15 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
                 None if reply.zmx_pushed => println!("  zmx binary pushed and verified{version}"),
                 None => {}
             }
+            let note = reply
+                .den_note
+                .as_deref()
+                .map(|note| format!(" ({note})"))
+                .unwrap_or_default();
             if let Some(version) = &reply.den_version {
-                println!("  den {version} installed, ready to run there");
+                println!("  den {version} installed, ready to run there{note}");
             } else if reply.den_pushed {
-                println!("  den installed, ready to run there");
+                println!("  den installed, ready to run there{note}");
             }
             if reply.service_started {
                 println!("  dend service enabled and running");

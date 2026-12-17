@@ -226,7 +226,15 @@ den kill --project panda@server/<project>   # that project and all its tools
    host is registered, its sessions just will not survive your laptop. A
    terminfo push that fails is a warning too. `den host add --zmx PATH` copies
    that binary instead of fetching anything.
-5. It copies your `den` and `dend` to `~/.local/bin` there and installs
+5. It gets `den` and `dend` onto the host from den's own release for the
+   host's architecture (`den-v<version>-linux-<arch>.tar.gz`, x86_64 as
+   `amd64`, aarch64 as `arm64`), checked against the release's `checksums.txt`
+   the first time and against the hash den remembered per version and arch
+   every time after; a mismatch installs nothing. So an x86_64 laptop can set
+   up an aarch64 server. When the host cannot download (no curl or wget, no
+   route out) den copies its own binaries, which only works on the same
+   architecture; on another one it says so and leaves the host as it was.
+   `den host add` prints which of the two happened. Then it installs
    `~/.config/systemd/user/den.service`, a user unit that runs dend with
    `Restart=on-failure`. On a host without a compositor session it enables and
    starts that unit, so the host is drivable right away; on a host that runs a

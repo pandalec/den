@@ -1039,6 +1039,8 @@ pub(crate) const PING_RUNTIME_DIR_MARK: &str = "RUNTIME_DIR";
 
 pub(crate) const PING_ARCH_MARK: &str = "ARCH";
 
+pub(crate) const DEN_NOTE_MARK: &str = "DEN_NOTE";
+
 /// The bits depend on whether zmx is installed where the tests run, so the
 /// golden carries the marker and a unit test pins the bits themselves.
 pub(crate) const PING_CAPS_MARK: &str = "CAPS";
@@ -1097,6 +1099,7 @@ pub(crate) fn ok_shape(label: &str, reply: &Reply) -> String {
                 &format!("\"capabilities\": {PING_CAPS_MARK}"),
             );
         }
+        "host-add" => mask_value(&mut text, "den_note", DEN_NOTE_MARK),
         "open-local" => mask_session_hash(&mut text, "session", "-proj"),
         "tool" => mask_session_hash(&mut text, "session", "-x:shell"),
         _ => {}
@@ -1241,6 +1244,7 @@ open-remote-project
 }
 host-add
 {
+  "den_note": "DEN_NOTE",
   "den_pushed": true,
   "den_version": "0.8.0",
   "host": "panda@newhost.de",

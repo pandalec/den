@@ -136,6 +136,8 @@ pub struct ProvisionInfo {
     pub terminfo_pushed: bool,
     pub den_pushed: bool,
     pub den_version: Option<String>,
+    /// `fetched 0.8.1 for arm64`, `copied ...`, `kept`, or why neither ran.
+    pub den_note: Option<String>,
     pub service_installed: bool,
     pub service_started: bool,
     pub warnings: Vec<String>,
@@ -211,6 +213,8 @@ struct DenInstall {
     den_version: Option<String>,
     service_installed: bool,
     service_started: bool,
+    /// `fetched 0.8.1 for arm64`, `copied`, or why neither happened.
+    note: String,
 }
 
 struct ZmxInstall {
@@ -245,6 +249,89 @@ pub fn release_arch(uname_m: &str) -> Option<&'static str> {
         "aarch64" | "arm64" => Some("aarch64"),
         _ => None,
     }
+}
+
+/// Where den publishes its own release assets.
+pub const DEN_RELEASE_REPO: &str = "pandale/den";
+
+/// The release asset architecture for den: the release names the same
+/// machines amd64 and arm64.
+pub fn den_release_arch(uname_m: &str) -> Option<&'static str> {
+    match uname_m.trim() {
+        "x86_64" | "amd64" => Some("amd64"),
+        "aarch64" | "arm64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+pub fn den_asset(version: &str, arch: &str) -> String {
+    format!("den-v{version}-linux-{arch}.tar.gz")
+}
+
+fn den_release_url(version: &str) -> String {
+    format!("https://github.com/{DEN_RELEASE_REPO}/releases/download/v{version}")
+}
+
+/// Where den remembers the hash of the tarball it accepted for one version and
+/// architecture, so a second host of the same pair is checked against the bytes
+/// the first one was checked against.
+pub fn den_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
+    cache
+        .join("den")
+        .join(version)
+        .join(format!("{arch}.sha256"))
+}
+
+/// The shell script that puts den and dend on the host from den's own release:
+/// nothing is uploaded, the tarball is the host's architecture, and the hash is
+/// checked before anything is unpacked. With no pin the release's
+/// `checksums.txt` is the reference, so the first host of a version learns the
+/// hash and every later one is checked against it.
+pub fn den_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
+    let asset = sh_quote(&den_asset(version, arch));
+    let url = sh_quote(&den_release_url(version));
+    let check = match pin {
+        Some(pin) => format!(
+            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
+            sh_quote(pin)
+        ),
+        None => "get \"$u/checksums.txt\" checksums.txt\n\
+                 if ! grep -q \"$hash  $f\" checksums.txt && ! grep -q \"$hash \" checksums.txt; \
+                 then echo 'checksum mismatch' >&2; exit 3; fi"
+            .to_string(),
+    };
+    format!(
+        "set -e\n\
+         d=$(mktemp -d)\n\
+         trap 'rm -rf \"$d\"' EXIT\n\
+         cd \"$d\"\n\
+         f={asset}\n\
+         u={url}\n\
+         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
+         get \"$u/$f\" \"$f\"\n\
+         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
+         {check}\n\
+         tar -xzf \"$f\"\n\
+         den=$(find . -type f -name den | head -n 1)\n\
+         dend=$(find . -type f -name dend | head -n 1)\n\
+         mkdir -p \"$HOME/.local/bin\"\n\
+         cp \"$den\" \"$HOME/.local/bin/den\"\n\
+         cp \"$dend\" \"$HOME/.local/bin/dend\"\n\
+         chmod 755 \"$HOME/.local/bin/den\" \"$HOME/.local/bin/dend\"\n\
+         printf '%s\\n' \"$hash\"\n\
+         env \"$HOME/.local/bin/den\" --version"
+    )
+}
+
+/// Splits [`den_fetch_command`] output: the tarball hash and the version the
+/// installed den reports.
+pub fn parse_den_fetch_output(text: &str) -> (Option<String>, Option<String>) {
+    let sha = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|l| l.to_ascii_lowercase());
+    (sha, parse_den_version(text))
 }
 
 /// The version out of `zmx version` (`zmx\t\t1.0.2`).
@@ -1146,6 +1233,7 @@ impl SshTransport {
             terminfo_pushed,
             den_pushed: den.den_pushed,
             den_version: den.den_version,
+            den_note: Some(den.note),
             service_installed: den.service_installed,
             service_started: den.service_started,
             warnings,
@@ -1207,65 +1295,29 @@ impl SshTransport {
         manifest: &mut Vec<String>,
     ) -> DenInstall {
         let mut install = DenInstall::default();
-        let (Some(den), Ok(dend)) = (self.local_den_path().await, std::env::current_exe()) else {
-            warnings.push(format!(
-                "this machine has no den/dend binary of its own to copy to {host}: install den \
-                 there yourself"
-            ));
-            return install;
-        };
-        if let Some(arch) = self.foreign_arch(host).await {
-            warnings.push(format!(
-                "{host} is {arch}, this machine is {}: den does not copy binaries across \
-                 architectures, so the host keeps its bare shell - build den there",
-                std::env::consts::ARCH
-            ));
-            return install;
-        }
         let bins = ["~/.local/bin/den", "~/.local/bin/dend"];
         let unit = "~/.config/systemd/user/den.service";
         let existed = self.path_exists(host, &[bins[0], bins[1], unit]).await;
-        if let Err(e) = self
-            .must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
-            .await
-        {
-            warnings.push(format!(
-                "could not create ~/.local/bin on {host}: {}",
-                e.message()
-            ));
-            return install;
-        }
-        let mut pushed = 0;
-        for (i, (local, remote)) in [(&den, bins[0]), (&dend, bins[1])].into_iter().enumerate() {
-            manifest.push(manifest_line("file", remote, existed[i]));
-            if existed[i] {
-                warnings.push(format!(
-                    "{host} already had {remote}: left it alone, so it may not match this \
-                     machine's den"
-                ));
-                continue;
+        if existed[0] || existed[1] {
+            for (i, path) in bins.iter().enumerate() {
+                manifest.push(manifest_line("file", path, existed[i]));
+                if existed[i] {
+                    warnings.push(format!(
+                        "{host} already had {path}: left it alone, so it may not match this \
+                         machine's den"
+                    ));
+                }
             }
-            if let Err(e) = self.scp_to_local_bin(host, local, file_name(remote)).await {
-                warnings.push(format!("could not copy {} to {host}: {e}", local.display()));
-                continue;
+            install.note = "kept".to_string();
+        } else {
+            let (note, from_binaries) = self
+                .put_den_binaries(host, warnings, manifest, &existed)
+                .await;
+            install.note = note;
+            if let Some(version) = from_binaries {
+                install.den_pushed = true;
+                install.den_version = Some(version);
             }
-            pushed += 1;
-        }
-        if pushed > 0 {
-            if let Err(e) = self
-                .must_succeed(
-                    &self.remote(host, "chmod +x ~/.local/bin/den ~/.local/bin/dend"),
-                    None,
-                )
-                .await
-            {
-                warnings.push(format!(
-                    "could not make the copied binaries executable: {}",
-                    e.message()
-                ));
-            }
-            install.den_pushed = true;
-            install.den_version = self.remote_den_version(host).await;
         }
         manifest.push(manifest_line("file", unit, existed[2]));
         if existed[2] {
@@ -1318,6 +1370,136 @@ impl SshTransport {
             )),
         }
         install
+    }
+
+    /// The binaries themselves: the host's own release first (any
+    /// architecture, checksum pinned per version and arch), this machine's
+    /// binaries when that fails and the architectures match.
+    async fn put_den_binaries(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+        existed: &[bool],
+    ) -> (String, Option<String>) {
+        let version = env!("CARGO_PKG_VERSION");
+        let remote = self
+            .must_succeed(&self.remote(host, "uname -m"), None)
+            .await
+            .map(|o| stdout_string(&o))
+            .unwrap_or_default();
+        if let Some(arch) = den_release_arch(&remote) {
+            match self.fetch_den(host, version, arch).await {
+                Ok(version) => {
+                    for (i, path) in ["~/.local/bin/den", "~/.local/bin/dend"].iter().enumerate() {
+                        manifest.push(manifest_line("file", path, existed[i]));
+                    }
+                    return (format!("fetched {version} for {arch}"), Some(version));
+                }
+                Err(reason) => warnings.push(reason),
+            }
+        }
+        let local_arch = std::env::consts::ARCH;
+        // An architecture the host did not report is not a foreign one: copy
+        // as before rather than refuse on a guess.
+        let foreign = match den_release_arch(&remote) {
+            Some(arch) => Some(arch) != den_release_arch(local_arch),
+            None => !remote.trim().is_empty(),
+        };
+        if foreign {
+            warnings.push(format!(
+                "{host} is {}, this machine is {local_arch}: den did not fetch the {version} \
+                 release there and does not copy binaries across architectures, so the host \
+                 keeps its bare shell",
+                if remote.trim().is_empty() {
+                    "of an unknown architecture"
+                } else {
+                    remote.trim()
+                }
+            ));
+            return ("none".to_string(), None);
+        }
+        match self
+            .copy_den_binaries(host, warnings, manifest, existed)
+            .await
+        {
+            true => (
+                "copied (the host could not fetch its release)".to_string(),
+                self.remote_den_version(host).await,
+            ),
+            false => ("none".to_string(), None),
+        }
+    }
+
+    async fn fetch_den(&self, host: &str, version: &str, arch: &str) -> Result<String, String> {
+        let pin_path = den_pin_path_in(&self.cache, version, arch);
+        let pin = read_zmx_pin(&pin_path);
+        let command = den_fetch_command(version, arch, pin.as_deref());
+        let output = self
+            .must_succeed(&self.remote(host, &command), None)
+            .await
+            .map_err(|e| match &pin {
+                Some(pin) => format!(
+                    "{host}: the den tarball did not match the checksum {pin} this machine accepted \
+                     earlier; nothing was installed ({})",
+                    e.message()
+                ),
+                None => format!(
+                    "{host} could not fetch den {version} for {arch} ({}); falling back to this \
+                     machine's binaries",
+                    e.message()
+                ),
+            })?;
+        let (sha, remote_version) = parse_den_fetch_output(&stdout_string(&output));
+        if let Some(sha) = &sha
+            && let Err(e) = write_zmx_pin(&pin_path, sha)
+        {
+            tracing::warn!("could not record the den checksum: {e}");
+        }
+        let remote_version = remote_version.unwrap_or_else(|| version.to_string());
+        if remote_version != version {
+            tracing::warn!("{host} reports den {remote_version} after installing {version}");
+        }
+        Ok(remote_version)
+    }
+
+    async fn copy_den_binaries(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+        existed: &[bool],
+    ) -> bool {
+        let (Some(den), Ok(dend)) = (self.local_den_path().await, std::env::current_exe()) else {
+            warnings.push(format!(
+                "this machine has no den/dend binary of its own to copy to {host}: install den \
+                 there yourself"
+            ));
+            return false;
+        };
+        if let Err(e) = self
+            .must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
+            .await
+        {
+            warnings.push(format!(
+                "could not create ~/.local/bin on {host}: {}",
+                e.message()
+            ));
+            return false;
+        }
+        let mut pushed = 0;
+        for (i, (local, remote)) in [(&den, "~/.local/bin/den"), (&dend, "~/.local/bin/dend")]
+            .into_iter()
+            .enumerate()
+        {
+            manifest.push(manifest_line("file", remote, existed[i]));
+            if let Err(e) = self.scp_to_local_bin(host, local, file_name(remote)).await {
+                warnings.push(format!("could not copy {} to {host}: {e}", local.display()));
+                continue;
+            }
+            pushed += 1;
+        }
+        pushed > 0
     }
 
     /// What the host has now, in one round trip: `host-status` compares it
@@ -1826,18 +2008,6 @@ echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1
         .map_err(|e| e.message().to_string())
     }
 
-    /// The host's architecture when it is not this machine's: nothing den
-    /// builds here would run there.
-    async fn foreign_arch(&self, host: &str) -> Option<String> {
-        let remote = self
-            .must_succeed(&self.remote(host, "uname -m"), None)
-            .await
-            .map(|o| stdout_string(&o))
-            .unwrap_or_default();
-        let local = self.local_arch().await.unwrap_or_default();
-        (!remote.is_empty() && remote != local).then_some(remote)
-    }
-
     async fn has_graphical_session(&self, host: &str) -> bool {
         self.must_succeed(
             &self.remote(host, "systemctl --user is-active graphical-session.target"),
@@ -2331,20 +2501,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_host_of_another_arch_gets_no_binaries() {
+    async fn a_host_of_another_arch_gets_its_own_release() {
         let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with(|argv| {
                 let line = joined(argv);
-                if line == "uname -m" {
-                    return Some((0, "x86_64".to_string()));
-                }
                 if line.contains("command -v den") {
                     return Some((0, "/usr/bin/den".to_string()));
                 }
-                if line.contains("uname -m") {
+                if line.contains("panda@server uname -m") {
                     return Some((0, "aarch64".to_string()));
                 }
-                None
+                if line.contains("uname -m") {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("den-v0.") {
+                    return Some((
+                        0,
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\
+                         den 0.8.1\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("is-active") {
+                    return Some((3, "inactive".to_string()));
+                }
+                Some((0, String::new()))
             }),
             crate::testutil::unique_dir("den-arch"),
         );
@@ -2353,8 +2537,43 @@ mod tests {
         let install = remotes
             .provision_den("panda@server", &mut warnings, &mut manifest)
             .await;
+        assert!(install.den_pushed);
+        assert_eq!(install.den_version.as_deref(), Some("0.8.1"));
+        assert!(install.note.contains("arm64"), "{}", install.note);
+        assert!(
+            manifest.concat().contains("file\t~/.local/bin/den\t0"),
+            "{manifest:?}"
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn a_host_of_another_arch_without_a_release_gets_nothing() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, "riscv64".to_string()));
+                }
+                if line.contains("uname -m") {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-arch-none"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
         assert!(!install.den_pushed);
-        assert!(manifest.is_empty());
         assert!(
             warnings
                 .iter()
@@ -2371,6 +2590,10 @@ mod tests {
                 if line == "uname -m" {
                     return Some((0, "x86_64".to_string()));
                 }
+                if line.contains("den-v0.") {
+                    // No route out: the host cannot fetch its own release.
+                    return Some((2, "curl: no route to host".to_string()));
+                }
                 if line.contains("--version") {
                     return Some((0, "den 0.8.0".to_string()));
                 }
@@ -2379,6 +2602,9 @@ mod tests {
                 }
                 if line.contains("for p in") {
                     return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, "x86_64".to_string()));
                 }
                 if line.contains("is-active") {
                     return Some((3, "inactive".to_string()));
@@ -2396,7 +2622,15 @@ mod tests {
         assert_eq!(install.den_version.as_deref(), Some("0.8.0"));
         assert!(install.service_installed);
         assert!(install.service_started);
-        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(
+            install.note.contains("copied"),
+            "the fallback says it copied: {}",
+            install.note
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("could not fetch den")),
+            "the failed fetch is said out loud: {warnings:?}"
+        );
         let manifest = manifest.concat();
         assert!(manifest.contains("file\t~/.local/bin/den\t0"), "{manifest}");
         assert!(

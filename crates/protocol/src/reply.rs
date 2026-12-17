@@ -173,6 +173,10 @@ pub struct HostAddReply {
     pub den_pushed: bool,
     #[serde(default)]
     pub den_version: Option<String>,
+    /// How the binaries got there: `fetched 0.8.1 for arm64`, `copied ...`,
+    /// `kept`, or why neither happened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub den_note: Option<String>,
     #[serde(default)]
     pub service_installed: bool,
     #[serde(default)]

@@ -49,6 +49,7 @@ pub(super) async fn add<S: Sessions + 'static>(
         terminfo_pushed: info.terminfo_pushed,
         den_pushed: info.den_pushed,
         den_version: info.den_version,
+        den_note: info.den_note,
         service_installed: info.service_installed,
         service_started: info.service_started,
         warnings: info.warnings,
