@@ -29,6 +29,32 @@ pub struct Subscription {
     pub live: broadcast::Receiver<Event>,
 }
 
+impl Subscription {
+    fn new(state: &BusState, since: u64, live: broadcast::Receiver<Event>) -> Self {
+        let latest = state.next_seq - 1;
+        let oldest = state.ring.front().map(Event::seq);
+        let (gap, replay) = if since == latest {
+            (None, Vec::new())
+        } else if since > latest || oldest.is_none_or(|first| first > since + 1) {
+            (
+                Some(gap_event(since.min(latest))),
+                state.ring.iter().cloned().collect(),
+            )
+        } else {
+            (
+                None,
+                state
+                    .ring
+                    .iter()
+                    .skip_while(|event| event.seq() <= since)
+                    .cloned()
+                    .collect(),
+            )
+        };
+        Self { gap, replay, live }
+    }
+}
+
 impl Default for EventBus {
     fn default() -> Self {
         Self::new(RING_CAPACITY, LIVE_CAPACITY)
@@ -56,7 +82,7 @@ impl EventBus {
         state.next_seq += 1;
         let event = make(seq);
         state.ring.push_back(event.clone());
-        while state.ring.len() > state.ring_capacity {
+        if state.ring.len() > state.ring_capacity {
             state.ring.pop_front();
         }
         drop(state);
@@ -77,32 +103,7 @@ impl EventBus {
     pub fn subscribe(&self, since: Option<u64>) -> Subscription {
         let since = since.unwrap_or(0);
         let state = self.inner.state.lock_or_recover();
-        let latest = state.next_seq - 1;
-        let (gap, replay) = if since > latest {
-            (
-                Some(gap_event(latest)),
-                state.ring.iter().cloned().collect(),
-            )
-        } else if since == latest {
-            (None, Vec::new())
-        } else {
-            let oldest = state.ring.front().map(Event::seq);
-            if oldest.is_none_or(|o| o > since + 1) {
-                (Some(gap_event(since)), state.ring.iter().cloned().collect())
-            } else {
-                (
-                    None,
-                    state
-                        .ring
-                        .iter()
-                        .skip_while(|e| e.seq() <= since)
-                        .cloned()
-                        .collect(),
-                )
-            }
-        };
-        let live = self.inner.live.subscribe();
-        Subscription { gap, replay, live }
+        Subscription::new(&state, since, self.inner.live.subscribe())
     }
 }
 
