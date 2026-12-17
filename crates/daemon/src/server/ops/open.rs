@@ -73,14 +73,15 @@ async fn open_on_host<S: Sessions + 'static>(
     };
     if reopen {
         // The other mode's project is the same work by another path: end it and
-        // take its mirror away, or the restore pass brings that mode back. This
-        // runs before the reuse below, because `--reopen` in the mode already in
-        // effect must not answer "already open" and leave the other mode there.
+        // take its mirror away, or the restore pass brings that mode back. The
+        // reuse below is skipped under `--reopen`: the host's table may still
+        // list the session that was just ended, and answering "already open"
+        // would leave the caller looking at a dead one.
         let home = remote_home.as_deref().and_then(|p| p.to_str());
         daemon.retire_mirror(&host, &remote_path, home).await;
         daemon.kill_project_sessions(&host, &name).await?;
     }
-    if daemon.host_has_session(&host, &name).await {
+    if !reopen && daemon.host_has_session(&host, &name).await {
         if let Err(e) = daemon.host_state.remotes.claim(&host, &name).await {
             tracing::warn!("claim {name} on {host}: {}", e.message());
         }
