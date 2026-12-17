@@ -560,17 +560,18 @@ but no focus event followed`; with the output on the same command succeeds.
   `den-b`.
 - Procedure: on `den-a`, `ssh-keyscan -t ed25519 den-c`, then
   `den host add panda@den-c --fingerprint <fp>`; check `~/.local/bin/den`,
-  `~/.local/bin/dend`, `~/.config/systemd/user/den.service`,
-  `loginctl show-user panda --property=Linger` and
-  `systemctl --user is-active den.service` on `den-c`, then `den --version` and
-  `den ping --json` there; then `den host remove panda@den-c` and check the same
-  five things again plus `~/.config/den/hosts.toml` on `den-a`.
+  `~/.local/bin/dend`, `~/.local/bin/zmx`, `~/.terminfo` and
+  `~/.config/systemd/user/den.service`, `loginctl show-user panda
+  --property=Linger` and `systemctl --user is-active den.service` on `den-c`,
+  then `den --version` and `den ping --json` there; then
+  `den host remove panda@den-c` and check the same things again plus
+  `~/.config/den/hosts.toml` on `den-a`.
 - Expected: before the add, no den, no unit and `Linger=no`; after it, both
   binaries and the unit exist, linger is on, the unit is `active`, `den
   --version` answers and the server's dend answers `den ping --json` with a
-  matching protocol version - no compositor anywhere. After the remove, both
-  binaries and the unit are gone, linger is off again, the unit is `inactive`
-  and the host no longer appears in `hosts.toml`. Every step is a screenshot of
+  matching protocol version - no compositor anywhere. After the remove, den,
+  dend, zmx, the unit and the terminfo entry are gone, linger is off again, the
+  unit is `inactive` and the host no longer appears in `hosts.toml`. Every step is a screenshot of
   `den-a`'s screen, which must show the command and its output without an
   unexpected error.
 - Pass: every state check holds, both commands exit 0, and the screenshots show

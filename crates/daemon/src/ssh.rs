@@ -965,10 +965,22 @@ impl SshTransport {
         let mut manifest = Vec::new();
         let (linger, lingered) = self.ensure_linger(host, &mut warnings, &mut manifest).await;
 
+        let zmx_existed = self
+            .path_exists(host, &["~/.local/bin/zmx"])
+            .await
+            .first()
+            .copied()
+            .unwrap_or(false);
         let (zmx, zmx_warnings) = self.provision_zmx(host, zmx_path).await;
         warnings.extend(zmx_warnings);
+        if zmx.pushed {
+            manifest.push(manifest_line("file", "~/.local/bin/zmx", zmx_existed));
+        }
 
-        let terminfo_pushed = self.push_terminfo(host, &mut warnings).await;
+        let (terminfo_pushed, terminfo_files) = self.push_terminfo(host, &mut warnings).await;
+        for entry in terminfo_files {
+            manifest.push(manifest_line("file", &entry, false));
+        }
 
         let den = self.provision_den(host, &mut warnings, &mut manifest).await;
 
@@ -1677,9 +1689,11 @@ impl SshTransport {
         parse_den_version(&stdout_string(&output))
     }
 
-    async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> bool {
+    /// Pushes this machine's terminfo entry and returns the entries it wrote
+    /// on the host (as `~` paths), so `host-remove` can take them away again.
+    async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> (bool, Vec<String>) {
         let Some(name) = crate::terminal::current().terminfo() else {
-            return false;
+            return (false, Vec::new());
         };
         let terminfo = match self
             .runner
@@ -1692,19 +1706,51 @@ impl SshTransport {
             Ok(output) if output.status.success() => output.stdout,
             _ => {
                 warnings.push(format!("{name} terminfo not found locally; skipped"));
-                return false;
+                return (false, Vec::new());
             }
         };
-        match self
+        let _ = self
+            .must_succeed(
+                &self.remote(
+                    host,
+                    "mkdir -p ~/.terminfo ~/.cache/den && touch ~/.cache/den/tic-marker",
+                ),
+                None,
+            )
+            .await;
+        if let Err(e) = self
             .must_succeed(&self.remote(host, "tic -x -"), Some(terminfo))
             .await
         {
-            Ok(_) => true,
-            Err(e) => {
-                warnings.push(format!("terminfo push failed: {}", e.message()));
-                false
-            }
+            warnings.push(format!("terminfo push failed: {}", e.message()));
+            return (false, Vec::new());
         }
+        (true, self.written_terminfo(host).await)
+    }
+
+    /// The terminfo files the push above wrote, as `~` paths. `tic` reports
+    /// nothing, so the marker file says which files are new.
+    async fn written_terminfo(&self, host: &str) -> Vec<String> {
+        let output = self
+            .must_succeed(
+                &self.remote(
+                    host,
+                    "find ~/.terminfo -type f -newer ~/.cache/den/tic-marker; rm -f ~/.cache/den/tic-marker",
+                ),
+                None,
+            )
+            .await;
+        let Ok(home) = self.remote_home(host).await else {
+            return Vec::new();
+        };
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        stdout_string(&output)
+            .lines()
+            .filter(|line| line.starts_with(&home))
+            .map(|line| format!("~{}", &line[home.len()..]))
+            .collect()
     }
 }
 

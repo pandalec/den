@@ -242,8 +242,9 @@ it whether or not it is on the PATH of a login shell. If you want to type `den`
 in a shell on the server yourself, put `~/.local/bin` on that shell's PATH.
 
 `den host remove <user@host>` undoes step 6 first: it stops and disables the
-unit, deletes the files it recorded as its own, turns linger off again if add
-turned it on, and leaves everything that was there before. Then it drops the
+unit, deletes the files it recorded as its own (den, dend, zmx and the terminfo
+entry it pushed), turns linger off again if add turned it on, and leaves
+everything that was there before. Then it drops the
 host from `~/.config/den/hosts.toml`. `den host remove --keep` only forgets the
 host and touches nothing on it.
 

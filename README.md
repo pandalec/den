@@ -265,10 +265,11 @@ has nothing to do with where windows are drawn - they are drawn here.
 
 Binaries land on a host only in that step. `den host add` records what it
 installed in `~/.local/state/den/host-add` on the host, and `den host remove`
-uses that record to take away exactly those files (stopping and disabling the
-unit, turning linger off again if add turned it on) and leaves everything that
-was there before untouched - including a `den` you installed yourself, which
-add does not overwrite. Hosts of another architecture get a warning instead of
+uses that record to take away exactly those files - `den`, `dend`, `zmx`, the
+terminfo entry and the unit (stopping and disabling it, and turning linger off
+again if add turned it on) - and leaves everything that was there before
+untouched, including a `den` you installed yourself, which add does not
+overwrite. Hosts of another architecture get a warning instead of
 binaries: build den there. An unregistered host stays read-only: den mounts it
 or you ssh yourself.
 

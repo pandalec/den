@@ -380,27 +380,38 @@ def test_rmt_12_bare_server_install(run):
 
     den = f"{home}/.local/bin/den"
     dend = f"{home}/.local/bin/dend"
+    zmx = f"{home}/.local/bin/zmx"
     unit = f"{home}/.config/systemd/user/den.service"
 
     def state() -> str:
         return bare.shell(
-            f'for f in {den} {dend} {unit}; do'
+            f'for f in {den} {dend} {zmx} {unit}; do'
             ' if [ -e "$f" ]; then echo "there $f"; else echo "gone $f"; fi; done;'
+            f' echo "terminfo $(ls {home}/.terminfo/*/* 2>/dev/null | wc -l)";'
             ' loginctl show-user "$USER" --property=Linger;'
             ' systemctl --user is-active den.service 2>/dev/null || true'
         ).out
 
-    before = state()
-    if f"there {den}" in before:
-        # An earlier pass left the host installed: take that back first, so the
-        # case starts where a fresh server does.
-        leftover = run.local.den("host", "remove", address)
-        before = state()
-        run.check(
-            "a leftover install was taken back before the case",
-            leftover.code == 0 and f"gone {den}" in before,
-            before.replace("\n", " | "),
+    def clean(text: str) -> bool:
+        return (
+            f"gone {den}" in text
+            and f"gone {zmx}" in text
+            and f"gone {unit}" in text
+            and "terminfo 0" in text
+            and "Linger=no" in text
         )
+
+    before = state()
+    if not clean(before):
+        # An earlier pass left something behind: take back what den still has a
+        # record of, then clear the rest by hand, so the case starts where a
+        # fresh server does.
+        run.local.den("host", "remove", address)
+        bare.shell(
+            f"rm -f {den} {dend} {zmx} {unit}; rm -rf {home}/.terminfo; loginctl disable-linger"
+        )
+        before = state()
+        run.check("the server was cleared before the case", clean(before), before.replace("\n", " | "))
     run.check(
         "the server starts without den, without its unit and with linger off",
         f"gone {den}" in before and f"gone {unit}" in before and "Linger=no" in before,
@@ -424,6 +435,12 @@ def test_rmt_12_bare_server_install(run):
     run.check(
         "den and dend are on the server",
         f"there {den}" in after and f"there {dend}" in after,
+        after.replace("\n", " | "),
+    )
+    run.check("zmx is on the server", f"there {zmx}" in after, after.replace("\n", " | "))
+    run.check(
+        "the terminfo entry is on the server",
+        "terminfo 0" not in after,
         after.replace("\n", " | "),
     )
     run.check("the unit is on the server", f"there {unit}" in after, after.replace("\n", " | "))
@@ -458,10 +475,12 @@ def test_rmt_12_bare_server_install(run):
     )
     final = state()
     run.check(
-        "the server has no den, no unit and no linger again",
+        "the server has no den, no zmx, no unit and no linger again",
         f"gone {den}" in final
         and f"gone {dend}" in final
+        and f"gone {zmx}" in final
         and f"gone {unit}" in final
+        and "terminfo 0" in final
         and "Linger=no" in final,
         final.replace("\n", " | "),
     )
