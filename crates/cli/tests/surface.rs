@@ -77,7 +77,11 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
         (
             "ping",
             &["ping"],
-            r#"{"backend":"niri","compositor":true,"protocol_version":1,"runtime_dir":null,"version":"0.7.9"}"#,
+            concat!(
+                r#"{"backend":"niri","compositor":true,"protocol_version":1,"runtime_dir":null,"version":""#,
+                env!("CARGO_PKG_VERSION"),
+                r#""}"#
+            ),
         ),
         (
             "focus",
