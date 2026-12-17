@@ -69,6 +69,12 @@ A reply is an object with exactly one of two keys:
 {"err": {"code": "ambiguous", "message": "...", "matches": ["a", "b"]}}
 ```
 
+A host that cannot be used is an `err`, not a window: `unreachable-host` when
+ssh does not answer, and an `ok` with a `hint` when the host answers but runs no
+den (or one that speaks another protocol) - the shell that opens instead is a
+plain ssh, and the hint names `den host add`. The daemon states the cause before
+anything is drawn; text in a tab is the fallback, never the only report.
+
 The payload of `ok` depends on the op:
 
 | op                    | `ok` payload                                                                                                                       |
