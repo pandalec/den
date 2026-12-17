@@ -188,98 +188,279 @@ enum DaemonCommand {
 
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
-    if let Command::Completions { shell } = &cli.command {
-        clap_complete::generate(*shell, &mut Cli::command(), "den", &mut std::io::stdout());
-        return std::process::ExitCode::SUCCESS;
-    }
-    if matches!(cli.command, Command::Daemon { command: None }) {
-        return exec_dend();
-    }
-    if let Command::Events { since, json } = cli.command {
-        return run_events(since, json);
-    }
-    if let Command::Host {
-        command:
-            HostCommand::Add {
-                user_at_host,
-                fingerprint,
-                zmx,
-            },
-    } = &cli.command
-    {
-        return run_host_add(user_at_host, fingerprint.as_deref(), zmx.as_deref());
-    }
-    if let Command::Gate { cmd } = &cli.command {
-        return run_gate(cmd);
-    }
-    if let Command::RemoteAttach { host, session } = &cli.command {
-        return run_remote_attach(host, session);
-    }
-    if let Command::AttachSession { session } = &cli.command {
-        return run_attach_session(session);
-    }
-    if matches!(cli.command, Command::PickDir) {
-        return run_pick_dir();
-    }
-    if let Command::Config {
-        command: ConfigCommand::Check { path },
-    } = &cli.command
-    {
-        return run_config_check(path.as_deref());
-    }
-    if matches!(cli.command, Command::Ssh { .. })
-        && let Some(message) = nested_ssh_error(std::env::var("DEN_SESSION").ok().as_deref())
-    {
-        eprintln!("den: {message}");
-        return std::process::ExitCode::FAILURE;
-    }
-    let req = match build_request(&cli.command) {
-        Ok(Some(request)) => request,
-        Ok(None) => return std::process::ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("den: {message}");
-            return std::process::ExitCode::FAILURE;
-        }
+    let json = cli.command.wants_json();
+    let request = match cli.command.plan(json) {
+        Plan::Run(request) => request,
+        Plan::Done(code) => return code,
     };
-
-    let json = matches!(
-        cli.command,
-        Command::List { json: true, .. }
-            | Command::Ping { json: true }
-            | Command::Dirs { json: true }
-            | Command::Status { json: true, .. }
-    );
-    let reply = match request_with_skew_fallback(req) {
+    let reply = match request_with_skew_fallback(request) {
         Ok(reply) => reply,
         Err(down) => {
             eprintln!("den: {down}");
             return std::process::ExitCode::FAILURE;
         }
     };
-    if matches!(cli.command, Command::Pick) {
-        return std::process::ExitCode::from(exit_code(&reply));
-    }
-    if let Reply::Ok(value) = &reply
-        && matches!(cli.command, Command::Ssh { .. })
-        && value.get("mode").and_then(|m| m.as_str()) == Some("den")
-    {
-        return run_ssh_den(value);
-    }
-    if matches!(cli.command, Command::Open { .. } | Command::Ssh { .. })
-        && let Reply::Ok(value) = &reply
-        && let Ok(reply) =
-            serde_json::from_value::<den_protocol::reply::SessionAttach>(value.clone())
-    {
-        if let Some(hint) = &reply.hint {
-            eprintln!("den: {hint}");
+    cli.command.render(&reply, json)
+}
+
+enum Plan {
+    Run(Request),
+    Done(std::process::ExitCode),
+}
+
+fn done(code: std::process::ExitCode) -> Plan {
+    Plan::Done(code)
+}
+
+fn planned(request: Result<Request, String>) -> Plan {
+    match request {
+        Ok(request) => Plan::Run(request),
+        Err(message) => {
+            eprintln!("den: {message}");
+            done(std::process::ExitCode::FAILURE)
         }
-        if run_attach(&reply.attach) {
-            return std::process::ExitCode::SUCCESS;
-        }
-        return std::process::ExitCode::FAILURE;
     }
-    print_command_output(&cli.command, &reply, json);
-    std::process::ExitCode::from(exit_code(&reply))
+}
+
+impl Command {
+    fn wants_json(&self) -> bool {
+        matches!(
+            self,
+            Command::List { json: true, .. }
+                | Command::Ping { json: true }
+                | Command::Dirs { json: true }
+                | Command::Status { json: true, .. }
+        )
+    }
+
+    fn plan(&self, json: bool) -> Plan {
+        match self {
+            Command::Completions { shell } => {
+                clap_complete::generate(*shell, &mut Cli::command(), "den", &mut std::io::stdout());
+                done(std::process::ExitCode::SUCCESS)
+            }
+            Command::Daemon { command: None } => done(exec_dend()),
+            Command::Daemon {
+                command: Some(DaemonCommand::Status),
+            } => Plan::Run(Request::DaemonStatus),
+            Command::Events { since, .. } => done(run_events(*since, json)),
+            Command::Host {
+                command:
+                    HostCommand::Add {
+                        user_at_host,
+                        fingerprint,
+                        zmx,
+                    },
+            } => done(run_host_add(
+                user_at_host,
+                fingerprint.as_deref(),
+                zmx.as_deref(),
+            )),
+            Command::Gate { cmd } => done(run_gate(cmd)),
+            Command::RemoteAttach { host, session } => done(run_remote_attach(host, session)),
+            Command::AttachSession { session } => done(run_attach_session(session)),
+            Command::PickDir => done(run_pick_dir()),
+            Command::Config {
+                command: ConfigCommand::Check { path },
+            } => done(run_config_check(path.as_deref())),
+            Command::Config {
+                command: ConfigCommand::Reload,
+            } => Plan::Run(Request::ConfigReload),
+            Command::Ssh { host, args } => {
+                if let Some(message) =
+                    nested_ssh_error(std::env::var("DEN_SESSION").ok().as_deref())
+                {
+                    eprintln!("den: {message}");
+                    return done(std::process::ExitCode::FAILURE);
+                }
+                let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+                Plan::Run(Request::Ssh {
+                    host: host.clone(),
+                    args: args.clone(),
+                    plain: !terminal,
+                    attach: terminal,
+                })
+            }
+            Command::Pick => match pick() {
+                Ok(Some(request)) => Plan::Run(request),
+                Ok(None) => done(std::process::ExitCode::SUCCESS),
+                Err(message) => {
+                    eprintln!("den: {message}");
+                    done(std::process::ExitCode::FAILURE)
+                }
+            },
+            Command::Open {
+                dir,
+                window,
+                mode,
+                reopen,
+                cmd,
+            } => planned(open_request(
+                dir.as_deref(),
+                *window,
+                mode.as_deref(),
+                *reopen,
+                cmd,
+            )),
+            Command::Env { session, key } => Plan::Run(Request::Env {
+                session: session.clone(),
+                key: key.clone(),
+            }),
+            Command::Tool {
+                name,
+                dir,
+                env,
+                argv,
+            } => planned(tool_request(name, dir.as_deref(), env, argv)),
+            Command::Restore { project } => Plan::Run(Request::Restore {
+                project: project.clone(),
+            }),
+            Command::Focus { session } => Plan::Run(Request::Focus {
+                session: session.clone(),
+            }),
+            Command::Attach { session } => Plan::Run(Request::Attach {
+                session: session.clone(),
+            }),
+            Command::List { kind, host, .. } => Plan::Run(Request::List {
+                kind: kind.clone(),
+                host: host.clone(),
+            }),
+            Command::Kill {
+                sessions,
+                project,
+                force,
+            } => planned(kill_request(sessions, *project, *force)),
+            Command::Send { session, text } => planned(send_request(session, text)),
+            Command::Capture {
+                session,
+                screen,
+                html,
+            } => Plan::Run(Request::Capture {
+                session: session.clone(),
+                screen: *screen,
+                format: if *html {
+                    CaptureFormat::Html
+                } else {
+                    CaptureFormat::Vt
+                },
+            }),
+            Command::Dirs { .. } => Plan::Run(Request::Dirs),
+            Command::Status { session, .. } => Plan::Run(Request::Status {
+                session: session.clone(),
+            }),
+            Command::Path { target } => Plan::Run(Request::MountPath {
+                target: target.clone(),
+            }),
+            Command::Ping { .. } => Plan::Run(Request::Ping),
+            Command::Claim { project } => Plan::Run(Request::Claim {
+                project: project.clone(),
+            }),
+        }
+    }
+
+    fn render(&self, reply: &Reply, json: bool) -> std::process::ExitCode {
+        if matches!(self, Command::Pick) {
+            return std::process::ExitCode::from(exit_code(reply));
+        }
+        if let Reply::Ok(value) = reply
+            && matches!(self, Command::Ssh { .. })
+            && value.get("mode").and_then(|m| m.as_str()) == Some("den")
+        {
+            return run_ssh_den(value);
+        }
+        if matches!(self, Command::Open { .. } | Command::Ssh { .. })
+            && let Reply::Ok(value) = reply
+            && let Ok(attach) =
+                serde_json::from_value::<den_protocol::reply::SessionAttach>(value.clone())
+        {
+            if let Some(hint) = &attach.hint {
+                eprintln!("den: {hint}");
+            }
+            return if run_attach(&attach.attach) {
+                std::process::ExitCode::SUCCESS
+            } else {
+                std::process::ExitCode::FAILURE
+            };
+        }
+        print_command_output(self, reply, json);
+        std::process::ExitCode::from(exit_code(reply))
+    }
+}
+
+fn open_request(
+    dir: Option<&str>,
+    window: bool,
+    mode: Option<&str>,
+    reopen: bool,
+    cmd: &[String],
+) -> Result<Request, String> {
+    let dir = resolve_dir(dir)?;
+    let mode = match mode {
+        Some(value) => Some(value.parse::<den_protocol::config::HostMode>()?),
+        None => None,
+    };
+    Ok(Request::Open {
+        dir: Some(dir),
+        cmd: cmd.to_vec(),
+        attach: !window && std::io::stdout().is_terminal(),
+        mode,
+        reopen,
+    })
+}
+
+fn tool_request(
+    name: &str,
+    dir: Option<&str>,
+    env: &[String],
+    argv: &[String],
+) -> Result<Request, String> {
+    Ok(Request::Tool {
+        name: name.to_string(),
+        dir: Some(resolve_dir(dir)?),
+        project: std::env::var("DEN_PROJECT").ok().filter(|p| !p.is_empty()),
+        argv: argv.to_vec(),
+        env: env.to_vec(),
+    })
+}
+
+fn kill_request(sessions: &[String], project: bool, force: bool) -> Result<Request, String> {
+    if !force && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
+        let what = sessions.join(", ");
+        let scope = if project {
+            " and every tool session of those projects"
+        } else {
+            ""
+        };
+        if !ask_yes_no(&format!("kill {what}{scope}?"))
+            .map_err(|e| format!("cannot read the answer: {e}"))?
+        {
+            return Err("aborted".to_string());
+        }
+    }
+    Ok(Request::Kill {
+        sessions: sessions.to_vec(),
+        project,
+        force,
+    })
+}
+
+fn send_request(session: &str, text: &[String]) -> Result<Request, String> {
+    let text = if text.is_empty() {
+        let mut buf = String::new();
+        std::io::stdin()
+            .read_to_string(&mut buf)
+            .map_err(|e| e.to_string())?;
+        buf
+    } else {
+        text.join(" ")
+    };
+    if text.is_empty() {
+        return Err("send needs text or stdin".into());
+    }
+    Ok(Request::Send {
+        session: session.to_string(),
+        text: Some(text),
+    })
 }
 
 fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
@@ -1237,162 +1418,6 @@ fn session_has_client(session: &str) -> bool {
     u64::from_le_bytes(clients) > 0
 }
 
-fn build_request(command: &Command) -> Result<Option<Request>, String> {
-    let request = match command {
-        Command::Open {
-            dir,
-            cmd,
-            window,
-            mode,
-            reopen,
-        } => {
-            let dir = resolve_dir(dir.as_deref())?;
-            let mode = match mode.as_deref() {
-                Some(value) => Some(value.parse::<den_protocol::config::HostMode>()?),
-                None => None,
-            };
-            Request::Open {
-                dir: Some(dir),
-                cmd: cmd.clone(),
-                attach: !window && std::io::stdout().is_terminal(),
-                mode,
-                reopen: *reopen,
-            }
-        }
-        Command::Env { session, key } => Request::Env {
-            session: session.clone(),
-            key: key.clone(),
-        },
-        Command::Tool {
-            name,
-            dir,
-            env,
-            argv,
-        } => Request::Tool {
-            name: name.clone(),
-            dir: Some(resolve_dir(dir.as_deref())?),
-            project: std::env::var("DEN_PROJECT").ok().filter(|p| !p.is_empty()),
-            argv: argv.clone(),
-            env: env.clone(),
-        },
-        Command::Restore { project } => Request::Restore {
-            project: project.clone(),
-        },
-        Command::Ssh { host, args } => {
-            // The project picker needs a terminal; from a panel or a key
-            // binding the plain session (in a new window) is what it was.
-            let terminal = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-            Request::Ssh {
-                host: host.clone(),
-                args: args.clone(),
-                plain: !terminal,
-                attach: terminal,
-            }
-        }
-        Command::Focus { session } => Request::Focus {
-            session: session.clone(),
-        },
-        Command::Attach { session } => Request::Attach {
-            session: session.clone(),
-        },
-        Command::List { kind, host, .. } => Request::List {
-            kind: kind.clone(),
-            host: host.clone(),
-        },
-        Command::Kill {
-            sessions,
-            project,
-            force,
-        } => {
-            // Ask only a person at a terminal; scripts and agents (no TTY)
-            // and --force go straight through.
-            if !*force && std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
-                let what = sessions.join(", ");
-                let scope = if *project {
-                    " and every tool session of those projects"
-                } else {
-                    ""
-                };
-                if !ask_yes_no(&format!("kill {what}{scope}?"))
-                    .map_err(|e| format!("cannot read the answer: {e}"))?
-                {
-                    return Err("aborted".to_string());
-                }
-            }
-            Request::Kill {
-                sessions: sessions.clone(),
-                project: *project,
-                force: *force,
-            }
-        }
-        Command::Send { session, text } => {
-            let text = if text.is_empty() {
-                let mut buf = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut buf)
-                    .map_err(|e| e.to_string())?;
-                buf
-            } else {
-                text.join(" ")
-            };
-            if text.is_empty() {
-                return Err("send needs text or stdin".into());
-            }
-            Request::Send {
-                session: session.clone(),
-                text: Some(text),
-            }
-        }
-        Command::Capture {
-            session,
-            screen,
-            html,
-        } => Request::Capture {
-            session: session.clone(),
-            screen: *screen,
-            format: if *html {
-                CaptureFormat::Html
-            } else {
-                CaptureFormat::Vt
-            },
-        },
-        Command::Dirs { .. } => Request::Dirs,
-        Command::Status { session, .. } => Request::Status {
-            session: session.clone(),
-        },
-        Command::Path { target } => Request::MountPath {
-            target: target.clone(),
-        },
-        Command::Pick => {
-            return pick();
-        }
-        Command::Gate { .. }
-        | Command::AttachSession { .. }
-        | Command::PickDir
-        | Command::RemoteAttach { .. }
-        | Command::Completions { .. }
-        | Command::Events { .. }
-        | Command::Host { .. } => {
-            return Ok(None);
-        }
-        Command::Ping { .. } => Request::Ping,
-        Command::Claim { project } => Request::Claim {
-            project: project.clone(),
-        },
-        Command::Config {
-            command: ConfigCommand::Reload,
-        } => Request::ConfigReload,
-        Command::Config {
-            command: ConfigCommand::Check { .. },
-        } => return Ok(None),
-        Command::Daemon {
-            command: Some(DaemonCommand::Status),
-        } => Request::DaemonStatus,
-        Command::Daemon { command: None } => return Ok(None),
-    };
-    Ok(Some(request))
-}
-
 /// Turns a user-supplied directory into the absolute form the daemon
 /// hashes project names from. Existing directories are canonicalized (like
 /// the cwd default, which the kernel reports symlink-free); `host:path`
@@ -1644,6 +1669,133 @@ mod tests {
             cwd.join("no/such/dir").display().to_string()
         );
         assert_eq!(resolve_dir(Some("/no/such/den/")).unwrap(), "/no/such/den");
+    }
+
+    use super::{Command, ConfigCommand, DaemonCommand, Plan};
+
+    fn planned(command: Command) -> den_protocol::Request {
+        match command.plan(false) {
+            Plan::Run(request) => request,
+            Plan::Done(code) => panic!("expected a request, got exit {:?}", code),
+        }
+    }
+
+    #[test]
+    fn only_the_four_listing_commands_answer_json() {
+        assert!(Command::Ping { json: true }.wants_json());
+        assert!(Command::Dirs { json: true }.wants_json());
+        assert!(
+            Command::List {
+                json: true,
+                kind: None,
+                host: None
+            }
+            .wants_json()
+        );
+        assert!(
+            Command::Status {
+                session: None,
+                json: true
+            }
+            .wants_json()
+        );
+        assert!(!Command::Ping { json: false }.wants_json());
+        assert!(
+            !Command::Status {
+                session: Some("a".to_string()),
+                json: false
+            }
+            .wants_json()
+        );
+        assert!(
+            !Command::Claim {
+                project: "a".to_string()
+            }
+            .wants_json()
+        );
+    }
+
+    #[test]
+    fn every_request_command_names_the_operation_the_daemon_expects() {
+        for (command, expected) in [
+            (Command::Ping { json: false }, den_protocol::Request::Ping),
+            (Command::Dirs { json: false }, den_protocol::Request::Dirs),
+            (
+                Command::Config {
+                    command: ConfigCommand::Reload,
+                },
+                den_protocol::Request::ConfigReload,
+            ),
+            (
+                Command::Daemon {
+                    command: Some(DaemonCommand::Status),
+                },
+                den_protocol::Request::DaemonStatus,
+            ),
+            (
+                Command::Claim {
+                    project: "abcd1234-den".to_string(),
+                },
+                den_protocol::Request::Claim {
+                    project: "abcd1234-den".to_string(),
+                },
+            ),
+            (
+                Command::Path {
+                    target: "desk:/p".to_string(),
+                },
+                den_protocol::Request::MountPath {
+                    target: "desk:/p".to_string(),
+                },
+            ),
+            (
+                Command::Focus {
+                    session: "abcd1234-den".to_string(),
+                },
+                den_protocol::Request::Focus {
+                    session: "abcd1234-den".to_string(),
+                },
+            ),
+            (
+                Command::Attach {
+                    session: "abcd1234-den".to_string(),
+                },
+                den_protocol::Request::Attach {
+                    session: "abcd1234-den".to_string(),
+                },
+            ),
+            (
+                Command::Env {
+                    session: "abcd1234-den".to_string(),
+                    key: "FOO".to_string(),
+                },
+                den_protocol::Request::Env {
+                    session: "abcd1234-den".to_string(),
+                    key: "FOO".to_string(),
+                },
+            ),
+        ] {
+            assert_eq!(planned(command), expected);
+        }
+    }
+
+    #[test]
+    fn render_hands_a_pick_reply_straight_to_the_exit_code() {
+        use den_protocol::{ApiError, Reply};
+        let command = Command::Pick;
+        let ambiguous = Reply::Err(ApiError::ambiguous(vec!["a".to_string()]));
+        assert_eq!(
+            command.render(&ambiguous, false),
+            std::process::ExitCode::from(3)
+        );
+        let missing = Reply::Err(ApiError::new(
+            den_protocol::ErrorCode::NotFound,
+            "no such session",
+        ));
+        assert_eq!(
+            command.render(&missing, false),
+            std::process::ExitCode::from(1)
+        );
     }
 
     #[test]
