@@ -413,7 +413,7 @@ dend watches the terminal output of tool sessions for status sequences. So
 | ---------------------------------------- | ----------------------------------- |
 | `printf '\e]7501;building\a'`            | `building` (any text; empty clears) |
 | OSC 9;4 progress (Claude Code does this) | working / idle / error / paused     |
-| OSC 9 or OSC 777 notification            | blocked                             |
+| OSC 9 or OSC 777 notification            | blocked, and the text is shown      |
 
 ```bash
 den status                       # all tool sessions, remote ones as host/name
@@ -425,6 +425,11 @@ after dend started, and a remote status stays until the session leaves the
 host's session table. Tool sessions a client screen views report through the
 host's dend: `den status` lists them as `host/<name>`, so a tool that waits
 for you on the host shows `blocked` here too.
+
+The notification text crosses as well: a tool on a host that prints `ESC ] 9`
+(or OSC 777) makes a toast on the screen that draws its session, through that
+screen's `notify-send`, because that is where you are looking. The host needs
+no notifier for it, and a session nobody draws shows nothing.
 
 ## Scripts and agents
 
@@ -541,6 +546,7 @@ their programs.
 | `the screen that shows this session did not answer` | a tab here shows a session on another screen and that screen's dend is not listening. `den daemon status` shows each host's `client_socket` and whether it is `client_socket_bound`. Reopen the project from that host (`den ssh <host>`, then pick it) or restart dend there; the socket is bound again on the next start |
 | config problems                        | `den config check` prints the exact error; the daemon keeps the previous config when a reload fails                                                            |
 | host shows unreachable                 | `ssh -o BatchMode=yes host true` must work without prompts; `den daemon status` lists hosts it cannot reach                                                    |
+| no toast from a remote tool            | the tool must print OSC 9 or OSC 777 (a BEL is not one), the tab must be drawn by a client screen, and that screen needs `notify-send` (libnotify) |
 | copied images do not cross             | both machines need `wl-clipboard` and dend must run inside their Wayland session; the dend log says `no clipboard to watch here` when this end cannot read one, and `[remote] clipboard` must not be `false` |
 | remote sessions disappear on logout    | enable lingering on the host: `loginctl enable-linger $USER`                                                                                                   |
 | after upgrading, odd behavior          | restart dend: an old daemon keeps running after the binaries change                                                                                            |

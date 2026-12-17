@@ -17,7 +17,8 @@ depends=(gcc-libs glibc zmx niri ghostty glib2)
 makedepends=(cargo)
 optdepends=('openssh: remote hosts (den host add, den ssh)'
             'fzf: interactive picker (den pick)'
-            'sshfs: mount mode, remote files with your local tools (den open --mode mount)')
+            'sshfs: mount mode, remote files with your local tools (den open --mode mount)'
+            'libnotify: notifications a tool on a host raises, shown on this screen (notify-send)')
 conflicts=(den den-session-bin)
 install=den-session.install
 source=("den-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")

@@ -82,7 +82,9 @@ Linux, [niri](https://github.com/YaLTeR/niri),
 Optional: `fzf` for `den pick` and the `den ssh` project picker, `ssh`/`scp`
 for remote hosts, `sshfs` (with fuse3) for mount mode, `wl-clipboard`
 (`wl-paste`, `wl-copy`) on both machines for
-[copied images across machines](docs/howto.md#copied-images-across-machines).
+[copied images across machines](docs/howto.md#copied-images-across-machines),
+and `notify-send` (libnotify) on a screen that should show the notifications a
+tool raises on a host.
 
 ## Install
 

@@ -153,6 +153,7 @@ answers with one JSON event per line until one side closes the connection.
 | `window-closed`   | `seq`, `session`                             |
 | `focus-changed`   | `seq`, `session`? (absent = nothing focused) |
 | `status-changed`  | `seq`, `session`, `status`                   |
+| `notification`    | `seq`, `session`, `body`                     |
 | `gap`             | `seq`, `last_contiguous`                     |
 
 - `seq` grows with every event during one daemon run. A client that
@@ -167,6 +168,10 @@ answers with one JSON event per line until one side closes the connection.
   never report focus.
 - `status-changed` of a session on another machine carries its address
   (`host/name`), the same form `den status` and `den focus` take.
+- `notification` is the text of an OSC 9 or OSC 777 a tool in `session`
+  printed, cleaned and cut to 256 characters. It is what `den events` shows as
+  `notification`; the screen that draws the session gets the same text over its
+  route, as the client request `notify`.
 
 ## Compatibility rules
 
@@ -297,6 +302,7 @@ it opened is rebuilt after a restart from the tab wrappers that are still
 running (`den remote-attach <host> <session>`), so an upgrade of dend does not
 cut a running project off from its host.
 | `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
+| `notify`       | `session`, `body`     | a notification a tool on the host raised: show it here (`notify-send`); the body is cleaned and cut to 256 characters |
 | `clipboard`    | `mime`, `data`        | base64 image from the host's clipboard: put it on this screen's clipboard |
 
 ## Copied images
