@@ -195,6 +195,24 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.coupler.backend() != "none"
     }
 
+    /// Whether `session`'s window is open. A host without a screen never
+    /// knows: `None`, never `false`, which reads as "closed, re-attach it".
+    pub(super) async fn window_alive(&self, session: &str) -> Option<bool> {
+        if !self.can_draw() {
+            return None;
+        }
+        self.registry.alive_query(session).await
+    }
+
+    /// Liveness of every registered session's window; empty when this machine
+    /// cannot tell, so every listing reports it as unknown instead of closed.
+    pub(super) async fn alive_all(&self) -> std::collections::HashMap<String, bool> {
+        if !self.can_draw() {
+            return std::collections::HashMap::new();
+        }
+        self.registry.alive_all().await
+    }
+
     pub fn new(
         coupler: Arc<dyn Coupler>,
         sessions: Arc<S>,

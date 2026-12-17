@@ -32,7 +32,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             Route::Local => {}
         }
     }
-    let alive = daemon.registry.alive_query(&root).await;
+    let alive = daemon.window_alive(&root).await;
     let (restored, errors) = match (&target.host, alive) {
         (None, Some(true)) => {
             daemon.focus_or_reopen(&root_target).await?;

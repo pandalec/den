@@ -22,7 +22,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         })
         .await;
     let viewed_from = daemon.viewed_from(&attached_local).await;
-    let windows = daemon.registry.alive_all().await;
+    let windows = daemon.alive_all().await;
     let filtered: Vec<SessionInfo> = daemon
         .table
         .with(|table| {

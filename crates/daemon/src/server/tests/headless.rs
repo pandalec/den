@@ -112,3 +112,32 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
     );
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn a_headless_daemon_reports_every_window_as_unknown() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = headless_daemon(vec![master, session(&format!("{project}:yazi"), 0)]).await;
+
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await
+    else {
+        panic!("list failed");
+    };
+    let infos: Vec<SessionInfo> = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(infos.len(), 2, "{value}");
+    for info in &infos {
+        assert_eq!(info.window_alive, None, "{}: {info:?}", info.name);
+        assert!(
+            !value.to_string().contains("window_alive"),
+            "unknown, so the key stays out of the wire: {value}"
+        );
+    }
+}

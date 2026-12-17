@@ -210,7 +210,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         reopen: bool,
     ) -> Result<Reply, ApiError> {
         let point = self.ensure_mount(host, resolved).await?;
-        let alive = self.registry.alive_query(name).await;
+        let alive = self.window_alive(name).await;
         let (local, remote) = self.project_sessions(host, name).await;
         let running_locally = alive == Some(true) || !local.is_empty();
         if running_locally && !reopen {

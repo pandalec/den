@@ -112,7 +112,7 @@ async fn open_here<S: Sessions + 'static>(
     if daemon.takes_back(&name, ownership).await {
         daemon.take_back(&name).await;
     }
-    let alive = daemon.registry.alive_query(&name).await;
+    let alive = daemon.window_alive(&name).await;
     if alive == Some(true) {
         daemon.focus_or_reopen(&Target::local(name.clone())).await?;
         return Ok(Reply::ok(SessionOpened::new(&name, true)));
