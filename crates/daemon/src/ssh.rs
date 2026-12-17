@@ -1302,18 +1302,25 @@ impl SshTransport {
         let bins = ["~/.local/bin/den", "~/.local/bin/dend"];
         let unit = "~/.config/systemd/user/den.service";
         let existed = self.path_exists(host, &[bins[0], bins[1], unit]).await;
-        if existed[0] || existed[1] {
+        if existed[0] && existed[1] {
             for (i, path) in bins.iter().enumerate() {
                 manifest.push(manifest_line("file", path, existed[i]));
-                if existed[i] {
-                    warnings.push(format!(
-                        "{host} already had {path}: left it alone, so it may not match this \
-                         machine's den"
-                    ));
-                }
+                warnings.push(format!(
+                    "{host} already had {path}: left it alone, so it may not match this \
+                     machine's den"
+                ));
             }
             install.note = "kept".to_string();
         } else {
+            // Half an install (someone deleted one binary) is put back whole:
+            // the two come from one release and must match.
+            for (i, path) in bins.iter().enumerate() {
+                if existed[i] {
+                    warnings.push(format!(
+                        "{host} had {path} and gets it replaced, so the two binaries match"
+                    ));
+                }
+            }
             let (note, from_binaries) = self
                 .put_den_binaries(host, warnings, manifest, &existed)
                 .await;
@@ -2698,6 +2705,55 @@ mod tests {
             manifest.concat().contains("file\t~/.local/bin/den\t1"),
             "{:?}",
             manifest
+        );
+    }
+
+    #[tokio::test]
+    async fn half_an_install_is_put_back_whole() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("den-v0.") {
+                    return Some((2, "curl: no route to host".to_string()));
+                }
+                if line.contains("--version") {
+                    return Some((0, "den 0.8.1".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("sh -s") {
+                    // den was deleted by hand; dend and the unit are there.
+                    return Some((0, "0\n1\n1\n".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("is-active") {
+                    return Some((3, "inactive".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-half"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.den_pushed, "the deleted binary comes back");
+        assert!(
+            warnings.iter().any(|w| w.contains("gets it replaced")),
+            "the replaced one is said out loud: {warnings:?}"
+        );
+        let manifest = manifest.concat();
+        assert!(
+            manifest.contains("file\t~/.local/bin/den\t0"),
+            "the new binary is den's to remove: {manifest}"
+        );
+        assert!(
+            manifest.contains("file\t~/.local/bin/dend\t1"),
+            "the replaced one is left to its owner: {manifest}"
         );
     }
 
