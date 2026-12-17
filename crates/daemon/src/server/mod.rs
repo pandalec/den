@@ -180,6 +180,9 @@ pub struct Daemon<S: Sessions> {
     opened: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
     /// The per-host client socket paths already bound.
     client_sockets: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
+    /// Serializes binding a client socket, which is probed and replaced
+    /// without holding a lock across the probe.
+    client_bind: tokio::sync::Mutex<()>,
     /// When each host last opened tabs here (see `spend_client_budget`).
     client_budget: std::sync::Mutex<
         std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>,
@@ -284,6 +287,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             pending: std::sync::Mutex::new(std::collections::HashMap::new()),
             opened: std::sync::Mutex::new(std::collections::HashSet::new()),
             client_sockets: std::sync::Mutex::new(std::collections::HashMap::new()),
+            client_bind: tokio::sync::Mutex::new(()),
             client_budget: std::sync::Mutex::new(std::collections::HashMap::new()),
             socket_dir: std::sync::OnceLock::new(),
             client_tx,

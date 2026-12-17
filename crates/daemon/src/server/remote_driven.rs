@@ -174,10 +174,16 @@ async fn socket_state(path: &Path) -> SocketState {
     }
 }
 
-/// Binds `path` for this user only. A socket another daemon may serve is an
-/// error: taking it would send routes to the wrong dend.
-fn bind_private_socket(path: &Path, state: SocketState) -> std::io::Result<UnixListener> {
-    if !state.is_free() {
+/// Binds `path` for this user only. The file in the way is probed here, right
+/// before it is replaced: a socket another daemon serves is an error, since
+/// taking it would send routes to the wrong dend, and a probe from before
+/// that daemon bound it would unlink a socket that is in use.
+async fn bind_private_socket(path: &Path) -> std::io::Result<UnixListener> {
+    match bind_one_private_socket(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
+        other => return other,
+    }
+    if !socket_state(path).await.is_free() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AddrInUse,
             "another daemon serves this socket",
@@ -188,6 +194,10 @@ fn bind_private_socket(path: &Path, state: SocketState) -> std::io::Result<UnixL
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
+    bind_one_private_socket(path)
+}
+
+fn bind_one_private_socket(path: &Path) -> std::io::Result<UnixListener> {
     let listener = UnixListener::bind(path)?;
     if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
         let _ = std::fs::remove_file(path);
@@ -928,21 +938,22 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Some(path) = self.client_sockets.lock_or_recover().get(host) {
             return Some(path.clone());
         }
+        let _one_at_a_time = self.client_bind.lock().await;
         let path = self.client_socket_path(host)?;
-        let state = socket_state(&path).await;
-        let mut sockets = self.client_sockets.lock_or_recover();
-        if let Some(path) = sockets.get(host) {
+        if let Some(path) = self.client_sockets.lock_or_recover().get(host) {
             return Some(path.clone());
         }
-        let listener = match bind_private_socket(&path, state) {
+        let listener = match bind_private_socket(&path).await {
             Ok(listener) => listener,
             Err(e) => {
                 tracing::warn!("client socket {}: {e}", path.display());
-                return sockets.get(host).cloned();
+                return self.client_sockets.lock_or_recover().get(host).cloned();
             }
         };
         self.client_tx.send((host.to_string(), listener)).ok()?;
-        sockets.insert(host.to_string(), path.clone());
+        self.client_sockets
+            .lock_or_recover()
+            .insert(host.to_string(), path.clone());
         Some(path)
     }
 
@@ -2372,7 +2383,7 @@ mod tests {
     async fn a_client_socket_is_bound_private() {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, path) = socket_in_dir("bind-private");
-        let listener = bind_private_socket(&path, SocketState::Free).expect("bound");
+        let listener = bind_private_socket(&path).await.expect("bound");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600, "not private");
         assert_eq!(socket_state(&path).await, SocketState::Live);
@@ -2382,24 +2393,41 @@ mod tests {
     #[tokio::test]
     async fn a_socket_another_daemon_serves_is_left_alone() {
         let (_dir, path) = socket_in_dir("bind-live");
-        let _live = bind_private_socket(&path, SocketState::Free).expect("bound");
-        let state = socket_state(&path).await;
-        assert_eq!(state, SocketState::Live);
-        let err = bind_private_socket(&path, state).expect_err("took a live socket");
+        let _live = bind_private_socket(&path).await.expect("bound");
+        assert_eq!(socket_state(&path).await, SocketState::Live);
+        let err = bind_private_socket(&path)
+            .await
+            .expect_err("took a live socket");
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
         assert_eq!(socket_state(&path).await, SocketState::Live, "removed it");
-        // A probe that could not finish must not be read as "free" either.
-        let err = bind_private_socket(&path, SocketState::Unknown).expect_err("took it");
+    }
+
+    #[tokio::test]
+    async fn a_socket_that_appeared_while_deciding_is_not_unlinked() {
+        let (_dir, path) = socket_in_dir("bind-race");
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert_eq!(socket_state(&path).await, SocketState::Free);
+        // Another dend takes the path after that probe.
+        let served = bind_private_socket(&path).await.expect("bound");
+        let err = bind_private_socket(&path)
+            .await
+            .expect_err("unlinked a socket another dend bound");
         assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
+        assert_eq!(
+            socket_state(&path).await,
+            SocketState::Live,
+            "the socket of the other dend is gone"
+        );
+        drop(served);
     }
 
     #[tokio::test]
     async fn a_stale_socket_file_is_replaced() {
         let (_dir, path) = socket_in_dir("bind-stale");
-        let listener = bind_private_socket(&path, SocketState::Free).expect("bound");
+        let listener = bind_private_socket(&path).await.expect("bound");
         drop(listener);
         assert_eq!(socket_state(&path).await, SocketState::Free);
-        let _fresh = bind_private_socket(&path, SocketState::Free).expect("rebound");
+        let _fresh = bind_private_socket(&path).await.expect("rebound");
         assert_eq!(socket_state(&path).await, SocketState::Live);
     }
 
@@ -2410,8 +2438,8 @@ mod tests {
         let stale = dir.join("client-stale.sock");
         let other = dir.join("den.sock");
         let plain = dir.join("client-plain.sock");
-        let _bound = bind_private_socket(&bound, SocketState::Free).expect("bound");
-        let gone = bind_private_socket(&stale, SocketState::Free).expect("bound");
+        let _bound = bind_private_socket(&bound).await.expect("bound");
+        let gone = bind_private_socket(&stale).await.expect("bound");
         drop(gone);
         std::os::unix::net::UnixListener::bind(&other).unwrap();
         std::fs::write(&plain, "not a socket").unwrap();
@@ -2432,9 +2460,9 @@ mod tests {
         let client_side = dir.join("clip-0123abcd-00000000000000ff.sock");
         let live = dir.join("clip-0123abcd-00000000000000aa.sock");
         for path in [&host_side, &client_side] {
-            drop(bind_private_socket(path, SocketState::Free).expect("bound"));
+            drop(bind_private_socket(path).await.expect("bound"));
         }
-        let _kept = bind_private_socket(&live, SocketState::Free).expect("bound");
+        let _kept = bind_private_socket(&live).await.expect("bound");
         let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
         assert_eq!(removed.len(), 2, "{removed:?}");
         assert!(live.exists(), "removed the socket of a live tab");
