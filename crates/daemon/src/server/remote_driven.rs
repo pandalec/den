@@ -15,11 +15,11 @@ const PROBE_TTL: Duration = Duration::from_secs(30);
 /// A relayed status is only recorded on the other screen, so an answer that
 /// takes this long is stale anyway.
 const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
-const PENDING_TTL: Duration = Duration::from_secs(60);
+pub(super) const PENDING_TTL: Duration = Duration::from_secs(60);
 /// More members than this in one request is not a project.
 const MAX_MEMBERS: usize = 32;
 /// Tabs and windows one host may open here per minute.
-const CLIENT_BUDGET: usize = 60;
+pub(super) const CLIENT_BUDGET: usize = 60;
 /// A client's ssh is the shell, sshd-session and sshd above the attach.
 const ANCESTOR_DEPTH: usize = 4;
 
@@ -97,7 +97,7 @@ pub(super) struct PendingSpec {
     argv: Vec<String>,
     labels: Vec<String>,
     env: Vec<(String, String)>,
-    at: std::time::Instant,
+    pub(super) at: std::time::Instant,
 }
 
 /// Why a routed action could not be drawn on the client screen.
@@ -449,7 +449,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         check_session_name(session)?;
         if let Some(route) = route {
             let root = session.split(':').next().unwrap_or(session);
-            if self.taken_back.lock().await.contains(root) {
+            if self.routes.is_taken_back(root).await {
                 // The tab of a screen that lost the project (it was opened
                 // here, or the link came back after a take-over): its
                 // wrapper ends instead of taking the session back.
@@ -462,23 +462,25 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ));
             }
             self.sweep_dead_viewers().await;
-            if self.viewers.lock().await.len() >= MAX_VIEWERS {
+            if self.routes.viewer_count().await >= MAX_VIEWERS {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
                     "too many sessions are viewed from client screens",
                 ));
             }
             self.bind_route(session, route.clone()).await;
-            self.viewers.lock().await.insert(
-                session.to_string(),
-                Viewer {
-                    route,
-                    client: clean_client(client),
-                    pid: peer_pid,
-                    since: std::time::Instant::now(),
-                    start: peer_pid.and_then(proc_start),
-                },
-            );
+            self.routes
+                .add_viewer(
+                    session,
+                    Viewer {
+                        route,
+                        client: clean_client(client),
+                        pid: peer_pid,
+                        since: std::time::Instant::now(),
+                        start: peer_pid.and_then(proc_start),
+                    },
+                )
+                .await;
             self.publish_session_updated(session);
         }
         if !self.exists(session).await
@@ -617,11 +619,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             });
         // A tab that registers belongs to a project this dend shows: it
         // stays addressable even after a dend restart lost the set.
-        self.opened
-            .lock_or_recover()
-            .insert((host.to_string(), project.clone()));
-        self.remote_tabs.lock_or_recover().insert(
-            (host.to_string(), session.to_string()),
+        self.routes.mark_opened(host, &project);
+        self.routes.add_tab(
+            host,
+            session,
             RemoteTab {
                 project,
                 surface: surface.to_string(),
@@ -631,26 +632,17 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) fn forget_remote_tab(&self, host: &str, session: &str) {
-        self.remote_tabs
-            .lock_or_recover()
-            .remove(&(host.to_string(), session.to_string()));
+        self.routes.forget_tab(host, session);
     }
 
     /// A local surface of any tab of `project` on `host`: `+new-tab` on it
     /// reaches the window all of them share.
     pub(super) fn remote_project_surface(&self, host: &str, project: &str) -> Option<String> {
-        self.remote_tabs
-            .lock_or_recover()
-            .iter()
-            .find(|((h, _), tab)| h == host && tab.project == project)
-            .map(|(_, tab)| tab.surface.clone())
+        self.routes.project_surface(host, project)
     }
 
     pub(super) fn remote_session_surface(&self, host: &str, session: &str) -> Option<String> {
-        self.remote_tabs
-            .lock_or_recover()
-            .get(&(host.to_string(), session.to_string()))
-            .map(|tab| tab.surface.clone())
+        self.routes.session_surface(host, session)
     }
 
     /// Takes the tabs of `host` back from the wrappers that run on this
@@ -673,9 +665,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn restores_remote_tab(&self, host: &str, session: &str) -> bool {
-        self.remote_tabs
-            .lock_or_recover()
-            .contains_key(&(host.to_string(), session.to_string()))
+        self.routes.has_tab(host, session)
     }
 
     /// Records the client screens that draw this host's sessions when this
@@ -695,22 +685,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             "recovered {} client screens from live attaches",
             found.len()
         );
-        let mut viewers = self.viewers.lock().await;
-        let mut routes = self.routes.lock().await;
-        for (session, viewer) in found {
-            if viewers.len() >= MAX_VIEWERS {
-                return;
-            }
-            if viewers.contains_key(&session) {
-                continue;
-            }
-            // A forward the client's ssh kept alive answers; one it took down
-            // left nothing behind.
-            if !viewer.route.is_empty() && std::path::Path::new(&viewer.route).exists() {
-                routes.insert(session.clone(), viewer.route.clone());
-            }
-            viewers.insert(session, viewer);
-        }
+        self.routes
+            .adopt_viewers(found, self.routes_file().as_deref())
+            .await;
     }
 
     /// The ssh argv for one tab wrapper run; registers the tab's surface.
@@ -766,9 +743,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.register_remote_tab(host, &master_name, surface, None)
                 .await;
         }
-        self.opened
-            .lock_or_recover()
-            .insert((host.to_string(), project.to_string()));
+        self.routes.mark_opened(host, project);
         // The project now lives on this screen: the host closes its own
         // window of it (last opener owns). Best effort.
         let mut errors = Vec::new();
@@ -815,10 +790,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         project: &str,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
-        let shown = self
-            .opened
-            .lock_or_recover()
-            .contains(&(host.to_string(), project.to_string()));
+        let shown = self.routes.is_opened(host, project);
         if shown
             && let Some(surface) = self.remote_project_surface(host, project)
             && let Some(argv) = crate::terminal::current().present_argv(&surface)
@@ -841,9 +813,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 format!("project {project} has no sessions on {host}"),
             ));
         }
-        self.opened
-            .lock_or_recover()
-            .insert((host.to_string(), project.to_string()));
+        self.routes.mark_opened(host, project);
         let mut errors = Vec::new();
         if let Err(e) = self.host_state.remotes.claim(host, project).await {
             tracing::warn!("claim {project} on {host}: {}", e.message());
@@ -949,25 +919,23 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// which host a request comes from is which socket it came in on, never
     /// what the request says.
     pub(super) async fn client_socket(&self, host: &str) -> Option<PathBuf> {
-        if let Some(path) = self.client_sockets.lock_or_recover().get(host) {
-            return Some(path.clone());
+        if let Some(path) = self.routes.client_socket(host) {
+            return Some(path);
         }
-        let _one_at_a_time = self.client_bind.lock().await;
+        let _one_at_a_time = self.routes.binding().await;
         let path = self.client_socket_path(host)?;
-        if let Some(path) = self.client_sockets.lock_or_recover().get(host) {
-            return Some(path.clone());
+        if let Some(path) = self.routes.client_socket(host) {
+            return Some(path);
         }
         let listener = match bind_private_socket(&path).await {
             Ok(listener) => listener,
             Err(e) => {
                 tracing::warn!("client socket {}: {e}", path.display());
-                return self.client_sockets.lock_or_recover().get(host).cloned();
+                return self.routes.client_socket(host);
             }
         };
         self.client_tx.send((host.to_string(), listener)).ok()?;
-        self.client_sockets
-            .lock_or_recover()
-            .insert(host.to_string(), path.clone());
+        self.routes.remember_client_socket(host, path.clone());
         Some(path)
     }
 
@@ -992,7 +960,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// Forgets `host`'s socket and binds a fresh one (its acceptor stopped).
     pub(super) async fn rebind_client_socket(&self, host: &str) -> bool {
-        self.client_sockets.lock_or_recover().remove(host);
+        self.routes.forget_client_socket(host);
         self.client_socket(host).await.is_some()
     }
 
@@ -1002,8 +970,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(path) => path,
             None => return (None, false),
         };
-        let listening = self.client_sockets.lock_or_recover().contains_key(host)
-            && socket_state(&path).await == SocketState::Live;
+        let listening =
+            self.routes.has_client_socket(host) && socket_state(&path).await == SocketState::Live;
         (Some(path), listening)
     }
 
@@ -1015,12 +983,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(dir) = self.socket_dir.get().cloned() else {
             return;
         };
-        let bound: Vec<PathBuf> = self
-            .client_sockets
-            .lock_or_recover()
-            .values()
-            .cloned()
-            .collect();
+        let bound: Vec<PathBuf> = self.routes.bound_client_sockets();
         for path in sweep_stale_client_sockets(&dir, &bound).await {
             tracing::info!("removed stale client socket {}", path.display());
         }
@@ -1031,46 +994,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// screen views here. Automatic restores leave those alone.
     pub(super) async fn remote_owned(&self, host: Option<&str>, project: &str) -> bool {
         match host {
-            Some(host) => self
-                .opened
-                .lock_or_recover()
-                .contains(&(host.to_string(), project.to_string())),
+            Some(host) => self.routes.is_opened(host, project),
             None => {
-                self.viewers
-                    .lock()
-                    .await
-                    .keys()
-                    .any(|session| member_name(session, project))
-                    || self
-                        .routes
-                        .lock()
-                        .await
-                        .keys()
-                        .any(|session| member_name(session, project))
+                self.routes.has_viewer_of(project).await
+                    || !self.routes.routes_of(project).await.is_empty()
             }
         }
-    }
-
-    /// At most [`CLIENT_BUDGET`] tabs or windows per host per minute: a
-    /// compromised host cannot flood this screen.
-    fn spend_client_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
-        let mut budgets = self.client_budget.lock_or_recover();
-        let spent = budgets.entry(host.to_string()).or_default();
-        let now = std::time::Instant::now();
-        while spent
-            .front()
-            .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
-        {
-            spent.pop_front();
-        }
-        if spent.len() + cost > CLIENT_BUDGET {
-            return Err(ApiError::new(
-                ErrorCode::Io,
-                format!("{host} asked for too many windows; try again in a minute"),
-            ));
-        }
-        spent.extend(std::iter::repeat_n(now, cost));
-        Ok(())
     }
 
     /// Binds the display route a session was attached through.
@@ -1092,13 +1021,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn live_viewers(&self, attached: &[String]) -> std::collections::HashMap<String, String> {
-        let snapshot: Vec<(String, Viewer)> = self
-            .viewers
-            .lock()
-            .await
-            .iter()
-            .map(|(session, viewer)| (session.clone(), viewer.clone()))
-            .collect();
+        let snapshot: Vec<(String, Viewer)> = self.routes.viewers().await;
         let mut viewed = std::collections::HashMap::new();
         let mut gone = Vec::new();
         for (session, viewer) in snapshot {
@@ -1114,17 +1037,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         if !gone.is_empty() {
-            {
-                let mut viewers = self.viewers.lock().await;
-                let mut routes = self.routes.lock().await;
-                for (session, route) in &gone {
-                    viewers.remove(session);
-                    if routes.get(session) == Some(route) {
-                        routes.remove(session);
-                    }
-                }
-                self.save_routes(&routes);
-            }
+            self.routes
+                .forget_gone(&gone, self.routes_file().as_deref())
+                .await;
             for (_, route) in &gone {
                 let path = Path::new(route);
                 if socket_state(path).await.is_free() {
@@ -1140,17 +1055,15 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// Whether `session` is shown on a client screen right now.
     async fn is_viewed(&self, session: &str) -> bool {
-        let viewer = self.viewers.lock().await.get(session).cloned();
-        viewer.is_some_and(|v| v.is_live(session))
+        self.routes
+            .viewer(session)
+            .await
+            .is_some_and(|v| v.is_live(session))
     }
 
     /// Whether a client screen views any session of `project`.
     pub(super) async fn has_viewers(&self, project: &str) -> bool {
-        self.viewers
-            .lock()
-            .await
-            .keys()
-            .any(|session| member_name(session, project))
+        self.routes.has_viewer_of(project).await
     }
 
     /// Tells listeners that `session` changed (who views it, for one).
@@ -1170,41 +1083,19 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn bind_route(&self, session: &str, route: String) {
-        let mut routes = self.routes.lock().await;
-        routes.insert(session.to_string(), route);
-        self.save_routes(&routes);
+        self.routes
+            .bind_route(session, route, self.routes_file().as_deref())
+            .await;
     }
 
     async fn drop_route(&self, route: &str) {
-        let mut routes = self.routes.lock().await;
-        routes.retain(|_, r| r != route);
-        self.save_routes(&routes);
+        self.routes
+            .drop_route(route, self.routes_file().as_deref())
+            .await;
     }
 
     fn routes_file(&self) -> Option<PathBuf> {
         self.socket_dir.get().map(|dir| dir.join("den-routes"))
-    }
-
-    /// The routes are in no process environment once `attach-session` handed
-    /// the session to zmx, so a restarted dend writes them down instead of
-    /// scanning for what it can no longer see.
-    fn save_routes(&self, routes: &std::collections::HashMap<String, String>) {
-        let Some(path) = self.routes_file() else {
-            return;
-        };
-        let mut text = String::new();
-        for (session, route) in routes {
-            if session.contains('\t') || route.contains('\n') {
-                continue;
-            }
-            text.push_str(session);
-            text.push('\t');
-            text.push_str(route);
-            text.push('\n');
-        }
-        if let Err(e) = std::fs::write(&path, text) {
-            tracing::warn!("routes not written to {}: {e}", path.display());
-        }
     }
 
     /// Puts back the routes of the tabs that are still attached: a client
@@ -1217,8 +1108,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return;
         };
-        let mut routes = self.routes.lock().await;
-        let mut kept = 0;
+        let mut kept: Vec<(String, String)> = Vec::new();
         for line in text.lines() {
             let Some((session, route)) = line.split_once('\t') else {
                 continue;
@@ -1229,13 +1119,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             if socket_state(Path::new(route)).await != SocketState::Live {
                 continue;
             }
-            routes.insert(session.to_string(), route.to_string());
-            kept += 1;
+            kept.push((session.to_string(), route.to_string()));
         }
-        if kept > 0 {
-            tracing::info!("recovered {kept} routes of tabs still attached");
+        if !kept.is_empty() {
+            tracing::info!("recovered {} routes of tabs still attached", kept.len());
         }
-        self.save_routes(&routes);
+        self.routes
+            .restore_routes(&kept, self.routes_file().as_deref())
+            .await;
     }
 
     /// What a host's request means on this (the client) screen.
@@ -1270,28 +1161,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                     check_session_name(from)?;
                     first_surface = self.remote_session_surface(host, from);
                 }
-                self.spend_client_budget(host, members.len())?;
-                self.opened
-                    .lock_or_recover()
-                    .insert((host.to_string(), project.clone()));
-                self.remote_tabs
-                    .lock_or_recover()
-                    .retain(|(h, _), tab| !(h == host && tab.project == project));
+                self.routes.spend(host, members.len())?;
+                self.routes.mark_opened(host, &project);
+                self.routes.drop_project_tabs(host, &project);
                 self.open_remote_project_window(host, &project, &members, first_surface)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
             ClientRequest::EnsureTab { project, session } => {
                 self.require_opened(host, &project, &session).await?;
-                self.spend_client_budget(host, 1)?;
+                self.routes.spend(host, 1)?;
                 // A tab that already draws this session is brought forward, not
                 // spawned again: a panel that re-ensures on every refresh would
                 // otherwise add one tab per refresh.
                 let address = format!("{host}/{session}");
-                let mut known = self
-                    .remote_tabs
-                    .lock_or_recover()
-                    .contains_key(&(host.to_string(), session.clone()));
+                let mut known = self.routes.has_tab(host, &session);
                 if !known {
                     // A wrapper this dend spawned never registers a surface
                     // (only the CLI asks for its argv), so the launch itself is
@@ -1303,10 +1187,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 if !known {
                     self.recover_remote_tabs(host).await;
-                    known = self
-                        .remote_tabs
-                        .lock_or_recover()
-                        .contains_key(&(host.to_string(), session.clone()));
+                    known = self.routes.has_tab(host, &session);
                 }
                 if known {
                     if let Some(surface) = self.remote_session_surface(host, &session)
@@ -1357,19 +1238,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                         format!("project {project} is not open here"),
                     ));
                 }
-                let tabs: Vec<(String, u32)> = {
-                    let mut tabs = self.remote_tabs.lock_or_recover();
-                    let mine: Vec<(String, u32)> = tabs
-                        .iter()
-                        .filter(|((h, _), tab)| h == host && tab.project == project)
-                        .filter_map(|((_, session), tab)| Some((session.clone(), tab.pid?)))
-                        .collect();
-                    tabs.retain(|(h, _), tab| !(h == host && tab.project == project));
-                    mine
-                };
-                self.opened
-                    .lock_or_recover()
-                    .remove(&(host.to_string(), project));
+                let tabs = self.routes.take_project_tabs(host, &project);
+                self.routes.forget_opened(host, &project);
                 for (session, pid) in &tabs {
                     close_wrapper(pid, host, session).await;
                 }
@@ -1423,9 +1293,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn is_opened(&self, host: &str, project: &str) -> bool {
-        self.opened
-            .lock_or_recover()
-            .contains(&(host.to_string(), project.to_string()))
+        self.routes.is_opened(host, project)
     }
 
     async fn open_remote_project_window(
@@ -1518,7 +1386,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn display_route(&self, session: &str) -> Option<String> {
-        self.routes.lock().await.get(session).cloned()
+        self.routes.route(session).await
     }
 
     pub(super) async fn send_route(
@@ -1543,16 +1411,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         let lifted = match request {
             ClientRequest::OpenProject { project, .. }
             | ClientRequest::EnsureTab { project, .. } => self
-                .taken_back
-                .lock()
+                .routes
+                .lift_taken_back(project)
                 .await
-                .remove(project)
                 .then(|| project.clone()),
             _ => None,
         };
         let sent = self.send_route_raw(route, request, reply_within).await;
         if let (Some(project), Err(_)) = (lifted, &sent) {
-            self.taken_back.lock().await.insert(project);
+            self.routes.mark_taken_back(&project).await;
         }
         sent
     }
@@ -1679,15 +1546,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn add_pending(&self, session: &str, spec: PendingSpec) {
-        let mut pending = self.pending.lock_or_recover();
-        pending.retain(|_, p| p.at.elapsed() < PENDING_TTL);
-        pending.insert(session.to_string(), spec);
+        self.routes.add_pending(session, spec);
     }
 
     fn take_pending(&self, session: &str) -> Option<PendingSpec> {
-        let mut pending = self.pending.lock_or_recover();
-        pending.retain(|_, p| p.at.elapsed() < PENDING_TTL);
-        pending.remove(session)
+        self.routes.take_pending(session)
     }
 
     async fn local_session(&self, name: &str) -> Option<ZmxSession> {
@@ -1914,26 +1777,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// The close request to the client is a courtesy, with a short limit.
     pub(super) async fn take_back(&self, project: &str) {
         let collect = || async {
-            let mut sessions: Vec<(String, Viewer)> = self
-                .viewers
-                .lock()
-                .await
-                .iter()
-                .filter(|(session, _)| member_name(session, project))
-                .map(|(session, viewer)| (session.clone(), viewer.clone()))
-                .collect();
-            sessions.sort_by(|a, b| a.0.cmp(&b.0));
-            let mut routes: Vec<String> = self
-                .routes
-                .lock()
-                .await
-                .iter()
-                .filter(|(session, _)| member_name(session, project))
-                .map(|(_, route)| route.clone())
-                .collect();
-            routes.sort();
-            routes.dedup();
-            (sessions, routes)
+            (
+                self.routes.viewers_of(project).await,
+                self.routes.routes_of(project).await,
+            )
         };
         let (sessions, routes) = collect().await;
         if sessions.is_empty() && routes.is_empty() {
@@ -1941,7 +1788,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         // Mark first, collect again: a tab that attaches in between is
         // either refused or caught by the second look.
-        self.taken_back.lock().await.insert(project.to_string());
+        self.routes.mark_taken_back(project).await;
         let (sessions, routes) = collect().await;
         let mut ending = Vec::new();
         for (session, viewer) in &sessions {
@@ -1973,13 +1820,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         for route in &routes {
             self.drop_route(route).await;
         }
-        {
-            let mut viewers = self.viewers.lock().await;
-            for (session, _) in &sessions {
-                viewers.remove(session);
-            }
-        }
-        for (session, _) in &sessions {
+        let names: Vec<String> = sessions
+            .iter()
+            .map(|(session, _)| session.clone())
+            .collect();
+        self.routes.forget_viewers(&names).await;
+        for session in &names {
             self.publish_session_updated(session);
         }
         wait_gone(&ending).await;
@@ -2019,7 +1865,7 @@ const VIEWER_GRACE: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const VIEWER_GRACE: Duration = Duration::ZERO;
 /// Client-screen attaches a host tracks at once (a real use is a handful).
-const MAX_VIEWERS: usize = 256;
+pub(super) const MAX_VIEWERS: usize = 256;
 /// How long the courtesy close to a client may take.
 const TAKE_BACK_REPLY: Duration = Duration::from_secs(2);
 const GONE_POLLS: usize = 20;

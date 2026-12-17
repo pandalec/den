@@ -196,7 +196,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// The routes of the sessions client screens view here, once each.
     async fn viewed_routes(&self) -> Vec<String> {
-        let mut routes: Vec<String> = self.routes.lock().await.values().cloned().collect();
+        let mut routes: Vec<String> = self.routes.route_paths().await;
         routes.sort();
         routes.dedup();
         routes

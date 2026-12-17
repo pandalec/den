@@ -44,7 +44,7 @@ pub(super) async fn claim<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     remote_driven::check_session_name(&project)?;
     // A fresh open on the client screen: its tabs may attach again.
-    daemon.taken_back.lock().await.remove(&project);
+    daemon.routes.lift_taken_back(&project).await;
     daemon.claim_local_window(&project).await;
     Ok(Reply::ok(serde_json::json!({ "claimed": project })))
 }

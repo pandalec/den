@@ -32,6 +32,7 @@ mod ops;
 mod remote_driven;
 mod resolve;
 mod restore_queue;
+mod route_book;
 mod session_table;
 mod socket;
 mod support;
@@ -136,32 +137,8 @@ pub struct Daemon<S: Sessions> {
     tab_launcher: tab_launcher::TabLauncher,
     /// Automatic restores: one worker, one restore per project.
     restores: restore_queue::RestoreQueue,
-    /// Local surfaces of the tabs of remote projects (see `remote_driven`).
-    remote_tabs:
-        std::sync::Mutex<std::collections::HashMap<(String, String), remote_driven::RemoteTab>>,
-    /// Display route (unix socket path) per session attached from a client.
-    routes: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
-    /// Who views each session that a client screen attached: the connection
-    /// the host can end, and the client's name for listings.
-    viewers: tokio::sync::Mutex<std::collections::HashMap<String, remote_driven::Viewer>>,
-    /// Projects taken over here since their client screen last opened them:
-    /// that screen's tabs must not reattach by themselves.
-    taken_back: tokio::sync::Mutex<std::collections::HashSet<String>>,
-    /// Sessions created on behalf of a routed request: what the next
-    /// `attach-session` of that name starts (only names cross the route).
-    pending: std::sync::Mutex<std::collections::HashMap<String, remote_driven::PendingSpec>>,
-    /// (host, project) pairs this dend opened: the only ones a host may
-    /// add tabs to through its route.
-    opened: std::sync::Mutex<std::collections::HashSet<(String, String)>>,
-    /// The per-host client socket paths already bound.
-    client_sockets: std::sync::Mutex<std::collections::HashMap<String, PathBuf>>,
-    /// Serializes binding a client socket, which is probed and replaced
-    /// without holding a lock across the probe.
-    client_bind: tokio::sync::Mutex<()>,
-    /// When each host last opened tabs here (see `spend_client_budget`).
-    client_budget: std::sync::Mutex<
-        std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>>,
-    >,
+    /// The screens at both ends of every route (see `route_book`).
+    routes: route_book::RouteBook,
     /// The directory of the socket this dend serves; client sockets live
     /// beside it. Empty until `serve` has bound it.
     socket_dir: std::sync::OnceLock<PathBuf>,
@@ -214,15 +191,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
             restores: restore_queue::RestoreQueue::default(),
-            remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
-            routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            viewers: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            taken_back: tokio::sync::Mutex::new(std::collections::HashSet::new()),
-            pending: std::sync::Mutex::new(std::collections::HashMap::new()),
-            opened: std::sync::Mutex::new(std::collections::HashSet::new()),
-            client_sockets: std::sync::Mutex::new(std::collections::HashMap::new()),
-            client_bind: tokio::sync::Mutex::new(()),
-            client_budget: std::sync::Mutex::new(std::collections::HashMap::new()),
+            routes: route_book::RouteBook::new(),
             socket_dir: std::sync::OnceLock::new(),
             client_tx,
             client_rx: std::sync::Mutex::new(Some(client_rx)),

@@ -4076,11 +4076,7 @@ async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
 // --- client screen: the reverse route ---
 
 fn client_open(daemon: &Daemon<FakeSessions>, project: &str) {
-    daemon
-        .opened
-        .lock()
-        .unwrap()
-        .insert(("testhost".to_string(), project.to_string()));
+    daemon.routes.mark_opened("testhost", project);
 }
 
 #[tokio::test]
@@ -4102,13 +4098,7 @@ async fn client_open_project_makes_a_window_and_remembers_the_project() {
     assert!(launches[0].contains(&"remote-attach".to_string()));
     assert!(!launches[0].iter().any(|a| a == "ssh"));
     drop(launches);
-    assert!(
-        daemon
-            .opened
-            .lock()
-            .unwrap()
-            .contains(&("testhost".to_string(), "abcd1234-den".to_string()))
-    );
+    assert!(daemon.routes.is_opened("testhost", "abcd1234-den"));
 }
 
 fn icon_config() -> Config {
@@ -4548,7 +4538,7 @@ async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
     // The local path answers (it has no window to add a tab to here, which
     // is an error of its own); what matters is the route is gone.
     let _ = reply;
-    assert!(daemon.routes.lock().await.is_empty());
+    assert!(daemon.routes.routes_empty().await);
 }
 
 #[tokio::test]
@@ -4673,7 +4663,7 @@ async fn opening_a_project_here_takes_it_back_from_the_client_screen() {
             project: project.clone()
         }
     );
-    assert!(daemon.routes.lock().await.is_empty());
+    assert!(daemon.routes.routes_empty().await);
 }
 
 /// The local sessions that have clients, as a list does before asking who
@@ -4758,7 +4748,7 @@ async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
     // The host ended the attach itself, with the client never answering.
     let status = exit_within(&mut attach, 5);
     assert!(!status.success(), "the attach should have been signalled");
-    assert!(daemon.viewers.lock().await.is_empty());
+    assert!(daemon.routes.viewers_empty().await);
     assert!(
         daemon
             .viewed_from(&attached_names(&daemon).await)
@@ -4829,7 +4819,7 @@ async fn a_project_the_host_draws_again_lifts_the_take_over() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tool_name(&project, "lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
-    daemon.taken_back.lock().await.insert(project.clone());
+    daemon.routes.mark_taken_back(&project).await;
     let (route, _seen) = fake_route("route-lift").await;
     daemon
         .send_route(
@@ -4841,7 +4831,7 @@ async fn a_project_the_host_draws_again_lifts_the_take_over() {
         )
         .await
         .ok();
-    assert!(daemon.taken_back.lock().await.is_empty());
+    assert!(daemon.routes.taken_back_empty().await);
     assert!(
         daemon
             .attach_session(&tool, Some("/run/x/r.sock".to_string()), None, None)
@@ -4931,7 +4921,10 @@ async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
     daemon.recover_viewers().await;
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
     assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
-    assert_eq!(daemon.routes.lock().await.get(tool), Some(&route));
+    assert_eq!(
+        daemon.routes.route(tool).await.as_deref(),
+        Some(route.as_str())
+    );
     assert!(daemon.remote_owned(None, project).await);
     tab.kill().unwrap();
     let _ = tab.wait();
@@ -4957,7 +4950,10 @@ async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
     daemon.recover_viewers().await;
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
     assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
-    assert_eq!(daemon.routes.lock().await.get(tool), Some(&route));
+    assert_eq!(
+        daemon.routes.route(tool).await.as_deref(),
+        Some(route.as_str())
+    );
     tab.kill().unwrap();
     let _ = tab.wait();
     attach.kill().unwrap();
@@ -4986,8 +4982,8 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
     attach.kill().unwrap();
     let _ = attach.wait();
     assert!(daemon.viewed_from(&local).await.is_empty());
-    assert!(daemon.viewers.lock().await.is_empty());
-    assert!(daemon.routes.lock().await.is_empty());
+    assert!(daemon.routes.viewers_empty().await);
+    assert!(daemon.routes.routes_empty().await);
 }
 
 #[tokio::test]
@@ -5007,12 +5003,12 @@ async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
         )
         .await
         .unwrap();
-    assert_eq!(daemon.viewers.lock().await.len(), 1);
+    assert_eq!(daemon.routes.viewer_count().await, 1);
     attach.kill().unwrap();
     let _ = attach.wait();
     daemon.sweep_dead_viewers().await;
-    assert!(daemon.viewers.lock().await.is_empty());
-    assert!(daemon.routes.lock().await.is_empty());
+    assert!(daemon.routes.viewers_empty().await);
+    assert!(daemon.routes.routes_empty().await);
 }
 
 #[tokio::test]
@@ -5067,7 +5063,7 @@ async fn a_route_whose_socket_is_gone_is_forgotten() {
     let daemon = remote_daemon(vec![]).await;
     daemon.socket_dir.set(dir.clone()).unwrap();
     daemon.recover_routes().await;
-    assert!(daemon.routes.lock().await.is_empty());
+    assert!(daemon.routes.routes_empty().await);
     assert_eq!(std::fs::read_to_string(dir.join("den-routes")).unwrap(), "");
 }
 
@@ -5086,11 +5082,7 @@ async fn a_registered_host_has_its_client_socket_without_any_open() {
     assert!(path.exists(), "not bound");
     assert!(listening, "nothing listens on {}", path.display());
     daemon.bind_client_sockets().await;
-    assert_eq!(
-        daemon.client_sockets.lock().unwrap().len(),
-        1,
-        "bound twice"
-    );
+    assert_eq!(daemon.routes.client_socket_count(), 1, "bound twice");
 }
 
 #[tokio::test]
@@ -5223,13 +5215,13 @@ async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
         }
     }
     assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
-    assert!(daemon.taken_back.lock().await.is_empty());
+    assert!(daemon.routes.taken_back_empty().await);
     assert!(
         daemon.has_viewers("abcd1234-den").await,
         "the viewer was dropped"
     );
     assert!(
-        daemon.routes.lock().await.contains_key(tool),
+        daemon.routes.route(tool).await.is_some(),
         "the route was dropped"
     );
     attach.kill().unwrap();
@@ -5248,7 +5240,7 @@ async fn a_reused_pid_is_not_signalled() {
         .attach_session(tool, Some(route), None, Some(attach.id()))
         .await
         .unwrap();
-    daemon.viewers.lock().await.get_mut(tool).unwrap().start = Some(1);
+    daemon.routes.set_viewer_start(tool, Some(1)).await;
     daemon.take_back("abcd1234-den").await;
     assert!(
         attach.try_wait().unwrap().is_none(),
@@ -5262,11 +5254,7 @@ async fn a_reused_pid_is_not_signalled() {
 async fn a_failed_open_keeps_the_take_over_mark() {
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
-    daemon
-        .taken_back
-        .lock()
-        .await
-        .insert("abcd1234-den".to_string());
+    daemon.routes.mark_taken_back("abcd1234-den").await;
     let dead = crate::testutil::unique_dir("dead-open").join("nobody.sock");
     let sent = daemon
         .send_route(
@@ -5278,7 +5266,7 @@ async fn a_failed_open_keeps_the_take_over_mark() {
         )
         .await;
     assert!(sent.is_err());
-    assert!(daemon.taken_back.lock().await.contains("abcd1234-den"));
+    assert!(daemon.routes.is_taken_back("abcd1234-den").await);
 }
 
 #[tokio::test]
