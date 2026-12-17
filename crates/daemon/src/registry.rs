@@ -122,11 +122,6 @@ impl Registry {
         serde_json::to_vec_pretty(self).map_err(std::io::Error::other)
     }
 
-    /// What `save` writes, for change detection.
-    pub fn persisted(&self) -> &HashMap<String, Entry> {
-        &self.entries
-    }
-
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
         self.entries.values()
     }

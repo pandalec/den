@@ -53,23 +53,32 @@ enum Persist {
 /// fsync), coalescing bursts into one write of the newest snapshot. Every
 /// write goes through this one task, so writes never race each other.
 async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
-    let mut closed = false;
-    while !closed {
-        let mut latest: Option<Vec<u8>> = None;
+    // A snapshot stays pending until a write of it succeeded: dropping it
+    // after a failed write (full disk, read-only mount) would lose it, since
+    // the actor only reports state changes.
+    let mut pending: Option<Vec<u8>> = None;
+    let mut on_disk: Option<Vec<u8>> = None;
+    loop {
         let mut flushes: Vec<oneshot::Sender<()>> = Vec::new();
-        match rx.recv().await {
-            Some(Persist::Save(bytes)) => latest = Some(bytes),
-            Some(Persist::Flush(reply)) => flushes.push(reply),
-            None => return,
-        }
-        if flushes.is_empty() {
+        let mut closed = match rx.recv().await {
+            Some(Persist::Save(bytes)) => {
+                pending = Some(bytes);
+                false
+            }
+            Some(Persist::Flush(reply)) => {
+                flushes.push(reply);
+                false
+            }
+            None => true,
+        };
+        if !closed && flushes.is_empty() {
             let window = tokio::time::sleep(PERSIST_INTERVAL);
             tokio::pin!(window);
             loop {
                 tokio::select! {
                     () = &mut window => break,
                     msg = rx.recv() => match msg {
-                        Some(Persist::Save(bytes)) => latest = Some(bytes),
+                        Some(Persist::Save(bytes)) => pending = Some(bytes),
                         Some(Persist::Flush(reply)) => {
                             flushes.push(reply);
                             break;
@@ -82,19 +91,28 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
                 }
             }
         }
-        if let Some(bytes) = latest {
+        let unsaved = pending.take().filter(|bytes| on_disk.as_deref() != Some(bytes));
+        if let Some(bytes) = unsaved {
             let path = path.clone();
-            let written =
-                tokio::task::spawn_blocking(move || crate::fsutil::write_atomic(&path, &bytes))
-                    .await;
+            let written = tokio::task::spawn_blocking(move || {
+                let result = crate::fsutil::write_atomic(&path, &bytes);
+                (bytes, result)
+            })
+            .await;
             match written {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!("cannot persist the registry: {e}"),
+                Ok((bytes, Ok(()))) => on_disk = Some(bytes),
+                Ok((bytes, Err(e))) => {
+                    tracing::warn!("cannot persist the registry: {e}");
+                    pending = Some(bytes);
+                }
                 Err(e) => tracing::warn!("registry persist task failed: {e}"),
             }
         }
         for reply in flushes {
             let _ = reply.send(());
+        }
+        if closed {
+            return;
         }
     }
 }
@@ -123,7 +141,6 @@ impl RegistryActor {
         };
         let (persist_tx, persist_rx) = mpsc::unbounded_channel();
         tokio::spawn(persist_loop(state_path, persist_rx));
-        let mut saved = registry.persisted().clone();
         let mut registry = registry;
         let mut last_reconcile: Option<u64> = None;
         tokio::spawn(async move {
@@ -135,8 +152,6 @@ impl RegistryActor {
                     _ = ticker.tick() => Some(RegistryCmd::Sweep),
                     cmd = cmd_rx.recv() => cmd,
                 };
-                // Set by commands that may change persisted state; whether
-                // they did is checked against the last saved state.
                 let mut maybe_changed = false;
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
@@ -233,10 +248,9 @@ impl RegistryActor {
                     // queued and stop.
                     None => break,
                 }
-                if maybe_changed && registry.persisted() != &saved {
+                if maybe_changed {
                     match registry.to_json() {
                         Ok(bytes) => {
-                            saved = registry.persisted().clone();
                             let _ = persist_tx.send(Persist::Save(bytes));
                         }
                         Err(e) => tracing::warn!("cannot serialize the registry: {e}"),
@@ -570,6 +584,28 @@ mod tests {
         actor.wm_event(WmEvent::Closed(WindowId(3))).await;
         actor.flush().await;
         assert_ne!(std::fs::metadata(&state).unwrap().ino(), inode);
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_is_retried_by_the_next_flush() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::unique_dir("actor-persist");
+        let state = dir.join("locked.json");
+        let actor = actor_with(&state).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        actor.launch("abcd1234-den").await.unwrap();
+        actor.flush().await;
+        let blocked = !state.exists();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(blocked, "a read-only directory cannot take the write");
+        actor.flush().await;
+        let raw = std::fs::read_to_string(&state).unwrap();
+        assert!(
+            raw.contains("abcd1234-den"),
+            "the snapshot a failed write dropped is retried by the next flush"
+        );
     }
 
     #[tokio::test]
