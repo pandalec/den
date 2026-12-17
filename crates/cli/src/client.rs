@@ -2,65 +2,117 @@ use den_protocol::{Reply, Request};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
+/// How long a request may wait for its reply. Longer than any deadline the
+/// daemon gives itself (`TRANSFER_TIMEOUT` is the longest), so only a wedged
+/// dend reaches it, and short enough that a command never hangs forever.
+const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(660);
+
 /// The daemon cannot be reached, or must not be trusted.
 #[derive(Debug)]
 pub struct DaemonDown {
-    /// Set when a socket exists but failed the ownership checks.
-    untrusted: Option<String>,
+    /// What went wrong, in the words the command prints.
+    why: String,
 }
 
 impl DaemonDown {
     fn down() -> Self {
-        Self { untrusted: None }
+        Self {
+            why: daemon_down_message(),
+        }
+    }
+
+    fn why(why: impl Into<String>) -> Self {
+        Self { why: why.into() }
     }
 }
 
 impl std::fmt::Display for DaemonDown {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.untrusted {
-            Some(why) => write!(f, "{why}"),
-            None => write!(f, "{}", daemon_down_message()),
+        write!(f, "{}", self.why)
+    }
+}
+
+/// A connection that broke while a request was in flight: the daemon was up,
+/// so telling the user to start it would be wrong.
+fn lost(e: &std::io::Error) -> DaemonDown {
+    match e.kind() {
+        std::io::ErrorKind::BrokenPipe
+        | std::io::ErrorKind::ConnectionReset
+        | std::io::ErrorKind::UnexpectedEof => {
+            DaemonDown::why("dend stopped while answering - start it again with `den daemon`")
         }
+        _ => DaemonDown::why(format!("{}: {e}", daemon_down_message())),
     }
 }
 
 /// Connects to the daemon after checking that the socket and its directory
 /// belong to this user: replies can make the CLI run commands.
 fn connect() -> Result<UnixStream, DaemonDown> {
-    let path = den_protocol::socket::socket_path().map_err(|e| DaemonDown {
-        untrusted: Some(e.to_string()),
-    })?;
+    let path = den_protocol::socket::socket_path().map_err(|e| DaemonDown::why(e.to_string()))?;
     match den_protocol::socket::check_socket(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(DaemonDown::down()),
-        Err(e) => {
-            return Err(DaemonDown {
-                untrusted: Some(e.to_string()),
-            });
-        }
+        Err(e) => return Err(DaemonDown::why(e.to_string())),
     }
-    UnixStream::connect(&path).map_err(|_| DaemonDown::down())
+    match UnixStream::connect(&path) {
+        Ok(stream) => Ok(stream),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Err(DaemonDown::down())
+        }
+        Err(e) => Err(DaemonDown::why(format!(
+            "cannot reach dend at {}: {e}",
+            path.display()
+        ))),
+    }
 }
 
 pub fn request(request: Request) -> Result<Reply, DaemonDown> {
     request_on(connect()?, request)
 }
 
-pub fn request_on(mut stream: UnixStream, request: Request) -> Result<Reply, DaemonDown> {
+pub fn request_on(stream: UnixStream, request: Request) -> Result<Reply, DaemonDown> {
+    request_within(stream, request, REPLY_TIMEOUT)
+}
+
+fn request_within(
+    mut stream: UnixStream,
+    request: Request,
+    timeout: std::time::Duration,
+) -> Result<Reply, DaemonDown> {
     let mut payload = serde_json::to_string(&request).expect("request serializes");
     payload.push('\n');
+    stream.write_all(payload.as_bytes()).map_err(|e| lost(&e))?;
     stream
-        .write_all(payload.as_bytes())
-        .map_err(|_| DaemonDown::down())?;
+        .set_read_timeout(Some(timeout))
+        .map_err(|e| DaemonDown::why(format!("cannot set a reply deadline: {e}")))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|_| DaemonDown::down())?;
-    if line.is_empty() {
-        return Err(DaemonDown::down());
+    match reader.read_line(&mut line) {
+        Ok(0) => {
+            return Err(DaemonDown::why(
+                "dend closed the connection without answering - it may be restarting",
+            ));
+        }
+        Ok(_) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) =>
+        {
+            return Err(DaemonDown::why(
+                "dend did not answer - it may be wedged; check `den status` on that host",
+            ));
+        }
+        Err(e) => return Err(lost(&e)),
     }
-    serde_json::from_str(&line).map_err(|_| DaemonDown::down())
+    serde_json::from_str(&line)
+        .map_err(|e| DaemonDown::why(format!("dend sent a reply den cannot read: {e}")))
 }
 
 pub fn daemon_down_message() -> String {
@@ -74,7 +126,7 @@ pub fn events_stream(
     let request = serde_json::to_string(&Request::Events { since }).expect("request serializes");
     stream
         .write_all(format!("{request}\n").as_bytes())
-        .map_err(|_| DaemonDown::down())?;
+        .map_err(|e| lost(&e))?;
     let reader = BufReader::new(stream);
     Ok(reader.lines())
 }
@@ -140,10 +192,54 @@ mod tests {
     #[test]
     fn daemon_down_maps_to_hint() {
         assert!(DaemonDown::down().to_string().contains("den daemon"));
-        let untrusted = DaemonDown {
-            untrusted: Some("refusing /x: it is owned by uid 0".to_string()),
-        };
+        let untrusted = DaemonDown::why("refusing /x: it is owned by uid 0");
         assert!(untrusted.to_string().contains("refusing"));
+    }
+
+    #[test]
+    fn a_socket_that_never_answers_times_out_instead_of_hanging() {
+        let dir = std::env::temp_dir().join(format!("den-cli-timeout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("quiet.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let (_held, _) = listener.accept().unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        });
+
+        let stream = UnixStream::connect(&path).unwrap();
+        let err = request_within(
+            stream,
+            Request::DaemonStatus,
+            std::time::Duration::from_millis(50),
+        )
+        .expect_err("a silent daemon answered");
+        assert!(
+            err.to_string().contains("did not answer"),
+            "a wedged dend reads as a stopped one: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_daemon_that_hangs_up_mid_request_is_not_reported_as_stopped() {
+        let dir = std::env::temp_dir().join(format!("den-cli-hangup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("hangup.sock");
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        std::thread::spawn(move || {
+            let (_held, _) = listener.accept().unwrap();
+        });
+
+        let stream = UnixStream::connect(&path).unwrap();
+        let err = request_on(stream, Request::DaemonStatus).expect_err("nobody answered");
+        assert!(
+            err.to_string().contains("answering"),
+            "a daemon that died mid-request reads as a stopped one: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
