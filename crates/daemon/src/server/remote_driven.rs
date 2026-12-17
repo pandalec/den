@@ -1303,12 +1303,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             ClientRequest::FocusTab { session } => {
                 check_session_name(&session)?;
-                let mut surface = self.remote_session_surface(host, &session);
-                if surface.is_none() {
-                    self.recover_remote_tabs(host).await;
-                    surface = self.remote_session_surface(host, &session);
-                }
-                let Some(surface) = surface else {
+                let Some(surface) = self.surface_after_recovery(host, &session).await else {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
                         format!("no tab of {session} here"),
@@ -1328,10 +1323,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             ClientRequest::Close { project } => {
                 check_session_name(&project)?;
-                if !self.is_opened(host, &project) {
-                    self.recover_remote_tabs(host).await;
-                }
-                if !self.is_opened(host, &project) {
+                if !self.opened_after_recovery(host, &project).await {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
                         format!("project {project} is not open here"),
@@ -1369,6 +1361,22 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
         }
+    }
+
+    async fn surface_after_recovery(&self, host: &str, session: &str) -> Option<String> {
+        if let Some(surface) = self.remote_session_surface(host, session) {
+            return Some(surface);
+        }
+        self.recover_remote_tabs(host).await;
+        self.remote_session_surface(host, session)
+    }
+
+    async fn opened_after_recovery(&self, host: &str, project: &str) -> bool {
+        if self.is_opened(host, project) {
+            return true;
+        }
+        self.recover_remote_tabs(host).await;
+        self.is_opened(host, project)
     }
 
     /// A request may add a tab only to a project this dend opened from that
@@ -2545,13 +2553,10 @@ mod tests {
             "ssh-newproject-",
             "ssh-newproject-12x",
             "ssh-newproject",
+            "ssh-desktop",
             "ssh-newproject-1:tool",
         ] {
-            assert_ne!(
-                SessionTarget::parse(other),
-                SessionTarget::NewProject(1),
-                "{other:?}"
-            );
+            assert_eq!(SessionTarget::parse(other), SessionTarget::Ssh, "{other:?}");
         }
     }
 
