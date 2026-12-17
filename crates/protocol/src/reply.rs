@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-/// The `attach` description the CLI execs: a zmx session to become, with the
-/// directory, labels, argv and environment it should start in.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AttachSpec {
     pub session: String,
@@ -164,7 +162,6 @@ pub struct HostAddReply {
     pub zmx_version: Option<String>,
 }
 
-/// One project of a host that runs den, as `den ssh` picks it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteProject {
     pub name: String,
