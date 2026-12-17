@@ -1,8 +1,10 @@
 //! `den open`: put a project on screen, here or on the host that has it.
 
+use super::super::resolve::RemoteDir;
 use super::super::support::local_dir;
 use super::super::*;
 use super::Ownership;
+
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     dir: Option<String>,
@@ -22,61 +24,86 @@ pub(super) async fn run<S: Sessions + 'static>(
         cmd.clone()
     };
     let explicit_cmd = !cmd.is_empty();
-    if let Some(remote) = daemon.resolve_remote_dir(&dir).await? {
-        let host = remote.host;
-        let remote_path = remote.path;
-        let remote_home = remote.home.clone().map(PathBuf::from);
-        let path = PathBuf::from(&remote_path);
-        let name =
-            naming::project_name_in(&path, remote_home.as_deref(), remote.machine.as_deref());
-        let registered = daemon.host_state.hosts.read().await.contains(&host);
-        let mode = daemon.mode_for(&host, mode).await;
-        if mode == den_protocol::config::HostMode::Ssh && !registered {
-            return Err(ApiError::new(
-                ErrorCode::NotProvisioned,
-                format!(
-                    "host {host} is not registered: den would have to write there, so \
+    match daemon.resolve_remote_dir(&dir).await? {
+        Some(remote) => open_on_host(daemon, remote, argv, explicit_cmd, mode, reopen).await,
+        None => open_here(daemon, dir, argv, explicit_cmd, attach, ownership).await,
+    }
+}
+
+/// A directory on a host: mount it, reuse the project that is there, or open a
+/// window that draws it.
+async fn open_on_host<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    remote: RemoteDir,
+    argv: Vec<String>,
+    explicit_cmd: bool,
+    mode: Option<den_protocol::config::HostMode>,
+    reopen: bool,
+) -> Result<Reply, ApiError> {
+    let host = remote.host;
+    let remote_path = remote.path;
+    let remote_home = remote.home.clone().map(PathBuf::from);
+    let path = PathBuf::from(&remote_path);
+    let name = naming::project_name_in(&path, remote_home.as_deref(), remote.machine.as_deref());
+    let registered = daemon.host_state.hosts.read().await.contains(&host);
+    let mode = daemon.mode_for(&host, mode).await;
+    if mode == den_protocol::config::HostMode::Ssh && !registered {
+        return Err(ApiError::new(
+            ErrorCode::NotProvisioned,
+            format!(
+                "host {host} is not registered: den would have to write there, so \
                      it can only mount it - `den open {host}:{remote_path} --mode mount`, \
                      or `den host add {host}` if that machine is yours"
-                ),
-            ));
+            ),
+        ));
+    }
+    let display = path
+        .file_name()
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.clone());
+    if mode == den_protocol::config::HostMode::Mount {
+        return daemon
+            .open_mounted_project(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
+            .await;
+    }
+    let target = Target {
+        host: Some(host.clone()),
+        session: name.clone(),
+    };
+    if daemon.host_has_session(&host, &name).await {
+        if let Err(e) = daemon.host_state.remotes.claim(&host, &name).await {
+            tracing::warn!("claim {name} on {host}: {}", e.message());
         }
-        let display = path
-            .file_name()
-            .map(|d| d.to_string_lossy().to_string())
-            .unwrap_or_else(|| name.clone());
-        if mode == den_protocol::config::HostMode::Mount {
-            return daemon
-                .open_mounted_project(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
-                .await;
-        }
-        let target = Target {
-            host: Some(host.clone()),
-            session: name.clone(),
-        };
-        if daemon.host_has_session(&host, &name).await {
-            if let Err(e) = daemon.host_state.remotes.claim(&host, &name).await {
-                tracing::warn!("claim {name} on {host}: {}", e.message());
-            }
-            daemon.focus_or_reopen(&target).await?;
-            return Ok(Reply::ok(serde_json::json!({
-                "session": target.address(),
-                "existing": true,
-                "mode": mode.as_str(),
-            })));
-        }
-        if reopen {
-            daemon.kill_project_sessions(&host, &name).await?;
-        }
-        daemon
-            .launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
-            .await?;
+        daemon.focus_or_reopen(&target).await?;
         return Ok(Reply::ok(serde_json::json!({
             "session": target.address(),
-            "existing": false,
+            "existing": true,
             "mode": mode.as_str(),
         })));
     }
+    if reopen {
+        daemon.kill_project_sessions(&host, &name).await?;
+    }
+    daemon
+        .launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
+        .await?;
+    Ok(Reply::ok(serde_json::json!({
+        "session": target.address(),
+        "existing": false,
+        "mode": mode.as_str(),
+    })))
+}
+
+/// A directory here: attach it in the caller's terminal, focus what is there,
+/// or open the project (and its autostart tab).
+async fn open_here<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    dir: String,
+    argv: Vec<String>,
+    explicit_cmd: bool,
+    attach: bool,
+    ownership: Ownership,
+) -> Result<Reply, ApiError> {
     let path = local_dir(&dir)?;
     let name = naming::project_name(&path);
     if daemon.takes_back(&name, ownership).await {
@@ -101,75 +128,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         ));
     }
     if attach {
-        let display = path
-            .file_name()
-            .map(|d| d.to_string_lossy().to_string())
-            .unwrap_or_else(|| name.clone());
-        let hash = naming::dir_hash(&path);
-        let (session, labels, argv) = match members.first() {
-            Some(first) => {
-                let argv = first
-                    .labels
-                    .get("tool")
-                    .map(|t| Daemon::<S>::tool_command(t))
-                    .unwrap_or_default();
-                let mut labels = vec!["kind=project".to_string()];
-                if let Some(tool) = first.labels.get("tool") {
-                    labels = vec![
-                        "kind=tool".to_string(),
-                        format!("tool={}", naming::slug(tool)),
-                        format!("project={}", naming::slug(&name)),
-                    ];
-                }
-                (first.name.clone(), labels, argv)
-            }
-            None => match daemon.config().project.autostart.first() {
-                Some(tool) => (
-                    naming::tool_name(&name, &tool.name),
-                    vec![
-                        "kind=tool".to_string(),
-                        format!("tool={}", naming::slug(&tool.name)),
-                        format!("project={}", naming::slug(&name)),
-                    ],
-                    tool.argv_for(&path, &hash),
-                ),
-                None => (name.clone(), vec!["kind=project".to_string()], argv),
-            },
-        };
-        let token = daemon.registry.launch(&name).await?;
-        let icon = match members.first() {
-            Some(first) => first
-                .labels
-                .get("tool")
-                .cloned()
-                .or_else(|| naming::program_of(&first.cmd)),
-            None => daemon
-                .config()
-                .project
-                .autostart
-                .first()
-                .map(|t| t.name.clone()),
-        };
-        let tab = match icon {
-            Some(icon) => daemon
-                .config()
-                .tab_title
-                .title_with_icon(&icon, &display)
-                .unwrap_or_else(|| display.clone()),
-            None => display.clone(),
-        };
-        let title = crate::token::title_for(&token, &tab);
-        return Ok(Reply::ok(serde_json::json!({
-            "session": session,
-            "existing": !members.is_empty(),
-            "attach": {
-                "session": session,
-                "dir": dir,
-                "labels": labels,
-                "argv": argv,
-                "title": title,
-            },
-        })));
+        return attach_first_member(daemon, &path, &name, dir, &members, argv).await;
     }
     let existing = !members.is_empty();
     if !existing && explicit_cmd {
@@ -200,4 +159,85 @@ pub(super) async fn run<S: Sessions + 'static>(
     Ok(Reply::ok(
         serde_json::json!({ "session": name, "existing": existing }),
     ))
+}
+
+/// The tab the caller's own terminal becomes: the project's first member, its
+/// autostart tool, or the project itself, with the title dend finds it by.
+async fn attach_first_member<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    path: &Path,
+    name: &str,
+    dir: String,
+    members: &[ZmxSession],
+    argv: Vec<String>,
+) -> Result<Reply, ApiError> {
+    let display = path
+        .file_name()
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_else(|| name.to_string());
+    let hash = naming::dir_hash(path);
+    let (session, labels, argv) = match members.first() {
+        Some(first) => {
+            let argv = first
+                .labels
+                .get("tool")
+                .map(|t| Daemon::<S>::tool_command(t))
+                .unwrap_or_default();
+            let mut labels = vec!["kind=project".to_string()];
+            if let Some(tool) = first.labels.get("tool") {
+                labels = vec![
+                    "kind=tool".to_string(),
+                    format!("tool={}", naming::slug(tool)),
+                    format!("project={}", naming::slug(name)),
+                ];
+            }
+            (first.name.to_string(), labels, argv)
+        }
+        None => match daemon.config().project.autostart.first() {
+            Some(tool) => (
+                naming::tool_name(name, &tool.name),
+                vec![
+                    "kind=tool".to_string(),
+                    format!("tool={}", naming::slug(&tool.name)),
+                    format!("project={}", naming::slug(name)),
+                ],
+                tool.argv_for(path, &hash),
+            ),
+            None => (name.to_string(), vec!["kind=project".to_string()], argv),
+        },
+    };
+    let token = daemon.registry.launch(name).await?;
+    let icon = match members.first() {
+        Some(first) => first
+            .labels
+            .get("tool")
+            .cloned()
+            .or_else(|| naming::program_of(&first.cmd)),
+        None => daemon
+            .config()
+            .project
+            .autostart
+            .first()
+            .map(|t| t.name.to_string()),
+    };
+    let tab = match icon {
+        Some(icon) => daemon
+            .config()
+            .tab_title
+            .title_with_icon(&icon, &display)
+            .unwrap_or_else(|| display.clone()),
+        None => display.clone(),
+    };
+    let title = crate::token::title_for(&token, &tab);
+    Ok(Reply::ok(serde_json::json!({
+        "session": session,
+        "existing": !members.is_empty(),
+        "attach": {
+            "session": session,
+            "dir": dir,
+            "labels": labels,
+            "argv": argv,
+            "title": title,
+        },
+    })))
 }

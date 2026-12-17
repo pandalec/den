@@ -22,9 +22,9 @@ pub(super) async fn run<S: Sessions + 'static>(
     let viewed_from = daemon.viewed_from(&attached_local).await;
     let windows = daemon.registry.alive_all().await;
     let table = daemon.table.read().await;
-    // A project is attached when any of its tabs is, here or on a
-    // host: its own session has no client while only a tool tab is
-    // on screen, and a client reads that as "detached".
+    // A project is attached when any of its tabs is, here or on a host: its
+    // own session has no client while only a tool tab is on screen, and a
+    // client reads that as "detached".
     let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
         .iter()
         .filter(|(_, s)| s.clients > 0)
@@ -53,9 +53,32 @@ pub(super) async fn run<S: Sessions + 'static>(
         .filter(|i| i.kind == SessionKind::Project)
         .map(|i| (i.host.as_deref(), i.name.as_str()))
         .collect();
-    // Projects that exist only through their tool sessions. Their
-    // age is the oldest member's, from any host: a project opened
-    // here and on a host shares the name.
+    let tool_projects = tool_only_projects(&table);
+    let oldest = oldest_member(&table, &tool_projects);
+    infos.extend(synthetic_projects(
+        tool_projects,
+        &oldest,
+        &windows,
+        &viewed_from,
+        &attached_projects,
+        &mut seen_projects,
+    ));
+    let filtered: Vec<SessionInfo> = infos
+        .into_iter()
+        .filter(|info| {
+            want_kind.is_none_or(|k| k == info.kind)
+                && host
+                    .as_deref()
+                    .is_none_or(|h| info.host.as_deref() == Some(h))
+        })
+        .collect();
+    Ok(Reply::Ok(
+        serde_json::to_value(&filtered).expect("sessions serialize"),
+    ))
+}
+
+/// The projects that exist only as the `project` label of tool tabs.
+fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
     let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
         if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
@@ -65,6 +88,15 @@ pub(super) async fn run<S: Sessions + 'static>(
             tool_projects.push((host_key, project.as_str()));
         }
     }
+    tool_projects
+}
+
+/// The age of each of those projects: the oldest member's, from any host (a
+/// project opened here and on a host shares the name).
+fn oldest_member<'a>(
+    table: &'a Tables,
+    tool_projects: &[(Option<&'a str>, &'a str)],
+) -> BTreeMap<&'a str, u64> {
     let mut oldest: BTreeMap<&str, u64> = BTreeMap::new();
     if !tool_projects.is_empty() {
         let wanted: std::collections::HashSet<&str> =
@@ -81,6 +113,17 @@ pub(super) async fn run<S: Sessions + 'static>(
             }
         }
     }
+    oldest
+}
+
+fn synthetic_projects<'a>(
+    tool_projects: Vec<(Option<&'a str>, &'a str)>,
+    oldest: &BTreeMap<&'a str, u64>,
+    windows: &std::collections::HashMap<String, bool>,
+    viewed_from: &std::collections::HashMap<String, String>,
+    attached_projects: &std::collections::HashSet<(Option<&str>, String)>,
+    seen_projects: &mut std::collections::HashSet<(Option<&'a str>, &'a str)>,
+) -> Vec<SessionInfo> {
     let mut project_infos = Vec::new();
     for (host_key, project) in tool_projects {
         if !seen_projects.insert((host_key, project)) {
@@ -114,17 +157,5 @@ pub(super) async fn run<S: Sessions + 'static>(
             labels: BTreeMap::new(),
         });
     }
-    infos.extend(project_infos);
-    let filtered: Vec<SessionInfo> = infos
-        .into_iter()
-        .filter(|info| {
-            want_kind.is_none_or(|k| k == info.kind)
-                && host
-                    .as_deref()
-                    .is_none_or(|h| info.host.as_deref() == Some(h))
-        })
-        .collect();
-    Ok(Reply::Ok(
-        serde_json::to_value(&filtered).expect("sessions serialize"),
-    ))
+    project_infos
 }

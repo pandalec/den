@@ -2,6 +2,17 @@
 
 use super::super::support::local_dir;
 use super::super::*;
+
+/// What a `den tool` request resolved to before anything was opened.
+struct ToolTab {
+    project: String,
+    session: String,
+    name: String,
+    path: PathBuf,
+    command: Vec<String>,
+    args_label: Option<String>,
+}
+
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     name: String,
@@ -22,74 +33,100 @@ pub(super) async fn run<S: Sessions + 'static>(
         Some(project) => daemon.known_project(&project).await?,
         None => naming::project_name(&path),
     };
-    let tool_session = naming::tool_name(&project, &name);
-    let command = if argv.is_empty() {
-        Daemon::<S>::tool_command(&name)
-    } else {
-        argv.clone()
+    let tab = ToolTab {
+        session: naming::tool_name(&project, &name),
+        command: if argv.is_empty() {
+            Daemon::<S>::tool_command(&name)
+        } else {
+            argv.clone()
+        },
+        args_label: (!argv.is_empty()).then(|| naming::argv_hash(&argv)),
+        project,
+        name,
+        path,
     };
-    let args_label = (!argv.is_empty()).then(|| naming::argv_hash(&argv));
-    let mut session_exists = daemon.exists(&tool_session).await;
+    if let Some(reply) = present_or_refresh(daemon, &tab).await? {
+        return Ok(reply);
+    }
+    open_tab(daemon, &tab, env).await
+}
+
+/// The answer for a tab that is already there: focus it, draw it again, or
+/// restart it when its `argv` no longer matches what was asked for. `None`
+/// means there is no tab yet.
+async fn present_or_refresh<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    tab: &ToolTab,
+) -> Result<Option<Reply>, ApiError> {
+    let mut session_exists = daemon.exists(&tab.session).await;
     if !session_exists {
         if let Err(err) = daemon.refresh_local().await {
             tracing::warn!("tool existence refresh failed: {err}");
         }
-        session_exists = daemon.exists(&tool_session).await;
+        session_exists = daemon.exists(&tab.session).await;
     }
-    if let (true, Some(want)) = (session_exists, &args_label) {
+    if let (true, Some(want)) = (session_exists, &tab.args_label) {
         let stale = {
             let table = daemon.table.read().await;
             table
                 .local
                 .iter()
-                .find(|s| s.name == tool_session)
+                .find(|s| s.name == tab.session)
                 .is_some_and(|s| s.args != *want)
         };
         if stale {
             daemon
                 .sessions
-                .kill(std::slice::from_ref(&tool_session))
+                .kill(std::slice::from_ref(&tab.session))
                 .await
                 .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
             session_exists = false;
         }
     }
-    if session_exists {
-        let attached = daemon
-            .table
-            .read()
-            .await
-            .local
-            .iter()
-            .find(|s| s.name == tool_session)
-            .is_some_and(|s| daemon.is_attached(s));
-        if attached {
-            daemon
-                .focus_or_reopen(&Target::local(tool_session.clone()))
-                .await?;
-        } else {
-            daemon
-                .create_tab(
-                    &Target::local(project.clone()),
-                    &tool_session,
-                    &name,
-                    Some(&path),
-                    &command,
-                    &TabExtras::default(),
-                )
-                .await?;
-        }
-        return Ok(Reply::ok(
-            serde_json::json!({ "session": tool_session, "existing": true }),
-        ));
+    if !session_exists {
+        return Ok(None);
     }
-    let Some(_creating) = mark(&daemon.tool_creating, &tool_session) else {
+    let attached = daemon
+        .table
+        .read()
+        .await
+        .local
+        .iter()
+        .find(|s| s.name == tab.session)
+        .is_some_and(|s| daemon.is_attached(s));
+    if attached {
+        daemon
+            .focus_or_reopen(&Target::local(tab.session.clone()))
+            .await?;
+    } else {
+        daemon
+            .create_tab(
+                &Target::local(tab.project.clone()),
+                &tab.session,
+                &tab.name,
+                Some(&tab.path),
+                &tab.command,
+                &TabExtras::default(),
+            )
+            .await?;
+    }
+    Ok(Some(Reply::ok(
+        serde_json::json!({ "session": tab.session, "existing": true }),
+    )))
+}
+
+async fn open_tab<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    tab: &ToolTab,
+    env: Vec<String>,
+) -> Result<Reply, ApiError> {
+    let Some(_creating) = mark(&daemon.tool_creating, &tab.session) else {
         return Ok(Reply::ok(
-            serde_json::json!({ "session": tool_session, "existing": true }),
+            serde_json::json!({ "session": tab.session, "existing": true }),
         ));
     };
     let mut extra_labels = Vec::new();
-    if let Some(hash) = &args_label {
+    if let Some(hash) = &tab.args_label {
         extra_labels.push(("args".to_string(), hash.clone()));
     }
     let extra_env = env
@@ -99,21 +136,20 @@ pub(super) async fn run<S: Sessions + 'static>(
                 .map(|(k, v)| (k.to_string(), v.to_string()))
         })
         .collect::<Vec<(String, String)>>();
-    let created = daemon
+    daemon
         .create_tab(
-            &Target::local(project),
-            &tool_session,
-            &name,
-            Some(&path),
-            &command,
+            &Target::local(tab.project.clone()),
+            &tab.session,
+            &tab.name,
+            Some(&tab.path),
+            &tab.command,
             &TabExtras {
                 env: extra_env,
                 labels: extra_labels,
             },
         )
-        .await;
-    created?;
+        .await?;
     Ok(Reply::ok(
-        serde_json::json!({ "session": tool_session, "existing": false }),
+        serde_json::json!({ "session": tab.session, "existing": false }),
     ))
 }
