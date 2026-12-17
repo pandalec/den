@@ -384,7 +384,7 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
     daemon.set_table(vec![tool.clone()]).await;
     assert_eq!(daemon.status.tail_count(), 1);
     assert_eq!(
-        daemon.table.read().await.local[0].clients,
+        daemon.table.with(|t| t.local[0].clients).await,
         1,
         "listing ran before the tail"
     );
@@ -392,11 +392,11 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
     daemon
         .set_listed_table(vec![tool.clone()], listed_before_tail)
         .await;
-    assert_eq!(daemon.table.read().await.local[0].clients, 1);
+    assert_eq!(daemon.table.with(|t| t.local[0].clients).await, 1);
     // A later listing counts viewer + tail = 2; the tail is discounted.
     tool.clients = 2;
     daemon.set_table(vec![tool]).await;
-    assert_eq!(daemon.table.read().await.local[0].clients, 1);
+    assert_eq!(daemon.table.with(|t| t.local[0].clients).await, 1);
     let reply = ask(
         &daemon,
         Request::List {
@@ -532,10 +532,8 @@ async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
     assert_eq!(
         daemon
             .table
-            .read()
-            .await
-            .host_table("testhost")
-            .map(Vec::len),
+            .with(|t| t.host_table("testhost").map(Vec::len))
+            .await,
         Some(1),
         "sessions survive a failed poll"
     );
@@ -2559,7 +2557,7 @@ async fn tool_refreshes_the_stale_table_before_creating() {
     let mut existing = session(&tool, 1);
     existing.args = naming::argv_hash(&["lazygit".to_string()]);
     let daemon = tool_daemon(vec![session(&project, 1), existing], &project).await;
-    daemon.table.write().await.local.retain(|s| s.name != tool);
+    daemon.table.retain_local(|s| s.name != tool).await;
     let reply = ask(
         &daemon,
         Request::Tool {
@@ -3615,12 +3613,7 @@ fn ping_json(compositor: bool) -> String {
 }
 
 async fn put_host_table(daemon: &Daemon<FakeSessions>, sessions: Vec<ZmxSession>) {
-    daemon
-        .table
-        .write()
-        .await
-        .hosts
-        .insert("testhost".to_string(), sessions);
+    daemon.table.replace_host("testhost", sessions).await;
 }
 
 #[tokio::test]
@@ -4688,13 +4681,14 @@ async fn opening_a_project_here_takes_it_back_from_the_client_screen() {
 async fn attached_names(daemon: &Daemon<FakeSessions>) -> Vec<String> {
     daemon
         .table
-        .read()
+        .with(|t| {
+            t.local
+                .iter()
+                .filter(|s| s.clients > 0)
+                .map(|s| s.name.clone())
+                .collect()
+        })
         .await
-        .local
-        .iter()
-        .filter(|s| s.clients > 0)
-        .map(|s| s.name.clone())
-        .collect()
 }
 
 /// A process whose command line is `<sh> <dir>/zmx attach <session> ...`:

@@ -32,6 +32,7 @@ mod ops;
 mod remote_driven;
 mod resolve;
 mod restore_queue;
+mod session_table;
 mod socket;
 mod support;
 mod tab_launcher;
@@ -82,7 +83,7 @@ impl Target {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Tables {
     pub local: Vec<ZmxSession>,
     pub hosts: BTreeMap<String, Vec<ZmxSession>>,
@@ -122,7 +123,8 @@ pub struct Daemon<S: Sessions> {
     config: std::sync::RwLock<Arc<Config>>,
     config_path: PathBuf,
     started: std::time::Instant,
-    table: RwLock<Tables>,
+    /// The sessions den knows: local, and one listing per host.
+    table: session_table::SessionTable,
     pub bus: EventBus,
     pub host_state: HostRegistry,
     pub status: StatusTracker,
@@ -132,9 +134,6 @@ pub struct Daemon<S: Sessions> {
     mount_leases: mount_leases::MountLeases,
     /// The terminal's tab slot, and the names whose tab is being created.
     tab_launcher: tab_launcher::TabLauncher,
-    /// Held across `zmx list` and the table swap, so an older listing can
-    /// never overwrite a newer one.
-    refreshing: tokio::sync::Mutex<()>,
     /// Automatic restores: one worker, one restore per project.
     restores: restore_queue::RestoreQueue,
     /// Local surfaces of the tabs of remote projects (see `remote_driven`).
@@ -207,17 +206,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             config: std::sync::RwLock::new(Arc::new(config)),
             config_path: Config::path(),
             started: std::time::Instant::now(),
-            table: RwLock::new(Tables {
-                local: table,
-                hosts: BTreeMap::new(),
-            }),
+            table: session_table::SessionTable::new(table),
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
             clipboard: clipboard::ClipboardBridge::new(Arc::new(crate::clipboard::WlClipboard)),
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
-            refreshing: tokio::sync::Mutex::new(()),
             restores: restore_queue::RestoreQueue::default(),
             remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
             routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
@@ -377,16 +372,19 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn listing_matches(&self, wanted: &[(String, bool)]) -> bool {
-        let table = self.table.read().await;
-        wanted
-            .iter()
-            .all(|(name, present)| table.local.iter().any(|s| &s.name == name) == *present)
+        self.table
+            .with(|table| {
+                wanted
+                    .iter()
+                    .all(|(name, present)| table.local.iter().any(|s| &s.name == name) == *present)
+            })
+            .await
     }
 
     /// Re-lists local zmx sessions and swaps the table in. Every refresh
     /// (poll loop, request handlers) goes through here.
     pub async fn refresh_local(&self) -> Result<(), crate::sessions::SessionError> {
-        let _serialized = self.refreshing.lock().await;
+        let _serialized = self.table.refreshing().await;
         let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
         self.set_listed_table(table, listed_at).await;
@@ -411,14 +409,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 session.clients = session.clients.saturating_sub(1);
             }
         }
-        let old = {
-            let mut current = self.table.write().await;
-            if current.local == table {
-                None
-            } else {
-                Some(std::mem::replace(&mut current.local, table.clone()))
-            }
-        };
+        let old = self.table.replace_local(table.clone()).await;
         // An unchanged listing (the common case) skips the diff and restore
         // checks; the tail update below still runs to retry failed tails.
         let changed = old.is_some();
@@ -486,13 +477,8 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
-        let old = {
-            let mut current = self.table.write().await;
-            let slot = current.hosts.entry(host.to_string()).or_default();
-            if *slot == sessions {
-                return;
-            }
-            std::mem::replace(slot, sessions.clone())
+        let Some(old) = self.table.replace_host(host, sessions.clone()).await else {
+            return;
         };
         self.publish_table_diff(Some(host), &old, &sessions);
         self.auto_restore_attached(Some(host), &old, &sessions);

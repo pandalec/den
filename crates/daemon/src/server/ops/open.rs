@@ -116,10 +116,10 @@ async fn open_here<S: Sessions + 'static>(
             serde_json::json!({ "session": name, "existing": true }),
         ));
     }
-    let members = {
-        let table = daemon.table.read().await;
-        daemon.project_members(&table, &name)
-    };
+    let members = daemon
+        .table
+        .with(|table| daemon.project_members(table, &name))
+        .await;
     if let Some(member) = members.iter().find(|m| daemon.is_attached(m))
         && daemon.present_tool_tab(&member.name).await
     {

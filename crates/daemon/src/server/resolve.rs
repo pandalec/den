@@ -27,7 +27,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn resolve_from_table(&self, wanted: &str) -> Result<Target, ApiError> {
-        let table = self.table.read().await;
+        let table = self.table.copy().await;
         if let Some((host, name)) = wanted.split_once('/')
             && !host.is_empty()
         {
@@ -163,55 +163,65 @@ impl<S: Sessions + 'static> Daemon<S> {
             return None;
         }
         self.host_table_or_fetch(host).await;
-        let table = self.table.read().await;
         let prefix = format!("{project}:");
-        table
-            .host_table(host)?
-            .iter()
-            .any(|s| {
-                s.labels.get("project").map(String::as_str) == Some(project)
-                    || s.name.starts_with(&prefix)
+        self.table
+            .with(|table| {
+                table
+                    .host_table(host)?
+                    .iter()
+                    .any(|s| {
+                        s.labels.get("project").map(String::as_str) == Some(project)
+                            || s.name.starts_with(&prefix)
+                    })
+                    .then(|| Target {
+                        host: Some(host.to_string()),
+                        session: project.to_string(),
+                    })
             })
-            .then(|| Target {
-                host: Some(host.to_string()),
-                session: project.to_string(),
-            })
+            .await
     }
 
     pub(super) async fn expand_projects(&self, targets: &[Target]) -> Vec<Target> {
-        let table = self.table.read().await;
-        let mut expanded: Vec<Target> = Vec::new();
-        for target in targets {
-            let root = &target.session;
-            let candidates: &[ZmxSession] = match &target.host {
-                None => &table.local,
-                Some(host) => table.host_table(host).map_or(&[], Vec::as_slice),
-            };
-            for session in candidates {
-                if naming::is_member(session, root) {
-                    let expanded_target = Target {
-                        host: target.host.clone(),
-                        session: session.name.clone(),
+        self.table
+            .with(|table| {
+                let mut expanded: Vec<Target> = Vec::new();
+                for target in targets {
+                    let root = &target.session;
+                    let candidates: &[ZmxSession] = match &target.host {
+                        None => &table.local,
+                        Some(host) => table.host_table(host).map_or(&[], Vec::as_slice),
                     };
-                    if !expanded.contains(&expanded_target) {
-                        expanded.push(expanded_target);
+                    for session in candidates {
+                        if naming::is_member(session, root) {
+                            let expanded_target = Target {
+                                host: target.host.clone(),
+                                session: session.name.clone(),
+                            };
+                            if !expanded.contains(&expanded_target) {
+                                expanded.push(expanded_target);
+                            }
+                        }
                     }
                 }
-            }
-        }
-        expanded
+                expanded
+            })
+            .await
     }
 
     pub(super) async fn host_has_session(&self, host: &str, name: &str) -> bool {
         self.table
-            .read()
+            .with(|table| {
+                table
+                    .host_table(host)
+                    .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
+            })
             .await
-            .host_table(host)
-            .is_some_and(|sessions| sessions.iter().any(|s| s.name == name))
     }
 
     pub(super) async fn exists(&self, name: &str) -> bool {
-        self.table.read().await.local.iter().any(|s| s.name == name)
+        self.table
+            .with(|table| table.local.iter().any(|s| s.name == name))
+            .await
     }
 
     /// A caller-named project (its `DEN_PROJECT`) is a routing hint, not
@@ -230,11 +240,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let has_members =
             |table: &Tables| table.local.iter().any(|s| naming::is_member(s, project));
-        if !has_members(&*self.table.read().await) {
+        if !self.table.with(has_members).await {
             if let Err(err) = self.refresh_local().await {
                 tracing::warn!("project existence refresh failed: {err}");
             }
-            if !has_members(&*self.table.read().await) {
+            if !self.table.with(has_members).await {
                 return Err(ApiError::new(
                     ErrorCode::NotFound,
                     format!("project {project} has no sessions - den open first"),

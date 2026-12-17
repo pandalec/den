@@ -90,15 +90,17 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn project_surface(&self, project: &str) -> Option<String> {
-        let candidates: Vec<String> = {
-            let table = self.table.read().await;
-            table
-                .local
-                .iter()
-                .filter(|s| naming::is_member(s, project))
-                .map(|s| s.name.clone())
-                .collect::<Vec<String>>()
-        };
+        let candidates: Vec<String> = self
+            .table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .filter(|s| naming::is_member(s, project))
+                    .map(|s| s.name.clone())
+                    .collect::<Vec<String>>()
+            })
+            .await;
         for name in candidates {
             if let Ok(Some(surface)) = self
                 .sessions
@@ -145,10 +147,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         labels.extend(extra.labels.iter().cloned());
         let attach = zmx_attach_argv(session, &labels, argv, true);
-        let exists = {
-            let table = self.table.read().await;
-            table.local.iter().any(|s| s.name == session)
-        };
+        let exists = self
+            .table
+            .with(|table| table.local.iter().any(|s| s.name == session))
+            .await;
         let mut wrapped = vec![
             "env".to_string(),
             format!("DEN_TITLE={title}"),
@@ -198,10 +200,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         dir: Option<&Path>,
     ) -> Result<(Vec<String>, Vec<String>), ApiError> {
         self.mark_spawned(project).await;
-        let members = {
-            let table = self.table.read().await;
-            self.project_members(&table, project)
-        };
+        let members = self
+            .table
+            .with(|table| self.project_members(table, project))
+            .await;
         if let Some(member) = members.iter().find(|m| self.is_attached(m))
             && self.present_tool_tab(&member.name).await
         {
@@ -509,30 +511,34 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: Option<&str>,
         root: &str,
     ) -> (Vec<String>, Vec<String>) {
-        let members: Vec<String> = {
-            let table = self.table.read().await;
-            let sessions = match host {
-                Some(host) => table.host_table(host).map(|s| s.as_slice()).unwrap_or(&[]),
-                None => table.local.as_slice(),
-            };
-            sessions
-                .iter()
-                .filter(|s| naming::is_member(s, root))
-                .map(|s| s.name.clone())
-                .collect()
-        };
+        let members: Vec<String> = self
+            .table
+            .with(|table| {
+                let sessions = match host {
+                    Some(host) => table.host_table(host).map(|s| s.as_slice()).unwrap_or(&[]),
+                    None => table.local.as_slice(),
+                };
+                sessions
+                    .iter()
+                    .filter(|s| naming::is_member(s, root))
+                    .map(|s| s.name.clone())
+                    .collect()
+            })
+            .await;
         let mut errors: Vec<String> = Vec::new();
         for member in members.iter().filter(|m| *m != root) {
-            let member_attached = {
-                let table = self.table.read().await;
-                let found = match host {
-                    Some(host) => table
-                        .host_table(host)
-                        .and_then(|sessions| sessions.iter().find(|s| s.name == *member)),
-                    None => table.local.iter().find(|s| s.name == *member),
-                };
-                found.is_some_and(|s| self.is_attached(s))
-            };
+            let member_attached = self
+                .table
+                .with(|table| {
+                    let found = match host {
+                        Some(host) => table
+                            .host_table(host)
+                            .and_then(|sessions| sessions.iter().find(|s| s.name == *member)),
+                        None => table.local.iter().find(|s| s.name == *member),
+                    };
+                    found.is_some_and(|s| self.is_attached(s))
+                })
+                .await;
             let address = Target {
                 host: host.map(str::to_string),
                 session: member.clone(),
@@ -608,26 +614,28 @@ impl<S: Sessions + 'static> Daemon<S> {
                 host: target.host.clone(),
                 session: root.to_string(),
             };
-            let (attached, cwd) = {
-                let table = self.table.read().await;
-                let sessions: &[ZmxSession] = match &target.host {
-                    None => &table.local,
-                    Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
-                };
-                let attached = sessions
-                    .iter()
-                    .find(|s| s.name == target.session)
-                    .is_some_and(|s| self.is_attached(s));
-                // A host's session cwd is the host's say-so: never a local path.
-                let cwd = match &target.host {
-                    None => sessions
+            let (attached, cwd) = self
+                .table
+                .with(|table| {
+                    let sessions: &[ZmxSession] = match &target.host {
+                        None => &table.local,
+                        Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
+                    };
+                    let attached = sessions
                         .iter()
-                        .find(|s| s.name == root)
-                        .and_then(crate::sessions::table_cwd_path),
-                    Some(_) => None,
-                };
-                (attached, cwd)
-            };
+                        .find(|s| s.name == target.session)
+                        .is_some_and(|s| self.is_attached(s));
+                    // A host's session cwd is the host's say-so: never a local path.
+                    let cwd = match &target.host {
+                        None => sessions
+                            .iter()
+                            .find(|s| s.name == root)
+                            .and_then(crate::sessions::table_cwd_path),
+                        Some(_) => None,
+                    };
+                    (attached, cwd)
+                })
+                .await;
             if attached {
                 Box::pin(self.focus_or_reopen(&root_target)).await?;
                 if target.host.is_none() {
@@ -669,13 +677,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             FocusDecision::Reattach | FocusDecision::Unknown => {
                 let is_ssh = if target.host.is_none() {
-                    let table = self.table.read().await;
-                    table
-                        .local
-                        .iter()
-                        .find(|s| s.name == target.session)
-                        .map(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh)
-                        .unwrap_or_else(|| target.session.starts_with("ssh-"))
+                    self.table
+                        .with(|table| {
+                            table
+                                .local
+                                .iter()
+                                .find(|s| s.name == target.session)
+                                .map(|s| {
+                                    naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh
+                                })
+                                .unwrap_or_else(|| target.session.starts_with("ssh-"))
+                        })
+                        .await
                 } else {
                     true
                 };
@@ -684,17 +697,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                     self.restore_project(&target.session, None).await?;
                     return Ok(());
                 }
-                let attached = {
-                    let table = self.table.read().await;
-                    let sessions: &[ZmxSession] = match &target.host {
-                        None => &table.local,
-                        Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
-                    };
-                    sessions
-                        .iter()
-                        .find(|s| s.name == target.session)
-                        .is_some_and(|s| self.is_attached(s))
-                };
+                let attached = self
+                    .table
+                    .with(|table| {
+                        let sessions: &[ZmxSession] = match &target.host {
+                            None => &table.local,
+                            Some(host) => {
+                                table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[])
+                            }
+                        };
+                        sessions
+                            .iter()
+                            .find(|s| s.name == target.session)
+                            .is_some_and(|s| self.is_attached(s))
+                    })
+                    .await;
                 if attached && target.host.is_none() && self.present_tool_tab(&target.session).await
                 {
                     tracing::debug!("focus {address}: untracked window, presented live surface");

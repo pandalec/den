@@ -5,7 +5,7 @@ use super::super::*;
 pub(super) async fn daemon_status<S: Sessions + 'static>(
     daemon: &Daemon<S>,
 ) -> Result<Reply, ApiError> {
-    let sessions = daemon.table.read().await.snapshot().len();
+    let sessions = daemon.table.with(|table| table.snapshot().len()).await;
     let stats = daemon.registry.stats().await?;
     let info = DaemonStatusInfo {
         protocol_version: PROTOCOL_VERSION,

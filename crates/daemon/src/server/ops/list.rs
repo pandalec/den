@@ -12,66 +12,72 @@ pub(super) async fn run<S: Sessions + 'static>(
     let want_kind = kind.as_deref().and_then(SessionKind::from_wire);
     let attached_local: Vec<String> = daemon
         .table
-        .read()
-        .await
-        .local
-        .iter()
-        .filter(|s| s.clients > 0)
-        .map(|s| s.name.clone())
-        .collect();
+        .with(|table| {
+            table
+                .local
+                .iter()
+                .filter(|s| s.clients > 0)
+                .map(|s| s.name.clone())
+                .collect()
+        })
+        .await;
     let viewed_from = daemon.viewed_from(&attached_local).await;
     let windows = daemon.registry.alive_all().await;
-    let table = daemon.table.read().await;
-    // A project is attached when any of its tabs is, here or on a host: its
-    // own session has no client while only a tool tab is on screen, and a
-    // client reads that as "detached".
-    let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
-        .iter()
-        .filter(|(_, s)| s.clients > 0)
-        .map(|(host, s)| (host, remote_driven::project_of(s)))
-        .collect();
-    let mut infos = Vec::new();
-    for (host_key, session) in table.iter() {
-        let alive = match host_key {
-            Some(host) => windows.get(&format!("{host}/{}", session.name)),
-            None => windows.get(&session.name),
-        }
-        .copied();
-        let mut info = naming::session_info(session, alive, host_key.map(str::to_string));
-        if host_key.is_none() {
-            info.viewed_from = viewed_from.get(&session.name).cloned();
-        }
-        if info.kind == SessionKind::Project
-            && attached_projects.contains(&(host_key, info.name.clone()))
-        {
-            info.attached = true;
-        }
-        infos.push(info);
-    }
-    let mut seen_projects: std::collections::HashSet<(Option<&str>, &str)> = infos
-        .iter()
-        .filter(|i| i.kind == SessionKind::Project)
-        .map(|i| (i.host.as_deref(), i.name.as_str()))
-        .collect();
-    let tool_projects = tool_only_projects(&table);
-    let oldest = oldest_member(&table, &tool_projects);
-    infos.extend(synthetic_projects(
-        tool_projects,
-        &oldest,
-        &windows,
-        &viewed_from,
-        &attached_projects,
-        &mut seen_projects,
-    ));
-    let filtered: Vec<SessionInfo> = infos
-        .into_iter()
-        .filter(|info| {
-            want_kind.is_none_or(|k| k == info.kind)
-                && host
-                    .as_deref()
-                    .is_none_or(|h| info.host.as_deref() == Some(h))
+    let filtered: Vec<SessionInfo> = daemon
+        .table
+        .with(|table| {
+            // A project is attached when any of its tabs is, here or on a
+            // host: its own session has no client while only a tool tab is on
+            // screen, and a client reads that as "detached".
+            let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
+                .iter()
+                .filter(|(_, s)| s.clients > 0)
+                .map(|(host, s)| (host, remote_driven::project_of(s)))
+                .collect();
+            let mut infos = Vec::new();
+            for (host_key, session) in table.iter() {
+                let alive = match host_key {
+                    Some(host) => windows.get(&format!("{host}/{}", session.name)),
+                    None => windows.get(&session.name),
+                }
+                .copied();
+                let mut info = naming::session_info(session, alive, host_key.map(str::to_string));
+                if host_key.is_none() {
+                    info.viewed_from = viewed_from.get(&session.name).cloned();
+                }
+                if info.kind == SessionKind::Project
+                    && attached_projects.contains(&(host_key, info.name.clone()))
+                {
+                    info.attached = true;
+                }
+                infos.push(info);
+            }
+            let mut seen_projects: std::collections::HashSet<(Option<&str>, &str)> = infos
+                .iter()
+                .filter(|i| i.kind == SessionKind::Project)
+                .map(|i| (i.host.as_deref(), i.name.as_str()))
+                .collect();
+            let tool_projects = tool_only_projects(table);
+            let oldest = oldest_member(table, &tool_projects);
+            infos.extend(synthetic_projects(
+                tool_projects,
+                &oldest,
+                &windows,
+                &viewed_from,
+                &attached_projects,
+                &mut seen_projects,
+            ));
+            infos
+                .into_iter()
+                .filter(|info| {
+                    want_kind.is_none_or(|k| k == info.kind)
+                        && host
+                            .as_deref()
+                            .is_none_or(|h| info.host.as_deref() == Some(h))
+                })
+                .collect()
         })
-        .collect();
+        .await;
     Ok(Reply::Ok(
         serde_json::to_value(&filtered).expect("sessions serialize"),
     ))

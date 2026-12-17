@@ -64,26 +64,27 @@ impl<S: Sessions + 'static> Daemon<S> {
         let root = mount::mount_root();
         let leases = self.mount_leases.snapshot();
         let mut busy: Vec<(PathBuf, String, bool)> = Vec::new();
-        {
-            let table = self.table.read().await;
-            for entry in entries.iter().filter(|e| e.mountpoint.starts_with(&root)) {
-                let Some(host) = mount::host_of(entry) else {
-                    continue;
-                };
-                let session_here = table
-                    .local
-                    .iter()
-                    .any(|s| s.labels.get("host") == Some(&host));
-                let session_there = table
-                    .host_table(&host)
-                    .is_some_and(|sessions| !sessions.is_empty());
-                busy.push((
-                    entry.mountpoint.clone(),
-                    host,
-                    session_here || session_there,
-                ));
-            }
-        }
+        self.table
+            .with(|table| {
+                for entry in entries.iter().filter(|e| e.mountpoint.starts_with(&root)) {
+                    let Some(host) = mount::host_of(entry) else {
+                        continue;
+                    };
+                    let session_here = table
+                        .local
+                        .iter()
+                        .any(|s| s.labels.get("host") == Some(&host));
+                    let session_there = table
+                        .host_table(&host)
+                        .is_some_and(|sessions| !sessions.is_empty());
+                    busy.push((
+                        entry.mountpoint.clone(),
+                        host,
+                        session_here || session_there,
+                    ));
+                }
+            })
+            .await;
         let mut health = self.host_state.health.lock_or_recover();
         for (mountpoint, host, wanted) in busy {
             let leased = leases.get(&host).is_some_and(|at| at.elapsed() < LEASE);
@@ -249,18 +250,20 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// daemon restart the reconcile dropped it, and its sessions point into
     /// a directory that has to exist again.
     pub(super) async fn remount_project(&self, project: &str) {
-        let host = {
-            let table = self.table.read().await;
-            table
-                .local
-                .iter()
-                .filter(|s| naming::is_member(s, project))
-                .find_map(|s| {
-                    (s.labels.get("mode").map(String::as_str) == Some("mount"))
-                        .then(|| s.labels.get("host").cloned())
-                        .flatten()
-                })
-        };
+        let host = self
+            .table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .filter(|s| naming::is_member(s, project))
+                    .find_map(|s| {
+                        (s.labels.get("mode").map(String::as_str) == Some("mount"))
+                            .then(|| s.labels.get("host").cloned())
+                            .flatten()
+                    })
+            })
+            .await;
         let Some(host) = host else {
             return;
         };
@@ -290,23 +293,26 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: &str,
         project: &str,
     ) -> (Vec<String>, Vec<String>) {
-        let table = self.table.read().await;
-        let local: Vec<String> = table
-            .local
-            .iter()
-            .filter(|s| naming::is_member(s, project))
-            .map(|s| s.name.clone())
-            .collect();
-        let remote: Vec<String> = table
-            .host_table(host)
-            .map(|sessions| {
-                sessions
+        self.table
+            .with(|table| {
+                let local: Vec<String> = table
+                    .local
                     .iter()
                     .filter(|s| naming::is_member(s, project))
                     .map(|s| s.name.clone())
-                    .collect()
+                    .collect();
+                let remote: Vec<String> = table
+                    .host_table(host)
+                    .map(|sessions| {
+                        sessions
+                            .iter()
+                            .filter(|s| naming::is_member(s, project))
+                            .map(|s| s.name.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                (local, remote)
             })
-            .unwrap_or_default();
-        (local, remote)
+            .await
     }
 }

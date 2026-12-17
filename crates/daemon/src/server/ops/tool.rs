@@ -66,14 +66,16 @@ async fn present_or_refresh<S: Sessions + 'static>(
         session_exists = daemon.exists(&tab.session).await;
     }
     if let (true, Some(want)) = (session_exists, &tab.args_label) {
-        let stale = {
-            let table = daemon.table.read().await;
-            table
-                .local
-                .iter()
-                .find(|s| s.name == tab.session)
-                .is_some_and(|s| s.args != *want)
-        };
+        let stale = daemon
+            .table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .find(|s| s.name == tab.session)
+                    .is_some_and(|s| s.args != *want)
+            })
+            .await;
         if stale {
             daemon
                 .sessions
@@ -88,12 +90,14 @@ async fn present_or_refresh<S: Sessions + 'static>(
     }
     let attached = daemon
         .table
-        .read()
-        .await
-        .local
-        .iter()
-        .find(|s| s.name == tab.session)
-        .is_some_and(|s| daemon.is_attached(s));
+        .with(|table| {
+            table
+                .local
+                .iter()
+                .find(|s| s.name == tab.session)
+                .is_some_and(|s| daemon.is_attached(s))
+        })
+        .await;
     if attached {
         daemon
             .focus_or_reopen(&Target::local(tab.session.clone()))

@@ -334,7 +334,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// A host with no entry in the polled table has not been polled yet;
     /// without this the picker right after `den host add` sees no projects.
     pub(super) async fn host_table_or_fetch(&self, host: &str) {
-        if self.table.read().await.host_table(host).is_some() {
+        if self
+            .table
+            .with(|table| table.host_table(host).is_some())
+            .await
+        {
             return;
         }
         match self.host_state.remotes.list(host).await {
@@ -346,43 +350,49 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// The projects of `host` as seen in the polled table, oldest first:
     /// `(project, attached, sessions)`.
     pub(super) async fn host_projects(&self, host: &str) -> Vec<(String, bool, usize)> {
-        let table = self.table.read().await;
-        let Some(sessions) = table.host_table(host) else {
-            return Vec::new();
-        };
-        let mut projects: BTreeMap<String, (u64, bool, usize)> = BTreeMap::new();
-        for session in sessions {
-            match naming::classify(&session.name, &session.labels, &session.cmd) {
-                SessionKind::Project | SessionKind::Tool => {}
-                SessionKind::Ssh | SessionKind::Other => continue,
-            }
-            let entry = projects
-                .entry(project_of(session))
-                .or_insert((u64::MAX, false, 0));
-            entry.0 = entry.0.min(session.created);
-            entry.1 |= session.clients > 0;
-            entry.2 += 1;
-        }
-        let mut out: Vec<(String, (u64, bool, usize))> = projects.into_iter().collect();
-        out.sort_by_key(|(name, (created, _, _))| (*created, name.clone()));
-        out.into_iter()
-            .map(|(name, (_, attached, count))| (name, attached, count))
-            .collect()
+        self.table
+            .with(|table| {
+                let Some(sessions) = table.host_table(host) else {
+                    return Vec::new();
+                };
+                let mut projects: BTreeMap<String, (u64, bool, usize)> = BTreeMap::new();
+                for session in sessions {
+                    match naming::classify(&session.name, &session.labels, &session.cmd) {
+                        SessionKind::Project | SessionKind::Tool => {}
+                        SessionKind::Ssh | SessionKind::Other => continue,
+                    }
+                    let entry = projects
+                        .entry(project_of(session))
+                        .or_insert((u64::MAX, false, 0));
+                    entry.0 = entry.0.min(session.created);
+                    entry.1 |= session.clients > 0;
+                    entry.2 += 1;
+                }
+                let mut out: Vec<(String, (u64, bool, usize))> = projects.into_iter().collect();
+                out.sort_by_key(|(name, (created, _, _))| (*created, name.clone()));
+                out.into_iter()
+                    .map(|(name, (_, attached, count))| (name, attached, count))
+                    .collect()
+            })
+            .await
     }
 
     /// The members of `project` on `host`, master first (the project
     /// session itself, else the oldest), then the tools in creation order.
     pub(super) async fn host_members(&self, host: &str, project: &str) -> Vec<ZmxSession> {
-        let table = self.table.read().await;
-        let mut members: Vec<ZmxSession> = table
-            .host_table(host)
-            .into_iter()
-            .flatten()
-            .filter(|s| naming::is_member(s, project))
-            .cloned()
-            .collect();
-        members.sort_by_key(|s| (s.name != project, s.created));
-        members
+        self.table
+            .with(|table| {
+                let mut members: Vec<ZmxSession> = table
+                    .host_table(host)
+                    .into_iter()
+                    .flatten()
+                    .filter(|s| naming::is_member(s, project))
+                    .cloned()
+                    .collect();
+                members.sort_by_key(|s| (s.name != project, s.created));
+                members
+            })
+            .await
     }
 
     /// `den ssh <host>` on a registered host that runs den: the projects to
@@ -476,10 +486,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             tracing::warn!("attach-session refresh failed: {err}");
         }
-        let existing = {
-            let table = self.table.read().await;
-            table.local.iter().find(|s| s.name == session).cloned()
-        };
+        let existing = self
+            .table
+            .with(|table| table.local.iter().find(|s| s.name == session).cloned())
+            .await;
         if existing.is_none()
             && let Some(spec) = self.take_pending(session)
         {
@@ -544,10 +554,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         };
         let project = self.known_project(project).await?;
-        let members = {
-            let table = self.table.read().await;
-            self.project_members(&table, &project)
-        };
+        let members = self
+            .table
+            .with(|table| self.project_members(table, &project))
+            .await;
         let dir = members
             .iter()
             .find_map(crate::sessions::table_cwd_path)
@@ -591,18 +601,20 @@ impl<S: Sessions + 'static> Daemon<S> {
         surface: &str,
         pid: Option<u32>,
     ) {
-        let project = {
-            let table = self.table.read().await;
-            table
-                .host_table(host)
-                .and_then(|sessions| sessions.iter().find(|s| s.name == session))
-                .map(project_of)
-        }
-        .unwrap_or_else(|| {
-            naming::project_of_tool(session)
-                .unwrap_or(session)
-                .to_string()
-        });
+        let project = self
+            .table
+            .with(|table| {
+                table
+                    .host_table(host)
+                    .and_then(|sessions| sessions.iter().find(|s| s.name == session))
+                    .map(project_of)
+            })
+            .await
+            .unwrap_or_else(|| {
+                naming::project_of_tool(session)
+                    .unwrap_or(session)
+                    .to_string()
+            });
         // A tab that registers belongs to a project this dend shows: it
         // stays addressable even after a dend restart lost the set.
         self.opened
@@ -1685,12 +1697,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             tracing::warn!("routed refresh failed: {err}");
         }
         self.table
-            .read()
+            .with(|table| table.local.iter().find(|s| s.name == name).cloned())
             .await
-            .local
-            .iter()
-            .find(|s| s.name == name)
-            .cloned()
     }
 
     async fn routed_tool(
@@ -1808,12 +1816,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let path = local_dir(&dir)?;
         let name = naming::project_name(&path);
-        let existing: Vec<String> = {
-            let table = self.table.read().await;
-            let mut members = self.project_members(&table, &name);
-            members.sort_by_key(|s| (s.name != name, s.created));
-            members.into_iter().map(|s| s.name).collect()
-        };
+        let existing: Vec<String> = self
+            .table
+            .with(|table| {
+                let mut members = self.project_members(table, &name);
+                members.sort_by_key(|s| (s.name != name, s.created));
+                members.into_iter().map(|s| s.name).collect()
+            })
+            .await;
         let members = if existing.is_empty() {
             self.plan_new_project(&name, &path, &cmd)
         } else {
@@ -1985,13 +1995,15 @@ impl<S: Sessions + 'static> Daemon<S> {
             if self.refresh_local().await.is_err() {
                 return;
             }
-            let busy = {
-                let table = self.table.read().await;
-                table
-                    .local
-                    .iter()
-                    .any(|s| s.clients > 0 && ended.iter().any(|(name, _)| *name == s.name))
-            };
+            let busy = self
+                .table
+                .with(|table| {
+                    table
+                        .local
+                        .iter()
+                        .any(|s| s.clients > 0 && ended.iter().any(|(name, _)| *name == s.name))
+                })
+                .await;
             if !busy {
                 return;
             }
