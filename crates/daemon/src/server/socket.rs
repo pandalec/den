@@ -308,6 +308,16 @@ mod tests {
         next_line_upto(&mut lines, cap).await
     }
 
+    /// A permanent accept failure must not be retried at a fixed rate for
+    /// ever: the wait doubles, and a listener gives up after its budget.
+    #[test]
+    fn the_accept_backoff_doubles_and_caps() {
+        assert_eq!(backoff(0), Duration::from_millis(50));
+        assert_eq!(backoff(1), Duration::from_millis(100));
+        assert_eq!(backoff(3), Duration::from_millis(400));
+        assert_eq!(backoff(MAX_ACCEPT_FAILURES), Duration::from_millis(3200));
+    }
+
     #[tokio::test]
     async fn a_request_line_is_read_without_its_newline() {
         assert_eq!(

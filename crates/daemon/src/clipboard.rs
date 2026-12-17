@@ -79,7 +79,8 @@ pub struct WlClipboard;
 #[async_trait]
 impl Clipboard for WlClipboard {
     async fn watch(&self) -> Option<mpsc::UnboundedReceiver<Image>> {
-        sweep_orphans();
+        // A walk of `/proc` and a `kill` per leftover: not on the runtime.
+        let _ = tokio::task::spawn_blocking(sweep_orphans).await;
         let mut child = tokio::process::Command::new("wl-paste")
             .args(watch_command())
             .stdout(std::process::Stdio::piped())
