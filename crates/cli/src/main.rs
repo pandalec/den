@@ -366,7 +366,14 @@ impl Command {
             && matches!(self, Command::Ssh { .. })
             && value.get("mode").and_then(|m| m.as_str()) == Some("den")
         {
-            return run_ssh_den(value);
+            return match serde_json::from_value::<den_protocol::reply::DenModeReply>(value.clone())
+            {
+                Ok(reply) => run_ssh_den(&reply),
+                Err(_) => {
+                    print_reply(&Reply::Ok(value.clone()), false);
+                    std::process::ExitCode::FAILURE
+                }
+            };
         }
         if matches!(self, Command::Open { .. } | Command::Ssh { .. })
             && let Reply::Ok(value) = reply
@@ -837,6 +844,16 @@ fn fzf_pick(args: &[&str], rows: &[String]) -> std::io::Result<Vec<String>> {
         .collect())
 }
 
+fn fzf_available() -> bool {
+    std::process::Command::new("fzf")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .stdin(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 fn pick_project(projects: &[den_protocol::reply::RemoteProject]) -> Result<Option<String>, String> {
     let mut rows = vec![format!("{NEW_PROJECT}\t+ new project")];
     for project in projects {
@@ -874,26 +891,45 @@ fn pick_project(projects: &[den_protocol::reply::RemoteProject]) -> Result<Optio
         .map(str::to_string))
 }
 
+/// What a `den ssh` to a host that runs den does next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SshAction {
+    /// The plain session: `--plain`, or a picker that cannot be shown.
+    Shell(String),
+    /// The picker, empty host or not: its first row is `+new`.
+    Pick,
+}
+
+/// The host's answer decides, and an empty list is a picker with one row
+/// (`+new`), not a shell: a freshly added host has no project yet, and that is
+/// exactly when a new one is wanted. Without fzf an empty host falls back to
+/// the shell, because the picker cannot be shown at all.
+fn ssh_action(reply: &den_protocol::reply::DenModeReply, fzf: bool) -> SshAction {
+    if !fzf && reply.projects.is_empty() {
+        return SshAction::Shell(reply.shell.clone());
+    }
+    SshAction::Pick
+}
+
 /// `den ssh <host>` on a host that runs den: pick a project, then this
 /// terminal becomes the project's first tab and the rest open beside it.
-fn run_ssh_den(value: &serde_json::Value) -> std::process::ExitCode {
+fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitCode {
     use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
         eprintln!("den: den ssh needs a terminal to pick a project");
         return std::process::ExitCode::FAILURE;
     }
-    let Ok(reply) = serde_json::from_value::<den_protocol::reply::DenModeReply>(value.clone())
-    else {
-        print_reply(&Reply::Ok(value.clone()), false);
-        return std::process::ExitCode::FAILURE;
-    };
     let host = &reply.host;
-    if reply.projects.is_empty() {
-        // Nothing to pick: a shell on the host (with a route, so `n` works).
+    if let SshAction::Shell(shell) = ssh_action(reply, fzf_available()) {
+        if reply.projects.is_empty() {
+            eprintln!(
+                "den: fzf is not installed, so there is no picker here (a host without it cannot run `den pick-dir` either); opening a shell instead"
+            );
+        }
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
         let err = std::process::Command::new(program)
-            .args(["remote-attach", host, &reply.shell])
+            .args(["remote-attach", host, &shell])
             .exec();
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;
@@ -1596,6 +1632,51 @@ mod tests {
         let message = super::nested_ssh_error(Some("abc12345-den")).expect("refused");
         assert!(message.contains("abc12345-den"), "{message}");
         assert!(message.contains("fresh terminal"), "{message}");
+    }
+
+    fn den_reply(projects: Vec<(&str, bool)>) -> den_protocol::reply::DenModeReply {
+        den_protocol::reply::DenModeReply {
+            host: "testhost".to_string(),
+            mode: "den".to_string(),
+            projects: projects
+                .into_iter()
+                .map(|(name, attached)| den_protocol::reply::RemoteProject {
+                    name: name.to_string(),
+                    display: name.to_string(),
+                    attached,
+                    sessions: 1,
+                })
+                .collect(),
+            shell: "ssh-testhost".to_string(),
+        }
+    }
+
+    /// A host with no project is a picker with its `+new` row, not a shell:
+    /// a freshly added host is exactly when a new project is wanted.
+    #[test]
+    fn an_empty_host_still_gets_the_picker() {
+        assert_eq!(
+            super::ssh_action(&den_reply(vec![]), true),
+            super::SshAction::Pick
+        );
+        assert_eq!(
+            super::ssh_action(&den_reply(vec![("abcd1234-den", false)]), true),
+            super::SshAction::Pick
+        );
+    }
+
+    #[test]
+    fn without_fzf_an_empty_host_falls_back_to_the_plain_session() {
+        assert_eq!(
+            super::ssh_action(&den_reply(vec![]), false),
+            super::SshAction::Shell("ssh-testhost".to_string())
+        );
+        // A host with projects still asks the picker, which reports the
+        // missing fzf itself instead of opening a shell nobody asked for.
+        assert_eq!(
+            super::ssh_action(&den_reply(vec![("abcd1234-den", true)]), false),
+            super::SshAction::Pick
+        );
     }
 
     #[test]

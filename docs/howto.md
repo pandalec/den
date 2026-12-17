@@ -332,6 +332,10 @@ den ssh panda@desktop     # pick a project; this terminal becomes its window
 - You pick one of the host's projects. This terminal becomes the project's
   first tab, and its other tools open as tabs beside it. Every tab runs on
   the host; the windows are on your screen.
+- A host with no project yet still gets the picker, with `+ new project` as
+  its only row: Enter opens the folder picker on the host. Only without
+  `fzf` (on your side) does an empty host fall back to a plain shell, and it
+  says why.
 - `den tool lazygit`, `den open`, `den focus` and `n` in those tabs work as
   on the host, but open their tabs and windows here.
 - If you close a tool with `q`, the host session ends. If you close only
