@@ -179,7 +179,19 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Kills every session of the project on both sides; used by `--reopen`.
+    /// Otherwise the restore pass sees a mounted path with no session and
+    /// brings the old mode back.
+    pub(super) async fn retire_mirror(&self, host: &str, remote_path: &str, home: Option<&str>) {
+        for point in mount::mirrors_of(host, remote_path, home) {
+            if mount::is_mounted(&point)
+                && let Err(message) = mount::unmount(&point)
+            {
+                tracing::warn!("{}: {message}", point.display());
+            }
+        }
+        self.mount_leases.release(host);
+    }
+
     pub(super) async fn kill_project_sessions(
         &self,
         host: &str,

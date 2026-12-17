@@ -23,6 +23,12 @@ impl MountLeases {
             .insert(host.to_string(), std::time::Instant::now());
     }
 
+    /// Drops `host`'s lease: its mirror was taken out of service on purpose,
+    /// so keeping it alive would only postpone the next mount.
+    pub fn release(&self, host: &str) {
+        self.leases.lock_or_recover().remove(host);
+    }
+
     /// Which hosts still hold a lease, for the mount sweep.
     pub fn snapshot(&self) -> BTreeMap<String, std::time::Instant> {
         self.leases.lock_or_recover().clone()

@@ -84,6 +84,10 @@ async fn open_on_host<S: Sessions + 'static>(
         }));
     }
     if reopen {
+        // The other mode's project is the same work by another path: end it and
+        // take its mirror away, or the restore pass brings that mode back.
+        let home = remote_home.as_deref().and_then(|p| p.to_str());
+        daemon.retire_mirror(&host, &remote_path, home).await;
         daemon.kill_project_sessions(&host, &name).await?;
     }
     daemon

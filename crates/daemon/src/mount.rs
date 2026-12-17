@@ -170,6 +170,22 @@ pub fn is_mounted(point: &Path) -> bool {
     mounts().iter().any(|entry| entry.mountpoint == point)
 }
 
+/// The mirror a remote path would appear in, for each way a host's home or
+/// whole filesystem can be mounted. One mode should leave one project, so a
+/// switch has to know the path the other mode used.
+pub fn mirrors_of(host: &str, remote_path: &str, home: Option<&str>) -> Vec<PathBuf> {
+    let mut points = Vec::new();
+    for root in [MountRoot::Home, MountRoot::Fs] {
+        let point = mountpoint(host, root);
+        if let Some(local) = local_path(&point, root, remote_path, home)
+            && !points.contains(&local)
+        {
+            points.push(local);
+        }
+    }
+    points
+}
+
 pub fn host_of(entry: &MountEntry) -> Option<String> {
     entry
         .source
@@ -311,6 +327,28 @@ mod tests {
             entries[1].mountpoint,
             PathBuf::from("/run/user/1000/den/mnt/with space")
         );
+    }
+
+    #[test]
+    fn a_path_under_home_has_a_mirror_under_each_root() {
+        let points = mirrors_of("panda@server", "/home/panda/Git/x", Some("/home/panda"));
+        assert_eq!(
+            points,
+            vec![
+                mountpoint("panda@server", MountRoot::Home).join("Git/x"),
+                mountpoint("panda@server", MountRoot::Fs).join("home/panda/Git/x"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_path_outside_home_has_only_the_fs_mirror() {
+        let points = mirrors_of("panda@server", "/srv/data", Some("/home/panda"));
+        assert_eq!(
+            points,
+            vec![mountpoint("panda@server", MountRoot::Fs).join("srv/data")]
+        );
+        assert!(mirrors_of("panda@server", "/srv/data", None).len() == 1);
     }
 
     #[test]
