@@ -142,21 +142,22 @@ struct ZmxInstall {
     note: String,
 }
 
+enum ZmxPlan {
+    Present { version: String },
+    Copy { path: String },
+    Fetch { version: String, arch: String },
+    GiveUp { note: &'static str, warning: String },
+}
+
 /// A host whose zmx is older or newer than this machine's still answers, but
 /// its `zmx list` output is what den parses, so say it out loud.
-fn warn_version_gap(
-    host: &str,
-    local: Option<&str>,
-    remote: Option<&str>,
-    warnings: &mut Vec<String>,
-) {
-    if let (Some(local), Some(remote)) = (local, remote)
-        && local != remote
-    {
-        warnings.push(format!(
+fn version_gap(host: &str, local: Option<&str>, remote: Option<&str>) -> Option<String> {
+    match (local, remote) {
+        (Some(local), Some(remote)) if local != remote => Some(format!(
             "{host} runs zmx {remote}, this machine {local}: the session list there may not \
              parse as expected (install the same version on both)"
-        ));
+        )),
+        _ => None,
     }
 }
 
@@ -864,7 +865,8 @@ impl SshRemotes {
             );
         }
 
-        let zmx = self.provision_zmx(host, zmx_path, &mut warnings).await;
+        let (zmx, zmx_warnings) = self.provision_zmx(host, zmx_path).await;
+        warnings.extend(zmx_warnings);
 
         let terminfo_pushed = self.push_terminfo(host, &mut warnings).await;
 
@@ -957,147 +959,213 @@ impl SshRemotes {
         matches!(self.runner.run(&argv, None).await, Ok(o) if o.status.success())
     }
 
-    /// How zmx got onto the host, and which version answers there.
-    async fn provision_zmx(
+    async fn provision_zmx(&self, host: &str, explicit: Option<&str>) -> (ZmxInstall, Vec<String>) {
+        let local = self.local_zmx_version().await;
+        let (plan, mut warnings) = self.zmx_plan(host, explicit, local.as_deref()).await;
+        let (install, mut from_install) = match plan {
+            ZmxPlan::Present { version } => (
+                ZmxInstall {
+                    pushed: false,
+                    version: Some(version),
+                    note: "present".to_string(),
+                },
+                Vec::new(),
+            ),
+            ZmxPlan::Copy { path } => self.copy_zmx_onto(host, &path, local.as_deref()).await,
+            ZmxPlan::Fetch { version, arch } => self.fetch_zmx(host, &version, &arch).await,
+            ZmxPlan::GiveUp { note, warning } => (
+                ZmxInstall {
+                    pushed: false,
+                    version: None,
+                    note: note.to_string(),
+                },
+                vec![warning],
+            ),
+        };
+        warnings.append(&mut from_install);
+        (install, warnings)
+    }
+
+    async fn zmx_plan(
         &self,
         host: &str,
         explicit: Option<&str>,
-        warnings: &mut Vec<String>,
-    ) -> ZmxInstall {
-        let local_version = self.local_zmx_version().await;
+        local: Option<&str>,
+    ) -> (ZmxPlan, Vec<String>) {
         if let Some(path) = explicit {
-            return match self.copy_zmx(host, path).await {
-                Ok(()) => {
-                    let version = self.remote_zmx_version(host).await;
-                    warn_version_gap(host, local_version.as_deref(), version.as_deref(), warnings);
-                    ZmxInstall {
-                        pushed: true,
-                        version,
-                        note: format!("copied from {path}"),
-                    }
-                }
-                Err(e) => {
-                    warnings.push(format!("could not copy {path} to {host}: {e}"));
-                    ZmxInstall {
-                        pushed: false,
-                        version: None,
-                        note: "copy failed".to_string(),
-                    }
-                }
-            };
+            return (
+                ZmxPlan::Copy {
+                    path: path.to_string(),
+                },
+                Vec::new(),
+            );
         }
         if let Some(version) = self.remote_zmx_version(host).await {
-            warn_version_gap(host, local_version.as_deref(), Some(&version), warnings);
-            return ZmxInstall {
-                pushed: false,
-                version: Some(version),
-                note: "present".to_string(),
-            };
+            let warnings = version_gap(host, local, Some(&version))
+                .into_iter()
+                .collect();
+            return (ZmxPlan::Present { version }, warnings);
         }
-        let Some(local_version) = local_version else {
-            warnings.push(format!(
-                "{host} has no zmx and this machine has none to offer: sessions there will not \
-                 survive your laptop (install zmx on both)"
-            ));
-            return ZmxInstall {
-                pushed: false,
-                version: None,
-                note: "missing".to_string(),
-            };
+        let Some(local) = local else {
+            return (
+                ZmxPlan::GiveUp {
+                    note: "missing",
+                    warning: format!(
+                        "{host} has no zmx and this machine has none to offer: sessions there will \
+                         not survive your laptop (install zmx on both)"
+                    ),
+                },
+                Vec::new(),
+            );
         };
         let remote_arch = self
             .must_succeed(&self.remote(host, "uname -s -m"), None)
             .await
             .map(|o| stdout_string(&o))
             .unwrap_or_default();
-        let arch = release_arch(remote_arch.rsplit_once(' ').map_or("", |(_, m)| m).trim());
-        if !remote_arch.starts_with("Linux") || arch.is_none() {
-            warnings.push(format!(
-                "{host} reports `{remote_arch}`: no zmx release for it, sessions there will not \
-                 survive your laptop (install zmx there yourself)"
-            ));
-            return ZmxInstall {
-                pushed: false,
-                version: None,
-                note: "no release".to_string(),
-            };
-        }
-        let arch = arch.expect("checked");
-        let pin_path = zmx_pin_path_in(&self.cache, &local_version, arch);
-        let pin = read_zmx_pin(&pin_path);
-        let command = zmx_fetch_command(&local_version, arch, pin.as_deref());
-        match self.must_succeed(&self.remote(host, &command), None).await {
-            Ok(output) => {
-                let (sha, version) = parse_zmx_fetch_output(&stdout_string(&output));
-                if let Some(sha) = &sha
-                    && let Err(e) = write_zmx_pin(&pin_path, sha)
-                {
-                    warnings.push(format!("could not record the zmx checksum: {e}"));
-                }
-                if let Some(version) = &version
-                    && version != &local_version
-                {
-                    warnings.push(format!(
-                        "{host} reports zmx {version} after installing {local_version}"
-                    ));
-                }
-                ZmxInstall {
-                    pushed: true,
-                    version,
-                    note: format!("fetched {local_version} for {arch}"),
-                }
+        let arch = remote_arch
+            .starts_with("Linux")
+            .then(|| release_arch(remote_arch.rsplit_once(' ').map_or("", |(_, m)| m).trim()))
+            .flatten();
+        let Some(arch) = arch else {
+            return (
+                ZmxPlan::GiveUp {
+                    note: "no release",
+                    warning: format!(
+                        "{host} reports `{remote_arch}`: no zmx release for it, sessions there will \
+                         not survive your laptop (install zmx there yourself)"
+                    ),
+                },
+                Vec::new(),
+            );
+        };
+        (
+            ZmxPlan::Fetch {
+                version: local.to_string(),
+                arch: arch.to_string(),
+            },
+            Vec::new(),
+        )
+    }
+
+    async fn copy_zmx_onto(
+        &self,
+        host: &str,
+        path: &str,
+        local: Option<&str>,
+    ) -> (ZmxInstall, Vec<String>) {
+        match self.copy_zmx(host, path).await {
+            Ok(()) => {
+                let version = self.remote_zmx_version(host).await;
+                let warnings = version_gap(host, local, version.as_deref())
+                    .into_iter()
+                    .collect();
+                (
+                    ZmxInstall {
+                        pushed: true,
+                        version,
+                        note: format!("copied from {path}"),
+                    },
+                    warnings,
+                )
             }
+            Err(e) => (
+                ZmxInstall {
+                    pushed: false,
+                    version: None,
+                    note: "copy failed".to_string(),
+                },
+                vec![format!("could not copy {path} to {host}: {e}")],
+            ),
+        }
+    }
+
+    async fn fetch_zmx(&self, host: &str, version: &str, arch: &str) -> (ZmxInstall, Vec<String>) {
+        let pin_path = zmx_pin_path_in(&self.cache, version, arch);
+        let pin = read_zmx_pin(&pin_path);
+        let command = zmx_fetch_command(version, arch, pin.as_deref());
+        let output = match self.must_succeed(&self.remote(host, &command), None).await {
+            Ok(output) => output,
             Err(e) => {
                 if let Some(pin) = &pin {
-                    warnings.push(format!(
-                        "{host}: the zmx tarball did not match the checksum {pin} this machine \
-                         accepted earlier; nothing was installed ({})",
-                        e.message()
-                    ));
-                    return ZmxInstall {
-                        pushed: false,
-                        version: None,
-                        note: "checksum mismatch".to_string(),
-                    };
-                }
-                match self.local_arch().await {
-                    Some(local_arch) if release_arch(&local_arch) == Some(arch) => {
-                        match self.copy_local_zmx(host).await {
-                            Ok(()) => {
-                                let version = self.remote_zmx_version(host).await;
-                                ZmxInstall {
-                                    pushed: true,
-                                    version,
-                                    note: "copied (the host could not download)".to_string(),
-                                }
-                            }
-                            Err(e) => {
-                                warnings.push(format!(
-                                    "{host} could not download zmx and the copy failed: {e}"
-                                ));
-                                ZmxInstall {
-                                    pushed: false,
-                                    version: None,
-                                    note: "missing".to_string(),
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        warnings.push(format!(
-                            "{host} could not download zmx and its architecture differs from this \
-                             machine, so it cannot be copied either; sessions there will not \
-                             survive your laptop ({})",
-                            e.message()
-                        ));
+                    return (
                         ZmxInstall {
                             pushed: false,
                             version: None,
-                            note: "missing".to_string(),
-                        }
-                    }
+                            note: "checksum mismatch".to_string(),
+                        },
+                        vec![format!(
+                            "{host}: the zmx tarball did not match the checksum {pin} this machine \
+                             accepted earlier; nothing was installed ({})",
+                            e.message()
+                        )],
+                    );
+                }
+                return self.copy_zmx_instead(host, arch, e.message()).await;
+            }
+        };
+        let (sha, remote_version) = parse_zmx_fetch_output(&stdout_string(&output));
+        let mut warnings = Vec::new();
+        if let Some(sha) = &sha
+            && let Err(e) = write_zmx_pin(&pin_path, sha)
+        {
+            warnings.push(format!("could not record the zmx checksum: {e}"));
+        }
+        if let Some(remote_version) = &remote_version
+            && remote_version != version
+        {
+            warnings.push(format!(
+                "{host} reports zmx {remote_version} after installing {version}"
+            ));
+        }
+        (
+            ZmxInstall {
+                pushed: true,
+                version: remote_version,
+                note: format!("fetched {version} for {arch}"),
+            },
+            warnings,
+        )
+    }
+
+    async fn copy_zmx_instead(
+        &self,
+        host: &str,
+        arch: &str,
+        why: &str,
+    ) -> (ZmxInstall, Vec<String>) {
+        let missing = ZmxInstall {
+            pushed: false,
+            version: None,
+            note: "missing".to_string(),
+        };
+        match self.local_arch().await {
+            Some(local) if release_arch(&local) == Some(arch) => {
+                match self.copy_local_zmx(host).await {
+                    Ok(()) => (
+                        ZmxInstall {
+                            pushed: true,
+                            version: self.remote_zmx_version(host).await,
+                            note: "copied (the host could not download)".to_string(),
+                        },
+                        Vec::new(),
+                    ),
+                    Err(e) => (
+                        missing,
+                        vec![format!(
+                            "{host} could not download zmx and the copy failed: {e}"
+                        )],
+                    ),
                 }
             }
+            _ => (
+                missing,
+                vec![format!(
+                    "{host} could not download zmx and its architecture differs from this machine, \
+                     so it cannot be copied either; sessions there will not survive your laptop \
+                     ({why})"
+                )],
+            ),
         }
     }
 
@@ -1450,10 +1518,7 @@ mod tests {
             }),
             cache,
         );
-        let mut warnings = Vec::new();
-        let install = remotes
-            .provision_zmx("panda@server", None, &mut warnings)
-            .await;
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
         assert_eq!(install.note, "present");
         assert!(!install.pushed);
         assert_eq!(install.version.as_deref(), Some("1.0.2"));
@@ -1464,10 +1529,7 @@ mod tests {
     async fn no_zmx_anywhere_is_a_warning_not_an_error() {
         let cache = crate::testutil::unique_dir("zmx-cache");
         let remotes = SshRemotes::with_runner_and_cache(MockRunner::with(|_| None), cache);
-        let mut warnings = Vec::new();
-        let install = remotes
-            .provision_zmx("panda@server", None, &mut warnings)
-            .await;
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
         assert_eq!(install.note, "missing");
         assert!(!install.pushed);
         assert!(
@@ -1498,10 +1560,7 @@ mod tests {
             }),
             cache,
         );
-        let mut warnings = Vec::new();
-        let install = remotes
-            .provision_zmx("panda@server", None, &mut warnings)
-            .await;
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
         assert!(install.pushed);
         assert_eq!(install.note, "fetched 1.0.2 for aarch64");
         assert_eq!(install.version.as_deref(), Some("1.0.2"));
@@ -1528,16 +1587,71 @@ mod tests {
             }),
             cache,
         );
-        let mut warnings = Vec::new();
-        let install = remotes
-            .provision_zmx("panda@server", None, &mut warnings)
-            .await;
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
         assert!(!install.pushed);
         assert!(
             warnings
                 .iter()
                 .any(|w| w.contains("architecture differs from this machine")),
             "{warnings:?}"
+        );
+    }
+
+    async fn zmx_plan_of(
+        local: Option<&'static str>,
+        remote: Option<&'static str>,
+        arch: &'static str,
+        explicit: Option<&'static str>,
+    ) -> String {
+        let remotes = SshRemotes::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                if line.contains("uname -s -m") {
+                    return Some((0, arch.to_string()));
+                }
+                if line.contains("version") {
+                    return remote.map(|v| (0, format!("zmx\t\t{v}\n")));
+                }
+                None
+            }),
+            crate::testutil::unique_dir("zmx-cache"),
+        );
+        match remotes.zmx_plan("panda@server", explicit, local).await.0 {
+            ZmxPlan::Present { .. } => "present".to_string(),
+            ZmxPlan::Copy { .. } => "copy".to_string(),
+            ZmxPlan::Fetch { version, arch } => format!("fetch {version} {arch}"),
+            ZmxPlan::GiveUp { note, .. } => format!("give up: {note}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_zmx_plan_has_one_arm_per_case_in_fallback_order() {
+        assert_eq!(
+            zmx_plan_of(
+                Some("1.0.2"),
+                Some("1.0.2"),
+                "Linux aarch64",
+                Some("/opt/zmx")
+            )
+            .await,
+            "copy",
+            "an explicit binary wins over what the host already has"
+        );
+        assert_eq!(
+            zmx_plan_of(Some("1.0.2"), Some("1.0.2"), "Linux aarch64", None).await,
+            "present"
+        );
+        assert_eq!(
+            zmx_plan_of(None, None, "Linux aarch64", None).await,
+            "give up: missing"
+        );
+        assert_eq!(
+            zmx_plan_of(Some("1.0.2"), None, "Darwin arm64", None).await,
+            "give up: no release"
+        );
+        assert_eq!(
+            zmx_plan_of(Some("1.0.2"), None, "Linux aarch64", None).await,
+            "fetch 1.0.2 aarch64"
         );
     }
 
@@ -1557,12 +1671,12 @@ mod tests {
             }),
             cache,
         );
-        let mut warnings = Vec::new();
-        let install = remotes
-            .provision_zmx("panda@server", Some("/opt/zmx"), &mut warnings)
+        let (install, warnings) = remotes
+            .provision_zmx("panda@server", Some("/opt/zmx"))
             .await;
         assert!(install.pushed);
         assert!(install.note.contains("/opt/zmx"), "{}", install.note);
+        assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
