@@ -775,7 +775,7 @@ Recorded so a run reports them once instead of as a new defect each time.
 | KI-06 | `den open --mode ssh <host>:<path>` onto a host that does not answer attaches a tab, prints ssh's own error and exits 1 instead of `unreachable-host` with exit 2; a live ssh ControlMaster hides the dead link from the request that decides | ERR-02         | open           |
 | KI-07 | A routed `den tool` for the project a routed `den open` just opened is refused with "project ... is not open from <host> here", although the open drew it on this screen                                                                      | RMT-08         | open           |
 | KI-08 | After a daemon restart the `/run/user/<uid>/den-client-*.sock` files of the previous run stay behind with no listener (`ss -x` lists none of them), one file per client screen the daemon ever served                                         | REC-04         | open           |
-| KI-09 | In a full pass an image copied on the host reaches the host clipboard but never this screen's, although the same case is green alone; the viewer and route bookkeeping of the earlier remote opens is the candidate | CLP-02         | open           |
+| KI-09 | In a full pass an image copied on the host reaches the host clipboard but never this screen's, although the same case is green alone; the viewer and route bookkeeping of the earlier remote opens is the candidate | CLP-02         | not seen in 0.7.11 |
 
 ### 5.3 Recording results
 
