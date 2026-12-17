@@ -1214,13 +1214,13 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
 /// Shows the scanned host keys and returns the fingerprint the user
 /// accepts (ED25519 preferred). Refuses when nobody can be asked.
 fn confirm_host_keys(user_at_host: &str, keys: &[String]) -> Result<String, String> {
+    use den_protocol::HostKey;
     let confirmed = keys
         .iter()
-        .find(|line| line.contains("(ED25519)"))
-        .or_else(|| keys.first())
-        .and_then(|line| line.split_whitespace().find(|t| t.starts_with("SHA256:")))
+        .find_map(|line| HostKey::parse(line).filter(HostKey::is_ed25519))
+        .or_else(|| keys.iter().find_map(|line| HostKey::parse(line)))
         .ok_or_else(|| format!("no host keys scanned for {user_at_host}"))?
-        .to_string();
+        .fingerprint;
     for line in keys {
         println!("  {line}");
     }

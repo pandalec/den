@@ -341,6 +341,30 @@ impl Reply {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKey {
+    pub fingerprint: String,
+    pub kind: Option<String>,
+}
+
+impl HostKey {
+    pub fn parse(line: &str) -> Option<Self> {
+        let fingerprint = line
+            .split_whitespace()
+            .find(|token| token.starts_with("SHA256:"))?
+            .to_string();
+        let kind = line
+            .split_once('(')
+            .and_then(|(_, rest)| rest.split_once(')'))
+            .map(|(kind, _)| kind.to_string());
+        Some(Self { fingerprint, kind })
+    }
+
+    pub fn is_ed25519(&self) -> bool {
+        self.kind.as_deref() == Some("ED25519")
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
@@ -598,6 +622,21 @@ mod tests {
         assert_eq!(n("/..").as_deref(), Some("/"));
         assert_eq!(n("."), None);
         assert_eq!(n("den"), None);
+    }
+
+    #[test]
+    fn a_scanned_host_key_line_yields_its_fingerprint_and_type() {
+        let key = HostKey::parse("newhost.de ssh-ed25519 AAAAC3Nza SHA256:abc123").unwrap();
+        assert_eq!(key.fingerprint, "SHA256:abc123");
+        assert_eq!(key.kind, None);
+        assert!(!key.is_ed25519());
+        let key = HostKey::parse("256 SHA256:abc123 newhost.de (ED25519)").unwrap();
+        assert_eq!(key.fingerprint, "SHA256:abc123");
+        assert!(key.is_ed25519());
+        let key = HostKey::parse("3072 SHA256:xyz newhost.de (RSA)").unwrap();
+        assert_eq!(key.kind.as_deref(), Some("RSA"));
+        assert!(!key.is_ed25519());
+        assert!(HostKey::parse("no fingerprint here").is_none());
     }
 
     #[test]
