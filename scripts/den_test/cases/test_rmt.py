@@ -514,21 +514,22 @@ def test_rmt_13_registered_host_without_den_is_a_plain_shell(run):
         run.check("the host was registered and provisioned", added.code == 0, added.text)
     removed = bare.shell(f"rm -f {den} && test -x {den} || echo gone")
     run.check("the server no longer runs den", "gone" in removed.out, removed.text)
-    shell = run.local.den("ssh", address, "--plain")
-    run.check(
-        "den ssh --plain still gives a shell",
-        shell.code == 0,
-        shell.text[:200],
-    )
+    run.local.den("kill", "--force", f"ssh-{hostname}")
     windowed = run.local.den("ssh", address)
     run.check(
         "den ssh to a host without den answers instead of running den there",
         windowed.code == 0 and "env:" not in windowed.text,
         windowed.text[:300],
     )
-    hint = windowed.text
     run.check(
         "the answer names the way back: den host add",
-        "den host add" in hint or "no den on" in hint,
-        hint[:300],
+        "den host add" in windowed.text or "no den on" in windowed.text,
+        windowed.text[:300],
+    )
+    run.local.den("kill", "--force", f"ssh-{hostname}")
+    shell = run.local.den("ssh", address, "--plain")
+    run.check(
+        "den ssh --plain still gives a shell",
+        shell.code == 0,
+        shell.text[:200],
     )

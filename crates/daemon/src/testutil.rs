@@ -1185,7 +1185,7 @@ remote-argv
     "ControlPath=none",
     "--",
     "testhost",
-    "sh -c 'env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den || { code=$?; printf '\"'\"''\"\\\\\"'n[den] the remote command failed (exit %s); press enter to close'\"\\\\\"'n'\"'\"' \"$code\"; read -r _ || true; }'"
+    "sh -c 'env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den || { code=$?; case $code in 126|127|255) printf '\"'\"''\"\\\\\"'n[den] the remote command could not start (exit %s); press enter to close'\"\\\\\"'n'\"'\"' \"$code\"; read -r _ || true ;; esac; }'"
   ]
 }
 open-remote-project

@@ -618,15 +618,18 @@ pub fn ssh_tab_argv(
     argv
 }
 
-/// The remote command of a tab, kept readable when it fails: the reason stays
-/// on screen until a key is pressed instead of the tab closing on its way out,
-/// which is what makes a failed remote command unreadable today.
+/// The remote command of a tab, kept readable when it cannot even start
+/// (`127` not found, `126` not executable, `255` ssh): the reason stays on
+/// screen until a key is pressed, instead of the tab closing on its way out.
+/// A command that ran and failed on its own terms keeps its exit code and its
+/// own output, because a tab that never ends is a tab nobody can close.
 pub fn remote_tab_command(command: &str) -> String {
     format!(
         "sh -c {}",
         sh_quote(&format!(
-            "{command} || {{ code=$?; printf '\\n[den] the remote command failed (exit %s); \
-             press enter to close\\n' \"$code\"; read -r _ || true; }}"
+            "{command} || {{ code=$?; case $code in 126|127|255) printf '\\n[den] the remote \
+             command could not start (exit %s); press enter to close\\n' \"$code\"; read -r _ \
+             || true ;; esac; }}"
         ))
     )
 }
@@ -2007,17 +2010,23 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_tab_command_says_why_and_waits() {
-        let (code, stdout, stderr) = run_shell(&remote_tab_command("false"));
+    fn a_tab_command_that_cannot_start_says_why_and_waits() {
+        let (code, stdout, stderr) = run_shell(&remote_tab_command("sh -c 'exit 127'"));
         assert_eq!(code, 0, "the wrapper itself must not fail: {stderr}");
-        assert!(
-            stdout.contains("[den] the remote command failed (exit 1)"),
-            "{stdout:?}"
-        );
+        assert!(stdout.contains("could not start (exit 127)"), "{stdout:?}");
 
         let (code, stdout, _) = run_shell(&remote_tab_command("printf 'it worked'"));
         assert_eq!(code, 0);
         assert_eq!(stdout, "it worked", "a working command is untouched");
+    }
+
+    #[test]
+    fn a_tab_command_that_ran_and_failed_keeps_its_exit_code() {
+        // The tab ends: a command that printed its own reason must not leave a
+        // window nobody can close (the takeover hint path ends this way).
+        let (code, stdout, _) = run_shell(&remote_tab_command("printf 'den: taken over'; exit 2"));
+        assert_eq!(code, 2);
+        assert_eq!(stdout, "den: taken over");
     }
 
     #[test]
@@ -2689,7 +2698,7 @@ mod tests {
         assert!(command.contains("attach-session"), "{command}");
         assert!(command.contains("x; rm -rf ~"), "{command}");
         assert!(
-            command.ends_with("read -r _ || true; }'"),
+            command.ends_with("esac; }'"),
             "the tab keeps its wrapper: {command}"
         );
     }
