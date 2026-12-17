@@ -13,6 +13,76 @@
 use super::*;
 use crate::clipboard::{Image, decode_base64, encode_base64, is_image_type};
 
+pub struct ClipboardBridge {
+    local: Arc<dyn crate::clipboard::Clipboard>,
+    /// The last image put on a clipboard, with when: reading it back right
+    /// away must not start a loop, a later copy of it is a new copy.
+    sent: std::sync::Mutex<Option<([u8; 32], std::time::Instant)>>,
+    forwards: std::sync::Mutex<Vec<String>>,
+}
+
+impl ClipboardBridge {
+    pub fn new(local: Arc<dyn crate::clipboard::Clipboard>) -> Self {
+        Self {
+            local,
+            sent: std::sync::Mutex::new(None),
+            forwards: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn local(&self) -> &Arc<dyn crate::clipboard::Clipboard> {
+        &self.local
+    }
+
+    pub fn claim(&self, fingerprint: [u8; 32]) -> bool {
+        let mut sent = self.sent.lock_or_recover();
+        if is_echo(&sent, fingerprint) {
+            return false;
+        }
+        *sent = Some((fingerprint, std::time::Instant::now()));
+        true
+    }
+
+    pub fn forget(&self) {
+        *self.sent.lock_or_recover() = None;
+    }
+
+    #[cfg(test)]
+    pub fn claim_at(&self, fingerprint: [u8; 32], at: std::time::Instant) {
+        *self.sent.lock_or_recover() = Some((fingerprint, at));
+    }
+
+    pub fn add_forward(&self, socket: String) {
+        self.forwards.lock_or_recover().push(socket);
+    }
+
+    pub fn forwards(&self, recovered: Option<&Path>) -> Vec<String> {
+        let mut forwards = self.forwards.lock_or_recover();
+        forwards.retain(|sock| std::path::Path::new(sock).exists());
+        // A restarted dend (an upgrade restarts it) forgot the tabs that are
+        // still attached, and their forwards are the sockets ssh keeps in
+        // this directory: take them back, or nothing copied here is carried.
+        if let Some(dir) = recovered
+            && let Ok(entries) = std::fs::read_dir(dir)
+        {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !name.starts_with("clip-") || !name.ends_with(".sock") {
+                    continue;
+                }
+                let sock = entry.path().display().to_string();
+                if !forwards.contains(&sock) {
+                    forwards.push(sock);
+                }
+            }
+        }
+        let mut socks = forwards.clone();
+        socks.sort();
+        socks.dedup();
+        socks
+    }
+}
+
 /// How long the other side may take to put an image on its clipboard: a
 /// `wl-copy` spawn and an answer, not a keystroke's worth of patience.
 const CLIPBOARD_REPLY_WITHIN: Duration = Duration::from_secs(10);
@@ -32,7 +102,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// stops.
     pub(super) fn spawn_clipboard(daemon: Arc<Daemon<S>>) {
         tokio::spawn(async move {
-            let Some(mut changes) = daemon.clipboard.watch().await else {
+            let Some(mut changes) = daemon.clipboard.local().watch().await else {
                 tracing::info!(
                     "no clipboard to watch here (wl-clipboard missing or no Wayland session): images copied across machines stay where they are"
                 );
@@ -50,13 +120,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.config().remote.clipboard || !Image::is_bridgeable(&image.mime, &image.data) {
             return;
         }
-        let fingerprint = image.fingerprint();
-        {
-            let mut sent = self.clipboard_sent.lock_or_recover();
-            if is_echo(&sent, fingerprint) {
-                return;
-            }
-            *sent = Some((fingerprint, std::time::Instant::now()));
+        if !self.clipboard.claim(image.fingerprint()) {
+            return;
         }
         tracing::debug!(
             "carrying a {} image ({} bytes) to the other side",
@@ -117,18 +182,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             mime: mime.to_string(),
             data: bytes,
         };
-        let fingerprint = image.fingerprint();
-        {
-            let mut sent = self.clipboard_sent.lock_or_recover();
-            if is_echo(&sent, fingerprint) {
-                return Ok(image.data.len());
-            }
-            // Recorded before the write, so this machine's own watch of the
-            // result does not send it back; a failed write forgets it again.
-            *sent = Some((fingerprint, std::time::Instant::now()));
+        // Claimed before the write, so this machine's own watch of the result
+        // does not send it back; a failed write forgets it again.
+        if !self.clipboard.claim(image.fingerprint()) {
+            return Ok(image.data.len());
         }
-        if let Err(e) = self.clipboard.write(&image).await {
-            *self.clipboard_sent.lock_or_recover() = None;
+        if let Err(e) = self.clipboard.local().write(&image).await {
+            self.clipboard.forget();
             return Err(ApiError::new(ErrorCode::Io, e));
         }
         Ok(image.data.len())
@@ -146,29 +206,8 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// unsockets the one of a tab that ended, which is how a closed tab
     /// leaves the list.
     pub(super) fn clipboard_forwards(&self) -> Vec<String> {
-        let mut forwards = self.clipboard_forwards.lock_or_recover();
-        forwards.retain(|sock| std::path::Path::new(sock).exists());
-        // A restarted dend (an upgrade restarts it) forgot the tabs that are
-        // still attached, and their forwards are the sockets ssh keeps in
-        // this directory: take them back, or nothing copied here is carried.
-        if let Some(dir) = self.socket_dir.get()
-            && let Ok(entries) = std::fs::read_dir(dir)
-        {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.starts_with("clip-") || !name.ends_with(".sock") {
-                    continue;
-                }
-                let sock = entry.path().display().to_string();
-                if !forwards.contains(&sock) {
-                    forwards.push(sock);
-                }
-            }
-        }
-        let mut socks = forwards.clone();
-        socks.sort();
-        socks.dedup();
-        socks
+        self.clipboard
+            .forwards(self.socket_dir.get().map(PathBuf::as_path))
     }
 
     /// The forward for one tab of `host`, remembering its local end so a
@@ -194,9 +233,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .to_string(),
             remote_sock: format!("{runtime}/den.sock"),
         };
-        self.clipboard_forwards
-            .lock_or_recover()
-            .push(forward.local_sock.clone());
+        self.clipboard.add_forward(forward.local_sock.clone());
         Some(forward)
     }
 }

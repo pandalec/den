@@ -126,16 +126,8 @@ pub struct Daemon<S: Sessions> {
     pub bus: EventBus,
     pub host_state: HostRegistry,
     pub status: StatusTracker,
-    /// This machine's own clipboard, for the bridge with the machines a tab
-    /// connects to (see `clipboard`).
-    pub clipboard: Arc<dyn crate::clipboard::Clipboard>,
-    /// The last image this dend put on a clipboard or sent to another one,
-    /// with when: reading it back right away must not start a loop, while a
-    /// person copying the same picture again later is a new copy.
-    clipboard_sent: std::sync::Mutex<Option<([u8; 32], std::time::Instant)>>,
-    /// Local ends of the tabs' clipboard forwards (client side): one per
-    /// open tab, removed when ssh unsockets it.
-    clipboard_forwards: std::sync::Mutex<Vec<String>>,
+    /// This machine's clipboard and the tabs' forwards (see `clipboard`).
+    pub clipboard: clipboard::ClipboardBridge,
     /// Mounts kept alive for `den path` without a session.
     mount_leases: mount_leases::MountLeases,
     /// The terminal's tab slot, and the names whose tab is being created.
@@ -222,9 +214,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
-            clipboard: Arc::new(crate::clipboard::WlClipboard),
-            clipboard_sent: std::sync::Mutex::new(None),
-            clipboard_forwards: std::sync::Mutex::new(Vec::new()),
+            clipboard: clipboard::ClipboardBridge::new(Arc::new(crate::clipboard::WlClipboard)),
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
             refreshing: tokio::sync::Mutex::new(()),
@@ -355,7 +345,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     #[cfg(test)]
     pub fn with_clipboard(mut self, clipboard: Arc<dyn crate::clipboard::Clipboard>) -> Self {
-        self.clipboard = clipboard;
+        self.clipboard = clipboard::ClipboardBridge::new(clipboard);
         self
     }
 

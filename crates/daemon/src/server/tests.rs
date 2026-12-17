@@ -5709,7 +5709,7 @@ async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
     let clipboard = Arc::new(FakeClipboard::default());
     let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
     let (sock, seen) = fake_route("clip-forward").await;
-    daemon.clipboard_forwards.lock().unwrap().push(sock);
+    daemon.clipboard.add_forward(sock);
     let png = image("image/png", b"\x89PNG not really");
     daemon.push_clipboard(&png).await;
     let request: Request = serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
@@ -5753,7 +5753,7 @@ async fn the_clipboard_watch_feeds_the_bridge() {
     let clipboard = Arc::new(FakeClipboard::default());
     let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
     let (sock, seen) = fake_route("clip-watch").await;
-    daemon.clipboard_forwards.lock().unwrap().push(sock);
+    daemon.clipboard.add_forward(sock);
     Daemon::spawn_clipboard(daemon.clone());
     crate::testutil::eventually("watch started", || clipboard.feed.lock().unwrap().is_some()).await;
     clipboard
@@ -5788,7 +5788,7 @@ async fn a_hosts_image_lands_on_this_clipboard() {
     );
     // What was just written is not pushed back to the host that sent it.
     let (sock, seen) = fake_route("clip-echo").await;
-    daemon.clipboard_forwards.lock().unwrap().push(sock);
+    daemon.clipboard.add_forward(sock);
     daemon
         .push_clipboard(&image("image/png", b"\x89PNG host side"))
         .await;
@@ -5836,10 +5836,10 @@ async fn the_same_image_copied_again_later_is_written_again() {
         data: crate::clipboard::encode_base64(b"png"),
     };
     assert!(matches!(ask(&daemon, request.clone()).await, Reply::Ok(_)));
-    *daemon.clipboard_sent.lock_or_recover() = Some((
+    daemon.clipboard.claim_at(
         image("image/png", b"png").fingerprint(),
         std::time::Instant::now() - Duration::from_secs(3600),
-    ));
+    );
     assert!(matches!(ask(&daemon, request).await, Reply::Ok(_)));
     assert_eq!(clipboard.writes.lock().unwrap().len(), 2);
 }
@@ -5870,7 +5870,7 @@ async fn the_forward_of_a_closed_tab_is_forgotten() {
     let clipboard = Arc::new(FakeClipboard::default());
     let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
     let (sock, _seen) = fake_route("clip-closed").await;
-    daemon.clipboard_forwards.lock().unwrap().push(sock.clone());
+    daemon.clipboard.add_forward(sock.clone());
     assert_eq!(daemon.clipboard_forwards().len(), 1);
     std::fs::remove_file(&sock).unwrap();
     assert!(daemon.clipboard_forwards().is_empty());
