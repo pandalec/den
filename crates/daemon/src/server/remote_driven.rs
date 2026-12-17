@@ -515,9 +515,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 return None;
             }
         };
-        if !probe.compositor || probe.protocol_version != PROTOCOL_VERSION {
+        if probe.protocol_version != PROTOCOL_VERSION {
             tracing::info!(
-                "{host}: den without compositor or protocol {} (want {PROTOCOL_VERSION}); plain session",
+                "{host}: den speaks protocol {} (want {PROTOCOL_VERSION}); plain session",
                 probe.protocol_version
             );
             return None;
@@ -876,12 +876,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// True when `host` can be driven remotely (den on it, with a
-    /// compositor and the same protocol).
+    /// True when `host` runs a den that speaks this protocol. Whether that
+    /// host has a compositor says nothing about where windows are drawn.
     pub(super) async fn is_remote_driven(&self, host: &str) -> bool {
         matches!(
             self.probe_host(host).await,
-            Ok(Some(probe)) if probe.compositor && probe.protocol_version == PROTOCOL_VERSION
+            Ok(Some(probe)) if probe.protocol_version == PROTOCOL_VERSION
         )
     }
 

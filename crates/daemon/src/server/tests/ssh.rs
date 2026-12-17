@@ -226,14 +226,6 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_ask
     assert_eq!(value["mode"], "den");
     assert_eq!(value["projects"], serde_json::json!([]));
     assert_eq!(value["shell"], "ssh-testhost");
-    // den without a compositor: not remote-driven yet.
-    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(false)))]).await;
-    put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
-    let reply = ask(&daemon, req(false)).await;
-    assert!(
-        !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
-        "{reply:?}"
-    );
     // --plain-style request.
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
@@ -242,6 +234,37 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_ask
         !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
         "{reply:?}"
     );
+}
+
+#[tokio::test]
+async fn ssh_to_a_host_without_a_compositor_offers_its_projects() {
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(false)))]).await;
+    put_host_table(
+        &daemon,
+        vec![
+            host_session("abcd1234-den", 10, 1),
+            host_session("abcd1234-den:yazi", 11, 0),
+        ],
+    )
+    .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["mode"], "den");
+    let projects = value["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    assert_eq!(projects[0]["name"], "abcd1234-den");
+    assert_eq!(projects[0]["sessions"], 2);
 }
 
 #[tokio::test]
