@@ -1264,6 +1264,18 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let bytes = self.write_clipboard(&mime, &data).await?;
                 Ok(Reply::ok(serde_json::json!({ "bytes": bytes })))
             }
+            ClientRequest::Notify { session, body } => {
+                check_session_name(&session)?;
+                let body = crate::status::clean_notification(&body);
+                if body.is_empty() {
+                    return Err(ApiError::new(
+                        ErrorCode::InvalidArgument,
+                        "a notification needs a body",
+                    ));
+                }
+                self.show_notification(&body);
+                Ok(Reply::ok(serde_json::json!({ "notified": body.len() })))
+            }
             ClientRequest::Status { session, status } => {
                 check_session_name(&session)?;
                 let address = format!("{host}/{session}");
@@ -1373,37 +1385,71 @@ impl<S: Sessions + 'static> Daemon<S> {
                     }
                     Err(_) => return,
                 };
-                let Event::StatusChanged {
-                    session, status, ..
-                } = event
-                else {
-                    continue;
-                };
-                // A screen that does not answer holds its own relay for the
-                // deadline and nobody else's: the newest status per session
-                // waits in `pending`, one flusher per session keeps their
-                // order.
-                pending.lock_or_recover().insert(session.clone(), status);
-                if !relaying.lock_or_recover().insert(session.clone()) {
-                    continue;
-                }
-                let daemon = Arc::clone(&daemon);
-                let pending = Arc::clone(&pending);
-                let relaying = Arc::clone(&relaying);
-                tokio::spawn(async move {
-                    loop {
-                        let status = pending.lock_or_recover().remove(&session);
-                        let Some(status) = status else {
-                            break;
-                        };
+                match event {
+                    // A screen that does not answer holds its own relay for
+                    // the deadline and nobody else's: the newest status per
+                    // session waits in `pending`, one flusher per session
+                    // keeps their order.
+                    Event::StatusChanged {
+                        session, status, ..
+                    } => {
+                        pending.lock_or_recover().insert(session.clone(), status);
+                        if !relaying.lock_or_recover().insert(session.clone()) {
+                            continue;
+                        }
+                        let daemon = Arc::clone(&daemon);
+                        let pending = Arc::clone(&pending);
+                        let relaying = Arc::clone(&relaying);
+                        tokio::spawn(async move {
+                            loop {
+                                let status = pending.lock_or_recover().remove(&session);
+                                let Some(status) = status else {
+                                    break;
+                                };
+                                let Some(route) = daemon.display_route(&session).await else {
+                                    continue;
+                                };
+                                daemon.relay_status(&route, &session, status).await;
+                            }
+                            relaying.lock_or_recover().remove(&session);
+                        });
+                    }
+                    // A tool asking for attention: the screen that draws the
+                    // session shows it, wherever the tool runs.
+                    Event::Notification { session, body, .. } => {
                         let Some(route) = daemon.display_route(&session).await else {
                             continue;
                         };
-                        daemon.relay_status(&route, &session, status).await;
+                        let request = ClientRequest::Notify {
+                            session: session.clone(),
+                            body,
+                        };
+                        if let Err(fail) = daemon
+                            .send_route_raw(&route, &request, RELAY_REPLY_WITHIN)
+                            .await
+                        {
+                            tracing::debug!(
+                                "notification of {session} not relayed: {}",
+                                fail.reason()
+                            );
+                        }
                     }
-                    relaying.lock_or_recover().remove(&session);
-                });
+                    // Every other event belongs to the screens, not to this
+                    // relay.
+                    _ => {}
+                }
             }
+        });
+    }
+
+    /// Shows a notification the host relayed: this machine's screen is where
+    /// the user is looking, the host's is not.
+    fn show_notification(&self, body: &str) {
+        let notifier = Arc::clone(&self.notifier);
+        let body = body.to_string();
+        // `notify-send` is a process spawn: not on the runtime.
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || notifier.notify(&body)).await;
         });
     }
 

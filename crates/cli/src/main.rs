@@ -1140,6 +1140,9 @@ fn event_line(raw: &str) -> String {
         den_protocol::Event::StatusChanged {
             session, status, ..
         } => ("status-changed", Some(format!("{session} {status}"))),
+        den_protocol::Event::Notification { session, body, .. } => {
+            ("notification", Some(format!("{session} {body}")))
+        }
         den_protocol::Event::Gap {
             last_contiguous, ..
         } => (

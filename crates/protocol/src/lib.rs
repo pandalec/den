@@ -211,6 +211,9 @@ pub enum ClientRequest {
     /// An image from the host's clipboard, base64: put it on this screen's
     /// clipboard, so a copy made there can be pasted here.
     Clipboard { mime: String, data: String },
+    /// A notification a tool on the host raised for `session` (an OSC 9 or
+    /// 777 it printed): show it on this screen, where the user is looking.
+    Notify { session: String, body: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -452,6 +455,12 @@ pub enum Event {
         session: String,
         status: String,
     },
+    /// A tool in `session` asked for attention with a notification escape.
+    Notification {
+        seq: u64,
+        session: String,
+        body: String,
+    },
     Gap {
         seq: u64,
         last_contiguous: u64,
@@ -474,6 +483,7 @@ impl Event {
             | Event::WindowClosed { seq, .. }
             | Event::FocusChanged { seq, .. }
             | Event::StatusChanged { seq, .. }
+            | Event::Notification { seq, .. }
             | Event::Gap { seq, .. } => *seq,
         }
     }

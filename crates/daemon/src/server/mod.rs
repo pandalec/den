@@ -142,6 +142,8 @@ pub struct Daemon<S: Sessions> {
     routes: route_book::RouteBook,
     /// Tells every long-lived task, and the accept loops, to stop.
     pub shutdown: shutdown::Shutdown,
+    /// Shows the notifications a host relays here (this screen's own).
+    notifier: Arc<dyn crate::notify::Notifier>,
     /// The directory of the socket this dend serves; client sockets live
     /// beside it. Empty until `serve` has bound it.
     socket_dir: std::sync::OnceLock<PathBuf>,
@@ -200,6 +202,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             restores: restore_queue::RestoreQueue::default(),
             routes: route_book::RouteBook::new(),
             shutdown: shutdown::Shutdown::new(),
+            notifier: Arc::new(crate::notify::DesktopNotifier),
             socket_dir: std::sync::OnceLock::new(),
             client_tx,
             client_rx: std::sync::Mutex::new(Some(client_rx)),
@@ -333,6 +336,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     #[cfg(test)]
+    pub fn with_notifier(mut self, notifier: Arc<dyn crate::notify::Notifier>) -> Self {
+        self.notifier = notifier;
+        self
+    }
+
     pub fn with_clipboard(mut self, clipboard: Arc<dyn crate::clipboard::Clipboard>) -> Self {
         self.clipboard = clipboard::ClipboardBridge::new(clipboard);
         self

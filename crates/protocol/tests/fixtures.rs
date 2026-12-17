@@ -197,7 +197,32 @@ fn client_request_status_wire_shape_is_stable() {
 }
 
 #[test]
-fn a_client_request_cannot_say_anything_but_the_five_client_ops() {
+fn client_request_notify_wire_shape_is_stable() {
+    let request = ClientRequest::Notify {
+        session: "abcd1234-den:vibe".to_string(),
+        body: "build finished".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("client-request-notify.json"));
+    let parsed: ClientRequest =
+        serde_json::from_value(fixture("client-request-notify.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn event_notification_wire_shape_is_stable() {
+    let event = Event::Notification {
+        seq: 7,
+        session: "abcd1234-den:vibe".to_string(),
+        body: "build finished".to_string(),
+    };
+    assert_eq!(wire(&event), fixture("event-notification.json"));
+    let parsed: Event = serde_json::from_value(fixture("event-notification.json")).unwrap();
+    assert_eq!(parsed, event);
+    assert_eq!(parsed.seq(), 7);
+}
+
+#[test]
+fn a_client_request_cannot_say_anything_but_the_client_ops() {
     for op in ["list", "kill", "send", "open", "tool", "host-add", "events"] {
         let line = serde_json::json!({ "op": op, "session": "x", "project": "p" });
         assert!(

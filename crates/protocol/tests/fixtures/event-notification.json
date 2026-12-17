@@ -1,0 +1,6 @@
+{
+  "type": "notification",
+  "seq": 7,
+  "session": "abcd1234-den:vibe",
+  "body": "build finished"
+}

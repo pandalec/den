@@ -9,6 +9,7 @@ pub mod fsutil;
 pub mod hosts;
 pub mod mount;
 mod naming;
+pub mod notify;
 mod process;
 mod registry;
 pub mod remote;

@@ -21,14 +21,72 @@ pub const STATUS_BLOCKED: &str = "blocked";
 /// Pulls every status signal out of a PTY output buffer. Complete sequences
 /// are consumed; an incomplete trailing sequence stays in `buf` until more
 /// output arrives.
+#[cfg(test)]
 pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
-    let mut out = Vec::new();
+    extract_found(buf).statuses
+}
+
+/// What one pass over a chunk of terminal output found.
+#[derive(Default, Debug)]
+pub struct Found {
+    pub statuses: Vec<String>,
+    /// The text of the notification escapes (OSC 9, OSC 777): a tool asking
+    /// for attention, which belongs on the screen the user is looking at.
+    pub notifications: Vec<String>,
+}
+
+pub fn extract_found(buf: &mut Vec<u8>) -> Found {
+    let mut found = Found::default();
     extract_osc(buf, |payload| {
         if let Some(status) = status_from_osc(payload) {
-            out.push(status);
+            found.statuses.push(status);
+        }
+        if let Some(body) = notification_from_osc(payload) {
+            found.notifications.push(body);
         }
     });
-    out
+    found
+}
+
+/// Longest notification text carried, in characters: it crosses a socket and
+/// ends up in another machine's notification daemon.
+const MAX_NOTIFICATION_CHARS: usize = 256;
+
+/// The notification a payload asks for, if any: what a tool prints when it
+/// wants the user, minus everything that is not text.
+pub fn notification_from_osc(payload: &[u8]) -> Option<String> {
+    let sep = memchr::memchr(b';', payload)?;
+    let (code, rest) = (&payload[..sep], &payload[sep + 1..]);
+    let text = match code {
+        b"9" => {
+            let rest = std::str::from_utf8(rest).ok()?;
+            // `9;4;<state>` is progress, not an ask.
+            if rest.starts_with("4;") {
+                return None;
+            }
+            rest.to_string()
+        }
+        b"777" => {
+            let rest = std::str::from_utf8(rest).ok()?;
+            // `777;notify;<title>;<body>`
+            let rest = rest.strip_prefix("notify;")?;
+            rest.replacen(';', ": ", 1)
+        }
+        _ => return None,
+    };
+    let cleaned = clean_notification(&text);
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// A notification's text, as it may be shown: no control characters, bounded,
+/// trimmed.
+pub fn clean_notification(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NOTIFICATION_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Maps one OSC payload (without introducer and terminator) to a status:
@@ -192,6 +250,15 @@ struct Tail {
 impl Inner {
     /// Stores `status` for `session` and publishes the change, unless it is
     /// the status already stored.
+    /// A tool in `session` asked for attention.
+    fn announce(&self, session: &str, body: String) {
+        self.bus.publish(|seq| Event::Notification {
+            seq,
+            session: session.to_string(),
+            body,
+        });
+    }
+
     fn record(&self, session: &str, status: String) {
         let changed = {
             let mut statuses = self.statuses.lock_or_recover();
@@ -334,7 +401,11 @@ impl StatusTracker {
                 }
                 Ok(n) => {
                     buf.extend_from_slice(&raw[..n]);
-                    for status in extract_statuses(&mut buf) {
+                    let found = extract_found(&mut buf);
+                    for body in found.notifications {
+                        inner.announce(session, body);
+                    }
+                    for status in found.statuses {
                         inner.record(session, status);
                     }
                 }
@@ -486,6 +557,27 @@ mod tests {
         assert_eq!(
             extract(&mut buf),
             vec!["error".to_string(), "paused".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_notification_escape_carries_its_text() {
+        assert_eq!(
+            notification_from_osc(b"9;build finished").as_deref(),
+            Some("build finished")
+        );
+        assert_eq!(
+            notification_from_osc(b"777;notify;vibe;build finished").as_deref(),
+            Some("vibe: build finished")
+        );
+        // Progress is not an ask, and titles and cwd reports are not ours.
+        assert_eq!(notification_from_osc(b"9;4;1;50"), None);
+        assert_eq!(notification_from_osc(b"9;"), None);
+        assert_eq!(notification_from_osc(b"0;title"), None);
+        // Control characters never reach a notifier.
+        assert_eq!(
+            notification_from_osc(b"9;a\x1b]0;b").as_deref(),
+            Some("a]0;b")
         );
     }
 

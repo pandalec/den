@@ -1,0 +1,5 @@
+{
+  "op": "notify",
+  "session": "abcd1234-den:vibe",
+  "body": "build finished"
+}
