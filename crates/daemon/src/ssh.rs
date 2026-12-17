@@ -2660,7 +2660,9 @@ mod tests {
                     return Some((0, "0\n0\n0\n".to_string()));
                 }
                 if line.contains("panda@server uname -m") {
-                    return Some((0, "x86_64".to_string()));
+                    // The copy fallback needs the host to share this machine's
+                    // architecture, on any runner.
+                    return Some((0, std::env::consts::ARCH.to_string()));
                 }
                 if line.contains("is-active") {
                     return Some((3, "inactive".to_string()));
@@ -2752,7 +2754,9 @@ mod tests {
                     return Some((0, "0\n1\n1\n".to_string()));
                 }
                 if line.contains("panda@server uname -m") {
-                    return Some((0, "x86_64".to_string()));
+                    // The copy fallback needs the host to share this machine's
+                    // architecture, on any runner.
+                    return Some((0, std::env::consts::ARCH.to_string()));
                 }
                 if line.contains("is-active") {
                     return Some((3, "inactive".to_string()));
