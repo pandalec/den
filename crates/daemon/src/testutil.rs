@@ -1,9 +1,25 @@
 //! Test helpers: per-test scratch directories and deterministic waits.
 
+use crate::actor::RegistryActor;
+use crate::bus::EventBus;
+use crate::config::Config;
+use crate::coupler::Coupler;
+use crate::hosts::Hosts;
+use crate::registry::WindowId;
+use crate::server::{ConfigSource, Daemon, HostRegistry};
+use crate::sessions::{Sessions, ZmxSession};
+use crate::ssh::SshTransport;
+use crate::status::StatusTracker;
+use den_protocol::{PROTOCOL_VERSION, Reply, Request};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixListener;
+use tokio::sync::{RwLock, watch};
 
 const ROOT_PREFIX: &str = "den-test-";
 
@@ -125,3 +141,1104 @@ impl crate::status::TailSpawner for SilentSpawner {
         Some(Box::pin(Silent))
     }
 }
+
+pub(crate) use crate::registry::WmEvent;
+pub(crate) use crate::ssh::CommandRunner;
+pub(crate) use async_trait::async_trait;
+pub(crate) use den_protocol::CaptureFormat;
+pub(crate) use std::os::unix::process::ExitStatusExt;
+pub(crate) use std::pin::Pin;
+pub(crate) use std::sync::Mutex;
+pub(crate) use std::task::{Context, Poll};
+pub(crate) use tokio::io::AsyncRead;
+
+pub(crate) fn ok_output(stdout: &str) -> std::process::Output {
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(0),
+        stdout: stdout.as_bytes().to_vec(),
+        stderr: Vec::new(),
+    }
+}
+
+pub(crate) fn fail_output(stderr: &str) -> std::process::Output {
+    std::process::Output {
+        status: std::process::ExitStatus::from_raw(1),
+        stdout: Vec::new(),
+        stderr: stderr.as_bytes().to_vec(),
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FakeRunner;
+
+#[async_trait]
+impl CommandRunner for FakeRunner {
+    async fn run(
+        &self,
+        _argv: &[String],
+        _stdin: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, String> {
+        Ok(ok_output(""))
+    }
+}
+
+pub(crate) struct FakeCoupler {
+    pub(crate) focused: Mutex<Vec<WindowId>>,
+    pub(crate) snap: Mutex<Vec<crate::registry::Window>>,
+    pub(crate) on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
+}
+
+#[async_trait]
+impl Coupler for FakeCoupler {
+    fn backend(&self) -> &'static str {
+        "fake"
+    }
+    async fn snapshot(&self) -> Result<Vec<crate::registry::Window>, crate::coupler::CouplerError> {
+        Ok(self.snap.lock().unwrap().clone())
+    }
+    async fn focus(&self, id: WindowId) -> Result<(), crate::coupler::CouplerError> {
+        self.focused.lock().unwrap().push(id);
+        (self.on_focus)(id);
+        Ok(())
+    }
+    async fn event_loop(
+        &self,
+        _tx: tokio::sync::mpsc::Sender<WmEvent>,
+    ) -> Result<(), crate::coupler::CouplerError> {
+        Err(crate::coupler::CouplerError::Unavailable(
+            "fake coupler has no event loop".into(),
+        ))
+    }
+}
+
+pub(crate) struct FakeSessions {
+    pub(crate) table: Vec<ZmxSession>,
+    pub(crate) launches: Mutex<Vec<Vec<String>>>,
+    pub(crate) launch_envs: Mutex<Vec<Vec<(String, String)>>>,
+    pub(crate) kills: Mutex<Vec<String>>,
+    pub(crate) surface: Mutex<std::collections::HashMap<String, String>>,
+    pub(crate) env_var_errors: Mutex<Vec<String>>,
+    /// After this many listings every client has detached (a client screen
+    /// whose tabs are closing).
+    pub(crate) detach_after: Mutex<Option<usize>>,
+    pub(crate) lists: Mutex<usize>,
+}
+
+#[async_trait]
+impl Sessions for FakeSessions {
+    async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
+        let mut table = self.table.clone();
+        let mut lists = self.lists.lock().unwrap();
+        *lists += 1;
+        if self
+            .detach_after
+            .lock()
+            .unwrap()
+            .is_some_and(|n| *lists > n)
+        {
+            for s in &mut table {
+                s.clients = 0;
+            }
+        }
+        Ok(table)
+    }
+
+    async fn env_var(
+        &self,
+        session: &str,
+        key: &str,
+    ) -> Result<Option<String>, crate::sessions::SessionError> {
+        if let Some(err) = self.env_var_errors.lock().unwrap().pop() {
+            return Err(crate::sessions::SessionError::Run(err.into()));
+        }
+        if key == "GHOSTTY_SURFACE_ID" {
+            Ok(self.surface.lock().unwrap().get(session).cloned())
+        } else {
+            Ok(None)
+        }
+    }
+    async fn kill(&self, names: &[String]) -> Result<(), crate::sessions::SessionError> {
+        self.kills.lock().unwrap().extend(names.iter().cloned());
+        Ok(())
+    }
+    async fn send(&self, _session: &str, _text: &str) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+    async fn capture(
+        &self,
+        _session: &str,
+        _screen: bool,
+        _format: CaptureFormat,
+    ) -> Result<String, crate::sessions::SessionError> {
+        Ok("screen dump".to_string())
+    }
+    async fn launch(
+        &self,
+        _title: &str,
+        _dir: Option<&Path>,
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), crate::sessions::SessionError> {
+        self.launches.lock().unwrap().push(argv.to_vec());
+        self.launch_envs.lock().unwrap().push(env.to_vec());
+        Ok(())
+    }
+}
+
+pub(crate) fn session(name: &str, clients: u32) -> ZmxSession {
+    ZmxSession {
+        name: name.to_string(),
+        clients,
+        created: 1700000000,
+        cwd: None,
+        cmd: "fish".to_string(),
+        args: String::new(),
+        labels: BTreeMap::new(),
+    }
+}
+
+pub(crate) async fn test_daemon(
+    table: Vec<ZmxSession>,
+    on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("server");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus,
+    });
+    let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
+    Arc::new(Daemon::new(
+        coupler,
+        Arc::new(FakeSessions {
+            table: table.clone(),
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
+        }),
+        registry,
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
+        table,
+        EventBus::default(),
+        HostRegistry::new(
+            SshTransport::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts {
+                hosts: vec!["testhost".to_string()],
+            }),
+            dir.join("hosts.toml"),
+            host_tx,
+        ),
+    ))
+}
+
+pub(crate) async fn ask(daemon: &Daemon<FakeSessions>, request: Request) -> Reply {
+    daemon.handle(request).await
+}
+
+pub(crate) struct CannedRunner {
+    pub(crate) responses: Vec<(&'static str, std::process::Output)>,
+    pub(crate) calls: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl CommandRunner for CannedRunner {
+    async fn run(
+        &self,
+        argv: &[String],
+        _stdin: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, String> {
+        let joined = argv.join(" ");
+        self.calls.lock().unwrap().push(joined.clone());
+        for (key, output) in &self.responses {
+            if joined.contains(key) {
+                return Ok(output.clone());
+            }
+        }
+        Ok(ok_output(""))
+    }
+}
+
+pub(crate) async fn remote_daemon(
+    responses: Vec<(&'static str, std::process::Output)>,
+) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_config(responses, Config::default()).await
+}
+
+pub(crate) async fn remote_daemon_with_config(
+    responses: Vec<(&'static str, std::process::Output)>,
+    config: Config,
+) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_deps(responses, config, None).await
+}
+
+pub(crate) async fn remote_daemon_with_deps(
+    responses: Vec<(&'static str, std::process::Output)>,
+    config: Config,
+    clipboard: Option<Arc<dyn crate::clipboard::Clipboard>>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("remote");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let runner = Arc::new(CannedRunner {
+        responses,
+        calls: Mutex::new(vec![]),
+    });
+    let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
+    let daemon = Daemon::new(
+        Arc::new(FakeCoupler {
+            focused: Mutex::new(vec![]),
+            snap: Mutex::new(vec![]),
+            on_focus: Box::new(|_| {}),
+        }),
+        Arc::new(FakeSessions {
+            table: vec![],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            surface: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
+        }),
+        registry,
+        ConfigSource {
+            config,
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
+        vec![],
+        EventBus::default(),
+        HostRegistry::new(
+            SshTransport::with_runner_and_cache(runner, dir.join("cache")),
+            RwLock::new(Hosts {
+                hosts: vec!["testhost".to_string()],
+            }),
+            dir.join("hosts.toml"),
+            host_tx,
+        ),
+    );
+    let daemon = match clipboard {
+        Some(clipboard) => daemon.with_clipboard(clipboard),
+        None => daemon,
+    };
+    Arc::new(daemon)
+}
+
+/// A notifier that keeps what it was asked to show.
+#[derive(Default)]
+pub(crate) struct RecordingNotifier {
+    pub(crate) shown: Mutex<Vec<String>>,
+}
+
+impl crate::notify::Notifier for RecordingNotifier {
+    fn notify(&self, body: &str) {
+        self.shown.lock().unwrap().push(body.to_string());
+    }
+}
+
+pub(crate) const TEST_FP: &str = "SHA256:testkey";
+
+/// Canned ssh -G / ssh-keyscan / ssh-keygen answers for host-add.
+/// `known_hosts`: None = ssh already knows the host (nothing is pinned).
+pub(crate) fn host_key_responses(
+    known_hosts: Option<&Path>,
+) -> Vec<(&'static str, std::process::Output)> {
+    let file = known_hosts.map_or_else(
+        || "/nonexistent/den-test/known_hosts".to_string(),
+        |p| p.display().to_string(),
+    );
+    vec![
+        (
+            "ssh -G",
+            ok_output(&format!(
+                "hostname newhost.de\nport 22\nuserknownhostsfile {file}\n"
+            )),
+        ),
+        ("ssh-keyscan", ok_output("newhost.de ssh-ed25519 AAAAkey\n")),
+        (
+            "ssh-keygen -lf",
+            ok_output("256 SHA256:testkey newhost.de (ED25519)\n"),
+        ),
+        (
+            "ssh-keygen -F",
+            if known_hosts.is_none() {
+                ok_output("# Host newhost.de found: line 1\n")
+            } else {
+                fail_output("")
+            },
+        ),
+    ]
+}
+
+pub(crate) struct ScriptedSpawner {
+    pub(crate) calls: Mutex<Vec<String>>,
+    pub(crate) script: Vec<u8>,
+}
+
+#[async_trait::async_trait]
+impl crate::status::TailSpawner for ScriptedSpawner {
+    async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        self.calls.lock().unwrap().push(session.to_string());
+        struct OneShot {
+            data: Vec<u8>,
+            sent: bool,
+        }
+        impl AsyncRead for OneShot {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                if self.sent {
+                    return Poll::Ready(Ok(()));
+                }
+                self.sent = true;
+                buf.put_slice(&self.data);
+                Poll::Ready(Ok(()))
+            }
+        }
+        Some(Box::pin(OneShot {
+            data: self.script.clone(),
+            sent: false,
+        }))
+    }
+}
+
+pub(crate) fn tool_session(name: &str) -> ZmxSession {
+    let mut labels = BTreeMap::new();
+    labels.insert("kind".to_string(), "tool".to_string());
+    ZmxSession {
+        name: name.to_string(),
+        clients: 1,
+        created: 1700000000,
+        cwd: None,
+        cmd: "zmx".to_string(),
+        args: String::new(),
+        labels,
+    }
+}
+
+pub(crate) fn two_autostart_tools() -> Config {
+    let mut config = Config::default();
+    config.project.autostart = ["editor", "files"]
+        .iter()
+        .map(|name| crate::config::AutostartTool {
+            name: (*name).to_string(),
+            cmd: (*name).into(),
+        })
+        .collect();
+    config
+}
+
+/// A tool session with `clients` open, labeled like zmx labels it.
+pub(crate) fn tool_with_clients(
+    name: &str,
+    project: &str,
+    created: u64,
+    clients: u32,
+) -> ZmxSession {
+    let mut s = host_tool(name, project, created);
+    s.clients = clients;
+    s
+}
+
+pub(crate) async fn tool_daemon(
+    table: Vec<ZmxSession>,
+    surface_of: &str,
+) -> Arc<Daemon<FakeSessions>> {
+    tool_daemon_with_config(table, surface_of, Config::default()).await
+}
+
+pub(crate) async fn tool_daemon_with_config(
+    table: Vec<ZmxSession>,
+    surface_of: &str,
+    config: Config,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("tool");
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let registry_cb = registry.clone();
+    let coupler = Arc::new(FakeCoupler {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(move |id| {
+            let reg = registry_cb.clone();
+            tokio::spawn(async move {
+                reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+            });
+        }),
+    });
+    let sessions = Arc::new(FakeSessions {
+        table: table.clone(),
+        launches: Mutex::new(vec![]),
+        launch_envs: Mutex::new(vec![]),
+        kills: Mutex::new(vec![]),
+        surface: Mutex::new(
+            [(surface_of.to_string(), "0x1234".to_string())]
+                .into_iter()
+                .collect(),
+        ),
+        env_var_errors: Mutex::new(vec![]),
+        detach_after: Mutex::new(None),
+        lists: Mutex::new(0),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let dir2 = crate::testutil::unique_dir("tool-hosts");
+    std::fs::create_dir_all(&dir2).unwrap();
+    Arc::new(Daemon::new(
+        coupler,
+        sessions,
+        registry,
+        ConfigSource {
+            config,
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
+        table,
+        EventBus::default(),
+        HostRegistry::new(
+            SshTransport::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            dir2.join("hosts.toml"),
+            host_tx,
+        ),
+    ))
+}
+
+pub(crate) struct HeldSpawner {
+    pub(crate) calls: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl crate::status::TailSpawner for HeldSpawner {
+    async fn spawn(&self, session: &str) -> Option<Pin<Box<dyn AsyncRead + Send>>> {
+        self.calls.lock().unwrap().push(session.to_string());
+        struct Held;
+        impl AsyncRead for Held {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Pending
+            }
+        }
+        Some(Box::pin(Held))
+    }
+}
+
+pub(crate) async fn tailed_daemon(
+    table: Vec<ZmxSession>,
+    surface_of: &str,
+) -> (Arc<Daemon<FakeSessions>>, Arc<HeldSpawner>) {
+    let sdir = crate::testutil::unique_dir("tail");
+    std::fs::create_dir_all(&sdir).unwrap();
+    let state = sdir.join("registry.json");
+    std::fs::remove_file(&state).ok();
+    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let spawner = Arc::new(HeldSpawner {
+        calls: Mutex::new(vec![]),
+    });
+    let tracker = StatusTracker::new(EventBus::default(), spawner.clone());
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(
+        Daemon::new(
+            Arc::new(FakeCoupler {
+                focused: Mutex::new(vec![]),
+                snap: Mutex::new(vec![]),
+                on_focus: Box::new(|_| {}),
+            }),
+            Arc::new(FakeSessions {
+                table: table.clone(),
+                launches: Mutex::new(vec![]),
+                launch_envs: Mutex::new(vec![]),
+                kills: Mutex::new(vec![]),
+                surface: Mutex::new(
+                    [(surface_of.to_string(), "0x1234".to_string())]
+                        .into_iter()
+                        .collect(),
+                ),
+                env_var_errors: Mutex::new(vec![]),
+                detach_after: Mutex::new(None),
+                lists: Mutex::new(0),
+            }),
+            registry,
+            ConfigSource {
+                config: Config::default(),
+                path: crate::testutil::unique_dir("config").join("den.toml"),
+            },
+            table.clone(),
+            EventBus::default(),
+            HostRegistry::new(
+                SshTransport::with_runner(Arc::new(FakeRunner)),
+                RwLock::new(Hosts::default()),
+                sdir.join("hosts.toml"),
+                host_tx,
+            ),
+        )
+        .with_status_tracker(tracker),
+    );
+    (daemon, spawner)
+}
+
+pub(crate) fn mount_session(name: &str, host: &str) -> ZmxSession {
+    let mut session = session(name, 0);
+    session.labels = BTreeMap::from([
+        ("kind".to_string(), "project".to_string()),
+        ("mode".to_string(), "mount".to_string()),
+        ("host".to_string(), host.to_string()),
+    ]);
+    session
+}
+
+pub(crate) fn starts_in(argv: &[String], dir: &Path) -> bool {
+    let dir = dir.display().to_string();
+    argv.iter()
+        .any(|a| *a == dir || a.ends_with(&format!("={dir}")))
+}
+
+/// A backend whose listing never answers: the request behind it must not
+/// wait, and the daemon must stay usable.
+pub(crate) struct HungListSessions;
+
+#[async_trait]
+impl Sessions for HungListSessions {
+    async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
+        std::future::pending().await
+    }
+    async fn env_var(
+        &self,
+        _session: &str,
+        _key: &str,
+    ) -> Result<Option<String>, crate::sessions::SessionError> {
+        Ok(None)
+    }
+    async fn kill(&self, _names: &[String]) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+    async fn send(&self, _session: &str, _text: &str) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+    async fn capture(
+        &self,
+        _session: &str,
+        _screen: bool,
+        _format: den_protocol::CaptureFormat,
+    ) -> Result<String, crate::sessions::SessionError> {
+        Ok(String::new())
+    }
+    async fn launch(
+        &self,
+        _title: &str,
+        _dir: Option<&std::path::Path>,
+        _env: &[(String, String)],
+        _argv: &[String],
+    ) -> Result<(), crate::sessions::SessionError> {
+        Ok(())
+    }
+}
+
+/// A route whose screen takes the request and never answers it.
+pub(crate) async fn silent_route(name: &str) -> String {
+    let dir = crate::testutil::unique_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            held.push(stream);
+        }
+    });
+    path.display().to_string()
+}
+
+pub(crate) fn host_session(name: &str, created: u64, clients: u32) -> ZmxSession {
+    let mut s = session(name, clients);
+    s.created = created;
+    s
+}
+
+pub(crate) fn host_tool(name: &str, project: &str, created: u64) -> ZmxSession {
+    let mut s = host_session(name, created, 0);
+    s.labels.insert("kind".to_string(), "tool".to_string());
+    s.labels.insert("project".to_string(), project.to_string());
+    s
+}
+
+pub(crate) fn ping_json(compositor: bool) -> String {
+    format!(
+        "{{\"protocol_version\":{PROTOCOL_VERSION},\"version\":\"x\",\"compositor\":{compositor},\"runtime_dir\":\"/run/user/1000\"}}"
+    )
+}
+
+pub(crate) fn icon_config() -> Config {
+    let mut config = Config::default();
+    config.tab_title.mode = crate::config::TabTitleMode::Icon;
+    config
+        .tab_title
+        .icons
+        .insert("neovim".to_string(), "\u{e7b5}".to_string());
+    config
+}
+
+/// A process whose argv tail is `den remote-attach <host> <session>`, the
+/// shape a tab wrapper has, that keeps running until it is dropped.
+pub(crate) struct FakeWrapper(std::process::Child);
+
+impl FakeWrapper {
+    pub(crate) fn start(host: &str, session: &str, surface: &str) -> Self {
+        Self(
+            std::process::Command::new("yes")
+                .args(["remote-attach", host, session])
+                .env("GHOSTTY_SURFACE_ID", surface)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn a fake tab wrapper"),
+        )
+    }
+}
+
+impl Drop for FakeWrapper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// A route socket that answers every request with `reply` and records them.
+pub(crate) async fn fake_route_saying(
+    name: &str,
+    reply: &'static str,
+) -> (String, Arc<Mutex<Vec<String>>>) {
+    let dir = crate::testutil::unique_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let (rd, mut wr) = stream.into_split();
+                let mut lines = BufReader::new(rd).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    recorded.lock().unwrap().push(line);
+                    let _ = wr.write_all(reply.as_bytes()).await;
+                    let _ = wr.write_all(b"\n").await;
+                }
+            });
+        }
+    });
+    (path.display().to_string(), seen)
+}
+
+/// A route socket that answers every request with `ok` and records them.
+pub(crate) async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) {
+    fake_route_saying(name, "{\"ok\":{}}").await
+}
+
+pub(crate) async fn routed_tool_request(
+    daemon: &Daemon<FakeSessions>,
+    from: &str,
+    project: &str,
+) -> Reply {
+    ask(
+        daemon,
+        Request::Routed {
+            from: from.to_string(),
+            request: Box::new(Request::Tool {
+                name: "lazygit".to_string(),
+                dir: Some("/home/p/x".to_string()),
+                project: Some(project.to_string()),
+                argv: vec![],
+                env: vec![],
+            }),
+        },
+    )
+    .await
+}
+
+/// A process whose command line is `<sh> <dir>/zmx attach <session> ...`:
+/// what the host sees of a client screen's attach.
+pub(crate) fn fake_zmx_attach(session: &str) -> std::process::Child {
+    let dir = crate::testutil::unique_dir("fake-zmx");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("zmx");
+    std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    let mut child = std::process::Command::new("sh")
+        .arg(&script)
+        .args(["attach", session, "den", "gate", "--", "x"])
+        .spawn()
+        .unwrap();
+    // The command line is only the script's once the shell has exec'd.
+    let cmdline = format!("/proc/{}/cmdline", child.id());
+    for _ in 0..200 {
+        let raw = std::fs::read(&cmdline).unwrap_or_default();
+        if raw.windows(session.len()).any(|w| w == session.as_bytes()) {
+            return child;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().ok();
+    let _ = child.wait();
+    panic!("the fake zmx attach never showed its command line");
+}
+
+/// Waits for `child` to exit, killing it and failing if it does not: a
+/// regression must fail the test, not hang it.
+pub(crate) fn exit_within(child: &mut std::process::Child, secs: u64) -> std::process::ExitStatus {
+    for _ in 0..secs * 20 {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    child.kill().ok();
+    let _ = child.wait();
+    panic!("the process was not ended");
+}
+
+/// A client screen's tab: the `zmx attach` its ssh turned into, with the
+/// reverse-forwarded route in the command that started it.
+pub(crate) fn fake_client_tab(session: &str, client: &str, route: &str) -> std::process::Child {
+    let dir = crate::testutil::unique_dir("fake-client");
+    let script = dir.join("zmx");
+    std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "DEN_ROUTE={route} sh {} attach {session} den gate -- x",
+            script.display()
+        ))
+        .env("DEN_SESSION", session)
+        .env("DEN_CLIENT", client)
+        .spawn()
+        .unwrap();
+    let cmdline = format!("/proc/{}/cmdline", child.id());
+    for _ in 0..200 {
+        let raw = std::fs::read(&cmdline).unwrap_or_default();
+        if raw.windows(session.len()).any(|w| w == session.as_bytes()) {
+            return child;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.kill().ok();
+    let _ = child.wait();
+    panic!("the fake client tab never showed its command line");
+}
+
+#[derive(Default)]
+pub(crate) struct FakeClipboard {
+    pub(crate) writes: Mutex<Vec<crate::clipboard::Image>>,
+    pub(crate) feed: Mutex<Option<tokio::sync::mpsc::UnboundedSender<crate::clipboard::Image>>>,
+    pub(crate) broken: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl crate::clipboard::Clipboard for FakeClipboard {
+    async fn watch(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<crate::clipboard::Image>> {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        *self.feed.lock().unwrap() = Some(tx);
+        Some(rx)
+    }
+
+    async fn write(&self, image: &crate::clipboard::Image) -> Result<(), String> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("no clipboard".to_string());
+        }
+        self.writes.lock().unwrap().push(image.clone());
+        Ok(())
+    }
+}
+
+pub(crate) fn image(mime: &str, data: &[u8]) -> crate::clipboard::Image {
+    crate::clipboard::Image {
+        mime: mime.to_string(),
+        data: data.to_vec(),
+    }
+}
+
+pub(crate) async fn clipboard_daemon(
+    config: Config,
+    clipboard: Arc<FakeClipboard>,
+) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_deps(vec![], config, Some(clipboard)).await
+}
+
+pub(crate) const PING_VERSION_MARK: &str = "VERSION";
+
+pub(crate) const PING_RUNTIME_DIR_MARK: &str = "RUNTIME_DIR";
+
+pub(crate) const CONFIG_PATH_MARK: &str = "CONFIG_PATH";
+
+pub(crate) fn mask_value(text: &mut String, key: &str, mark: &str) {
+    let prefix = format!("\"{key}\": \"");
+    let Some(start) = text.find(&prefix) else {
+        return;
+    };
+    let start = start + prefix.len();
+    let end = start + text[start..].find('"').expect("a closing quote");
+    text.replace_range(start..end, mark);
+}
+
+pub(crate) fn ok_shape(label: &str, reply: &Reply) -> String {
+    let Reply::Ok(value) = reply else {
+        panic!("{label}: expected ok, got {reply:?}");
+    };
+    let mut text = serde_json::to_string_pretty(value).unwrap();
+    match label {
+        "config-reload" => mask_value(&mut text, "path", CONFIG_PATH_MARK),
+        "ping" => {
+            mask_value(&mut text, "version", PING_VERSION_MARK);
+            mask_value(&mut text, "runtime_dir", PING_RUNTIME_DIR_MARK);
+        }
+        _ => {}
+    }
+    format!("{label}\n{text}")
+}
+
+pub(crate) fn join_shapes(shapes: Vec<(&str, String)>) -> String {
+    shapes
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) const GOLDEN_REPLY_SHAPES: &str = r#"list
+[
+  {
+    "attached": true,
+    "created": 1700000000,
+    "display": "den",
+    "kind": "project",
+    "name": "abcd1234-den"
+  }
+]
+status-all
+{}
+status-one
+{
+  "session": "abcd1234-den",
+  "status": null
+}
+send
+{
+  "sent": true
+}
+capture
+{
+  "capture": "screen dump"
+}
+env
+{
+  "value": null
+}
+focus
+{
+  "host": null,
+  "session": "abcd1234-den"
+}
+attach
+{
+  "host": null,
+  "session": "abcd1234-den"
+}
+claim
+{
+  "claimed": "abcd1234-den"
+}
+kill
+{
+  "killed": [
+    "abcd1234-den"
+  ]
+}
+restore
+{
+  "errors": [],
+  "restored": [
+    "abcd1234-den"
+  ]
+}
+open-local
+{
+  "existing": false,
+  "session": "e44b16a9-proj"
+}
+config-reload
+{
+  "notes": [],
+  "path": "CONFIG_PATH"
+}
+remote-tab-gone
+{
+  "forgot": true
+}
+ping
+{
+  "backend": "fake",
+  "compositor": true,
+  "protocol_version": 1,
+  "runtime_dir": "RUNTIME_DIR",
+  "version": "VERSION"
+}
+open-remote-ssh
+{
+  "existing": false,
+  "mode": "ssh",
+  "session": "testhost/453a484a-den"
+}
+ssh-plain-new
+{
+  "existing": false,
+  "session": "testhost/ssh-testhost"
+}
+remote-argv
+{
+  "argv": [
+    "ssh",
+    "-t",
+    "-o",
+    "BatchMode=yes",
+    "-o",
+    "ConnectTimeout=5",
+    "-o",
+    "ServerAliveInterval=5",
+    "-o",
+    "ServerAliveCountMax=3",
+    "-o",
+    "ControlPath=none",
+    "--",
+    "testhost",
+    "env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den"
+  ]
+}
+open-remote-project
+{
+  "attach": {
+    "argv": [
+      "den",
+      "remote-attach",
+      "testhost",
+      "abcd1234-den"
+    ]
+  },
+  "errors": [],
+  "session": "testhost/abcd1234-den",
+  "tabs": []
+}
+host-add
+{
+  "host": "panda@newhost.de",
+  "linger": true,
+  "registered": true,
+  "terminfo_pushed": true,
+  "warnings": [
+    "panda@newhost.de has no zmx and this machine has none to offer: sessions there will not survive your laptop (install zmx on both)"
+  ],
+  "zmx_note": "missing",
+  "zmx_pushed": false,
+  "zmx_version": null
+}
+tool
+{
+  "existing": false,
+  "session": "152fa4fd-x:shell"
+}
+attach-session
+{
+  "attach": {
+    "argv": [],
+    "env": [
+      "DEN_SESSION=abcd1234-den:yazi",
+      "DEN_PROJECT=abcd1234-den",
+      "DEN_KIND=tool",
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+    ],
+    "labels": [],
+    "session": "abcd1234-den:yazi"
+  },
+  "existing": true,
+  "session": "abcd1234-den:yazi"
+}
+clipboard
+{
+  "bytes": 2
+}
+ssh-attach-existing
+{
+  "attach": {
+    "argv": [],
+    "env": [
+      "DEN_SESSION=ssh-otherhost",
+      "DEN_KIND=ssh",
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+    ],
+    "labels": [],
+    "session": "ssh-otherhost"
+  },
+  "existing": true,
+  "hint": "otherhost is not registered: a plain `ssh` inside a zmx session, so it survives the window. `den host add otherhost` adds projects and tabs on this screen; `den open otherhost:<path>` mounts files instead",
+  "session": "ssh-otherhost"
+}
+ssh-attach-new
+{
+  "attach": {
+    "argv": [
+      "ssh",
+      "freshhost",
+      "uptime"
+    ],
+    "env": [
+      "DEN_SESSION=ssh-freshhost",
+      "DEN_KIND=ssh",
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+    ],
+    "labels": [
+      "kind=ssh",
+      "host=freshhost"
+    ],
+    "session": "ssh-freshhost"
+  },
+  "existing": false,
+  "hint": "freshhost is not registered: a plain `ssh` inside a zmx session, so it survives the window. `den host add freshhost` adds projects and tabs on this screen; `den open freshhost:<path>` mounts files instead",
+  "session": "ssh-freshhost"
+}
+ssh-den-mode
+{
+  "host": "testhost",
+  "mode": "den",
+  "projects": [
+    {
+      "attached": true,
+      "display": "den",
+      "name": "abcd1234-den",
+      "sessions": 1
+    }
+  ],
+  "shell": "ssh-testhost"
+}"#;

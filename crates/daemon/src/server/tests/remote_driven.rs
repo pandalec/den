@@ -1,0 +1,1281 @@
+use super::*;
+use crate::server::*;
+use crate::testutil::*;
+
+#[tokio::test]
+async fn opening_a_remote_project_adds_tabs_to_the_calling_terminals_window() {
+    let daemon = remote_daemon(vec![]).await;
+    put_host_table(
+        &daemon,
+        vec![
+            host_session("abcd1234-den:yazi", 12, 0),
+            host_session("abcd1234-den", 10, 0),
+            host_session("abcd1234-den:lazygit", 11, 0),
+            host_session("ffff0000-other", 9, 0),
+        ],
+    )
+    .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::OpenRemoteProject {
+            host: "testhost".to_string(),
+            project: "abcd1234-den".to_string(),
+            surface: Some("0xabc".to_string()),
+        },
+    )
+    .await
+    else {
+        panic!("open failed");
+    };
+    assert_eq!(
+        value["attach"]["argv"],
+        serde_json::json!(["den", "remote-attach", "testhost", "abcd1234-den"])
+    );
+    assert_eq!(
+        value["tabs"],
+        serde_json::json!(["abcd1234-den:lazygit", "abcd1234-den:yazi"])
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    for (argv, tool) in launches.iter().zip(["lazygit", "yazi"]) {
+        assert!(argv.contains(&"--surface-id=0xabc".to_string()), "{argv:?}");
+        assert!(argv.contains(&format!("abcd1234-den:{tool}")), "{argv:?}");
+        assert!(argv.contains(&"remote-attach".to_string()), "{argv:?}");
+        // Only names cross to the tab: no ssh, no command line of the host.
+        assert!(!argv.iter().any(|a| a == "ssh"), "{argv:?}");
+    }
+}
+
+#[tokio::test]
+async fn opening_a_remote_project_without_a_surface_opens_windows_not_tabs() {
+    let daemon = remote_daemon(vec![]).await;
+    put_host_table(
+        &daemon,
+        vec![
+            host_session("abcd1234-den", 10, 0),
+            host_session("abcd1234-den:yazi", 12, 0),
+        ],
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::OpenRemoteProject {
+            host: "testhost".to_string(),
+            project: "abcd1234-den".to_string(),
+            surface: None,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert!(!launches[0].iter().any(|a| a.starts_with("--surface-id")));
+}
+
+#[tokio::test]
+async fn opening_a_remote_project_refuses_unknown_hosts_projects_and_surfaces() {
+    let daemon = remote_daemon(vec![]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 0)]).await;
+    for (host, project, surface) in [
+        ("stranger", "abcd1234-den", None),
+        ("testhost", "ffff0000-none", None),
+        ("testhost", "abcd1234-den", Some("0x1; rm -rf ~")),
+    ] {
+        let reply = ask(
+            &daemon,
+            Request::OpenRemoteProject {
+                host: host.to_string(),
+                project: project.to_string(),
+                surface: surface.map(str::to_string),
+            },
+        )
+        .await;
+        assert!(
+            matches!(reply, Reply::Err(_)),
+            "{host} {project}: {reply:?}"
+        );
+    }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn remote_argv_registers_the_tabs_surface_and_builds_a_name_only_ssh() {
+    let daemon = remote_daemon(vec![]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den:yazi", 12, 0)]).await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: "abcd1234-den:yazi".to_string(),
+            surface: Some("0x77".to_string()),
+            pid: None,
+        },
+    )
+    .await
+    else {
+        panic!("remote-argv failed");
+    };
+    let argv: Vec<&str> = value["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(argv[0], "ssh");
+    assert!(argv.contains(&"-t"));
+    assert!(
+        argv.last()
+            .unwrap()
+            .ends_with("attach-session abcd1234-den:yazi")
+    );
+    assert_eq!(
+        daemon.remote_project_surface("testhost", "abcd1234-den"),
+        Some("0x77".to_string())
+    );
+    // Gone: the surface is forgotten.
+    let reply = ask(
+        &daemon,
+        Request::RemoteTabGone {
+            host: "testhost".to_string(),
+            session: "abcd1234-den:yazi".to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    assert_eq!(
+        daemon.remote_project_surface("testhost", "abcd1234-den"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
+    let daemon = remote_daemon(vec![]).await;
+    for (host, session, surface) in [
+        ("stranger", "abcd1234-den", None),
+        ("testhost", "../x", None),
+        ("testhost", "-oProxyCommand=x", None),
+        ("testhost", "abcd1234-den", Some("$(x)")),
+    ] {
+        let reply = ask(
+            &daemon,
+            Request::RemoteArgv {
+                host: host.to_string(),
+                session: session.to_string(),
+                surface: surface.map(str::to_string),
+                pid: None,
+            },
+        )
+        .await;
+        assert!(
+            matches!(reply, Reply::Err(_)),
+            "{host} {session}: {reply:?}"
+        );
+    }
+}
+
+// --- client screen: the reverse route ---
+
+#[tokio::test]
+async fn client_open_project_makes_a_window_and_remembers_the_project() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:nvim".to_string()],
+                from: None,
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(launches[0].contains(&"remote-attach".to_string()));
+    assert!(!launches[0].iter().any(|a| a == "ssh"));
+    drop(launches);
+    assert!(daemon.session_routes.is_opened("testhost", "abcd1234-den"));
+}
+
+#[tokio::test]
+async fn client_open_project_reuses_the_window_of_the_asking_tab() {
+    let daemon = remote_daemon(vec![]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den:neovim", 10, 0)]).await;
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: "ssh-desktop".to_string(),
+            surface: Some("0xabc".to_string()),
+            pid: None,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:neovim".to_string()],
+                from: Some("ssh-desktop".to_string()),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(
+        launches[0].contains(&"--surface-id=0xabc".to_string()),
+        "{launches:?}"
+    );
+    assert!(
+        !launches[0].contains(&"+new-window".to_string()),
+        "{launches:?}"
+    );
+    assert!(launches[0].contains(&"abcd1234-den:neovim".to_string()));
+}
+
+#[tokio::test]
+async fn client_open_project_asks_for_a_window_when_the_asking_tab_is_unknown() {
+    let daemon = remote_daemon_with_config(vec![], icon_config()).await;
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:neovim".to_string()],
+                from: Some("ssh-newproject-123".to_string()),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(
+        launches[0].contains(&"+new-window".to_string()),
+        "{launches:?}"
+    );
+    let title = launches[0]
+        .iter()
+        .find(|a| a.starts_with("--title="))
+        .expect("window title");
+    assert!(title.starts_with("--title=den:"), "{title}");
+    assert!(title.contains("\u{e7b5}  neovim"), "{title}");
+}
+
+#[tokio::test]
+async fn client_open_project_refuses_a_hostile_asking_tab() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            den_protocol::ClientRequest::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:neovim".to_string()],
+                from: Some("../x".to_string()),
+            },
+        )
+        .await;
+    assert!(reply.is_err(), "{reply:?}");
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn client_requests_cannot_name_other_hosts_projects_or_foreign_sessions() {
+    use den_protocol::ClientRequest as C;
+    let daemon = remote_daemon(vec![]).await;
+    // An unregistered host: nothing happens.
+    let r = daemon
+        .handle_client(
+            "stranger",
+            C::OpenProject {
+                project: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den".to_string()],
+                from: None,
+            },
+        )
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    // Members of another project, hostile names, too many, none.
+    for members in [
+        vec!["ffff0000-other".to_string()],
+        vec!["abcd1234-den:x/../y".to_string()],
+        vec!["abcd1234-den;rm".to_string()],
+        vec![],
+        (0..40).map(|i| format!("abcd1234-den:t{i}")).collect(),
+    ] {
+        let r = daemon
+            .handle_client(
+                "testhost",
+                C::OpenProject {
+                    project: "abcd1234-den".to_string(),
+                    members: members.clone(),
+                    from: None,
+                },
+            )
+            .await;
+        assert!(r.is_err(), "{members:?}: {r:?}");
+    }
+    // A tab for a project that was never opened from this host.
+    let r = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: "abcd1234-den:yazi".to_string(),
+            },
+        )
+        .await;
+    assert!(r.is_err(), "{r:?}");
+    // An opened project, but a session that is not its own.
+    client_open(&daemon, "abcd1234-den");
+    for session in ["ffff0000-other:yazi", "abcd1234-denx", "abcd1234-den:"] {
+        let r = daemon
+            .handle_client(
+                "testhost",
+                C::EnsureTab {
+                    project: "abcd1234-den".to_string(),
+                    session: session.to_string(),
+                },
+            )
+            .await;
+        assert!(r.is_err(), "{session:?}: {r:?}");
+    }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_tab_that_is_on_screen_reopens_its_project_after_a_dend_restart() {
+    use den_protocol::ClientRequest as C;
+    // The upgrade restarts dend: the opened set and the tab table are empty
+    // while the tabs are still there, and their wrappers do not ask again.
+    let daemon = remote_daemon(vec![]).await;
+    let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: "abcd1234-den:yazi".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(
+        daemon.remote_session_surface("testhost", "abcd1234-den:neovim"),
+        Some("0xabc123".to_string()),
+        "the wrapper's own surface is known again"
+    );
+}
+
+#[tokio::test]
+async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
+    use den_protocol::ClientRequest as C;
+    let daemon = remote_daemon(vec![]).await;
+    let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: "abcd1234-den:neovim".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(!daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn client_ensure_tab_opens_a_tab_in_the_projects_window_and_focus_brings_it_forward() {
+    use den_protocol::ClientRequest as C;
+    let daemon = remote_daemon(vec![]).await;
+    client_open(&daemon, "abcd1234-den");
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await;
+    let r = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    assert!(r.is_ok(), "{r:?}");
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches[0].contains(&"--surface-id=0x5".to_string()),
+            "{launches:?}"
+        );
+        assert!(launches[0].contains(&"abcd1234-den:lazygit".to_string()));
+    }
+    // The tab of nvim is brought forward from its own registered surface.
+    let r = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: "abcd1234-den:nvim".to_string(),
+            },
+        )
+        .await;
+    assert!(r.is_ok(), "{r:?}");
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches[1].iter().any(|a| a.contains("present-surface"))
+                || launches[1].iter().any(|a| a.contains("0x5")),
+            "{:?}",
+            launches[1]
+        );
+    }
+    // No tab of a session that never registered one.
+    let r = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: "abcd1234-den:yazi".to_string(),
+            },
+        )
+        .await;
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[tokio::test]
+async fn a_routed_tool_is_drawn_on_the_client_screen_not_here() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    let (route, seen) = fake_route("route-tool").await;
+    daemon.bind_route(&project, route).await;
+
+    let reply = routed_tool_request(&daemon, &project, &project).await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let request: den_protocol::ClientRequest = serde_json::from_str(&seen[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::EnsureTab {
+            project: project.clone(),
+            session: format!("{project}:lazygit"),
+        }
+    );
+    // Nothing was drawn on this machine.
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    // And only a name crossed: the host keeps the command for itself.
+    assert!(!seen[0].contains("lazygit\"]"), "{seen:?}");
+    let Reply::Ok(attach) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: format!("{project}:lazygit"),
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("attach-session failed");
+    };
+    assert_eq!(attach["attach"]["argv"], serde_json::json!(["lazygit"]));
+}
+
+#[tokio::test]
+async fn a_tool_whose_screen_has_nothing_of_the_project_is_drawn_here() {
+    // The client screen answers "not open from ... here": its dend restarted
+    // and no tab of the project is left there. The user asked for a tool in
+    // this session, so it opens on this screen instead of failing.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    let (route, seen) = fake_route_saying(
+        "route-lost-project",
+        "{\"err\":{\"code\":\"not-found\",\"message\":\"project is not open from testhost here\"}}",
+    )
+    .await;
+    daemon.bind_route(&project, route).await;
+
+    let reply = routed_tool_request(&daemon, &project, &project).await;
+    assert_eq!(seen.lock().unwrap().len(), 1, "the screen was asked first");
+    match reply {
+        // The refusal was not passed on: the tool ran here, where this dend
+        // has no window for the project yet (its own error, not the client's).
+        Reply::Err(error) => {
+            assert_eq!(
+                error.code,
+                den_protocol::ErrorCode::SpawnFailed,
+                "{error:?}"
+            );
+            assert!(error.message.contains("den open first"), "{error:?}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_routed_tool_that_is_already_attached_is_only_focused() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = naming::tool_name(&project, "lazygit");
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master, session(&tool, 1)], Box::new(|_| {})).await;
+    let (route, seen) = fake_route("route-focus").await;
+    daemon.bind_route(&project, route).await;
+    let reply = routed_tool_request(&daemon, &project, &project).await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::FocusTab { session: tool }
+    );
+}
+
+#[tokio::test]
+async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    daemon
+        .bind_route(&project, "/nonexistent/den/route.sock".to_string())
+        .await;
+    let reply = routed_tool_request(&daemon, &project, &project).await;
+    // The local path answers (it has no window to add a tab to here, which
+    // is an error of its own); what matters is the route is gone.
+    let _ = reply;
+    assert!(daemon.session_routes.routes_empty().await);
+}
+
+#[tokio::test]
+async fn a_caller_without_a_route_is_handled_as_if_it_were_not_routed() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let daemon = test_daemon(vec![session(&project, 1)], Box::new(|_| {})).await;
+    let routed = routed_tool_request(&daemon, "nobody", &project).await;
+    let plain = ask(
+        &daemon,
+        Request::Tool {
+            name: "lazygit".to_string(),
+            dir: Some("/home/p/x".to_string()),
+            project: Some(project.clone()),
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert_eq!(routed, plain);
+}
+
+#[tokio::test]
+async fn a_routed_open_of_a_new_project_plans_its_sessions_and_hands_them_to_the_client() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let (route, seen) = fake_route("route-open").await;
+    daemon.bind_route("shell", route).await;
+    let reply = ask(
+        &daemon,
+        Request::Routed {
+            from: "shell".to_string(),
+            request: Box::new(Request::Open {
+                dir: Some("/home/p/newproj".to_string()),
+                cmd: vec![],
+                attach: false,
+                mode: None,
+                reopen: false,
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let name = naming::project_name(std::path::Path::new("/home/p/newproj"));
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    let den_protocol::ClientRequest::OpenProject {
+        project,
+        members,
+        from,
+    } = request
+    else {
+        panic!("expected open-project");
+    };
+    assert_eq!(project, name);
+    assert!(!members.is_empty());
+    assert_eq!(from, None, "an open that does not attach opens a window");
+    // Each planned member is created by the host's own attach-session.
+    let Reply::Ok(attach) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: members[0].clone(),
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("attach-session of a planned session failed");
+    };
+    assert_eq!(attach["existing"], false);
+    assert_eq!(attach["attach"]["dir"], "/home/p/newproj");
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_routed_open_that_attaches_names_the_asking_tab() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let (route, seen) = fake_route("route-open-attach").await;
+    daemon.bind_route("ssh-newproject-123", route).await;
+    let reply = ask(
+        &daemon,
+        Request::Routed {
+            from: "ssh-newproject-123".to_string(),
+            request: Box::new(Request::Open {
+                dir: Some("/home/p/newproj".to_string()),
+                cmd: vec![],
+                attach: true,
+                mode: None,
+                reopen: false,
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::OpenProject {
+            project: naming::project_name(std::path::Path::new("/home/p/newproj")),
+            members: vec![naming::project_name(std::path::Path::new(
+                "/home/p/newproj"
+            ))],
+            from: Some("ssh-newproject-123".to_string()),
+        }
+    );
+}
+
+#[tokio::test]
+async fn opening_a_project_here_takes_it_back_from_the_client_screen() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    let (route, seen) = fake_route("route-back").await;
+    daemon.bind_route(&project, route).await;
+    daemon.take_back(&project).await;
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::Close {
+            project: project.clone()
+        }
+    );
+    assert!(daemon.session_routes.routes_empty().await);
+}
+
+#[tokio::test]
+async fn take_back_ends_the_client_attach_and_refuses_a_reconnect() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = format!("{project}:lazygit");
+    let mut master = session(&project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master, session(&tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(&tool);
+    let (route, _seen) = fake_route("route-end").await;
+    daemon
+        .attach_session(
+            &tool,
+            Some(route),
+            Some("notebook".to_string()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    // While the client views it, listings say where from.
+    let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
+    assert_eq!(viewed.get(&tool).map(String::as_str), Some("notebook"));
+
+    daemon.take_back(&project).await;
+
+    // The host ended the attach itself, with the client never answering.
+    let status = exit_within(&mut attach, 5);
+    assert!(!status.success(), "the attach should have been signalled");
+    assert!(daemon.session_routes.viewers_empty().await);
+    assert!(
+        daemon
+            .viewed_from(&attached_names(&daemon).await)
+            .await
+            .is_empty()
+    );
+    // A tab of that screen that reconnects by itself is refused, with a
+    // code the wrapper does not retry.
+    let (again, _s) = fake_route("route-again").await;
+    let refused = daemon
+        .attach_session(&tool, Some(again.clone()), None, None)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::TakenOver);
+    assert_ne!(refused.exit_code(), 255);
+    // Opening the project afresh on that screen (its claim) lifts it.
+    let reply = ask(
+        &daemon,
+        Request::Claim {
+            project: project.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert!(
+        daemon
+            .attach_session(&tool, Some(again), None, None)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn tools_are_restored_here_right_after_a_take_over() {
+    // The client's attaches end asynchronously. The host must see its tool
+    // sessions free before it restores the project, or it skips every tool
+    // as "attached" and opens a single tab.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    *daemon.sessions.detach_after.lock().unwrap() = Some(0);
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-restore").await;
+    daemon
+        .attach_session(tool, Some(route), None, Some(attach.id()))
+        .await
+        .unwrap();
+    daemon.take_back("abcd1234-den").await;
+    exit_within(&mut attach, 5);
+    let (_, errors) = daemon.restore_members(None, "abcd1234-den").await;
+    assert!(errors.is_empty(), "{errors:?}");
+    // One tab, for the tool: the project's own session gets none.
+    let launches = daemon.sessions.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert!(
+        launches[0].iter().any(|a| a.contains("lazygit")),
+        "{launches:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_the_host_draws_again_lifts_the_take_over() {
+    // After a take-over, `n` or `den tool` on the client screen makes the
+    // host open tabs there: those must not be refused.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = naming::tool_name(&project, "lazygit");
+    let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
+    daemon.session_routes.mark_taken_back(&project).await;
+    let (route, _seen) = fake_route("route-lift").await;
+    daemon
+        .send_route(
+            &route,
+            &den_protocol::ClientRequest::EnsureTab {
+                project: project.clone(),
+                session: tool.clone(),
+            },
+        )
+        .await
+        .ok();
+    assert!(daemon.session_routes.taken_back_empty().await);
+    assert!(
+        daemon
+            .attach_session(&tool, Some("/run/x/r.sock".to_string()), None, None)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn focusing_a_session_a_client_views_takes_the_project_back() {
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-focus").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.to_string(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    exit_within(&mut attach, 5);
+    assert!(!daemon.has_viewers("abcd1234-den").await);
+}
+
+#[tokio::test]
+async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
+    // An upgrade restarts dend while the client's tabs keep their ssh: the
+    // listing has to name the screen that draws them, and the route has to
+    // come back, or images and routed requests have nowhere to go.
+    let project = "abcd1234-den";
+    let tool = "abcd1234-den:lazygit";
+    let mut master = session(project, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master, session(tool, 1)], Box::new(|_| {})).await;
+    let (route, _seen) = fake_route("route-restart").await;
+    let mut tab = fake_client_tab(tool, "notebook", &route);
+    assert!(
+        daemon
+            .viewed_from(&attached_names(&daemon).await)
+            .await
+            .is_empty()
+    );
+    daemon.recover_viewers().await;
+    let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
+    assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
+    assert_eq!(
+        daemon.session_routes.route(tool).await.as_deref(),
+        Some(route.as_str())
+    );
+    assert!(daemon.remote_owned(None, project).await);
+    tab.kill().unwrap();
+    let _ = tab.wait();
+}
+
+#[tokio::test]
+async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-recorded").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route.clone()),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let (other, _seen) = fake_route("route-scan").await;
+    let mut tab = fake_client_tab(tool, "elsewhere", &other);
+    daemon.recover_viewers().await;
+    let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
+    assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
+    assert_eq!(
+        daemon.session_routes.route(tool).await.as_deref(),
+        Some(route.as_str())
+    );
+    tab.kill().unwrap();
+    let _ = tab.wait();
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_viewer_whose_attach_is_gone_is_forgotten() {
+    // The client detached on its own: nothing marks the session as viewed
+    // any more, and the binding does not pile up.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-gone").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let local = attached_names(&daemon).await;
+    assert_eq!(daemon.viewed_from(&local).await.len(), 1);
+    attach.kill().unwrap();
+    let _ = attach.wait();
+    assert!(daemon.viewed_from(&local).await.is_empty());
+    assert!(daemon.session_routes.viewers_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
+}
+
+#[tokio::test]
+async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
+    // `attach_session` sweeps through this, and it has no attached list to
+    // pass: the sweep must not depend on one.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-sweep").await;
+    daemon
+        .attach_session(
+            tool,
+            Some(route),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(daemon.session_routes.viewer_count().await, 1);
+    attach.kill().unwrap();
+    let _ = attach.wait();
+    daemon.sweep_dead_viewers().await;
+    assert!(daemon.session_routes.viewers_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
+}
+
+#[tokio::test]
+async fn a_route_of_a_tab_still_attached_survives_a_restart() {
+    // `attach-session` hands the session to zmx, which keeps no DEN_ROUTE:
+    // after a restart the route is only in this dend's own notes.
+    let dir = crate::testutil::unique_dir("routes-restart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (route, seen) = fake_route("route-restart").await;
+    let before = remote_daemon(vec![]).await;
+    before.socket_dir.set(dir.clone()).unwrap();
+    before.bind_route("sess", route).await;
+
+    let after = remote_daemon(vec![]).await;
+    after.socket_dir.set(dir.clone()).unwrap();
+    after.recover_routes().await;
+    after.push_clipboard(&image("image/png", b"png")).await;
+    crate::testutil::eventually("the image went over the recovered route", || {
+        !seen.lock().unwrap().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_route_whose_socket_is_gone_is_forgotten() {
+    let dir = crate::testutil::unique_dir("routes-gone");
+    std::fs::create_dir_all(&dir).unwrap();
+    let gone = dir.join("nobody-listens.sock");
+    std::fs::write(
+        dir.join("den-routes"),
+        format!("sess\t{}\n", gone.display()),
+    )
+    .unwrap();
+    let daemon = remote_daemon(vec![]).await;
+    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.recover_routes().await;
+    assert!(daemon.session_routes.routes_empty().await);
+    assert_eq!(std::fs::read_to_string(dir.join("den-routes")).unwrap(), "");
+}
+
+#[tokio::test]
+async fn a_registered_host_has_its_client_socket_without_any_open() {
+    // A tab left open on that host keeps a route to this socket; a `den tool`
+    // inside it must not find a dead file after this dend restarted.
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("client-sockets");
+    std::fs::create_dir_all(&dir).unwrap();
+    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.bind_client_sockets().await;
+    let (path, listening) = daemon.client_socket_state("testhost").await;
+    let path = path.expect("a socket path");
+    assert!(path.starts_with(&dir), "bound outside the runtime dir");
+    assert!(path.exists(), "not bound");
+    assert!(listening, "nothing listens on {}", path.display());
+    daemon.bind_client_sockets().await;
+    assert_eq!(
+        daemon.session_routes.client_socket_count(),
+        1,
+        "bound twice"
+    );
+}
+
+#[tokio::test]
+async fn a_route_with_no_listener_counts_as_nothing_sent() {
+    let daemon = remote_daemon(vec![]).await;
+    let dead = crate::testutil::unique_dir("route-missing").join("nobody.sock");
+    let fail = daemon
+        .send_route_within(
+            &dead.display().to_string(),
+            &den_protocol::ClientRequest::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+    assert!(
+        matches!(
+            fail,
+            Err(crate::server::remote_driven::RouteFail::ConnectFailed(_))
+        ),
+        "a missing socket is retried, not reported: {fail:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_route_that_closes_without_answering_is_gone() {
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("route-closed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let fail = daemon
+        .send_route_within(
+            &path.display().to_string(),
+            &den_protocol::ClientRequest::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+            std::time::Duration::from_millis(200),
+        )
+        .await;
+    assert!(
+        matches!(
+            fail,
+            Err(crate::server::remote_driven::RouteFail::Dropped(_))
+        ),
+        "a closed route is gone, not slow: {fail:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_route_that_stays_silent_is_only_down() {
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("route-silent");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("route.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            std::mem::forget(stream);
+        }
+    });
+    let fail = daemon
+        .send_route_within(
+            &path.display().to_string(),
+            &den_protocol::ClientRequest::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+    assert!(
+        matches!(
+            fail,
+            Err(crate::server::remote_driven::RouteFail::NoReply(_))
+        ),
+        "a slow screen keeps its route: {fail:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_unanswered_route_does_not_take_the_project_from_its_own_screen() {
+    // `den focus` runs inside a tab shown on a client screen (den.nvim does
+    // it on every edit). A hiccup on that screen's route must neither draw
+    // on this screen nor take the project back from the screen asking.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tool_daemon(
+        vec![session("abcd1234-den", 1), session(tool, 1)],
+        "abcd1234-den",
+    )
+    .await;
+    let mut attach = fake_zmx_attach(tool);
+    let dead = crate::testutil::unique_dir("dead-route").join("nobody.sock");
+    daemon
+        .attach_session(
+            tool,
+            Some(dead.display().to_string()),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    for (request, drawn_on_the_route) in [
+        (
+            Request::Focus {
+                session: tool.to_string(),
+            },
+            true,
+        ),
+        (
+            Request::Restore {
+                project: Some("abcd1234-den".to_string()),
+            },
+            false,
+        ),
+    ] {
+        let reply = ask(
+            &daemon,
+            Request::Routed {
+                from: tool.to_string(),
+                request: Box::new(request),
+            },
+        )
+        .await;
+        if drawn_on_the_route {
+            let Reply::Err(error) = &reply else {
+                panic!("a viewed screen keeps its project: {reply:?}");
+            };
+            assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
+        } else {
+            assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+        }
+    }
+    assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
+    assert!(daemon.session_routes.taken_back_empty().await);
+    assert!(
+        daemon.has_viewers("abcd1234-den").await,
+        "the viewer was dropped"
+    );
+    assert!(
+        daemon.session_routes.route(tool).await.is_some(),
+        "the route was dropped"
+    );
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_reused_pid_is_not_signalled() {
+    // The recorded pid now belongs to another process (here: the viewer's
+    // start time no longer matches): it is not a viewer and is left alone.
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tool);
+    let (route, _seen) = fake_route("route-reuse").await;
+    daemon
+        .attach_session(tool, Some(route), None, Some(attach.id()))
+        .await
+        .unwrap();
+    daemon.session_routes.set_viewer_start(tool, Some(1)).await;
+    daemon.take_back("abcd1234-den").await;
+    assert!(
+        attach.try_wait().unwrap().is_none(),
+        "a reused pid was signalled"
+    );
+    attach.kill().unwrap();
+    let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_failed_open_keeps_the_take_over_mark() {
+    let tool = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    daemon.session_routes.mark_taken_back("abcd1234-den").await;
+    let dead = crate::testutil::unique_dir("dead-open").join("nobody.sock");
+    let sent = daemon
+        .send_route(
+            &dead.display().to_string(),
+            &den_protocol::ClientRequest::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: tool.to_string(),
+            },
+        )
+        .await;
+    assert!(sent.is_err());
+    assert!(daemon.session_routes.is_taken_back("abcd1234-den").await);
+}
+
+#[tokio::test]
+async fn take_back_signals_only_a_real_zmx_attach() {
+    // Pids are reused: a recorded pid that is some other process is left alone.
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let tool = format!("{project}:lazygit");
+    let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
+    let mut bystander = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let (route, _seen) = fake_route("route-bystander").await;
+    daemon
+        .attach_session(&tool, Some(route), None, Some(bystander.id()))
+        .await
+        .unwrap();
+    daemon.take_back(&project).await;
+    assert!(
+        bystander.try_wait().unwrap().is_none(),
+        "bystander was killed"
+    );
+    bystander.kill().unwrap();
+    let _ = bystander.wait();
+}
+
+#[test]
+fn client_names_are_plain_host_names() {
+    use crate::server::remote_driven::clean_client;
+    assert_eq!(
+        clean_client(Some("notebook".into())).as_deref(),
+        Some("notebook")
+    );
+    assert_eq!(clean_client(Some("a b".into())), None);
+    assert_eq!(clean_client(Some("x;rm".into())), None);
+    assert_eq!(clean_client(Some(String::new())), None);
+    assert_eq!(clean_client(Some("x".repeat(65))), None);
+    assert_eq!(clean_client(None), None);
+}
+
+#[tokio::test]
+async fn a_host_cannot_open_more_than_its_budget_of_tabs_per_minute() {
+    use den_protocol::ClientRequest as C;
+    let daemon = remote_daemon(vec![]).await;
+    client_open(&daemon, "abcd1234-den");
+    let mut refused = false;
+    for i in 0..70 {
+        let r = daemon
+            .handle_client(
+                "testhost",
+                C::EnsureTab {
+                    project: "abcd1234-den".to_string(),
+                    session: format!("abcd1234-den:t{i}"),
+                },
+            )
+            .await;
+        if r.is_err() {
+            refused = true;
+            assert!(i >= 60, "refused too early at {i}");
+            break;
+        }
+    }
+    assert!(refused, "no limit");
+    assert!(daemon.sessions.launches.lock().unwrap().len() <= 60);
+}
+
+#[tokio::test]
+async fn a_registered_tab_keeps_its_project_addressable_after_a_dend_restart() {
+    use den_protocol::ClientRequest as C;
+    let daemon = remote_daemon(vec![]).await;
+    // `opened` is empty (a fresh dend); a wrapper registers its tab.
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: "abcd1234-den:nvim".to_string(),
+            surface: Some("0x9".to_string()),
+            pid: None,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let r = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                project: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    assert!(r.is_ok(), "{r:?}");
+}

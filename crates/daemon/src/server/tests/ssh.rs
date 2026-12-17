@@ -1,0 +1,264 @@
+use super::*;
+use crate::server::*;
+use crate::testutil::*;
+
+#[tokio::test]
+async fn ssh_to_registered_host_creates_remote_session_not_local_wrap() {
+    let daemon = remote_daemon(vec![]).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"], "testhost/ssh-testhost");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert!(argv.contains(&"ssh".to_string()));
+    assert!(
+        argv.last()
+            .unwrap()
+            .ends_with("attach-session ssh-testhost"),
+        "remote attach command, got {:?}",
+        argv.last().unwrap()
+    );
+    assert!(!argv.iter().any(|a| a == "zmx"), "no local zmx wrap");
+}
+
+#[tokio::test]
+async fn ssh_creates_session_with_labels_and_env() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "pandale.de".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)));
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert!(argv.contains(&"zmx".to_string()));
+    assert!(argv.contains(&"attach".to_string()));
+    assert!(argv.contains(&"--labels".to_string()));
+    let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
+    assert!(argv[labels_idx + 1].starts_with("kind=ssh"));
+    assert!(argv.contains(&"ssh-pandale.de".to_string()));
+}
+
+#[tokio::test]
+async fn ssh_to_a_den_host_offers_its_projects_and_nothing_else() {
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    put_host_table(
+        &daemon,
+        vec![
+            host_session("abcd1234-den", 10, 1),
+            host_session("abcd1234-den:yazi", 11, 0),
+            host_session("ssh-other", 5, 0),
+            host_session("scratch", 6, 0),
+        ],
+    )
+    .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["mode"], "den");
+    let projects = value["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    assert_eq!(projects[0]["name"], "abcd1234-den");
+    assert_eq!(projects[0]["attached"], true);
+    assert_eq!(projects[0]["sessions"], 2);
+}
+
+#[tokio::test]
+async fn ssh_to_a_host_never_polled_still_offers_its_projects() {
+    // `den ssh` right after `den host add` beats the poller's first pass; a
+    // table with no entry for the host is "not known yet", not "no projects".
+    let daemon = remote_daemon(vec![
+        ("ping --json", ok_output(&ping_json(true))),
+        (
+            "zmx",
+            ok_output(
+                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=project\tdir=/home/p\n",
+            ),
+        ),
+    ])
+    .await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["mode"], "den");
+    let projects = value["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1, "{projects:?}");
+    assert_eq!(projects[0]["name"], "abcd1234-den");
+    assert_eq!(projects[0]["sessions"], 1);
+}
+
+#[tokio::test]
+async fn ssh_to_an_unregistered_host_attaches_in_the_callers_terminal() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "otherhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: true,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["session"], "ssh-otherhost");
+    assert_eq!(value["existing"], false);
+    assert_eq!(value["attach"]["session"], "ssh-otherhost");
+    assert_eq!(
+        value["attach"]["argv"],
+        serde_json::json!(["ssh", "otherhost"])
+    );
+    let labels = value["attach"]["labels"].to_string();
+    assert!(labels.contains("kind=ssh"), "{labels}");
+    let hint = value["hint"].as_str().unwrap();
+    assert!(hint.contains("den host add otherhost"), "{hint}");
+    assert!(hint.contains("den open otherhost:<path>"), "{hint}");
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "the terminal takes it, no window"
+    );
+}
+
+#[tokio::test]
+async fn ssh_to_an_unregistered_host_attaches_an_existing_shell_without_a_command() {
+    let daemon = test_daemon(vec![session("ssh-otherhost", 0)], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "otherhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: true,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["attach"]["session"], "ssh-otherhost");
+    assert_eq!(value["attach"]["argv"], serde_json::json!([]));
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn ssh_to_an_unregistered_host_opens_a_window_without_a_terminal() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "otherhost".to_string(),
+            args: vec![],
+            plain: true,
+            attach: false,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert!(value.get("attach").is_none(), "{value}");
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_asked() {
+    // No den on the host (the probe command fails).
+    let daemon = remote_daemon(vec![("ping --json", fail_output("den: not found"))]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
+    let req = |plain| Request::Ssh {
+        host: "testhost".to_string(),
+        args: vec![],
+        plain,
+        attach: false,
+    };
+    let reply = ask(&daemon, req(false)).await;
+    assert!(
+        !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
+        "{reply:?}"
+    );
+    // den, but no projects to pick from: a shell that keeps its route.
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    let Reply::Ok(value) = ask(&daemon, req(false)).await else {
+        panic!("ssh failed");
+    };
+    assert_eq!(value["mode"], "den");
+    assert_eq!(value["projects"], serde_json::json!([]));
+    assert_eq!(value["shell"], "ssh-testhost");
+    // den without a compositor: not remote-driven yet.
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(false)))]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
+    let reply = ask(&daemon, req(false)).await;
+    assert!(
+        !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
+        "{reply:?}"
+    );
+    // --plain-style request.
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
+    let reply = ask(&daemon, req(true)).await;
+    assert!(
+        !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
+        "{reply:?}"
+    );
+}
+
+#[tokio::test]
+async fn ssh_on_an_unregistered_host_says_how_to_register_it() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::Ssh {
+            host: "stranger.example".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await
+    else {
+        panic!("ssh failed");
+    };
+    assert!(value["hint"].as_str().unwrap().contains("den host add"));
+}
