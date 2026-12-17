@@ -1,28 +1,154 @@
-//! Windows and tabs: spawning, restoring, attaching and focusing them.
-
 use super::*;
+use crate::config::AutostartTool;
+
+enum RestorePlan<'a> {
+    Members,
+    Autostart {
+        first: &'a AutostartTool,
+        dir: &'a Path,
+    },
+    Launcher {
+        dir: &'a Path,
+    },
+}
+
+fn restore_plan<'a>(
+    project: &str,
+    members: &[ZmxSession],
+    dir: Option<&'a Path>,
+    autostart: &'a [AutostartTool],
+) -> Result<RestorePlan<'a>, ApiError> {
+    if !members.is_empty() {
+        return Ok(RestorePlan::Members);
+    }
+    let Some(dir) = dir else {
+        // Nothing of the project is left to read its directory from, and
+        // the autostart placeholders ({dir}, {hash}) need the real one: the
+        // project name must not stand in for it.
+        return Err(ApiError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "project {project} has no sessions and its directory is unknown; \
+                 use `den open <dir>`"
+            ),
+        ));
+    };
+    Ok(match autostart.first() {
+        Some(first) => RestorePlan::Autostart { first, dir },
+        None => RestorePlan::Launcher { dir },
+    })
+}
+
+fn member_names(members: &[ZmxSession]) -> Vec<String> {
+    members.iter().map(|m| m.name.clone()).collect()
+}
+
+struct WindowSpawn<'a> {
+    address: &'a str,
+    display: &'a str,
+    icon: Option<&'a str>,
+    dir: Option<&'a Path>,
+    env: &'a [(String, String)],
+    command: &'a [String],
+    kind: WindowKind<'a>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum WindowKind<'a> {
+    Onto,
+    Own { session: &'a str },
+}
 
 impl<S: Sessions + 'static> Daemon<S> {
-    pub(super) async fn attach_window(&self, target: &Target) -> Result<(), ApiError> {
-        let session = &target.session;
-        let display = naming::project_display(session).to_string();
-        let address = target.address();
-        let token = self.registry.launch(&address).await?;
-        let title = crate::token::title_for(&token, &display);
-        let attach = match &target.host {
-            None => zmx_attach_argv(session, &[], &[], false),
-            Some(host) => {
-                let route = self.route_forward(host).await;
-                let clipboard = self.clipboard_forward(host).await;
-                crate::remote::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref())
+    async fn launch_window(&self, spawn: WindowSpawn<'_>) -> Result<(), ApiError> {
+        let WindowSpawn {
+            address,
+            display,
+            icon,
+            dir,
+            env,
+            command,
+            kind,
+        } = spawn;
+        let token = self.registry.launch(address).await?;
+        let tab = match icon {
+            Some(icon) => self
+                .config()
+                .tab_title
+                .title_with_icon(icon, display)
+                .unwrap_or_else(|| display.to_string()),
+            None => display.to_string(),
+        };
+        let title = crate::token::title_for(&token, &tab);
+        let terminal = crate::terminal::current();
+        let argv = match kind {
+            WindowKind::Onto => terminal.new_window_argv(Some(&title), dir, command),
+            WindowKind::Own { .. } => {
+                let mut wrapped = vec![
+                    "env".to_string(),
+                    format!("DEN_TITLE={title}"),
+                    format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
+                ];
+                wrapped.extend(env_args(env));
+                wrapped.extend(command.iter().cloned());
+                terminal.new_window_argv(None, dir, &wrapped)
             }
         };
-        let argv = crate::terminal::current().new_window_argv(Some(&title), None, &attach);
         self.sessions
-            .launch(&title, None, &[], &argv)
+            .launch(&title, dir, env, &argv)
             .await
             .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        if let WindowKind::Own { session } = kind
+            && !self.settle_local(&[(session.to_string(), true)]).await
+        {
+            tracing::warn!("session {session} is not listed yet; the next command may not see it");
+        }
         Ok(())
+    }
+
+    async fn attach_argv(&self, target: &Target) -> Vec<String> {
+        let session = &target.session;
+        match &target.host {
+            None => zmx_attach_argv(session, &[], &[], false),
+            Some(host) => self.remote_attach_argv(host, session, None, &[]).await,
+        }
+    }
+
+    async fn remote_attach_argv(
+        &self,
+        host: &str,
+        session: &str,
+        dir: Option<&str>,
+        cmd: &[String],
+    ) -> Vec<String> {
+        let route = self.route_forward(host).await;
+        let clipboard = self.clipboard_forward(host).await;
+        match dir {
+            None => crate::remote::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref()),
+            Some(dir) => crate::remote::ssh_open_tab_argv(
+                host,
+                dir,
+                session,
+                route.as_ref(),
+                clipboard.as_ref(),
+                cmd,
+            ),
+        }
+    }
+
+    pub(super) async fn attach_window(&self, target: &Target) -> Result<(), ApiError> {
+        let address = target.address();
+        let command = self.attach_argv(target).await;
+        self.launch_window(WindowSpawn {
+            address: &address,
+            display: naming::project_display(&target.session),
+            icon: None,
+            dir: None,
+            env: &[],
+            command: &command,
+            kind: WindowKind::Onto,
+        })
+        .await
     }
 
     pub(super) async fn launch_remote_window(
@@ -34,27 +160,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         cmd: &[String],
     ) -> Result<(), ApiError> {
         let address = format!("{host}/{session}");
-        let token = self.registry.launch(&address).await?;
-        let title = crate::token::title_for(&token, display);
-        let route = self.route_forward(host).await;
-        let clipboard = self.clipboard_forward(host).await;
-        let attach = match dir {
-            None => crate::remote::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref()),
-            Some(dir) => crate::remote::ssh_open_tab_argv(
-                host,
-                dir,
-                session,
-                route.as_ref(),
-                clipboard.as_ref(),
-                cmd,
-            ),
-        };
-        let argv = crate::terminal::current().new_window_argv(Some(&title), None, &attach);
-        self.sessions
-            .launch(&title, None, &[], &argv)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-        Ok(())
+        let command = self.remote_attach_argv(host, session, dir, cmd).await;
+        self.launch_window(WindowSpawn {
+            address: &address,
+            display,
+            icon: None,
+            dir: None,
+            env: &[],
+            command: &command,
+            kind: WindowKind::Onto,
+        })
+        .await
     }
 
     pub(super) async fn present_tool_tab(&self, session: &str) -> bool {
@@ -129,16 +245,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         } = *spawn;
         ensure_socket_parents(argv);
         let display = naming::project_display(project).to_string();
-        let token = self.registry.launch(project).await?;
-        let tab = match icon {
-            Some(icon) => self
-                .config()
-                .tab_title
-                .title_with_icon(icon, &display)
-                .unwrap_or_else(|| display.clone()),
-            None => display.clone(),
-        };
-        let title = crate::token::title_for(&token, &tab);
         let mut labels = Vec::new();
         if let Some(tool) = tool_name {
             labels.push(("kind".to_string(), "tool".to_string()));
@@ -151,30 +257,22 @@ impl<S: Sessions + 'static> Daemon<S> {
             .table
             .with(|table| table.local.iter().any(|s| s.name == session))
             .await;
-        let mut wrapped = vec![
-            "env".to_string(),
-            format!("DEN_TITLE={title}"),
-            format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
-        ];
-        wrapped.extend(env_args(&env_for(
-            session,
-            Some(project),
-            SessionKind::Tool,
-        )));
+        let mut command = Vec::new();
         if exists {
-            wrapped.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
+            command.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
         }
-        wrapped.extend(attach);
-        let argv = crate::terminal::current().new_window_argv(None, dir, &wrapped);
+        command.extend(attach);
         let env = env_for(session, Some(project), SessionKind::Tool);
-        self.sessions
-            .launch(&title, dir, &env, &argv)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-        if !self.settle_local(&[(session.to_string(), true)]).await {
-            tracing::warn!("session {session} is not listed yet; the next command may not see it");
-        }
-        Ok(())
+        self.launch_window(WindowSpawn {
+            address: project,
+            display: &display,
+            icon,
+            dir,
+            env: &env,
+            command: &command,
+            kind: WindowKind::Own { session },
+        })
+        .await
     }
 
     pub(super) fn project_members(&self, table: &Tables, project: &str) -> Vec<ZmxSession> {
@@ -207,147 +305,157 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Some(member) = members.iter().find(|m| self.is_attached(m))
             && self.present_tool_tab(&member.name).await
         {
-            return Ok((members.iter().map(|m| m.name.clone()).collect(), Vec::new()));
+            return Ok((member_names(&members), Vec::new()));
         }
+        let config = self.config();
+        let errors = match restore_plan(project, &members, dir, &config.project.autostart)? {
+            RestorePlan::Members => self.restore_member_windows(project, dir, &members).await,
+            RestorePlan::Autostart { first, dir } => {
+                self.restore_autostart_windows(project, dir, first).await?
+            }
+            RestorePlan::Launcher { dir } => {
+                self.restore_launcher_window(project, dir).await?;
+                Vec::new()
+            }
+        };
+        Ok((member_names(&members), errors))
+    }
+
+    async fn restore_member_windows(
+        &self,
+        project: &str,
+        dir: Option<&Path>,
+        members: &[ZmxSession],
+    ) -> Vec<String> {
         let mut errors = Vec::new();
-        match members.first() {
-            Some(first) => {
-                let first_name = first.name.clone();
-                let tool = first.labels.get("tool").cloned();
-                let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
-                let argv = match &tool {
-                    Some(t) => Self::tool_command(t),
-                    None => Vec::new(),
-                };
-                let cwd_buf = dir
-                    .map(|d| d.to_path_buf())
-                    .or_else(|| crate::sessions::table_cwd_path(first));
-                let cwd = cwd_buf.as_deref().map(Path::new);
-                // A restored mount project must keep naming its host, or it
-                // would look local and lose its mount on the next reconcile.
-                let extra = TabExtras {
-                    env: Vec::new(),
-                    labels: first
-                        .labels
-                        .get("host")
-                        .filter(|_| first.labels.get("mode").map(String::as_str) == Some("mount"))
-                        .map(|host| {
-                            vec![
-                                ("host".to_string(), host.clone()),
-                                ("mode".to_string(), "mount".to_string()),
-                            ]
-                        })
-                        .unwrap_or_default(),
-                };
-                if let Err(e) = self
-                    .spawn_project_window(
-                        project,
-                        &ProjectSpawn {
-                            session: &first_name,
-                            tool_name: tool.as_deref(),
-                            icon: icon.as_deref(),
-                            dir: cwd,
-                            argv: &argv,
-                            extra: &extra,
-                        },
-                    )
-                    .await
-                {
-                    errors.push(format!("{first_name}: {}", e.message));
-                }
-                for member in members.iter().skip(1) {
-                    if self.is_attached(member) {
-                        continue;
-                    }
-                    let display = member
-                        .labels
-                        .get("tool")
-                        .cloned()
-                        .unwrap_or_else(|| member.name.clone());
-                    let command = Self::tool_command(&display);
-                    if let Err(e) = self
-                        .create_tab(
-                            &Target::local(project.to_string()),
-                            &member.name,
-                            &display,
-                            None,
-                            &command,
-                            &TabExtras::default(),
-                        )
-                        .await
-                    {
-                        errors.push(format!("{}: {}", member.name, e.message));
-                    }
-                }
+        let Some(first) = members.first() else {
+            return errors;
+        };
+        let tool = first.labels.get("tool").cloned();
+        let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
+        let argv = match &tool {
+            Some(t) => Self::tool_command(t),
+            None => Vec::new(),
+        };
+        let cwd_buf = dir
+            .map(|d| d.to_path_buf())
+            .or_else(|| crate::sessions::table_cwd_path(first));
+        let cwd = cwd_buf.as_deref().map(Path::new);
+        // A restored mount project must keep naming its host, or it
+        // would look local and lose its mount on the next reconcile.
+        let extra = TabExtras {
+            env: Vec::new(),
+            labels: first
+                .labels
+                .get("host")
+                .filter(|_| first.labels.get("mode").map(String::as_str) == Some("mount"))
+                .map(|host| {
+                    vec![
+                        ("host".to_string(), host.clone()),
+                        ("mode".to_string(), "mount".to_string()),
+                    ]
+                })
+                .unwrap_or_default(),
+        };
+        if let Err(e) = self
+            .spawn_project_window(
+                project,
+                &ProjectSpawn {
+                    session: &first.name,
+                    tool_name: tool.as_deref(),
+                    icon: icon.as_deref(),
+                    dir: cwd,
+                    argv: &argv,
+                    extra: &extra,
+                },
+            )
+            .await
+        {
+            errors.push(format!("{}: {}", first.name, e.message));
+        }
+        for member in members.iter().skip(1) {
+            if self.is_attached(member) {
+                continue;
             }
-            None => {
-                // Nothing of the project is left to read its directory from,
-                // and the autostart placeholders ({dir}, {hash}) need the
-                // real one: the project name must not stand in for it.
-                let Some(dir) = dir else {
-                    return Err(ApiError::new(
-                        ErrorCode::InvalidArgument,
-                        format!(
-                            "project {project} has no sessions and its directory is unknown; \
-                             use `den open <dir>`"
-                        ),
-                    ));
-                };
-                let hash = naming::dir_hash(dir);
-                let config = self.config();
-                let autostart = &config.project.autostart;
-                match autostart.first() {
-                    Some(first) => {
-                        let session = naming::tool_name(project, &first.name);
-                        let argv = first.argv_for(dir, &hash);
-                        self.spawn_project_window(
-                            project,
-                            &ProjectSpawn {
-                                session: &session,
-                                tool_name: Some(&first.name),
-                                icon: Some(&first.name),
-                                dir: Some(dir),
-                                argv: &argv,
-                                extra: &TabExtras::default(),
-                            },
-                        )
-                        .await?;
-                        for tool in autostart.iter().skip(1) {
-                            let session = naming::tool_name(project, &tool.name);
-                            let argv = tool.argv_for(dir, &hash);
-                            if let Err(e) = self
-                                .create_tab(
-                                    &Target::local(project.to_string()),
-                                    &session,
-                                    &tool.name,
-                                    Some(dir),
-                                    &argv,
-                                    &TabExtras::default(),
-                                )
-                                .await
-                            {
-                                errors.push(format!("{}: {}", session, e.message));
-                            }
-                        }
-                    }
-                    None => {
-                        let display = naming::project_display(project).to_string();
-                        let command = self.config().launcher.command.words();
-                        let env = env_for(project, Some(project), SessionKind::Project);
-                        self.launch_session(
-                            project,
-                            &display,
-                            Some(dir),
-                            &[("kind".to_string(), "project".to_string())],
-                            env,
-                            &command,
-                        )
-                        .await?;
-                    }
-                }
+            let display = member
+                .labels
+                .get("tool")
+                .cloned()
+                .unwrap_or_else(|| member.name.clone());
+            let command = Self::tool_command(&display);
+            if let Err(e) = self
+                .create_tab(
+                    &Target::local(project.to_string()),
+                    &member.name,
+                    &display,
+                    None,
+                    &command,
+                    &TabExtras::default(),
+                )
+                .await
+            {
+                errors.push(format!("{}: {}", member.name, e.message));
             }
         }
-        Ok((members.iter().map(|m| m.name.clone()).collect(), errors))
+        errors
+    }
+
+    async fn restore_autostart_windows(
+        &self,
+        project: &str,
+        dir: &Path,
+        first: &AutostartTool,
+    ) -> Result<Vec<String>, ApiError> {
+        let hash = naming::dir_hash(dir);
+        let session = naming::tool_name(project, &first.name);
+        let argv = first.argv_for(dir, &hash);
+        self.spawn_project_window(
+            project,
+            &ProjectSpawn {
+                session: &session,
+                tool_name: Some(&first.name),
+                icon: Some(&first.name),
+                dir: Some(dir),
+                argv: &argv,
+                extra: &TabExtras::default(),
+            },
+        )
+        .await?;
+        let config = self.config();
+        let mut errors = Vec::new();
+        for tool in config.project.autostart.iter().skip(1) {
+            let session = naming::tool_name(project, &tool.name);
+            let argv = tool.argv_for(dir, &hash);
+            if let Err(e) = self
+                .create_tab(
+                    &Target::local(project.to_string()),
+                    &session,
+                    &tool.name,
+                    Some(dir),
+                    &argv,
+                    &TabExtras::default(),
+                )
+                .await
+            {
+                errors.push(format!("{session}: {}", e.message));
+            }
+        }
+        Ok(errors)
+    }
+
+    async fn restore_launcher_window(&self, project: &str, dir: &Path) -> Result<(), ApiError> {
+        let display = naming::project_display(project).to_string();
+        let command = self.config().launcher.command.words();
+        let env = env_for(project, Some(project), SessionKind::Project);
+        self.launch_session(
+            project,
+            &display,
+            Some(dir),
+            &[("kind".to_string(), "project".to_string())],
+            env,
+            &command,
+        )
+        .await
     }
 
     pub(super) async fn create_tab(
@@ -769,7 +877,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         env: Vec<(String, String)>,
         argv: &[String],
     ) -> Result<(), ApiError> {
-        let token = self.registry.launch(session).await?;
         let program = argv
             .first()
             .map(|a| {
@@ -779,28 +886,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .unwrap_or_else(|| a.clone())
             })
             .unwrap_or_default();
-        let tab = self
-            .config()
-            .tab_title
-            .title_with_icon(&program, display)
-            .unwrap_or_else(|| display.to_string());
-        let title = crate::token::title_for(&token, &tab);
-        let attach = zmx_attach_argv(session, labels, argv, true);
-        let mut wrapped = vec![
-            "env".to_string(),
-            format!("DEN_TITLE={title}"),
-            format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
-        ];
-        wrapped.extend(env_args(&env));
-        wrapped.extend(attach);
-        let ghostty = crate::terminal::current().new_window_argv(None, dir, &wrapped);
-        self.sessions
-            .launch(&title, dir, &env, &ghostty)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-        if !self.settle_local(&[(session.to_string(), true)]).await {
-            tracing::warn!("session {session} is not listed yet; the next command may not see it");
-        }
-        Ok(())
+        let command = zmx_attach_argv(session, labels, argv, true);
+        self.launch_window(WindowSpawn {
+            address: session,
+            display,
+            icon: Some(&program),
+            dir,
+            env: &env,
+            command: &command,
+            kind: WindowKind::Own { session },
+        })
+        .await
     }
 }

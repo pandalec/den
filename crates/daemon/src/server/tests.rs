@@ -3121,6 +3121,94 @@ async fn restore_reopens_project_and_its_tools() {
     assert!(launches[2].contains(&"abcd1234-den:vibe".to_string()));
 }
 
+fn starts_in(argv: &[String], dir: &Path) -> bool {
+    let dir = dir.display().to_string();
+    argv.iter()
+        .any(|a| *a == dir || a.ends_with(&format!("={dir}")))
+}
+
+#[tokio::test]
+async fn a_restore_of_members_puts_the_first_in_a_window_and_the_rest_in_tabs() {
+    let daemon = tool_daemon(
+        vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    let (restored, errors) = daemon
+        .restore_project("abcd1234-den", None)
+        .await
+        .expect("restore");
+    assert_eq!(
+        restored,
+        vec![
+            "abcd1234-den".to_string(),
+            "abcd1234-den:lazygit".to_string()
+        ]
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let launches = daemon.sessions.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+    assert_eq!(launches[0][1], "+new-window");
+    assert!(
+        launches[0].contains(&"abcd1234-den".to_string()),
+        "{launches:?}"
+    );
+    assert_eq!(launches[1][1], "+new-tab");
+    assert!(
+        launches[1].contains(&"abcd1234-den:lazygit".to_string()),
+        "{launches:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_without_members_opens_the_first_autostart_tool_here() {
+    let dir = Path::new("/home/p/x");
+    let project = naming::project_name(dir);
+    let mut config = Config::default();
+    config.project.autostart = vec![crate::config::AutostartTool {
+        name: "editor".to_string(),
+        cmd: "hx {dir}".into(),
+    }];
+    let daemon = tool_daemon_with_config(vec![], &project, config).await;
+    let (restored, errors) = daemon
+        .restore_project(&project, Some(dir))
+        .await
+        .expect("restore");
+    assert!(restored.is_empty(), "{restored:?}");
+    assert!(errors.is_empty(), "{errors:?}");
+    let launches = daemon.sessions.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0][1], "+new-window");
+    assert!(
+        launches[0].contains(&format!("{project}:editor")),
+        "{launches:?}"
+    );
+    assert!(launches[0].contains(&"hx".to_string()), "{launches:?}");
+    assert!(starts_in(&launches[0], dir), "{launches:?}");
+}
+
+#[tokio::test]
+async fn a_restore_without_members_or_autostart_opens_the_project_itself() {
+    let dir = Path::new("/home/p/x");
+    let project = naming::project_name(dir);
+    let daemon = tool_daemon_with_config(vec![], &project, Config::default()).await;
+    let (restored, errors) = daemon
+        .restore_project(&project, Some(dir))
+        .await
+        .expect("restore");
+    assert!(restored.is_empty(), "{restored:?}");
+    assert!(errors.is_empty(), "{errors:?}");
+    let launches = daemon.sessions.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0][1], "+new-window");
+    assert!(launches[0].contains(&project.to_string()), "{launches:?}");
+    assert!(launches[0].contains(&"nvim".to_string()), "{launches:?}");
+    assert!(starts_in(&launches[0], dir), "{launches:?}");
+}
+
 #[tokio::test]
 async fn set_table_auto_restores_detached_tools_when_project_attaches() {
     let daemon = tool_daemon(
