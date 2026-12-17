@@ -6,7 +6,7 @@
 //! environment (that value is absent, or a stale id of another screen): the
 //! tab wrapper `den remote-attach` registers its own.
 
-use super::handle::{check_host, local_dir, remote_error};
+use super::support::{check_host, local_dir, remote_error};
 use super::*;
 use crate::remote::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;

@@ -2,7 +2,7 @@
 //! sshfs mirror alive exactly as long as something works there, and reports
 //! the state of each mount.
 
-use super::handle::remote_error;
+use super::support::remote_error;
 use super::*;
 use crate::mount::{self, LEASE};
 use den_protocol::MountState;

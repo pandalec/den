@@ -26,15 +26,17 @@ use tokio::sync::{RwLock, watch};
 mod clipboard;
 mod handle;
 mod mounts;
+mod ops;
 mod remote_driven;
 mod resolve;
 mod socket;
+mod support;
 mod windows;
 
-use handle::{health_entry, unix_now};
 pub use socket::serve;
 #[cfg(test)]
 use socket::*;
+use support::{health_entry, unix_now};
 
 #[cfg(test)]
 mod tests;

@@ -331,6 +331,20 @@ pub enum SessionKind {
     Other,
 }
 
+impl SessionKind {
+    /// The word a `Request::List` filter carries, so the stringly form stops
+    /// crossing the wire. The names are the ones serde writes.
+    pub fn from_wire(word: &str) -> Option<Self> {
+        match word {
+            "project" => Some(Self::Project),
+            "tool" => Some(Self::Tool),
+            "ssh" => Some(Self::Ssh),
+            "other" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub name: String,
