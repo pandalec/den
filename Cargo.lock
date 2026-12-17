@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "den-cli"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "clap",
  "clap_complete",
@@ -251,7 +251,7 @@ dependencies = [
 
 [[package]]
 name = "den-daemon"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "async-trait",
  "den-protocol",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "den-protocol"
-version = "0.7.9"
+version = "0.7.10"
 dependencies = [
  "serde",
  "serde_json",
