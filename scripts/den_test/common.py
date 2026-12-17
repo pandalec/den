@@ -919,8 +919,9 @@ def write_report(cfg: Config, results: list[Result], plan: list[tuple[str, str]]
         handle.write(f"Version under test: {den_version}\n\n")
         handle.write(f"Modus: restart={int(cfg.restart)} remote={cfg.remote or 'none'} only={cfg.only or 'all'}\n\n")
         handle.write(
-            "Every case that ran ends with a screenshot of this screen, in `shots/`. A case "
-            "without one is not green: the runner records it as a failure.\n\n"
+            "Every step is photographed in `shots/<CASE>/`, and tesseract reads the screen "
+            "back: a step whose new text carries an error fails its case, unless the case "
+            "expects failures. The screen below is the last step of the case.\n\n"
         )
         handle.write("| case | result | screen |\n| --- | --- | --- |\n")
         for case_id, title in plan:
