@@ -6,8 +6,9 @@ use std::path::Path;
 
 /// Replaces `path` with `contents` atomically: the data is written and
 /// synced to a temp file in the same directory, then renamed over the
-/// target. A crash leaves either the old or the new file, never a
-/// truncated one. Missing parent directories are created.
+/// target, and the directory itself is synced. A crash leaves either the old
+/// or the new file, never a truncated one, and the rename survives a power
+/// loss. Missing parent directories are created.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
@@ -23,21 +24,37 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
         std::process::id()
     ));
     let result = (|| {
-        // Private from the first byte: state may name sessions and tokens.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)?;
+        let mut file = create_private_temp(&tmp)?;
         file.write_all(contents)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        std::fs::File::open(parent)?.sync_all()
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
     result
+}
+
+/// Creates the temp file, failing on anything already at that path: a
+/// leftover from a crashed write, but also a symlink someone planted there,
+/// which must be unlinked rather than written through.
+fn create_private_temp(tmp: &Path) -> std::io::Result<std::fs::File> {
+    let open = || {
+        // Private from the first byte: state may name sessions and tokens.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(tmp)
+    };
+    match open() {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            std::fs::remove_file(tmp)?;
+            open()
+        }
+        other => other,
+    }
 }
 
 /// Creates `dir` (and parents) when missing and makes `dir` itself owner-only.
@@ -81,6 +98,36 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(names, vec![std::ffi::OsString::from("state.json")]);
+    }
+
+    #[test]
+    fn a_leftover_temp_file_does_not_block_the_next_write() {
+        let dir = crate::testutil::unique_dir("fsutil-tmp");
+        let path = dir.join("state.json");
+        let temp = dir.join(format!(".state.json.tmp-{}", std::process::id()));
+        std::fs::write(&temp, "half a snapshot").unwrap();
+        write_atomic(&path, b"whole").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert!(!temp.exists(), "the temp file is left behind");
+    }
+
+    #[test]
+    fn a_symlink_at_the_temp_name_is_unlinked_not_written_through() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::testutil::unique_dir("fsutil-symlink");
+        let path = dir.join("state.json");
+        let outside = dir.join("target");
+        std::fs::write(&outside, "untouched").unwrap();
+        let temp = dir.join(format!(".state.json.tmp-{}", std::process::id()));
+        symlink(&outside, &temp).unwrap();
+
+        write_atomic(&path, b"whole").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"whole");
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "untouched",
+            "the write followed the symlink"
+        );
     }
 
     #[test]
