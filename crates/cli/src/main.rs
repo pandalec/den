@@ -765,45 +765,32 @@ fn run_pick_dir() -> std::process::ExitCode {
         .map(|d| d.strip_prefix(&format!("{home}/")).unwrap_or(d).to_string())
         .collect();
     dirs.sort();
-    let mut fzf = match std::process::Command::new("fzf")
-        .args([
+    let preview = format!("ls -A {home}/{{}}");
+    let picked = match fzf_pick(
+        &[
             "--multi",
             "--layout",
             "reverse",
             "--prompt",
             "new project> ",
-        ])
-        .arg("--preview")
-        .arg(format!("ls -A {home}/{{}}"))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(fzf) => fzf,
-        Err(_) => {
+            "--preview",
+            &preview,
+        ],
+        &dirs,
+    ) {
+        Ok(lines) => lines
+            .iter()
+            .map(|line| format!("{home}/{line}"))
+            .collect::<Vec<String>>(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("den: fzf not installed on this host (needed to pick a folder)");
             return std::process::ExitCode::FAILURE;
         }
-    };
-    {
-        let stdin = fzf.stdin.as_mut().expect("fzf stdin");
-        for dir in &dirs {
-            let _ = writeln!(stdin, "{dir}");
-        }
-    }
-    fzf.stdin = None;
-    let output = match fzf.wait_with_output() {
-        Ok(output) => output,
         Err(e) => {
             eprintln!("den: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
-    let picked: Vec<String> = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|l| !l.is_empty())
-        .map(|l| format!("{home}/{l}"))
-        .collect();
     let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
     let mut code = 0u8;
     for (i, dir) in picked.iter().enumerate() {
@@ -831,42 +818,57 @@ fn run_pick_dir() -> std::process::ExitCode {
 }
 
 /// The project picker of `den ssh` on a host that runs den: projects only.
+fn fzf_pick(args: &[&str], rows: &[String]) -> std::io::Result<Vec<String>> {
+    let mut child = std::process::Command::new("fzf")
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        for row in rows {
+            let _ = writeln!(stdin, "{row}");
+        }
+    }
+    let output = child.wait_with_output()?;
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 fn pick_project(projects: &[den_protocol::reply::RemoteProject]) -> Result<Option<String>, String> {
-    let mut fzf = std::process::Command::new("fzf")
-        .args([
+    let mut rows = vec![format!("{NEW_PROJECT}\t+ new project")];
+    for project in projects {
+        let state = if project.attached {
+            "attached"
+        } else {
+            "detached"
+        };
+        rows.push(format!(
+            "{}\t{}\t{state}\t{} sessions",
+            project.name, project.display, project.sessions
+        ));
+    }
+    let lines = fzf_pick(
+        &[
             "--delimiter",
             "\t",
             "--with-nth",
             "2..",
             "--layout",
             "reverse",
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|_| "den ssh: fzf not installed (needed to pick a project)".to_string())?;
-    {
-        let stdin = fzf.stdin.as_mut().expect("fzf stdin");
-        let _ = writeln!(stdin, "{NEW_PROJECT}\t+ new project");
-        for project in projects {
-            let state = if project.attached {
-                "attached"
-            } else {
-                "detached"
-            };
-            let _ = writeln!(
-                stdin,
-                "{}\t{}\t{state}\t{} sessions",
-                project.name, project.display, project.sessions
-            );
+        ],
+        &rows,
+    )
+    .map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            "den ssh: fzf not installed (needed to pick a project)".to_string()
         }
-    }
-    fzf.stdin = None;
-    let output = fzf.wait_with_output().map_err(|e| e.to_string())?;
-    let choice = String::from_utf8_lossy(&output.stdout);
-    Ok(choice
-        .lines()
-        .next()
+        _ => e.to_string(),
+    })?;
+    Ok(lines
+        .first()
         .and_then(|line| line.split('\t').next())
         .filter(|name| !name.is_empty())
         .map(str::to_string))
@@ -1458,41 +1460,35 @@ fn pick() -> Result<Option<Request>, String> {
     };
     let infos: Vec<den_protocol::SessionInfo> =
         serde_json::from_value(value).map_err(|e| e.to_string())?;
-    let mut fzf = match std::process::Command::new("fzf")
-        .arg("--delimiter")
-        .arg("\t")
-        .arg("--with-nth")
-        .arg("2..")
-        .arg("--layout")
-        .arg("reverse")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-    {
-        Ok(fzf) => fzf,
-        Err(_) => {
+    let rows: Vec<String> = infos
+        .iter()
+        .map(|info| format!("{}\t{}\t{}", info.name, info.display, state_label(info)))
+        .collect();
+    let lines = match fzf_pick(
+        &[
+            "--delimiter",
+            "\t",
+            "--with-nth",
+            "2..",
+            "--layout",
+            "reverse",
+        ],
+        &rows,
+    ) {
+        Ok(lines) => lines,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("den pick: fzf not installed");
             return Ok(None);
         }
+        Err(e) => return Err(e.to_string()),
     };
-    {
-        let stdin = fzf.stdin.as_mut().expect("fzf stdin");
-        for info in &infos {
-            let state = state_label(info);
-            let _ = writeln!(stdin, "{}\t{}\t{}", info.name, info.display, state);
-        }
-    }
-    fzf.stdin = None;
-    let output = fzf.wait_with_output().map_err(|e| e.to_string())?;
-    let choice = String::from_utf8_lossy(&output.stdout);
-    let name = choice
-        .lines()
-        .next()
+    let Some(name) = lines
+        .first()
         .and_then(|line| line.split('\t').next())
-        .unwrap_or("");
-    if name.is_empty() {
+        .filter(|name| !name.is_empty())
+    else {
         return Ok(None);
-    }
+    };
     Ok(Some(Request::Focus {
         session: name.to_string(),
     }))
