@@ -124,6 +124,27 @@ impl RouteFail {
             RouteFail::Api(error) => &error.message,
         }
     }
+
+    fn disposition(self, viewed: bool) -> Disposition {
+        match self {
+            RouteFail::Local => Disposition::AsLocal,
+            RouteFail::Api(error) if error.code == ErrorCode::NotFound && !viewed => {
+                Disposition::DrawHere
+            }
+            RouteFail::Api(error) => Disposition::Answer(error),
+            _ if viewed => Disposition::Refuse,
+            _ => Disposition::DrawHereAfterDropping,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) enum Disposition {
+    AsLocal,
+    DrawHere,
+    DrawHereAfterDropping,
+    Refuse,
+    Answer(ApiError),
 }
 
 impl From<ApiError> for RouteFail {
@@ -253,11 +274,89 @@ pub(super) fn member_name(session: &str, project: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(':') && rest.len() > 1)
 }
 
-/// One session name, nothing that could reach a path, option or terminal.
-/// `ssh-newproject-<digits>`: the tab `den ssh` opens to pick a new project.
-fn is_new_project_session(name: &str) -> bool {
-    name.strip_prefix("ssh-newproject-")
-        .is_some_and(|pid| !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()))
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum SessionTarget {
+    Ssh,
+    NewProject(u32),
+    Tool { project: String, tool: String },
+    Project,
+}
+
+impl SessionTarget {
+    pub(super) fn parse(name: &str) -> Self {
+        if let Some(pid) = new_project_pid(name) {
+            return SessionTarget::NewProject(pid);
+        }
+        if name.starts_with("ssh-") {
+            return SessionTarget::Ssh;
+        }
+        match name.rsplit_once(':') {
+            Some((project, tool)) => SessionTarget::Tool {
+                project: project.to_string(),
+                tool: tool.to_string(),
+            },
+            None => SessionTarget::Project,
+        }
+    }
+}
+
+fn new_project_pid(name: &str) -> Option<u32> {
+    let pid = name.strip_prefix("ssh-newproject-")?;
+    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(pid.parse().unwrap_or(u32::MAX))
+}
+
+fn shell_program() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| s.starts_with('/'))
+        .unwrap_or_else(|| "/bin/sh".to_string())
+}
+
+fn landing_attach_reply(session: &str, argv: Vec<String>) -> Reply {
+    let env = env_for(session, None, SessionKind::Ssh);
+    Reply::ok(serde_json::json!({
+        "session": session,
+        "existing": false,
+        "attach": {
+            "session": session,
+            "labels": ["kind=ssh"],
+            "argv": argv,
+            "env": env_args(&env),
+        },
+    }))
+}
+
+fn existing_attach_reply(session: &str, found: &ZmxSession) -> Reply {
+    let project = project_of(found);
+    let kind = naming::classify(&found.name, &found.labels, &found.cmd);
+    let env = env_for(session, Some(&project), kind);
+    Reply::ok(serde_json::json!({
+        "session": session,
+        "existing": true,
+        "attach": {
+            "session": session,
+            "labels": Vec::<String>::new(),
+            "argv": Vec::<String>::new(),
+            "env": env_args(&env),
+        },
+    }))
+}
+
+fn pending_attach_reply(session: &str, spec: PendingSpec) -> Reply {
+    Reply::ok(serde_json::json!({
+        "session": session,
+        "existing": false,
+        "attach": {
+            "session": session,
+            "dir": spec.dir.as_ref().map(|d| d.display().to_string()),
+            "labels": spec.labels,
+            "argv": spec.argv,
+            "env": env_args(&spec.env),
+        },
+    }))
 }
 
 pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
@@ -442,41 +541,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         peer_pid: Option<u32>,
     ) -> Result<Reply, ApiError> {
         check_session_name(session)?;
+        let target = SessionTarget::parse(session);
         if let Some(route) = route {
-            let root = session.split(':').next().unwrap_or(session);
-            if self.routes.is_taken_back(root).await {
-                // The tab of a screen that lost the project (it was opened
-                // here, or the link came back after a take-over): its
-                // wrapper ends instead of taking the session back.
-                return Err(ApiError::new(
-                    ErrorCode::TakenOver,
-                    format!(
-                        "{root} was opened on {}: open it again with den ssh",
-                        self.host_label()
-                    ),
-                ));
-            }
-            self.sweep_dead_viewers().await;
-            if self.routes.viewer_count().await >= MAX_VIEWERS {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidArgument,
-                    "too many sessions are viewed from client screens",
-                ));
-            }
-            self.bind_route(session, route.clone()).await;
-            self.routes
-                .add_viewer(
-                    session,
-                    Viewer {
-                        route,
-                        client: clean_client(client),
-                        pid: peer_pid,
-                        since: std::time::Instant::now(),
-                        start: peer_pid.and_then(proc_start),
-                    },
-                )
-                .await;
-            self.publish_session_updated(session);
+            self.register_viewer(session, route, client, peer_pid)
+                .await?;
         }
         if !self.exists(session).await
             && let Err(err) = self.refresh_local().await
@@ -487,69 +555,78 @@ impl<S: Sessions + 'static> Daemon<S> {
             .table
             .with(|table| table.local.iter().find(|s| s.name == session).cloned())
             .await;
-        if existing.is_none()
-            && let Some(spec) = self.take_pending(session)
-        {
-            return Ok(Reply::ok(serde_json::json!({
-                "session": session,
-                "existing": false,
-                "attach": {
-                    "session": session,
-                    "dir": spec.dir.as_ref().map(|d| d.display().to_string()),
-                    "labels": spec.labels,
-                    "argv": spec.argv,
-                    "env": env_args(&spec.env),
-                },
-            })));
-        }
         if let Some(found) = existing {
-            let project = project_of(&found);
-            let kind = naming::classify(&found.name, &found.labels, &found.cmd);
-            let env = env_for(session, Some(&project), kind);
-            return Ok(Reply::ok(serde_json::json!({
-                "session": session,
-                "existing": true,
-                "attach": {
-                    "session": session,
-                    "labels": Vec::<String>::new(),
-                    "argv": Vec::<String>::new(),
-                    "env": env_args(&env),
-                },
-            })));
+            return Ok(existing_attach_reply(session, &found));
         }
-        if session.starts_with("ssh-") {
-            // A plain shell on this machine (the `den ssh` landing session
-            // of a host with no project yet): a shell, nothing else.
-            let shell = std::env::var("SHELL")
-                .ok()
-                .filter(|s| s.starts_with('/'))
-                .unwrap_or_else(|| "/bin/sh".to_string());
-            let env = env_for(session, None, SessionKind::Ssh);
-            // The "new project" tab of `den ssh` (`ssh-newproject-<pid>`)
-            // runs the folder picker instead of a shell; the name picks a
-            // fixed built-in, never a command.
-            let argv = if is_new_project_session(session) {
-                vec!["den".to_string(), "pick-dir".to_string()]
-            } else {
-                vec![shell]
-            };
-            return Ok(Reply::ok(serde_json::json!({
-                "session": session,
-                "existing": false,
-                "attach": {
-                    "session": session,
-                    "labels": ["kind=ssh"],
-                    "argv": argv,
-                    "env": env_args(&env),
-                },
-            })));
+        if let Some(spec) = self.take_pending(session) {
+            return Ok(pending_attach_reply(session, spec));
         }
-        let Some((project, tool)) = session.rsplit_once(':') else {
-            return Err(ApiError::new(
+        match target {
+            SessionTarget::Ssh => Ok(landing_attach_reply(session, vec![shell_program()])),
+            SessionTarget::NewProject(_) => Ok(landing_attach_reply(
+                session,
+                vec!["den".to_string(), "pick-dir".to_string()],
+            )),
+            SessionTarget::Tool { project, tool } => {
+                self.new_tool_attach_reply(session, &project, &tool).await
+            }
+            SessionTarget::Project => Err(ApiError::new(
                 ErrorCode::NoSession,
                 format!("no session {session} here, and only tool sessions are created by name"),
+            )),
+        }
+    }
+
+    async fn register_viewer(
+        &self,
+        session: &str,
+        route: String,
+        client: Option<String>,
+        peer_pid: Option<u32>,
+    ) -> Result<(), ApiError> {
+        let root = session.split(':').next().unwrap_or(session);
+        if self.routes.is_taken_back(root).await {
+            // The tab of a screen that lost the project (it was opened
+            // here, or the link came back after a take-over): its
+            // wrapper ends instead of taking the session back.
+            return Err(ApiError::new(
+                ErrorCode::TakenOver,
+                format!(
+                    "{root} was opened on {}: open it again with den ssh",
+                    self.host_label()
+                ),
             ));
-        };
+        }
+        self.sweep_dead_viewers().await;
+        if self.routes.viewer_count().await >= MAX_VIEWERS {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "too many sessions are viewed from client screens",
+            ));
+        }
+        self.bind_route(session, route.clone()).await;
+        self.routes
+            .add_viewer(
+                session,
+                Viewer {
+                    route,
+                    client: clean_client(client),
+                    pid: peer_pid,
+                    since: std::time::Instant::now(),
+                    start: peer_pid.and_then(proc_start),
+                },
+            )
+            .await;
+        self.publish_session_updated(session);
+        Ok(())
+    }
+
+    async fn new_tool_attach_reply(
+        &self,
+        session: &str,
+        project: &str,
+        tool: &str,
+    ) -> Result<Reply, ApiError> {
         let project = self.known_project(project).await?;
         let members = self
             .table
@@ -1610,36 +1687,41 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         match routed {
             Ok(reply) => Ok(reply),
-            // The screen has nothing of this project (its tabs are gone, or
-            // its dend restarted before it took them back): while this
-            // session is not viewed from there, draw on this screen instead
-            // of failing the tool a user asked for.
-            Err(RouteFail::Api(error)) if error.code == ErrorCode::NotFound && !viewed => {
-                tracing::info!("route {route}: {} - drawing on this screen", error.message);
-                Box::pin(self.try_handle_as(request, true)).await
-            }
-            Err(RouteFail::Api(error)) => Err(error),
-            Err(RouteFail::Local) => Box::pin(self.try_handle_as(request, !viewed)).await,
-            Err(fail) if viewed => {
-                // The screen still shows this session, so the project stays
-                // with it: a notebook that wakes up must not find its tabs
-                // duplicated here. Only a retry can help, and that is done.
-                tracing::warn!(
-                    "route {route} did not answer ({}); nothing was changed",
-                    fail.reason()
-                );
-                Err(ApiError::new(
-                    ErrorCode::UnreachableHost,
-                    "the screen that shows this session did not answer; nothing was changed",
-                ))
-            }
             Err(fail) => {
-                tracing::warn!(
-                    "route {route} is unusable ({}); drawing on this screen",
-                    fail.reason()
-                );
-                self.drop_route(&route).await;
-                Box::pin(self.try_handle_as(request, true)).await
+                let reason = fail.reason().to_string();
+                match fail.disposition(viewed) {
+                    Disposition::Answer(error) => Err(error),
+                    Disposition::AsLocal => Box::pin(self.try_handle_as(request, !viewed)).await,
+                    // The screen has nothing of this project (its tabs are
+                    // gone, or its dend restarted before it took them back):
+                    // while this session is not viewed from there, draw on
+                    // this screen instead of failing the tool a user asked
+                    // for.
+                    Disposition::DrawHere => {
+                        tracing::info!("route {route}: {reason} - drawing on this screen");
+                        Box::pin(self.try_handle_as(request, true)).await
+                    }
+                    // The screen still shows this session, so the project
+                    // stays with it: a notebook that wakes up must not find
+                    // its tabs duplicated here. Only a retry can help, and
+                    // that is done.
+                    Disposition::Refuse => {
+                        tracing::warn!(
+                            "route {route} did not answer ({reason}); nothing was changed"
+                        );
+                        Err(ApiError::new(
+                            ErrorCode::UnreachableHost,
+                            "the screen that shows this session did not answer; nothing was changed",
+                        ))
+                    }
+                    Disposition::DrawHereAfterDropping => {
+                        tracing::warn!(
+                            "route {route} is unusable ({reason}); drawing on this screen"
+                        );
+                        self.drop_route(&route).await;
+                        Box::pin(self.try_handle_as(request, true)).await
+                    }
+                }
             }
         }
     }
@@ -2455,15 +2537,126 @@ mod tests {
 
     #[test]
     fn only_the_exact_new_project_name_runs_the_picker() {
-        assert!(is_new_project_session("ssh-newproject-4242"));
+        assert_eq!(
+            SessionTarget::parse("ssh-newproject-4242"),
+            SessionTarget::NewProject(4242)
+        );
         for other in [
             "ssh-newproject-",
             "ssh-newproject-12x",
             "ssh-newproject",
-            "ssh-desktop",
             "ssh-newproject-1:tool",
         ] {
-            assert!(!is_new_project_session(other), "{other:?}");
+            assert_ne!(
+                SessionTarget::parse(other),
+                SessionTarget::NewProject(1),
+                "{other:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ssh_name_is_the_landing_shell_of_a_host() {
+        assert_eq!(SessionTarget::parse("ssh-desktop"), SessionTarget::Ssh);
+    }
+
+    #[test]
+    fn a_new_project_name_is_the_picker_tab_of_that_pid() {
+        assert_eq!(
+            SessionTarget::parse("ssh-newproject-1:tool"),
+            SessionTarget::Ssh
+        );
+        assert_eq!(
+            SessionTarget::parse("ssh-newproject-4242"),
+            SessionTarget::NewProject(4242)
+        );
+    }
+
+    #[test]
+    fn a_name_with_a_colon_is_a_tool_of_that_project() {
+        assert_eq!(
+            SessionTarget::parse("abcd1234-den:lazygit"),
+            SessionTarget::Tool {
+                project: "abcd1234-den".to_string(),
+                tool: "lazygit".to_string(),
+            }
+        );
+        assert_eq!(
+            SessionTarget::parse("a:b:c"),
+            SessionTarget::Tool {
+                project: "a:b".to_string(),
+                tool: "c".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_bare_name_is_a_project_session() {
+        assert_eq!(SessionTarget::parse("abcd1234-den"), SessionTarget::Project);
+    }
+
+    #[test]
+    fn every_failed_route_has_one_disposition() {
+        fn not_found() -> RouteFail {
+            RouteFail::Api(ApiError::new(ErrorCode::NotFound, "no such session"))
+        }
+        let table: Vec<(RouteFail, bool, Disposition)> = vec![
+            (RouteFail::Local, true, Disposition::AsLocal),
+            (RouteFail::Local, false, Disposition::AsLocal),
+            (not_found(), false, Disposition::DrawHere),
+            (
+                not_found(),
+                true,
+                Disposition::Answer(ApiError::new(ErrorCode::NotFound, "no such session")),
+            ),
+            (
+                RouteFail::Api(ApiError::new(ErrorCode::Io, "boom")),
+                false,
+                Disposition::Answer(ApiError::new(ErrorCode::Io, "boom")),
+            ),
+            (
+                RouteFail::Api(ApiError::new(ErrorCode::Io, "boom")),
+                true,
+                Disposition::Answer(ApiError::new(ErrorCode::Io, "boom")),
+            ),
+            (
+                RouteFail::Unreachable("gone".to_string()),
+                true,
+                Disposition::Refuse,
+            ),
+            (
+                RouteFail::Gone("closed".to_string()),
+                true,
+                Disposition::Refuse,
+            ),
+            (
+                RouteFail::Down("timeout".to_string()),
+                true,
+                Disposition::Refuse,
+            ),
+            (
+                RouteFail::Unreachable("gone".to_string()),
+                false,
+                Disposition::DrawHereAfterDropping,
+            ),
+            (
+                RouteFail::Gone("closed".to_string()),
+                false,
+                Disposition::DrawHereAfterDropping,
+            ),
+            (
+                RouteFail::Down("timeout".to_string()),
+                false,
+                Disposition::DrawHereAfterDropping,
+            ),
+        ];
+        for (fail, viewed, want) in table {
+            let reason = fail.reason().to_string();
+            assert_eq!(
+                fail.disposition(viewed),
+                want,
+                "viewed={viewed} reason={reason}"
+            );
         }
     }
 
