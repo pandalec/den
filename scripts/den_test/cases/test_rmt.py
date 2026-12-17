@@ -466,6 +466,28 @@ def test_rmt_12_bare_server_install(run):
         isinstance(ping, dict) and "protocol_version" in ping,
         pong.text[:200],
     )
+    caps = ping.get("capabilities") if isinstance(ping, dict) else None
+    run.check(
+        "the server says what it can do instead of being asked twice",
+        isinstance(caps, int),
+        pong.text[:200],
+    )
+    caps = caps if isinstance(caps, int) else 0
+    run.check(
+        "a server without a compositor does not claim to draw",
+        not caps & 1,
+        f"capabilities {caps}",
+    )
+    run.check(
+        "the server has zmx and can run tool tabs",
+        bool(caps & 2) and bool(caps & 4),
+        f"capabilities {caps}",
+    )
+    run.check(
+        "the server names its architecture and its protocol range",
+        bool(ping.get("arch")) and ping.get("protocol_min") == 1,
+        pong.text[:200],
+    )
 
     removed = run.local.den("host", "remove", address)
     run.check(

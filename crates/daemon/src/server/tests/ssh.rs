@@ -23,6 +23,63 @@ async fn ssh_to_a_registered_host_that_runs_den_offers_its_projects() {
 }
 
 #[tokio::test]
+async fn a_host_that_says_it_has_no_zmx_is_a_plain_shell_with_a_reason() {
+    use den_protocol::Capabilities;
+    let caps = Capabilities::DRAW.union(Capabilities::USER_SESSION);
+    let daemon = remote_daemon(vec![(
+        "ping --json",
+        ok_output(&ping_json_caps(true, caps)),
+    )])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"], "ssh-testhost", "{value}");
+    let hint = value["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("has no zmx"), "{value}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        !launches[0].iter().any(|a| a.contains("attach-session")),
+        "a host that cannot keep a session must not get one: {:?}",
+        launches[0]
+    );
+}
+
+#[tokio::test]
+async fn a_peer_ahead_of_us_says_which_protocols_and_what_it_can_still_do() {
+    use den_protocol::Capabilities;
+    let ahead = ping_json_range(2, 3, Capabilities::DRAW.union(Capabilities::ZMX));
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ahead))]).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "testhost".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["session"], "ssh-testhost", "{value}");
+    let hint = value["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("protocol 2-3"), "{value}");
+    assert!(hint.contains("draw, zmx"), "{value}");
+}
+
+#[tokio::test]
 async fn ssh_to_a_registered_host_without_den_stays_a_plain_shell() {
     // No answer to `ping --json`: the host has no den (or none this machine
     // can drive), so nothing may run `den` there - that is the raw

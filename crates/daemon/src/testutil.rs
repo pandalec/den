@@ -814,6 +814,25 @@ pub(crate) fn ping_json(compositor: bool) -> String {
     )
 }
 
+/// What a den that announces its capabilities answers; `caps` are the raw
+/// bits, so a case can leave one out and see what den does about it.
+pub(crate) fn ping_json_caps(compositor: bool, caps: den_protocol::Capabilities) -> String {
+    format!(
+        "{{\"protocol_version\":{PROTOCOL_VERSION},\"protocol_min\":{},\"version\":\"x\",\"compositor\":{compositor},\"runtime_dir\":\"/run/user/1000\",\"capabilities\":{},\"arch\":\"{}\"}}",
+        den_protocol::PROTOCOL_MIN,
+        caps.0,
+        std::env::consts::ARCH
+    )
+}
+
+pub(crate) fn ping_json_range(min: u32, max: u32, caps: den_protocol::Capabilities) -> String {
+    format!(
+        "{{\"protocol_version\":{max},\"protocol_min\":{min},\"version\":\"x\",\"compositor\":false,\"runtime_dir\":\"/run/user/1000\",\"capabilities\":{},\"arch\":\"{}\"}}",
+        caps.0,
+        std::env::consts::ARCH
+    )
+}
+
 pub(crate) fn icon_config() -> Config {
     let mut config = Config::default();
     config.tab_title.mode = crate::config::TabTitleMode::Icon;
@@ -1018,6 +1037,16 @@ pub(crate) const PING_VERSION_MARK: &str = "VERSION";
 
 pub(crate) const PING_RUNTIME_DIR_MARK: &str = "RUNTIME_DIR";
 
+pub(crate) const PING_ARCH_MARK: &str = "ARCH";
+
+/// The bits depend on whether zmx is installed where the tests run, so the
+/// golden carries the marker and a unit test pins the bits themselves.
+pub(crate) const PING_CAPS_MARK: &str = "CAPS";
+
+fn capabilities_bits() -> u32 {
+    crate::caps::of_this_host(true).0
+}
+
 pub(crate) const CONFIG_PATH_MARK: &str = "CONFIG_PATH";
 
 pub(crate) fn mask_value(text: &mut String, key: &str, mark: &str) {
@@ -1062,6 +1091,11 @@ pub(crate) fn ok_shape(label: &str, reply: &Reply) -> String {
         "ping" => {
             mask_value(&mut text, "version", PING_VERSION_MARK);
             mask_value(&mut text, "runtime_dir", PING_RUNTIME_DIR_MARK);
+            mask_value(&mut text, "arch", PING_ARCH_MARK);
+            text = text.replace(
+                &format!("\"capabilities\": {}", capabilities_bits()),
+                &format!("\"capabilities\": {PING_CAPS_MARK}"),
+            );
         }
         "open-local" => mask_session_hash(&mut text, "session", "-proj"),
         "tool" => mask_session_hash(&mut text, "session", "-x:shell"),
@@ -1150,8 +1184,11 @@ remote-tab-gone
 }
 ping
 {
+  "arch": "ARCH",
   "backend": "fake",
+  "capabilities": CAPS,
   "compositor": true,
+  "protocol_min": 1,
   "protocol_version": 1,
   "runtime_dir": "RUNTIME_DIR",
   "version": "VERSION"

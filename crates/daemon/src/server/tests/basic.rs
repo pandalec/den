@@ -120,7 +120,17 @@ async fn ping_reports_protocol_version_and_compositor() {
         panic!("ping failed");
     };
     assert_eq!(value["protocol_version"], PROTOCOL_VERSION);
+    assert_eq!(value["protocol_min"], den_protocol::PROTOCOL_MIN);
     assert_eq!(value["compositor"], true);
+    assert_eq!(value["arch"], std::env::consts::ARCH);
+    let bits = value["capabilities"]
+        .as_u64()
+        .expect("capabilities as bits");
+    let caps = den_protocol::Capabilities(u32::try_from(bits).unwrap());
+    assert!(
+        caps.contains(den_protocol::Capabilities::DRAW),
+        "the fake backend draws, so the bit is set: {value}"
+    );
 }
 
 #[tokio::test]

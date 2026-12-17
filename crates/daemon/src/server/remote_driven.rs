@@ -409,11 +409,18 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) fn ping(&self) -> Reply {
         Reply::ok(den_protocol::reply::PingReply {
             protocol_version: PROTOCOL_VERSION,
+            protocol_min: den_protocol::PROTOCOL_MIN,
             version: env!("CARGO_PKG_VERSION").to_string(),
             backend: self.coupler.backend().to_string(),
             compositor: self.coupler.backend() != "none",
             runtime_dir: std::env::var("XDG_RUNTIME_DIR").ok(),
+            capabilities: Some(self.capabilities()),
+            arch: Some(std::env::consts::ARCH.to_string()),
         })
+    }
+
+    pub(super) fn capabilities(&self) -> den_protocol::Capabilities {
+        crate::caps::of_this_host(self.coupler.backend() != "none")
     }
 
     /// Whether `host` runs a compatible den, cached for a short while so a
@@ -521,10 +528,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                 return None;
             }
         };
-        if probe.protocol_version != PROTOCOL_VERSION {
+        if !probe.speaks_our_protocol() {
             tracing::info!(
                 "{host}: den speaks protocol {} (want {PROTOCOL_VERSION}); plain session",
-                probe.protocol_version
+                probe.protocol_range()
             );
             return None;
         }
@@ -887,7 +894,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn is_remote_driven(&self, host: &str) -> bool {
         matches!(
             self.probe_host(host).await,
-            Ok(Some(probe)) if probe.protocol_version == PROTOCOL_VERSION
+            Ok(Some(probe)) if probe.speaks_our_protocol()
         )
     }
 

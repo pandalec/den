@@ -1084,12 +1084,24 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
             }
         }
         Command::Ping { .. } => match serde_json::from_value::<PingReply>(value.clone()).ok() {
-            Some(reply) => println!(
-                "protocol {} - den {} - compositor {}",
-                reply.protocol_version,
-                reply.version,
-                if reply.compositor { "yes" } else { "no" }
-            ),
+            Some(reply) => {
+                let caps = reply
+                    .capabilities
+                    .map(|caps| caps.names().join(", "))
+                    .unwrap_or_else(|| "unknown (older den)".to_string());
+                println!(
+                    "protocol {} - den {} - compositor {} - caps {}{}",
+                    reply.protocol_version,
+                    reply.version,
+                    if reply.compositor { "yes" } else { "no" },
+                    if caps.is_empty() { "none" } else { &caps },
+                    reply
+                        .arch
+                        .as_deref()
+                        .map(|arch| format!(" - {arch}"))
+                        .unwrap_or_default()
+                )
+            }
             None => print_reply(reply, json),
         },
         Command::Focus { .. } | Command::Attach { .. } => {

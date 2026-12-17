@@ -78,7 +78,7 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
             "ping",
             &["ping"],
             concat!(
-                r#"{"backend":"niri","compositor":true,"protocol_version":1,"runtime_dir":null,"version":""#,
+                r#"{"arch":"x86_64","backend":"niri","capabilities":15,"compositor":true,"protocol_min":1,"protocol_version":1,"runtime_dir":null,"version":""#,
                 env!("CARGO_PKG_VERSION"),
                 r#""}"#
             ),
@@ -215,7 +215,7 @@ e44b16a9-proj already open
 ### ping
 code 0
 --stdout--
-protocol 1 - den VERSION - compositor yes
+protocol 1 - den VERSION - compositor yes - caps draw, zmx, tools, user-session - x86_64
 --stderr--
 ### focus
 code 0

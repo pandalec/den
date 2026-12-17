@@ -142,11 +142,21 @@ pub struct RemoteArgvReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PingReply {
     pub protocol_version: u32,
+    #[serde(default = "protocol_min_default")]
+    pub protocol_min: u32,
     pub version: String,
     pub backend: String,
     pub compositor: bool,
     #[serde(default)]
     pub runtime_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<crate::Capabilities>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arch: Option<String>,
+}
+
+fn protocol_min_default() -> u32 {
+    crate::PROTOCOL_MIN
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

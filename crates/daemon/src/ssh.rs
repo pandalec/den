@@ -666,24 +666,102 @@ pub fn ssh_open_tab_argv(
 /// What `den ping --json` on a host reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenProbe {
+    /// The newest protocol the peer speaks; `protocol_min` the oldest.
     pub protocol_version: u32,
+    pub protocol_min: u32,
     pub compositor: bool,
     /// The host dend's runtime directory (`XDG_RUNTIME_DIR` there), where
     /// the reverse route socket goes.
     pub runtime_dir: Option<String>,
+    /// Absent from a peer older than 0.8.1, which only said `compositor`.
+    pub capabilities: Option<den_protocol::Capabilities>,
+    pub arch: Option<String>,
+}
+
+impl DenProbe {
+    pub fn speaks_our_protocol(&self) -> bool {
+        den_protocol::protocol_negotiates(self.protocol_min, self.protocol_version)
+    }
+
+    fn known_capabilities(&self) -> den_protocol::Capabilities {
+        let draw = den_protocol::Capabilities::DRAW;
+        match self.capabilities {
+            Some(caps) => caps,
+            None if self.compositor => draw,
+            None => den_protocol::Capabilities::default(),
+        }
+    }
+
+    pub fn can_draw(&self) -> bool {
+        self.known_capabilities()
+            .contains(den_protocol::Capabilities::DRAW)
+    }
+
+    /// `None` for a peer too old to say: not knowing is not the same as no.
+    pub fn has_zmx(&self) -> Option<bool> {
+        self.capabilities
+            .map(|caps| caps.contains(den_protocol::Capabilities::ZMX))
+    }
+
+    pub fn can_run_tools(&self) -> Option<bool> {
+        self.capabilities
+            .map(|caps| caps.contains(den_protocol::Capabilities::TOOLS))
+    }
+
+    pub fn has_user_session(&self) -> Option<bool> {
+        self.capabilities
+            .map(|caps| caps.contains(den_protocol::Capabilities::USER_SESSION))
+    }
+
+    pub fn protocol_range(&self) -> String {
+        if self.protocol_min == self.protocol_version {
+            self.protocol_version.to_string()
+        } else {
+            format!("{}-{}", self.protocol_min, self.protocol_version)
+        }
+    }
+
+    pub fn capabilities_summary(&self) -> String {
+        let Some(caps) = self.capabilities else {
+            return "an older den that only says whether it draws".to_string();
+        };
+        let names = caps.names();
+        if names.is_empty() {
+            "nothing else".to_string()
+        } else {
+            names.join(", ")
+        }
+    }
 }
 
 /// Parses `den ping --json` output; `None` for anything else, so a host
 /// without den (or with an unrelated `den`) is never mistaken for one.
 pub fn parse_ping(output: &str) -> Option<DenProbe> {
     let value: serde_json::Value = serde_json::from_str(output.trim()).ok()?;
+    let protocol_version = u32::try_from(value.get("protocol_version")?.as_u64()?).ok()?;
     Some(DenProbe {
-        protocol_version: u32::try_from(value.get("protocol_version")?.as_u64()?).ok()?,
+        protocol_version,
+        protocol_min: value
+            .get("protocol_min")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|min| u32::try_from(min).ok())
+            .filter(|min| *min <= protocol_version)
+            .unwrap_or(protocol_version),
         compositor: value.get("compositor")?.as_bool()?,
         runtime_dir: value
             .get("runtime_dir")
             .and_then(|v| v.as_str())
             .filter(|d| d.starts_with('/') && !d.chars().any(char::is_control))
+            .map(str::to_string),
+        capabilities: value
+            .get("capabilities")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|bits| u32::try_from(bits).ok())
+            .map(den_protocol::Capabilities),
+        arch: value
+            .get("arch")
+            .and_then(|v| v.as_str())
+            .filter(|arch| !arch.is_empty() && !arch.chars().any(char::is_control))
             .map(str::to_string),
     })
 }
@@ -2719,6 +2797,53 @@ mod tests {
             argv.iter().any(|a| a == "StreamLocalBindUnlink=yes"),
             "a stale socket file would keep the second tab from binding: {argv:?}"
         );
+    }
+
+    #[test]
+    fn a_peer_that_only_says_it_draws_is_read_without_capabilities() {
+        let probe = parse_ping(
+            "{\"protocol_version\":1,\"compositor\":true,\"runtime_dir\":\"/run/user/1000\"}",
+        )
+        .unwrap();
+        assert_eq!(probe.protocol_min, 1);
+        assert!(probe.speaks_our_protocol());
+        assert!(probe.can_draw());
+        assert_eq!(probe.has_zmx(), None);
+        assert_eq!(probe.can_run_tools(), None);
+        assert!(probe.capabilities_summary().contains("older den"));
+    }
+
+    #[test]
+    fn announced_capabilities_are_what_the_caller_asks_about() {
+        use den_protocol::Capabilities;
+        let caps = Capabilities::DRAW.union(Capabilities::USER_SESSION);
+        let probe = parse_ping(&format!(
+            "{{\"protocol_version\":1,\"compositor\":true,\"capabilities\":{},\"arch\":\"aarch64\"}}",
+            caps.0
+        ))
+        .unwrap();
+        assert!(probe.can_draw());
+        assert_eq!(probe.has_zmx(), Some(false));
+        assert_eq!(probe.can_run_tools(), Some(false));
+        assert_eq!(probe.has_user_session(), Some(true));
+        assert_eq!(probe.arch.as_deref(), Some("aarch64"));
+        assert_eq!(probe.capabilities_summary(), "draw, user-session");
+    }
+
+    #[test]
+    fn a_protocol_range_decides_compatibility_not_equality() {
+        let ahead = parse_ping(
+            "{\"protocol_version\":3,\"protocol_min\":2,\"compositor\":false,\"capabilities\":2}",
+        )
+        .unwrap();
+        assert_eq!(ahead.protocol_range(), "2-3");
+        assert!(!ahead.speaks_our_protocol());
+        let spanning = parse_ping(
+            "{\"protocol_version\":2,\"protocol_min\":1,\"compositor\":false,\"capabilities\":2}",
+        )
+        .unwrap();
+        assert_eq!(spanning.protocol_range(), "1-2");
+        assert!(spanning.speaks_our_protocol());
     }
 
     #[test]

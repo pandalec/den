@@ -8,6 +8,48 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_MIN: u32 = 1;
+
+/// What a peer can actually do, so a caller never has to guess from a
+/// backend name or make a second call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Capabilities(pub u32);
+
+impl Capabilities {
+    pub const DRAW: Self = Self(1 << 0);
+    pub const ZMX: Self = Self(1 << 1);
+    pub const TOOLS: Self = Self(1 << 2);
+    pub const USER_SESSION: Self = Self(1 << 3);
+
+    const NAMED: [(Self, &'static str); 4] = [
+        (Self::DRAW, "draw"),
+        (Self::ZMX, "zmx"),
+        (Self::TOOLS, "tools"),
+        (Self::USER_SESSION, "user-session"),
+    ];
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub fn names(self) -> Vec<&'static str> {
+        Self::NAMED
+            .iter()
+            .filter(|(cap, _)| self.contains(*cap))
+            .map(|(_, name)| *name)
+            .collect()
+    }
+}
+
+/// Whether two announced protocol ranges share a version.
+pub fn protocol_negotiates(peer_min: u32, peer_max: u32) -> bool {
+    peer_min <= PROTOCOL_VERSION && PROTOCOL_MIN <= peer_max
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -599,6 +641,53 @@ pub fn normalize_dir(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capabilities_name_what_they_hold() {
+        let caps = Capabilities::DRAW.union(Capabilities::ZMX);
+        assert!(caps.contains(Capabilities::DRAW));
+        assert!(!caps.contains(Capabilities::TOOLS));
+        assert_eq!(caps.names(), vec!["draw", "zmx"]);
+        assert_eq!(Capabilities::default().names(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn a_reply_carries_capabilities_as_plain_bits() {
+        let reply = crate::reply::PingReply {
+            protocol_version: PROTOCOL_VERSION,
+            protocol_min: PROTOCOL_MIN,
+            version: "0.8.1".to_string(),
+            backend: "niri".to_string(),
+            compositor: true,
+            runtime_dir: None,
+            capabilities: Some(Capabilities::DRAW),
+            arch: Some("x86_64".to_string()),
+        };
+        let json = serde_json::to_value(&reply).unwrap();
+        assert_eq!(json["capabilities"], 1);
+        assert_eq!(json["protocol_min"], PROTOCOL_MIN);
+        let back: crate::reply::PingReply = serde_json::from_value(json).unwrap();
+        assert_eq!(back, reply);
+    }
+
+    #[test]
+    fn an_older_reply_still_parses_without_the_new_fields() {
+        let json = serde_json::json!({
+            "protocol_version": 1, "version": "0.8.0", "backend": "none", "compositor": false
+        });
+        let reply: crate::reply::PingReply = serde_json::from_value(json).unwrap();
+        assert_eq!(reply.protocol_min, PROTOCOL_MIN);
+        assert_eq!(reply.capabilities, None);
+        assert_eq!(reply.arch, None);
+    }
+
+    #[test]
+    fn protocol_ranges_overlap_or_they_do_not() {
+        assert!(protocol_negotiates(1, 1));
+        assert!(protocol_negotiates(1, 5));
+        assert!(!protocol_negotiates(2, 5));
+        assert!(!protocol_negotiates(1, 0));
+    }
 
     #[test]
     fn remote_dirs_split_only_on_a_host_prefix() {

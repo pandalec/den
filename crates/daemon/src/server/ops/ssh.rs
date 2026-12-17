@@ -28,12 +28,19 @@ pub(super) async fn run<S: Sessions + 'static>(
     // machine's protocol: anything else is a plain ssh shell, and saying why
     // beats starting a tab that dies with `env: ... no such file`.
     let shell_only = match &probe {
-        Some(Ok(Some(den))) if den.protocol_version == den_protocol::PROTOCOL_VERSION => None,
+        Some(Ok(Some(den))) if den.speaks_our_protocol() && den.has_zmx() != Some(false) => None,
+        Some(Ok(Some(den))) if den.speaks_our_protocol() => Some(format!(
+            "den on {host} has no zmx, so a tab there would not survive its window: `den host \
+             add {host}` installs it. This shell is a plain ssh, wrapped in zmx so it survives \
+             the window"
+        )),
         Some(Ok(Some(den))) => Some(format!(
-            "{host} runs den with protocol {}, this machine {}: upgrade the older one. This \
-             shell is a plain ssh, wrapped in zmx so it survives the window",
-            den.protocol_version,
-            den_protocol::PROTOCOL_VERSION
+            "{host} runs den with protocol {}, this machine {}: upgrade the older one. That \
+             den can still {}; this shell is a plain ssh, wrapped in zmx so it survives the \
+             window",
+            den.protocol_range(),
+            den_protocol::PROTOCOL_VERSION,
+            den.capabilities_summary()
         )),
         Some(Ok(None)) => Some(format!(
             "no den on {host}: `den host add {host}` installs it. This shell is a plain ssh, \

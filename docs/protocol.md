@@ -43,7 +43,7 @@ marked optional.
 | `config-reload` | -                                                                         | re-read `den.toml`                                                    |
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
-| `ping`          | -                                                                         | protocol version, den version, backend and whether that backend has a compositor (what `den ssh` asks a host) |
+| `ping`          | -                                                                         | the protocol range, den version, backend, architecture and what the host can do as a capability bitfield (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
 | `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote project; registers the tab's surface |
 | `remote-tab-gone` | `host`, `session`                                                       | a remote tab ended                                                    |
@@ -93,7 +93,7 @@ The payload of `ok` depends on the op:
 | `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`; each host carries `host`, `reachable`, `last_ok_unix`, `error`, `client_socket` and `client_socket_bound` (a listener answers there) |
 | `env`                 | `{"value"}`                                                                                                                        |
 | `clipboard`           | `{"bytes"}`                                                                                                                        |
-| `ping`                | `{"protocol_version", "version", "backend", "compositor", "runtime_dir"?}`; `compositor` is information, not a gate: a host with `"compositor": false` is driven like any other |
+| `ping`                | `{"protocol_version", "protocol_min", "version", "backend", "compositor", "runtime_dir"?, "capabilities"?, "arch"?}`; `protocol_min` and `protocol_version` are the oldest and newest version the peer speaks, so skew is a range overlap and not an equality. `capabilities` is the bitfield below, `arch` the machine it runs on. `compositor` and `backend` are left for display only: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
 | `remote-argv`         | `{"argv": [...]}`                                                                                                                  |
 | `open-remote-project` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
@@ -194,7 +194,27 @@ A client can rely on these rules:
    time can be older than a newly installed `den`. After an upgrade, restart
    dend.
 
-`PROTOCOL_VERSION` is 1 today.
+`PROTOCOL_VERSION` is 1 today; `PROTOCOL_MIN` is the oldest version this
+build still speaks. A peer announces both, and a caller takes them as a range:
+`protocol_negotiates(peer_min, peer_max)` is true when the ranges overlap. An
+equality check would call a peer that merely added fields incompatible.
+
+### Capabilities
+
+`ping` carries what the host can do as bits, so no caller has to infer it from
+a backend name or ask a second question:
+
+| bit | name           | set when                                                    |
+|-----|----------------|-------------------------------------------------------------|
+| 1   | `draw`         | the host has a compositor it can draw on                     |
+| 2   | `zmx`          | `zmx` is installed on the host                               |
+| 4   | `tools`        | the host can run a tool tab (zmx, so a session survives)      |
+| 8   | `user-session` | the host has a logged-in user session (`XDG_RUNTIME_DIR`)     |
+
+A den older than 0.8.1 sends no `capabilities`; a caller then knows only what
+`compositor` said, and `den ssh` reads that as "unknown" rather than as "no":
+it will not claim a host cannot run tools just because the host did not say
+so. The bits are the only way a caller decides; `backend` is never compared.
 
 ## Examples
 
@@ -226,8 +246,8 @@ A registered host that runs den can be used from this machine; its windows
 and tabs are drawn here. The host dend decides, this dend draws. The user
 view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 
-- `den ssh <host>` asks the host `ping`. A den that speaks this
-  `PROTOCOL_VERSION` answers; `ssh` then returns `"mode": "den"` and the
+- `den ssh <host>` asks the host `ping`. A den whose protocol range overlaps
+  this one answers; `ssh` then returns `"mode": "den"` and the
   client picks a project (or, with none, goes on with `shell`) and sends
   `open-remote-project`. `ping` also says whether the host has a compositor
   (`"compositor"`, and `"backend": "none"` when it has none): that is what
@@ -235,7 +255,9 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   session host without a compositor is driven exactly like a desktop, and it
   is the only party of the two that must never draw: `open`, `tool` and
   `focus` addressed to it, and any routed request whose screen does not
-  answer, fail with `unreachable-host` and change nothing.
+  answer, fail with `unreachable-host` and change nothing. A host that says it
+  has no `zmx` capability is given a plain shell with the reason, because a tab
+  there would die with its window.
 - The CLI then runs `den remote-attach <host> <session>` in the terminal: it
   asks `remote-argv` for the ssh argv on every (re)connect, registers its own
   surface (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped link
