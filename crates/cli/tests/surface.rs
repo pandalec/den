@@ -1,0 +1,329 @@
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn private_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("den-surface-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    dir
+}
+
+fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<()> {
+    let path = dir.join("den.sock");
+    let listener = UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(&mut reader, &mut line);
+        use std::io::Write;
+        let _ = stream.write_all(format!("{reply}\n").as_bytes());
+    })
+}
+
+fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
+    let out = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(args)
+        .env("XDG_RUNTIME_DIR", dir)
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_PROJECT")
+        .env_remove("DEN_ROUTE")
+        .env_remove("DEN_CLIENT")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code().expect("den exited on a signal"),
+    )
+}
+
+#[test]
+fn the_command_surface_and_its_text_output_are_unchanged() {
+    let cases: &[(&str, &[&str], &str)] = &[
+        (
+            "list",
+            &["list"],
+            r#"[{"attached":true,"created":1700000000,"display":"den","kind":"project","name":"abcd1234-den"}]"#,
+        ),
+        (
+            "list-json",
+            &["list", "--json"],
+            r#"[{"attached":true,"created":1700000000,"display":"den","kind":"project","name":"abcd1234-den"}]"#,
+        ),
+        ("dirs", &["dirs"], r#"{"dirs":["/home/p/a","/home/p/b"]}"#),
+        (
+            "capture",
+            &["capture", "abcd1234-den"],
+            r#"{"capture":"one\ntwo\n"}"#,
+        ),
+        (
+            "open",
+            &["open", "/p"],
+            r#"{"existing":false,"session":"e44b16a9-proj"}"#,
+        ),
+        (
+            "open-existing",
+            &["open", "/p"],
+            r#"{"existing":true,"session":"e44b16a9-proj"}"#,
+        ),
+        (
+            "ping",
+            &["ping"],
+            r#"{"backend":"niri","compositor":true,"protocol_version":1,"runtime_dir":null,"version":"0.7.9"}"#,
+        ),
+        (
+            "focus",
+            &["focus", "abcd1234-den"],
+            r#"{"host":null,"session":"abcd1234-den"}"#,
+        ),
+        (
+            "attach",
+            &["attach", "abcd1234-den"],
+            r#"{"host":null,"session":"abcd1234-den"}"#,
+        ),
+        (
+            "restore",
+            &["restore", "abcd1234-den"],
+            r#"{"errors":["abcd1234-den:yazi: gone"],"restored":["abcd1234-den"]}"#,
+        ),
+        (
+            "tool",
+            &["tool", "nvim", "/p"],
+            r#"{"existing":true,"session":"e44b16a9-proj:nvim"}"#,
+        ),
+        (
+            "status",
+            &["status"],
+            r#"{"abcd1234-den:nvim":"working","abcd1234-den:yazi":"blocked"}"#,
+        ),
+        (
+            "status-one",
+            &["status", "abcd1234-den:nvim"],
+            r#"{"session":"abcd1234-den:nvim","status":"working"}"#,
+        ),
+        (
+            "path",
+            &["path", "desk:/home/p/x"],
+            r#"{"host":"desk","mode":"mount","path":"/home/p/.den/mnt/x"}"#,
+        ),
+        (
+            "config-reload",
+            &["config", "reload"],
+            r#"{"notes":["den.toml: unknown key `foo`"],"path":"/home/p/.config/den/den.toml"}"#,
+        ),
+        (
+            "ssh",
+            &["ssh", "desk"],
+            r#"{"existing":false,"session":"ssh-desk"}"#,
+        ),
+        (
+            "ssh-hint",
+            &["ssh", "desk"],
+            r#"{"existing":false,"hint":"desk is not registered","session":"ssh-desk"}"#,
+        ),
+        (
+            "kill",
+            &["kill", "abcd1234-den", "--force"],
+            r#"{"killed":["abcd1234-den","abcd1234-den:yazi"]}"#,
+        ),
+        (
+            "claim",
+            &["claim", "abcd1234-den"],
+            r#"{"claimed":"abcd1234-den"}"#,
+        ),
+        ("send", &["send", "abcd1234-den", "hi"], r#"{"sent":true}"#),
+        ("env", &["env", "abcd1234-den", "FOO"], r#"{"value":"bar"}"#),
+    ];
+    let mut out = String::new();
+    for (name, args, reply) in cases {
+        let dir = private_dir(name);
+        let reply: &'static str = Box::leak(format!("{{\"ok\":{reply}}}").into_boxed_str());
+        let handle = answering(&dir, reply);
+        let (stdout, stderr, code) = run(&dir, args);
+        let stdout = stdout.replace(env!("CARGO_PKG_VERSION"), "VERSION");
+        handle.join().unwrap();
+        out.push_str(&format!(
+            "### {name}\ncode {code}\n--stdout--\n{stdout}--stderr--\n{stderr}"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    let help = Command::new(env!("CARGO_BIN_EXE_den"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    out.push_str(&format!(
+        "### help\ncode {}\n--stdout--\n{}--stderr--\n{}",
+        help.status.code().unwrap(),
+        String::from_utf8_lossy(&help.stdout),
+        String::from_utf8_lossy(&help.stderr)
+    ));
+    assert_eq!(out, GOLDEN_SURFACE);
+}
+
+const GOLDEN_SURFACE: &str = r#"### list
+code 0
+--stdout--
+project  attached  ?    den                      abcd1234-den
+--stderr--
+### list-json
+code 0
+--stdout--
+[
+  {
+    "attached": true,
+    "created": 1700000000,
+    "display": "den",
+    "kind": "project",
+    "name": "abcd1234-den"
+  }
+]
+--stderr--
+### dirs
+code 0
+--stdout--
+/home/p/a
+/home/p/b
+--stderr--
+### capture
+code 0
+--stdout--
+one
+two
+--stderr--
+### open
+code 0
+--stdout--
+opened e44b16a9-proj
+--stderr--
+### open-existing
+code 0
+--stdout--
+e44b16a9-proj already open
+--stderr--
+### ping
+code 0
+--stdout--
+protocol 1 - den VERSION - compositor yes
+--stderr--
+### focus
+code 0
+--stdout--
+focused abcd1234-den
+--stderr--
+### attach
+code 0
+--stdout--
+focused abcd1234-den
+--stderr--
+### restore
+code 0
+--stdout--
+restored abcd1234-den
+--stderr--
+den: abcd1234-den:yazi: gone
+### tool
+code 0
+--stdout--
+e44b16a9-proj:nvim already open
+--stderr--
+### status
+code 0
+--stdout--
+abcd1234-den:nvim                working
+abcd1234-den:yazi                blocked
+--stderr--
+### status-one
+code 0
+--stdout--
+working
+--stderr--
+### path
+code 0
+--stdout--
+/home/p/.den/mnt/x
+--stderr--
+### config-reload
+code 0
+--stdout--
+reloaded /home/p/.config/den/den.toml
+--stderr--
+  note: den.toml: unknown key `foo`
+### ssh
+code 0
+--stdout--
+opened ssh-desk
+--stderr--
+### ssh-hint
+code 0
+--stdout--
+opened ssh-desk
+--stderr--
+den: desk is not registered
+### kill
+code 0
+--stdout--
+{"killed":["abcd1234-den","abcd1234-den:yazi"]}
+--stderr--
+### claim
+code 0
+--stdout--
+{"claimed":"abcd1234-den"}
+--stderr--
+### send
+code 0
+--stdout--
+{"sent":true}
+--stderr--
+### env
+code 0
+--stdout--
+{"value":"bar"}
+--stderr--
+### help
+code 0
+--stdout--
+niri-native session manager client
+
+Usage: den <COMMAND>
+
+Commands:
+  open            Open a project session (focus or create) in a directory
+  env             Print a tracked session environment variable
+  tool            Open a tool session as a tab in the project window
+  restore         Reattach a project's window and all its tool tabs
+  ssh             ssh inside a zmx session that survives window close
+  focus           Focus a session's window, or reopen it in a new window
+  attach          Reattach a session in a new window
+  list            List sessions
+  kill            Kill sessions
+  send            Send text to a session (argv or stdin)
+  capture         Dump a session's screen or scrollback
+  dirs            List project directories for pickers
+  host            Manage remote hosts
+  status          Show tool session status (OSC 7501, OSC 9;4 progress, notifications)
+  events          Stream daemon events (NDJSON) until Ctrl-C
+  path            Mount a remote directory here and print where it is
+  pick            Pick a session with fzf and focus it
+  ping            Report protocol version and capabilities (`den ssh` asks this of a host)
+  attach-session  Create or attach a session by name (what remote tabs run on the host)
+  remote-attach   Keep one tab of a remote project attached; reconnects when ssh drops
+  claim           Close this machine's own window of a project (another screen took it)
+  gate            Hold until this zmx session has a client, then exec the command
+  config          Work with den.toml
+  completions     Print a shell completion script (bash or fish) to stdout
+  daemon          Start dend (for niri spawn-at-startup) or query its status
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+--stderr--
+"#;
