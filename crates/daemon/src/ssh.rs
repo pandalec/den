@@ -2178,6 +2178,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_host_with_its_own_den_keeps_it() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("sh -s") {
+                    return Some((0, "1\n1\n1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-present"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(!install.den_pushed);
+        assert!(!install.service_installed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("already had ~/.local/bin/den")),
+            "{warnings:?}"
+        );
+        assert!(
+            manifest.concat().contains("file\t~/.local/bin/den\t1"),
+            "{:?}",
+            manifest
+        );
+    }
+
+    #[tokio::test]
     async fn a_compositor_session_keeps_its_own_unit_disabled() {
         let remotes = SshTransport::with_runner_and_cache(
             MockRunner::with(|argv| {
