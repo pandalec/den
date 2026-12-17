@@ -8,7 +8,9 @@
 
 A case is a `test_*` function that takes a single `run` argument and records
 what it saw. Its first failure stops that case; the pass goes on with the next
-one.
+one. Each case that ran is photographed when it ends (`shots/<CASE>.png`): a
+case without its screen is recorded as a failure, so green means the screen
+proves it.
 """
 
 from __future__ import annotations

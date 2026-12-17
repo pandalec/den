@@ -89,6 +89,16 @@ def deaf_sockets(machine) -> list[str]:
     return [path for path in files if path not in listening]
 
 
+def png_size(path: Path) -> tuple[int, int]:
+    """(width, height) of a PNG file, or (0, 0) when it is not one."""
+    if not path.exists():
+        return 0, 0
+    head = path.read_bytes()[:24]
+    if len(head) < 24 or not head.startswith(b"\x89PNG\r\n\x1a\n") or head[12:16] != b"IHDR":
+        return 0, 0
+    return int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+
+
 def wrapper_pids(machine) -> list[int]:
     proc = machine.shell("ps -eo pid,args | grep '[d]en remote-attach' || true")
     return sorted(
@@ -136,6 +146,7 @@ class Result:
     note: str | None = None
     step: int = 0
     seconds: float = 0.0
+    shot: str | None = None
 
     def as_json(self) -> str:
         return json.dumps(
@@ -145,6 +156,7 @@ class Result:
                 "status": self.status,
                 "note": self.note,
                 "seconds": round(self.seconds, 1),
+                "shot": self.shot,
             },
             ensure_ascii=False,
         )
@@ -331,6 +343,12 @@ class Config:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
+    @property
+    def shots(self) -> Path:
+        path = self.out / "shots"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
 
 class Run:
     """One case: records what it saw and stops at the first failure."""
@@ -341,6 +359,7 @@ class Run:
         self.cfg = cfg
         self.results = results
         self.steps = 0
+        self.shot: str | None = None
         self.status: str | None = None
         self.started = time.monotonic()
         self.start_state: dict[str, set[str]] = {}
@@ -753,7 +772,35 @@ class Run:
             time.sleep(0.25)
         return "; ".join(f"{kind}: {', '.join(items)}" for kind, items in left.items())
 
+    def proof(self) -> None:
+        """The screen as the case left it: without it the case is not green.
+
+        A skipped case has nothing to show, so it takes no screen and needs none.
+        """
+        if self.status == SKIP:
+            return
+        self.step()
+        path = self.cfg.shots / f"{self.case}.png"
+        path.unlink(missing_ok=True)
+        if not self.local.has("grim"):
+            self._record(FAIL, "no screenshot: grim is not installed (pacman -S grim)", abort=False)
+            return
+        before = time.time()
+        proc = self.local.run(["grim", str(path)])
+        width, height = png_size(path)
+        fresh = path.exists() and path.stat().st_mtime >= before - 1
+        if proc.code != 0 or not width or not height or not fresh:
+            self._record(
+                FAIL,
+                f"no screenshot: grim exit {proc.code} {proc.first()}".rstrip(),
+                abort=False,
+            )
+            return
+        self.shot = path.name
+        self.ok(f"proof on file: shots/{path.name} {width}x{height}")
+
     def finish(self) -> None:
+        self.proof()
         left = self.dirty()
         if left and self.status != FAIL:
             self.step()
@@ -761,7 +808,7 @@ class Run:
         self.clean()
         status = self.status or SKIP
         elapsed = time.monotonic() - self.started
-        self.results.append(Result(self.case, status, None, 0, elapsed))
+        self.results.append(Result(self.case, status, None, 0, elapsed, self.shot))
         print(f"  -> {status} ({elapsed:.1f} s)", file=sys.stderr, flush=True)
 
 
@@ -773,9 +820,11 @@ def write_report(cfg: Config, results: list[Result], plan: list[tuple[str, str]]
             handle.write(result.as_json() + "\n")
 
     per_case: dict[str, str] = {}
+    shot_of: dict[str, str] = {}
     for result in results:
         if result.note is None:
             per_case[result.case] = result.status
+            shot_of[result.case] = result.shot or "-"
     passed = sum(1 for status in per_case.values() if status == "PASS")
     failed = sum(1 for status in per_case.values() if status == FAIL)
     skipped = sum(1 for status in per_case.values() if status == SKIP)
@@ -787,17 +836,24 @@ def write_report(cfg: Config, results: list[Result], plan: list[tuple[str, str]]
         handle.write(f"Run: {cfg.stamp}\n\n")
         handle.write(f"Version under test: {den_version}\n\n")
         handle.write(f"Modus: restart={int(cfg.restart)} remote={cfg.remote or 'none'} only={cfg.only or 'all'}\n\n")
-        handle.write("| case | result |\n| --- | --- |\n")
+        handle.write(
+            "Every case that ran ends with a screenshot of this screen, in `shots/`. A case "
+            "without one is not green: the runner records it as a failure.\n\n"
+        )
+        handle.write("| case | result | screen |\n| --- | --- | --- |\n")
         for case_id, title in plan:
             if case_id in per_case:
-                handle.write(f"| {case_id} {title} | {per_case[case_id]} |\n")
+                handle.write(
+                    f"| {case_id} {title} | {per_case[case_id]} | {shot_of.get(case_id, '-')} |\n"
+                )
         handle.write(
             f"\ncases: {len(per_case)}  passed: {passed}  failed: {failed}  skipped: {skipped}\n"
+            f"\nscreens: {cfg.shots}\n"
         )
     print(
         f"\n----------------------------------------\n"
         f"cases: {len(per_case)}  passed: {passed}  failed: {failed}  skipped: {skipped}\n"
-        f"report: {report}\nraw:    {ndjson}",
+        f"report: {report}\nraw:    {ndjson}\nscreens: {cfg.shots}",
         file=sys.stderr,
         flush=True,
     )

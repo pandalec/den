@@ -329,6 +329,7 @@ It writes, with `--out DIR` to change the place:
 ```
 target/test-reports/pytest/software-test-report.md   draft STR, read this
 target/test-reports/pytest/results.ndjson            one line per case
+target/test-reports/pytest/shots/<CASE>.png          the screen that proves it
 ```
 
 It is deliberately conservative:
@@ -343,6 +344,9 @@ It is deliberately conservative:
   instead of being noted;
 - a case stops at its first wrong answer, so a broken machine fails in seconds
   instead of after a timeout;
+- every case that ran is photographed with `grim` when it ends, and a case whose
+  screen is missing or unreadable fails: a pass has to be provable from the run
+  alone, not from the memory of whoever watched it;
 - modes that disturb something are opt-in: `--restart` stops and starts the daemon,
   `--remote` needs the other machine.
 
@@ -350,14 +354,17 @@ Flags: `--local` (default), `--remote USER@HOST`, `--restart`, `--only ENV,SES-0
 for a subset, `--out DIR`, `--list` for the plan.
 
 Exit code is 2 when a pass cannot start at all: no `den` on `PATH`, ghostty asking
-before it closes a surface, or no case matching `--only`. A pass that ran and had
+before it closes a surface, or no case matching `--only`. `grim` is not in that
+list: the pass starts without it and every case fails with
+`no screenshot: grim is not installed`, because a case that cannot be photographed
+cannot be green. A pass that ran and had
 failures still exits 0, so the summary line and `results.ndjson` carry the verdict.
 
 ### 5.4 Reading a result
 
 | in the report | meaning                                                                                      |
 | ------------- | -------------------------------------------------------------------------------------------- |
-| PASS          | every step of the case held                                                                  |
+| PASS          | every step of the case held, and `shots/<CASE>.png` shows the screen it left                    |
 | FAIL          | a step did not; the step line names the command and the first lines of output                 |
 | SKIP          | not run here; the note says whether the pass (`mode`) or a precondition (`gap`) was missing    |
 
