@@ -80,6 +80,9 @@ pub(super) async fn remove<S: Sessions + 'static>(
         }
     }
     let unregistered = deregister(daemon, &user_at_host).await?;
+    if unregistered {
+        daemon.unbind_client_socket(&user_at_host).await;
+    }
     let mut warnings = undo.warnings;
     if !unregistered {
         warnings.push(format!("{user_at_host} was not in hosts.toml"));

@@ -1079,6 +1079,20 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.client_socket(host).await.is_some()
     }
 
+    /// Stops `host`'s client socket from being reachable: the host is no
+    /// longer registered, so a tab that still looks for it must find nothing
+    /// instead of a listener that can only say "not registered".
+    pub(super) async fn unbind_client_socket(&self, host: &str) {
+        let path = self
+            .session_routes
+            .client_socket(host)
+            .or_else(|| self.client_socket_path(host));
+        self.session_routes.forget_client_socket(host);
+        if let Some(path) = path {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     /// `host`'s client socket path, and whether a listener answers there.
     pub(super) async fn client_socket_state(&self, host: &str) -> (Option<PathBuf>, bool) {
         let path = match self.client_socket_path(host) {

@@ -977,6 +977,27 @@ async fn a_route_whose_socket_is_gone_is_forgotten() {
 }
 
 #[tokio::test]
+async fn removing_a_host_takes_its_client_socket_away() {
+    let daemon = remote_daemon(vec![]).await;
+    let dir = crate::testutil::unique_dir("client-socket-removed");
+    std::fs::create_dir_all(&dir).unwrap();
+    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.bind_client_sockets().await;
+    let (path, _) = daemon.client_socket_state("testhost").await;
+    let path = path.expect("a socket path");
+    assert!(path.exists(), "not bound");
+
+    daemon.unbind_client_socket("testhost").await;
+
+    assert!(!path.exists(), "the socket file stayed behind");
+    assert!(!daemon.session_routes.has_client_socket("testhost"));
+    assert!(
+        !daemon.client_socket_state("testhost").await.1,
+        "something still answers there"
+    );
+}
+
+#[tokio::test]
 async fn a_registered_host_has_its_client_socket_without_any_open() {
     // A tab left open on that host keeps a route to this socket; a `den tool`
     // inside it must not find a dead file after this dend restarted.
