@@ -35,8 +35,6 @@ pub struct Entry {
     pub session: String,
     pub token: Token,
     pub window: Option<WindowId>,
-    #[serde(default)]
-    pub launched_at: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -50,7 +48,6 @@ pub enum CoreEvent {
     WindowOpened { session: String, id: WindowId },
     WindowClosed { session: String },
     FocusChanged { id: Option<WindowId> },
-    PendingExpired { session: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,11 +76,6 @@ pub struct Registry {
 }
 
 impl Registry {
-    #[cfg(test)]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Reads persisted state. `NotFound` means a first start; any other
     /// error means the file exists but cannot be used.
     pub fn load(path: &Path) -> std::io::Result<Self> {
@@ -163,7 +155,6 @@ impl Registry {
                 session: session.to_string(),
                 token,
                 window,
-                launched_at: now,
             },
         );
     }
@@ -228,7 +219,7 @@ impl Registry {
         None
     }
 
-    pub fn sweep_expired(&mut self, now: u64) -> Vec<CoreEvent> {
+    pub fn sweep_expired(&mut self, now: u64) {
         let mut newly_expired: Vec<(Token, Pending)> = Vec::new();
         self.pending.retain(|token, p| {
             if p.deadline < now {
@@ -238,13 +229,9 @@ impl Registry {
                 true
             }
         });
-        newly_expired
-            .into_iter()
-            .map(|(token, p)| {
-                self.expired.insert(token, p.clone());
-                CoreEvent::PendingExpired { session: p.session }
-            })
-            .collect()
+        for (token, pending) in newly_expired {
+            self.expired.insert(token, pending);
+        }
     }
 
     pub fn reconcile(&mut self, windows: &[Window]) -> ReconcileSummary {
@@ -328,7 +315,7 @@ mod tests {
 
     #[test]
     fn correlation_via_opened_with_title() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(7, &title)));
         assert_eq!(
@@ -340,7 +327,7 @@ mod tests {
 
     #[test]
     fn a_relaunch_keeps_the_window_it_already_has() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, first) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &first)));
         let (_, second) = launched(&mut r, "abcd1234-proj");
@@ -359,7 +346,7 @@ mod tests {
 
     #[test]
     fn correlation_via_title_changed_inside_grace() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(9, &title)));
         assert_eq!(
@@ -371,10 +358,10 @@ mod tests {
 
     #[test]
     fn correlation_after_grace_via_identity_not_deadline() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        let expired = r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
-        assert_eq!(expired.len(), 1);
+        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        assert_eq!(r.expired.len(), 1);
         let events = r.on_event(&WmEvent::Opened(window(3, &title)));
         assert_eq!(events.len(), 1);
         assert_eq!(
@@ -385,7 +372,7 @@ mod tests {
 
     #[test]
     fn window_after_grace_without_events_caught_by_snapshot_sweep() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
         let summary = r.reconcile(&[window(3, &title)]);
@@ -398,16 +385,16 @@ mod tests {
 
     #[test]
     fn window_never_appears_expires_quietly() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
-        let expired = r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
-        assert_eq!(expired.len(), 1);
+        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        assert_eq!(r.expired.len(), 1);
         assert_eq!(r.focus("abcd1234-proj"), FocusDecision::Reattach);
     }
 
     #[test]
     fn relaunch_supersedes_the_abandoned_token() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, stale_title) = launched(&mut r, "abcd1234-proj");
         let (_, fresh_title) = launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(4, &stale_title)));
@@ -418,20 +405,23 @@ mod tests {
             r.focus("abcd1234-proj"),
             FocusDecision::FocusWindow(WindowId(5))
         );
-        assert!(r.sweep_expired(NOW + GRACE_WINDOW_MS + 1).is_empty());
+        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        assert_eq!(r.expired.len(), 0, "a correlated launch cannot expire");
     }
 
     #[test]
     fn pending_expires_after_the_grace_window_not_before() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
-        assert!(r.sweep_expired(NOW + GRACE_WINDOW_MS).is_empty());
-        assert_eq!(r.sweep_expired(NOW + GRACE_WINDOW_MS + 1).len(), 1);
+        r.sweep_expired(NOW + GRACE_WINDOW_MS);
+        assert_eq!(r.expired.len(), 0);
+        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        assert_eq!(r.expired.len(), 1);
     }
 
     #[test]
     fn closed_window_means_reattach_not_loss() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
         let events = r.on_event(&WmEvent::Closed(WindowId(5)));
@@ -446,7 +436,7 @@ mod tests {
 
     #[test]
     fn title_change_after_correlation_updates_display_only() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
         r.on_event(&WmEvent::Opened(window(5, "fish")));
@@ -458,7 +448,7 @@ mod tests {
 
     #[test]
     fn stream_death_reconcile_recovers_all_mappings() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, t1) = launched(&mut r, "aaaa1111-one");
         let (_, t2) = launched(&mut r, "bbbb2222-two");
         r.on_event(&WmEvent::Opened(window(1, &t1)));
@@ -487,7 +477,7 @@ mod tests {
 
     #[test]
     fn unguessable_title_from_other_window_is_ignored() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&WmEvent::Opened(window(
             1,
@@ -499,7 +489,7 @@ mod tests {
 
     #[test]
     fn snapshot_event_reconciles_and_seeds_focus() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         let mut focused = window(8, &title);
         focused.focused = true;
@@ -521,7 +511,7 @@ mod tests {
 
     #[test]
     fn focus_event_tracks_focus() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
         r.on_event(&WmEvent::FocusChanged {
@@ -534,7 +524,7 @@ mod tests {
 
     #[test]
     fn opened_again_after_correlation_keeps_the_mapping() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
         let new_title = format!("{title} [build]");
@@ -563,7 +553,7 @@ mod tests {
 
     #[test]
     fn persistence_round_trip_keeps_entries_not_pending() {
-        let mut r = Registry::new();
+        let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
         r.on_event(&WmEvent::Opened(window(5, &title)));
         let json = serde_json::to_string(&r).unwrap();

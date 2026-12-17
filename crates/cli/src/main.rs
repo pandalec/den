@@ -144,19 +144,13 @@ enum Command {
     /// Print a shell completion script (bash or fish) to stdout
     Completions {
         #[arg(value_enum)]
-        shell: CompletionShell,
+        shell: Shell,
     },
     /// Start dend (for niri spawn-at-startup) or query its status
     Daemon {
         #[command(subcommand)]
         command: Option<DaemonCommand>,
     },
-}
-
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum CompletionShell {
-    Bash,
-    Fish,
 }
 
 #[derive(Subcommand)]
@@ -195,11 +189,7 @@ enum DaemonCommand {
 fn main() -> std::process::ExitCode {
     let cli = Cli::parse();
     if let Command::Completions { shell } = &cli.command {
-        let shell = match shell {
-            CompletionShell::Bash => Shell::Bash,
-            CompletionShell::Fish => Shell::Fish,
-        };
-        clap_complete::generate(shell, &mut Cli::command(), "den", &mut std::io::stdout());
+        clap_complete::generate(*shell, &mut Cli::command(), "den", &mut std::io::stdout());
         return std::process::ExitCode::SUCCESS;
     }
     if matches!(cli.command, Command::Daemon { command: None }) {
@@ -1390,19 +1380,6 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Status { session, .. } => Request::Status {
             session: session.clone(),
         },
-        Command::Events { since, .. } => Request::Events { since: *since },
-        Command::Host {
-            command:
-                HostCommand::Add {
-                    user_at_host,
-                    fingerprint,
-                    zmx,
-                },
-        } => Request::HostAdd {
-            user_at_host: user_at_host.clone(),
-            fingerprint: fingerprint.clone(),
-            zmx: zmx.as_ref().map(|p| p.display().to_string()),
-        },
         Command::Path { target } => Request::MountPath {
             target: target.clone(),
         },
@@ -1413,7 +1390,9 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         | Command::AttachSession { .. }
         | Command::PickDir
         | Command::RemoteAttach { .. }
-        | Command::Completions { .. } => {
+        | Command::Completions { .. }
+        | Command::Events { .. }
+        | Command::Host { .. } => {
             return Ok(None);
         }
         Command::Ping { .. } => Request::Ping,
@@ -1426,10 +1405,10 @@ fn build_request(command: &Command) -> Result<Option<Request>, String> {
         Command::Config {
             command: ConfigCommand::Check { .. },
         } => return Ok(None),
-        Command::Daemon { command } => match command {
-            Some(DaemonCommand::Status) => Request::DaemonStatus,
-            None => return Ok(None),
-        },
+        Command::Daemon {
+            command: Some(DaemonCommand::Status),
+        } => Request::DaemonStatus,
+        Command::Daemon { command: None } => return Ok(None),
     };
     Ok(Some(request))
 }

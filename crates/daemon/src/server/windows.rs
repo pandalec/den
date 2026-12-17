@@ -92,14 +92,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn project_surface(&self, project: &str) -> Option<String> {
         let candidates: Vec<String> = {
             let table = self.table.read().await;
-            let mut names: Vec<String> = table
+            table
                 .local
                 .iter()
                 .filter(|s| naming::is_member(s, project))
                 .map(|s| s.name.clone())
-                .collect();
-            names.dedup();
-            names
+                .collect::<Vec<String>>()
         };
         for name in candidates {
             if let Ok(Some(surface)) = self

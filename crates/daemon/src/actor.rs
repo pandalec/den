@@ -205,8 +205,7 @@ impl RegistryActor {
                                         });
                                     }
                                 }
-                                CoreEvent::FocusChanged { id: None }
-                                | CoreEvent::PendingExpired { .. } => {}
+                                CoreEvent::FocusChanged { id: None } => {}
                             }
                         }
                     }

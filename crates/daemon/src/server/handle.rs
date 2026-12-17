@@ -237,7 +237,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                             .open_mounted_project(
                                 &host,
                                 &name,
-                                &display,
                                 &remote_path,
                                 &argv,
                                 explicit_cmd,
@@ -562,8 +561,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                         .await
                         .map_err(remote_error)?;
                 }
-                for target in targets.iter().chain(roots.iter().filter(|_| project)) {
+                for target in &targets {
                     self.registry.drop_session(&target.address()).await;
+                }
+                if project {
+                    for root in &roots {
+                        self.registry.drop_session(&root.address()).await;
+                    }
                 }
                 let killed: Vec<String> = targets.iter().map(Target::address).collect();
                 Ok(Reply::ok(serde_json::json!({ "killed": killed })))

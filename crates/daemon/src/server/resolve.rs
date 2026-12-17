@@ -1,5 +1,6 @@
 //! Turning what the user typed into a session address (local or host/).
 
+use super::handle::{check_host, remote_error};
 use super::*;
 
 /// A `host:path` directory as the host sees it. Together with the host

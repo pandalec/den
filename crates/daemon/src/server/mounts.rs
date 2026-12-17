@@ -2,6 +2,7 @@
 //! sshfs mirror alive exactly as long as something works there, and reports
 //! the state of each mount.
 
+use super::handle::remote_error;
 use super::*;
 use crate::mount::{self, LEASE};
 use den_protocol::MountState;
@@ -185,7 +186,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         &self,
         host: &str,
         name: &str,
-        display: &str,
         resolved: &str,
         argv: &[String],
         explicit_cmd: bool,
@@ -240,7 +240,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             },
         )
         .await?;
-        let _ = display;
         Ok(Reply::ok(serde_json::json!({
             "session": format!("{host}/{name}"),
             "existing": false,

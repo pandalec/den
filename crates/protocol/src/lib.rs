@@ -320,10 +320,6 @@ impl Reply {
     pub fn ok<T: Serialize>(value: T) -> Self {
         Reply::Ok(serde_json::to_value(value).expect("serializable"))
     }
-
-    pub fn err(error: ApiError) -> Self {
-        Reply::Err(error)
-    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

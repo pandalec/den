@@ -6,6 +6,7 @@
 //! environment (that value is absent, or a stale id of another screen): the
 //! tab wrapper `den remote-attach` registers its own.
 
+use super::handle::{check_host, local_dir, remote_error};
 use super::*;
 use crate::remote::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;
@@ -2010,9 +2011,6 @@ const VIEWER_GRACE: Duration = Duration::ZERO;
 const MAX_VIEWERS: usize = 256;
 /// How long the courtesy close to a client may take.
 const TAKE_BACK_REPLY: Duration = Duration::from_secs(2);
-#[cfg(not(test))]
-const GONE_POLLS: usize = 20;
-#[cfg(test)]
 const GONE_POLLS: usize = 20;
 
 /// Whether `pid` is a `zmx attach` of `session` (pids are reused).

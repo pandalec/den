@@ -31,7 +31,7 @@ mod resolve;
 mod socket;
 mod windows;
 
-use handle::*;
+use handle::{health_entry, unix_now};
 pub use socket::serve;
 #[cfg(test)]
 use socket::*;
