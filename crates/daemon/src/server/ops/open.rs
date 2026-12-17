@@ -20,7 +20,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
     };
     let argv: Vec<String> = if cmd.is_empty() {
-        daemon.config().launcher.command.words()
+        daemon.config().launcher.command.argv()
     } else {
         cmd.clone()
     };

@@ -238,7 +238,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let argv = if explicit_cmd {
             argv.to_vec()
         } else {
-            self.config().launcher.command.words()
+            self.config().launcher.command.argv()
         };
         let extras = TabExtras {
             env: Vec::new(),

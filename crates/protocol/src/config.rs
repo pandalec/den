@@ -15,17 +15,22 @@ pub enum CommandLine {
 
 impl CommandLine {
     /// The program followed by its arguments.
-    pub fn words(&self) -> Vec<String> {
+    pub fn argv(&self) -> Vec<String> {
         match self {
             CommandLine::Line(line) => line.split_whitespace().map(str::to_string).collect(),
             CommandLine::Argv(argv) => argv.clone(),
         }
     }
 
+    pub fn program(&self) -> Option<&str> {
+        match self {
+            CommandLine::Line(line) => line.split_whitespace().next(),
+            CommandLine::Argv(argv) => argv.first().map(String::as_str).filter(|p| !p.is_empty()),
+        }
+    }
+
     fn is_empty(&self) -> bool {
-        self.words()
-            .first()
-            .is_none_or(|program| program.is_empty())
+        self.program().is_none()
     }
 }
 
@@ -250,7 +255,7 @@ impl AutostartTool {
         let runtime = runtime_dir.display().to_string();
         let dir = dir.display().to_string();
         self.cmd
-            .words()
+            .argv()
             .into_iter()
             .map(|word| {
                 word.replace("{dir}", &dir)
@@ -421,7 +426,7 @@ mod tests {
     #[test]
     fn missing_file_means_defaults() {
         let config = Config::load(Path::new("/nonexistent/den-test.toml")).unwrap();
-        assert_eq!(config.launcher.command.words(), ["nvim"]);
+        assert_eq!(config.launcher.command.argv(), ["nvim"]);
         assert_eq!(config.wm.backend, Backend::Auto);
     }
 
@@ -435,7 +440,7 @@ mod tests {
         let config =
             Config::parse("[wm]\nbackend = \"niri\"\n\n[launcher]\ncommand = \"helix\"\n").unwrap();
         assert_eq!(config.wm.backend, Backend::Niri);
-        assert_eq!(config.launcher.command.words(), ["helix"]);
+        assert_eq!(config.launcher.command.argv(), ["helix"]);
     }
 
     #[test]
@@ -488,12 +493,12 @@ mod tests {
     fn launcher_command_takes_a_line_or_an_array() {
         let line = Config::parse("[launcher]\ncommand = \"hx --config work.toml\"\n").unwrap();
         assert_eq!(
-            line.launcher.command.words(),
+            line.launcher.command.argv(),
             ["hx", "--config", "work.toml"]
         );
         let array =
             Config::parse("[launcher]\ncommand = [\"/opt/my editor/hx\", \"a b\"]\n").unwrap();
-        assert_eq!(array.launcher.command.words(), ["/opt/my editor/hx", "a b"]);
+        assert_eq!(array.launcher.command.argv(), ["/opt/my editor/hx", "a b"]);
     }
 
     #[test]

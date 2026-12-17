@@ -1925,7 +1925,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !cmd.is_empty() {
             plan.push((project.to_string(), None, cmd.to_vec()));
         } else if config.project.autostart.is_empty() {
-            plan.push((project.to_string(), None, config.launcher.command.words()));
+            plan.push((project.to_string(), None, config.launcher.command.argv()));
         } else {
             for tool in &config.project.autostart {
                 plan.push((

@@ -157,7 +157,7 @@ fn synthetic_projects<'a>(
             cwd: None,
             host: host_key.map(str::to_string),
             mode: None,
-            display: naming::project_display(project).to_string(),
+            display_name: naming::project_display(project).to_string(),
             project: None,
             window_alive: alive,
             labels: BTreeMap::new(),

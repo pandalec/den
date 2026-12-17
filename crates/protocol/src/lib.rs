@@ -412,7 +412,8 @@ pub struct SessionInfo {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
-    pub display: String,
+    #[serde(rename = "display")]
+    pub display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
     /// How the project is reached: `mount` for a local session that works on

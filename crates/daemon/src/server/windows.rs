@@ -447,7 +447,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn restore_launcher_window(&self, project: &str, dir: &Path) -> Result<(), ApiError> {
         let display = naming::project_display(project).to_string();
-        let command = self.config().launcher.command.words();
+        let command = self.config().launcher.command.argv();
         let env = env_for(project, Some(project), SessionKind::Project);
         self.launch_session(
             project,

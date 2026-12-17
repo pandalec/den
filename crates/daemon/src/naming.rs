@@ -192,7 +192,7 @@ pub fn session_info(
         viewed_from: None,
         created: session.created,
         cwd: session.cwd.clone(),
-        display,
+        display_name: display,
         project: labels.get("project").cloned().or_else(|| {
             project_of_tool(name)
                 .filter(|p| p.contains('-'))
@@ -382,7 +382,7 @@ mod tests {
         };
         let info = session_info(&session, Some(false), None);
         assert_eq!(info.project.as_deref(), Some("abcd1234-proj"));
-        assert_eq!(info.display, "vibe");
+        assert_eq!(info.display_name, "vibe");
         assert!(!info.attached);
     }
 }

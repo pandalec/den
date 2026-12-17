@@ -1146,7 +1146,7 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
         info.kind.as_str(),
         view_state(info),
         window,
-        info.display,
+        info.display_name,
         address
     )
 }
@@ -1506,7 +1506,7 @@ fn pick() -> Result<Option<Request>, String> {
         serde_json::from_value(value).map_err(|e| e.to_string())?;
     let rows: Vec<String> = infos
         .iter()
-        .map(|info| format!("{}\t{}\t{}", info.name, info.display, view_state(info)))
+        .map(|info| format!("{}\t{}\t{}", info.name, info.display_name, view_state(info)))
         .collect();
     let lines = match fzf_pick(
         &[
@@ -1705,7 +1705,7 @@ mod tests {
             cwd: None,
             host: host.map(str::to_string),
             mode: None,
-            display: "neovim".to_string(),
+            display_name: "neovim".to_string(),
             project: None,
             window_alive: None,
             labels: std::collections::BTreeMap::new(),

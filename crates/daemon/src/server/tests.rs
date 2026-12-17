@@ -3422,7 +3422,7 @@ async fn config_reload_swaps_valid_config_and_keeps_it_on_errors() {
     std::fs::write(&path, "[launcher]\ncommand = \"helix\"\n").unwrap();
     let reply = ask(&daemon, Request::ConfigReload).await;
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
-    assert_eq!(daemon.config().launcher.command.words(), ["helix"]);
+    assert_eq!(daemon.config().launcher.command.argv(), ["helix"]);
 
     std::fs::write(&path, "[launcher]\ncomand = \"vim\"\n").unwrap();
     let Reply::Err(error) = ask(&daemon, Request::ConfigReload).await else {
@@ -3430,7 +3430,7 @@ async fn config_reload_swaps_valid_config_and_keeps_it_on_errors() {
     };
     assert_eq!(error.code, ErrorCode::InvalidArgument);
     assert!(error.message.contains("keeping the current config"));
-    assert_eq!(daemon.config().launcher.command.words(), ["helix"]);
+    assert_eq!(daemon.config().launcher.command.argv(), ["helix"]);
 
     std::fs::write(&path, "[wm]\nbackend = \"niri\"\n").unwrap();
     let Reply::Ok(value) = ask(&daemon, Request::ConfigReload).await else {
