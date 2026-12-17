@@ -461,6 +461,12 @@ impl crate::notify::Notifier for RecordingNotifier {
 
 pub(crate) const TEST_FP: &str = "SHA256:testkey";
 
+/// What `host-add` records on a host, as the shape test hands it back.
+pub(crate) const HOST_MANIFEST_SHAPE: &str = "file\t~/.local/bin/den\t0\n\
+file\t~/.local/bin/dend\t0\n\
+file\t~/.config/systemd/user/den.service\t0\n\
+linger\tuser\t0\n";
+
 /// Canned ssh -G / ssh-keyscan / ssh-keygen answers for host-add.
 /// `known_hosts`: None = ssh already knows the host (nothing is pinned).
 pub(crate) fn host_key_responses(
@@ -1188,9 +1194,14 @@ open-remote-project
 }
 host-add
 {
+  "den_pushed": true,
+  "den_version": "0.8.0",
   "host": "panda@newhost.de",
   "linger": true,
+  "lingered": false,
   "registered": true,
+  "service_installed": true,
+  "service_started": true,
   "terminfo_pushed": true,
   "warnings": [
     "panda@newhost.de has no zmx and this machine has none to offer: sessions there will not survive your laptop (install zmx on both)"
@@ -1198,6 +1209,18 @@ host-add
   "zmx_note": "missing",
   "zmx_pushed": false,
   "zmx_version": null
+}
+host-remove
+{
+  "host": "panda@newhost.de",
+  "kept": [],
+  "removed": [
+    "~/.local/bin/den",
+    "~/.local/bin/dend",
+    "~/.config/systemd/user/den.service"
+  ],
+  "unregistered": true,
+  "warnings": []
 }
 tool
 {

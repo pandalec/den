@@ -152,6 +152,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zmx: Option<String>,
     },
+    /// Forget a host and, unless `keep`, undo what `host-add` put there.
+    HostRemove {
+        user_at_host: String,
+        #[serde(default)]
+        keep: bool,
+    },
     Dirs,
     Send {
         session: String,

@@ -158,7 +158,8 @@ enum Command {
 
 #[derive(Subcommand)]
 enum HostCommand {
-    /// Connect, provision zmx, and register a remote host
+    /// Install den there (den, dend, zmx, terminfo, linger, the user unit) and
+    /// register the host
     Add {
         user_at_host: String,
         /// Accept this host key (SHA256:...) without asking; required when
@@ -169,6 +170,13 @@ enum HostCommand {
         /// release (an own build, or a host without internet access)
         #[arg(long, value_name = "PATH")]
         zmx: Option<std::path::PathBuf>,
+    },
+    /// Take back what `add` installed there and forget the host
+    Remove {
+        user_at_host: String,
+        /// Only forget the host; leave den, dend and its unit in place
+        #[arg(long)]
+        keep: bool,
     },
 }
 
@@ -260,6 +268,9 @@ impl Command {
                 fingerprint.as_deref(),
                 zmx.as_deref(),
             )),
+            Command::Host {
+                command: HostCommand::Remove { user_at_host, keep },
+            } => done(run_host_remove(user_at_host, *keep)),
             Command::Gate { cmd } => done(run_gate(cmd)),
             Command::RemoteAttach { host, session } => done(run_remote_attach(host, session)),
             Command::AttachSession { session } => done(run_attach_session(session)),
@@ -1198,6 +1209,50 @@ fn run_host_add(
     }
 }
 
+fn run_host_remove(user_at_host: &str, keep: bool) -> std::process::ExitCode {
+    let send = || {
+        request(Request::HostRemove {
+            user_at_host: user_at_host.to_string(),
+            keep,
+        })
+    };
+    match send() {
+        Ok(reply) => print_host_remove(user_at_host, &reply),
+        Err(down) => {
+            eprintln!("den: {down}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_host_remove(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
+    match reply {
+        Reply::Ok(value) => {
+            let Ok(reply) =
+                serde_json::from_value::<den_protocol::reply::HostRemoveReply>(value.clone())
+            else {
+                println!("host {user_at_host} unregistered");
+                return std::process::ExitCode::SUCCESS;
+            };
+            println!("host {} unregistered", reply.host);
+            for path in &reply.removed {
+                println!("  removed {path}");
+            }
+            for path in &reply.kept {
+                println!("  kept {path} (it was there before den)");
+            }
+            for warning in &reply.warnings {
+                eprintln!("  warning: {warning}");
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Reply::Err(error) => {
+            eprintln!("den: {}", error.message);
+            std::process::ExitCode::from(error.exit_code())
+        }
+    }
+}
+
 fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
     use den_protocol::config::Config;
     let path = match path {
@@ -1246,6 +1301,16 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
                 Some(note) => println!("  zmx{version}: {note}"),
                 None if reply.zmx_pushed => println!("  zmx binary pushed and verified{version}"),
                 None => {}
+            }
+            if let Some(version) = &reply.den_version {
+                println!("  den {version} installed, ready to run there");
+            } else if reply.den_pushed {
+                println!("  den installed, ready to run there");
+            }
+            if reply.service_started {
+                println!("  dend service enabled and running");
+            } else if reply.service_installed {
+                println!("  dend service installed");
             }
             for warning in &reply.warnings {
                 eprintln!("  warning: {warning}");

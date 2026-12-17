@@ -36,6 +36,145 @@ async fn host_add_provisions_and_registers() {
     assert!(saved.contains("panda@newhost.de"));
 }
 
+/// Every answer `host add` needs to install den there, in the order the
+/// canned runner scans them (`--version` before `command -v den`: the remote
+/// version call contains both words).
+pub(crate) fn den_install_responses() -> Vec<(&'static str, std::process::Output)> {
+    let mut responses = host_key_responses(None);
+    responses.extend([
+        ("loginctl", ok_output("Linger=no")),
+        ("command -v zmx", ok_output("/usr/bin/zmx")),
+        ("--version", ok_output("den 0.8.0")),
+        ("command -v den", ok_output("/usr/bin/den")),
+        ("uname -m", ok_output("x86_64")),
+        ("for p in", ok_output("0\n0\n0\n")),
+        ("is-active", fail_output("inactive")),
+    ]);
+    responses
+}
+
+#[tokio::test]
+async fn host_add_installs_den_so_the_host_can_run_it() {
+    let daemon = remote_daemon(den_install_responses()).await;
+    let reply = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["den_pushed"], true);
+    assert_eq!(value["den_version"], "0.8.0");
+    assert_eq!(value["service_installed"], true);
+    assert_eq!(value["service_started"], true);
+    assert_eq!(value["lingered"], true);
+    assert_eq!(value["linger"], true);
+}
+
+#[tokio::test]
+async fn host_remove_undoes_the_install_and_forgets_the_host() {
+    let mut responses = den_install_responses();
+    responses.extend([
+        (
+            "cat ~/.local/state/den/host-add",
+            ok_output("file\t~/.local/bin/den\t0\nfile\t~/.local/bin/dend\t0\n"),
+        ),
+        ("for p in", ok_output("0\n0\n")),
+    ]);
+    let daemon = remote_daemon(responses).await;
+    let Reply::Ok(_) = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected the host to be added");
+    };
+    let reply = ask(
+        &daemon,
+        Request::HostRemove {
+            user_at_host: "panda@newhost.de".to_string(),
+            keep: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["unregistered"], true);
+    assert_eq!(value["removed"][0], "~/.local/bin/den");
+    assert_eq!(value["removed"][1], "~/.local/bin/dend");
+    assert!(value["kept"].as_array().is_some_and(Vec::is_empty));
+    assert!(
+        !daemon
+            .host_state
+            .hosts
+            .read()
+            .await
+            .contains("panda@newhost.de")
+    );
+    let saved = crate::hosts::Hosts::load(&daemon.host_state.hosts_file).unwrap();
+    assert!(!saved.contains("panda@newhost.de"));
+}
+
+#[tokio::test]
+async fn host_remove_keep_leaves_the_host_alone() {
+    let daemon = remote_daemon(den_install_responses()).await;
+    let _ = ask(
+        &daemon,
+        Request::HostAdd {
+            user_at_host: "panda@newhost.de".to_string(),
+            fingerprint: Some(TEST_FP.to_string()),
+            zmx: None,
+        },
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::HostRemove {
+            user_at_host: "panda@newhost.de".to_string(),
+            keep: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["unregistered"], true);
+    assert!(value["removed"].as_array().is_some_and(Vec::is_empty));
+    assert!(value["warnings"].as_array().is_some_and(Vec::is_empty));
+}
+
+#[tokio::test]
+async fn host_remove_of_an_unregistered_host_still_answers() {
+    let daemon = remote_daemon(den_install_responses()).await;
+    let reply = ask(
+        &daemon,
+        Request::HostRemove {
+            user_at_host: "never.added".to_string(),
+            keep: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(value["unregistered"], false);
+    assert!(value["warnings"].as_array().is_some_and(|w| {
+        w.iter()
+            .any(|w| w.as_str().is_some_and(|w| w.contains("was not in")))
+    }));
+}
+
 #[tokio::test]
 async fn host_add_refuses_to_overwrite_an_unparsable_hosts_file() {
     let mut responses = host_key_responses(None);

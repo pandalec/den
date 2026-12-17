@@ -224,6 +224,15 @@ async fn every_data_bearing_reply_keeps_its_shape() {
         ("command -v zmx", ok_output("/usr/bin/zmx")),
         ("pwd -P", ok_output("/home/p/Git/den\n/home/p\nbox\n")),
         ("ping --json", fail_output("den: not found")),
+        ("--version", ok_output("den 0.8.0")),
+        ("command -v den", ok_output("/usr/bin/den")),
+        ("uname -m", ok_output("x86_64")),
+        ("is-active", fail_output("inactive")),
+        ("for p in", ok_output("0\n0\n0\n")),
+        (
+            "cat ~/.local/state/den/host-add",
+            ok_output(HOST_MANIFEST_SHAPE),
+        ),
     ]);
     let remote = remote_daemon(responses).await;
     put_host_table(&remote, vec![host_session("abcd1234-den", 10, 1)]).await;
@@ -270,6 +279,13 @@ async fn every_data_bearing_reply_keeps_its_shape() {
                 user_at_host: "panda@newhost.de".to_string(),
                 fingerprint: Some(TEST_FP.to_string()),
                 zmx: None,
+            },
+        ),
+        (
+            "host-remove",
+            Request::HostRemove {
+                user_at_host: "panda@newhost.de".to_string(),
+                keep: false,
             },
         ),
     ] {

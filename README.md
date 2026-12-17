@@ -171,7 +171,8 @@ den open ~/Git/some-project
 | `den list [-j] [--kind k] [--host h]`       | all sessions, local and remote; `--kind project` is projects only, `--host` one host |
 | `den pick`                                  | fzf picker over the session list (needs `fzf`)                                       |
 | `den kill <session...> [--project]`         | end sessions; `--project` takes the tools too, also as `host/<project>`              |
-| `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and provisions zmx and den there |
+| `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and installs den, dend, zmx, terminfo and the unit there |
+| `den host remove <user@host> [--keep]`      | forget a host and take back exactly what `add` installed; `--keep` only forgets it |
 | `den path <host>:<path>`                    | mount a remote directory here and print where it is                                  |
 | `den ssh <host> [--plain]`                  | a durable shell on a host (registered: its project picker; `--plain`: the shell)      |
 | `den send <session> [text...]`              | type text into a session (argv or stdin)                                             |
@@ -236,9 +237,10 @@ Everything runs over your normal `ssh` setup: keys, `ProxyJump`,
 `~/.ssh/config`. den adds no credentials and opens no ports.
 
 ```
-den host add panda@server             # once per host
+den host add panda@server             # once per host: installs what it needs
 den ssh panda@server                  # a shell that lives in the server's zmx
 den open panda@server:~/Git/proj      # a project on the server
+den host remove panda@server          # take it back: forgets the host, undoes the install
 ```
 
 A host has one of three roles, and only the first needs nothing installed:
@@ -249,20 +251,26 @@ A host has one of three roles, and only the first needs nothing installed:
 | the above plus `zmx`, `xterm-ghostty` terminfo           | `den ssh`, `den open host:path`, `den focus`, `den list --host`                   |
 | the above plus `den` and `dend`, no compositor needed   | the project picker of `den ssh`, project tabs on your screen, take-back both ways |
 
-`den host add` provisions the second row: it pins the host key you confirm
-(nothing to pin when ssh already knows the host), checks
-`loginctl enable-linger`, gets `zmx` onto the host, and installs the Ghostty
-terminfo entry. The third role is dend itself: a registered host whose
-`ping` answers with a matching protocol version is driven from here, whether
-or not it has a compositor. The host's compositor has nothing to do with
-where windows are drawn - they are drawn here.
+`den host add` reaches the third row in one step: it pins the host key you
+confirm (nothing to pin when ssh already knows the host), turns
+`loginctl enable-linger` on, gets `zmx` onto the host, installs the Ghostty
+terminfo entry, copies this machine's `den` and `dend` to `~/.local/bin`, and
+installs a user unit `~/.config/systemd/user/den.service` that runs `dend`. On
+a host without a compositor it enables and starts that unit, so the host can
+be driven right away; on a host with a compositor session it installs the
+unit but leaves starting dend to that session, which has the environment dend
+needs. A registered host whose `ping` answers with a matching protocol version
+is driven from here, whether or not it has a compositor. The host's compositor
+has nothing to do with where windows are drawn - they are drawn here.
 
-Binaries land on a host only on request, and `den host add` provisions `zmx`
-and the terminfo entry only: it never copies den itself. A session host gets
-`den` and `dend` because you put them there (copy the binaries, start `dend`
-as in [First run](#first-run)), and then `den ssh` offers its projects like
-any other den host. Nothing is ever installed on a machine behind your back,
-and an unregistered host stays read-only: den mounts it or you ssh yourself.
+Binaries land on a host only in that step. `den host add` records what it
+installed in `~/.local/state/den/host-add` on the host, and `den host remove`
+uses that record to take away exactly those files (stopping and disabling the
+unit, turning linger off again if add turned it on) and leaves everything that
+was there before untouched - including a `den` you installed yourself, which
+add does not overwrite. Hosts of another architecture get a warning instead of
+binaries: build den there. An unregistered host stays read-only: den mounts it
+or you ssh yourself.
 
 Only a registered host gets its sessions on the host's zmx. `den ssh` to any
 other host is a plain `ssh`, but it runs in a local zmx session
@@ -293,9 +301,11 @@ weakened". No telemetry, no second credential store.
 - `den host add` is trust on first use with eyes open: it scans the host
   keys, you confirm one fingerprint, and den pins it - unless ssh already
   knows the host, where den pins nothing and ssh keeps deciding. Provisioning
-  happens only in that step, never silently later, and it never copies den
-  itself: `den` and `dend` reach a host because you put them there. `zmx` is
-  the one binary den fetches, pinned like the rest of what it downloads.
+  happens only in that step, never silently later, and it copies this
+  machine's `den` and `dend` there: the host runs the same build you do. An
+  existing `den` on the host is left alone rather than replaced, and a host of
+  another architecture gets no binaries at all. `zmx` is the one binary den
+  fetches from the network, pinned like the rest of what it downloads.
 - The one new trust edge is the reverse socket of the den-to-den mode: a
   host reaches a per-host socket of your local dend. That socket speaks only
   project and tab names (`open-project`, `ensure-tab`, `focus-tab`,

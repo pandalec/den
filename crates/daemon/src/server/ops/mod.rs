@@ -99,6 +99,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 fingerprint,
                 zmx,
             } => host::add(self, user_at_host, fingerprint, zmx).await,
+            Request::HostRemove { user_at_host, keep } => {
+                host::remove(self, user_at_host, keep).await
+            }
             Request::MountPath { target } => mount::path(self, target).await,
             Request::Clipboard { mime, data } => clipboard::put(self, mime, data).await,
             Request::ConfigReload => basic::config_reload(self).await,

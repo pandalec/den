@@ -128,12 +128,34 @@ impl HostKey {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ProvisionInfo {
     pub linger: bool,
+    pub lingered: bool,
     pub zmx_pushed: bool,
     pub zmx_version: Option<String>,
     /// `present`, `fetched`, `copied`, or why zmx is not there.
     pub zmx_note: Option<String>,
     pub terminfo_pushed: bool,
+    pub den_pushed: bool,
+    pub den_version: Option<String>,
+    pub service_installed: bool,
+    pub service_started: bool,
     pub warnings: Vec<String>,
+}
+
+/// What `host-remove` took off a host, and what it left because it was there
+/// before `host-add` ran.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UndoInfo {
+    pub removed: Vec<String>,
+    pub kept: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct DenInstall {
+    den_pushed: bool,
+    den_version: Option<String>,
+    service_installed: bool,
+    service_started: bool,
 }
 
 struct ZmxInstall {
@@ -178,6 +200,53 @@ pub fn parse_zmx_version(text: &str) -> Option<String> {
             && field.chars().all(|c| c.is_ascii_digit() || c == '.');
         digits.then(|| field.to_string())
     })
+}
+
+/// The version out of `den --version` (`den 0.8.0`).
+pub fn parse_den_version(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|t| {
+            t.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        .map(str::to_string)
+}
+
+/// One item `host-add` put on a host: what it is, where, and whether the
+/// host had it before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ManifestEntry {
+    kind: String,
+    name: String,
+    existed: bool,
+}
+
+fn manifest_line(kind: &str, name: &str, existed: bool) -> String {
+    format!(
+        "{kind}\t{}\t{}\n",
+        name.replace(['\t', '\n'], " "),
+        u8::from(existed)
+    )
+}
+
+fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let kind = fields.next()?.trim();
+            let name = fields.next()?.trim();
+            let existed = fields.next()?.trim();
+            (!kind.is_empty() && !name.is_empty()).then(|| ManifestEntry {
+                kind: kind.to_string(),
+                name: name.to_string(),
+                existed: existed == "1",
+            })
+        })
+        .collect()
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }
 
 pub fn zmx_asset(version: &str, arch: &str) -> String {
@@ -429,6 +498,23 @@ pub fn den_remote_command(args: &[&str]) -> String {
     let quoted: Vec<String> = args.iter().map(|a| sh_quote(a)).collect();
     format!("{REMOTE_DEN} {}", quoted.join(" "))
 }
+
+/// What `host-add` put on a host, one `kind<TAB>name<TAB>existed` line per
+/// item, so `host-remove` can take away exactly that and nothing else.
+const HOST_MANIFEST: &str = "~/.local/state/den/host-add";
+
+const HOST_DEN_UNIT: &str = "\
+[Unit]
+Description=den session daemon (dend)
+
+[Service]
+ExecStart=%h/.local/bin/dend
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+";
 
 /// A reverse unix-socket forward carrying the display route: connections to
 /// `remote_sock` on the host reach `local_sock` here.
@@ -847,7 +933,46 @@ impl SshTransport {
             ));
         }
 
-        let linger = match self
+        let mut manifest = Vec::new();
+        let (linger, lingered) = self.ensure_linger(host, &mut warnings, &mut manifest).await;
+
+        let (zmx, zmx_warnings) = self.provision_zmx(host, zmx_path).await;
+        warnings.extend(zmx_warnings);
+
+        let terminfo_pushed = self.push_terminfo(host, &mut warnings).await;
+
+        let den = self.provision_den(host, &mut warnings, &mut manifest).await;
+
+        if let Err(e) = self.append_manifest(host, &manifest).await {
+            warnings.push(format!("{host}: could not record what was installed: {e}"));
+        }
+
+        Ok(ProvisionInfo {
+            linger,
+            lingered,
+            zmx_pushed: zmx.pushed,
+            zmx_version: zmx.version,
+            zmx_note: Some(zmx.note),
+            terminfo_pushed,
+            den_pushed: den.den_pushed,
+            den_version: den.den_version,
+            service_installed: den.service_installed,
+            service_started: den.service_started,
+            warnings,
+        })
+    }
+
+    /// Turns linger on when it is off, because without it the host's user
+    /// manager (and with it dend) dies with the last ssh logout. Reports
+    /// whether it was already on and whether this turned it on, so
+    /// `host-remove` knows whether it may turn it off again.
+    async fn ensure_linger(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+    ) -> (bool, bool) {
+        let on = match self
             .must_succeed(
                 &self.remote(host, "loginctl show-user \"$USER\" --property=Linger"),
                 None,
@@ -857,27 +982,219 @@ impl SshTransport {
             Ok(output) => stdout_string(&output).contains("Linger=yes"),
             Err(_) => false,
         };
-        if !linger {
-            warnings.push(
-                "enable-linger is off on the host: remote sessions die when the last ssh logout \
-                 ends the user manager (run: loginctl enable-linger)"
-                    .to_string(),
-            );
+        if on {
+            return (true, false);
         }
+        match self
+            .must_succeed(&self.remote(host, "loginctl enable-linger"), None)
+            .await
+        {
+            Ok(_) => {
+                manifest.push(manifest_line("linger", "user", false));
+                (true, true)
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "could not enable linger on {host} ({}): remote sessions die when the last \
+                     ssh logout ends the user manager",
+                    e.message()
+                ));
+                (false, false)
+            }
+        }
+    }
 
-        let (zmx, zmx_warnings) = self.provision_zmx(host, zmx_path).await;
-        warnings.extend(zmx_warnings);
+    /// Copies this machine's `den` and `dend` to the host and installs a user
+    /// unit that keeps dend running there, so `den ssh` on the host finds a
+    /// daemon instead of falling back to a bare shell. Nothing already on the
+    /// host is replaced, and every path it does write is recorded in the
+    /// manifest for [`Self::undo`].
+    async fn provision_den(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+    ) -> DenInstall {
+        let mut install = DenInstall::default();
+        let (Some(den), Ok(dend)) = (self.local_den_path().await, std::env::current_exe()) else {
+            warnings.push(format!(
+                "this machine has no den/dend binary of its own to copy to {host}: install den \
+                 there yourself"
+            ));
+            return install;
+        };
+        if let Some(arch) = self.foreign_arch(host).await {
+            warnings.push(format!(
+                "{host} is {arch}, this machine is {}: den does not copy binaries across \
+                 architectures, so the host keeps its bare shell - build den there",
+                std::env::consts::ARCH
+            ));
+            return install;
+        }
+        let bins = ["~/.local/bin/den", "~/.local/bin/dend"];
+        let unit = "~/.config/systemd/user/den.service";
+        let existed = self.path_exists(host, &[bins[0], bins[1], unit]).await;
+        if let Err(e) = self
+            .must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
+            .await
+        {
+            warnings.push(format!(
+                "could not create ~/.local/bin on {host}: {}",
+                e.message()
+            ));
+            return install;
+        }
+        let mut pushed = 0;
+        for (i, (local, remote)) in [(&den, bins[0]), (&dend, bins[1])].into_iter().enumerate() {
+            manifest.push(manifest_line("file", remote, existed[i]));
+            if existed[i] {
+                warnings.push(format!(
+                    "{host} already had {remote}: left it alone, so it may not match this \
+                     machine's den"
+                ));
+                continue;
+            }
+            if let Err(e) = self.scp_to_local_bin(host, local, file_name(remote)).await {
+                warnings.push(format!("could not copy {} to {host}: {e}", local.display()));
+                continue;
+            }
+            pushed += 1;
+        }
+        if pushed > 0 {
+            if let Err(e) = self
+                .must_succeed(
+                    &self.remote(host, "chmod +x ~/.local/bin/den ~/.local/bin/dend"),
+                    None,
+                )
+                .await
+            {
+                warnings.push(format!(
+                    "could not make the copied binaries executable: {}",
+                    e.message()
+                ));
+            }
+            install.den_pushed = true;
+            install.den_version = self.remote_den_version(host).await;
+        }
+        manifest.push(manifest_line("file", unit, existed[2]));
+        if existed[2] {
+            warnings.push(format!(
+                "{host} already had {unit}: left it alone, so dend there starts the way its \
+                 owner configured"
+            ));
+            return install;
+        }
+        if let Err(e) = self
+            .must_succeed(
+                &self.remote(
+                    host,
+                    "mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/den.service",
+                ),
+                Some(HOST_DEN_UNIT.as_bytes().to_vec()),
+            )
+            .await
+        {
+            warnings.push(format!(
+                "could not install {unit} on {host}: {}",
+                e.message()
+            ));
+            return install;
+        }
+        install.service_installed = true;
+        if self.has_graphical_session(host).await {
+            warnings.push(format!(
+                "{host} runs a compositor session: den installed {unit} but did not enable it, \
+                 because dend needs that session's environment (start it there, or run \
+                 `systemctl --user enable --now den.service`)"
+            ));
+            return install;
+        }
+        let _ = self
+            .must_succeed(&self.remote(host, "systemctl --user daemon-reload"), None)
+            .await;
+        match self
+            .must_succeed(
+                &self.remote(host, "systemctl --user enable --now den.service"),
+                None,
+            )
+            .await
+        {
+            Ok(_) => install.service_started = true,
+            Err(e) => warnings.push(format!(
+                "installed {unit} on {host} but could not start it ({}): remote sessions there \
+                 cannot be driven until dend runs",
+                e.message()
+            )),
+        }
+        install
+    }
 
-        let terminfo_pushed = self.push_terminfo(host, &mut warnings).await;
+    /// Takes back what [`Self::provision`] recorded in the manifest: its unit,
+    /// the binaries it copied, linger if it was the one turning that on, and
+    /// the manifest itself. Anything the host had before is left in place.
+    pub async fn undo(&self, host: &str) -> Result<UndoInfo, RemoteError> {
+        let output = self
+            .must_succeed(
+                &self.remote(host, &format!("cat {HOST_MANIFEST} 2>/dev/null || true")),
+                None,
+            )
+            .await?;
+        let entries = parse_manifest(&stdout_string(&output));
+        let mut script = String::new();
+        for entry in &entries {
+            match entry.kind.as_str() {
+                "linger" if !entry.existed => {
+                    script.push_str("loginctl disable-linger >/dev/null 2>&1 || true\n");
+                }
+                "file" => {
+                    if entry.name.ends_with("den.service") {
+                        script.push_str(
+                            "systemctl --user disable --now den.service >/dev/null 2>&1 || true\n",
+                        );
+                        script.push_str("systemctl --user daemon-reload >/dev/null 2>&1 || true\n");
+                    }
+                    if !entry.existed {
+                        script.push_str(&format!("rm -f {}\n", sh_quote(&entry.name)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        script.push_str(&format!("rm -f {HOST_MANIFEST}\n"));
+        script.push_str("rmdir ~/.local/state/den ~/.local/bin 2>/dev/null || true\n");
+        self.must_succeed(&self.remote(host, &script), None)
+            .await
+            .map_err(|e| {
+                RemoteError::Failed(format!(
+                    "{host}: could not undo the install: {}",
+                    e.message()
+                ))
+            })?;
 
-        Ok(ProvisionInfo {
-            linger,
-            zmx_pushed: zmx.pushed,
-            zmx_version: zmx.version,
-            zmx_note: Some(zmx.note),
-            terminfo_pushed,
-            warnings,
-        })
+        let files: Vec<String> = entries
+            .iter()
+            .filter(|e| e.kind == "file")
+            .map(|e| e.name.clone())
+            .collect();
+        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        let still_there = self.path_exists(host, &refs).await;
+        let mut info = UndoInfo::default();
+        for (entry, there) in entries.iter().zip(still_there.iter()) {
+            match (entry.existed, *there) {
+                (true, _) => info.kept.push(entry.name.clone()),
+                (false, true) => info
+                    .warnings
+                    .push(format!("could not remove {}", entry.name)),
+                (false, false) => info.removed.push(entry.name.clone()),
+            }
+        }
+        if entries.is_empty() {
+            info.warnings.push(format!(
+                "{host} has no record of what den installed there: only the registration was \
+                 removed"
+            ));
+        }
+        Ok(info)
     }
 
     /// `ssh -G` resolves aliases, HostName, Port and known_hosts settings
@@ -1238,18 +1555,113 @@ impl SshTransport {
         self.must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
             .await
             .map_err(|e| e.message().to_string())?;
-        let mut scp = vec!["scp".to_string()];
-        scp.extend(ssh_opts());
-        scp.push("--".to_string());
-        scp.push(path.to_string());
-        scp.push(format!("{host}:~/.local/bin/zmx"));
-        self.must_succeed(&scp, None)
+        self.scp_to_local_bin(host, Path::new(path), "zmx")
             .await
             .map_err(|e| e.message().to_string())?;
         self.must_succeed(&self.remote(host, &format!("{REMOTE_ZMX} list")), None)
             .await
             .map_err(|e| e.message().to_string())?;
         Ok(())
+    }
+
+    async fn scp_to_local_bin(
+        &self,
+        host: &str,
+        local: &Path,
+        name: &str,
+    ) -> Result<(), RemoteError> {
+        let mut scp = vec!["scp".to_string()];
+        scp.extend(ssh_opts());
+        scp.push("--".to_string());
+        scp.push(local.display().to_string());
+        scp.push(format!("{host}:~/.local/bin/{name}"));
+        self.must_succeed(&scp, None).await.map(|_| ())
+    }
+
+    async fn path_exists(&self, host: &str, paths: &[&str]) -> Vec<bool> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let mut command = String::from("for p in");
+        for path in paths {
+            command.push(' ');
+            command.push_str(path);
+        }
+        command.push_str("; do if [ -e \"$p\" ]; then echo 1; else echo 0; fi; done");
+        match self.must_succeed(&self.remote(host, &command), None).await {
+            Ok(output) => {
+                let mut found: Vec<bool> = stdout_string(&output)
+                    .lines()
+                    .map(|l| l.trim() == "1")
+                    .collect();
+                found.resize(paths.len(), false);
+                found
+            }
+            Err(_) => vec![false; paths.len()],
+        }
+    }
+
+    async fn append_manifest(&self, host: &str, lines: &[String]) -> Result<(), String> {
+        if lines.is_empty() {
+            return Ok(());
+        }
+        let command = format!("mkdir -p ~/.local/state/den && cat >> {HOST_MANIFEST}");
+        self.must_succeed(
+            &self.remote(host, &command),
+            Some(lines.concat().into_bytes()),
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message().to_string())
+    }
+
+    /// The host's architecture when it is not this machine's: nothing den
+    /// builds here would run there.
+    async fn foreign_arch(&self, host: &str) -> Option<String> {
+        let remote = self
+            .must_succeed(&self.remote(host, "uname -m"), None)
+            .await
+            .map(|o| stdout_string(&o))
+            .unwrap_or_default();
+        let local = self.local_arch().await.unwrap_or_default();
+        (!remote.is_empty() && remote != local).then_some(remote)
+    }
+
+    async fn has_graphical_session(&self, host: &str) -> bool {
+        self.must_succeed(
+            &self.remote(host, "systemctl --user is-active graphical-session.target"),
+            None,
+        )
+        .await
+        .is_ok()
+    }
+
+    async fn local_den_path(&self) -> Option<PathBuf> {
+        let output = self
+            .runner
+            .run(
+                &[
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "command -v den".to_string(),
+                ],
+                None,
+            )
+            .await
+            .ok()?;
+        let path = stdout_string(&output);
+        (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+    }
+
+    async fn remote_den_version(&self, host: &str) -> Option<String> {
+        let output = self
+            .must_succeed(
+                &self.remote(host, &den_remote_command(&["--version"])),
+                None,
+            )
+            .await
+            .ok()?;
+        parse_den_version(&stdout_string(&output))
     }
 
     async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> bool {
@@ -1292,6 +1704,7 @@ impl Default for SshTransport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     /// Every installed shell must read a quoted hostile string back as
     /// exactly that string, and run nothing else.
@@ -1504,6 +1917,202 @@ mod tests {
         assert_eq!(
             parse_zmx_fetch_output("zmx\t\t1.0.2\n").1,
             Some("1.0.2".into())
+        );
+    }
+
+    #[test]
+    fn den_version_comes_out_of_den_version() {
+        assert_eq!(parse_den_version("den 0.8.0\n"), Some("0.8.0".into()));
+        assert_eq!(parse_den_version("den 0.9.1 (abc)\n"), Some("0.9.1".into()));
+        assert_eq!(parse_den_version("den: not found"), None);
+    }
+
+    #[test]
+    fn manifest_lines_round_trip() {
+        let text = manifest_line("file", "~/.local/bin/den", false)
+            + &manifest_line("file", "~/.local/bin/dend", true)
+            + &manifest_line("linger", "user", false);
+        assert_eq!(
+            parse_manifest(&text),
+            vec![
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.local/bin/den".into(),
+                    existed: false,
+                },
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.local/bin/dend".into(),
+                    existed: true,
+                },
+                ManifestEntry {
+                    kind: "linger".into(),
+                    name: "user".into(),
+                    existed: false,
+                },
+            ]
+        );
+        assert!(parse_manifest("").is_empty());
+        assert!(parse_manifest("garbage\n\n").is_empty());
+    }
+
+    #[tokio::test]
+    async fn undo_takes_back_only_what_add_created() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                seen.lock().unwrap().push(line.clone());
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((
+                        0,
+                        "file\t~/.local/bin/den\t0\nfile\t~/.local/bin/dend\t1\n\
+                         linger\tuser\t0\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert_eq!(info.removed, vec!["~/.local/bin/den"]);
+        assert_eq!(info.kept, vec!["~/.local/bin/dend"]);
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+        let calls = calls.lock().unwrap().join("\n");
+        assert!(calls.contains("rm -f ~/.local/bin/den"), "{calls}");
+        assert!(!calls.contains("rm -f ~/.local/bin/dend"), "{calls}");
+        assert!(calls.contains("loginctl disable-linger"), "{calls}");
+    }
+
+    #[tokio::test]
+    async fn undo_without_a_manifest_says_so() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let _ = argv;
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-none"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert!(info.removed.is_empty());
+        assert!(
+            info.warnings.iter().any(|w| w.contains("no record")),
+            "{:?}",
+            info.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_of_another_arch_gets_no_binaries() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("uname -m") {
+                    return Some((0, "aarch64".to_string()));
+                }
+                None
+            }),
+            crate::testutil::unique_dir("den-arch"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(!install.den_pushed);
+        assert!(manifest.is_empty());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("does not copy binaries")),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn provision_den_copies_the_binaries_and_starts_the_unit() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("--version") {
+                    return Some((0, "den 0.8.0".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("is-active") {
+                    return Some((3, "inactive".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-install"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.den_pushed);
+        assert_eq!(install.den_version.as_deref(), Some("0.8.0"));
+        assert!(install.service_installed);
+        assert!(install.service_started);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let manifest = manifest.concat();
+        assert!(manifest.contains("file\t~/.local/bin/den\t0"), "{manifest}");
+        assert!(
+            manifest.contains("file\t~/.config/systemd/user/den.service\t0"),
+            "{manifest}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_compositor_session_keeps_its_own_unit_disabled() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("is-active") {
+                    return Some((0, "active".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-graphical"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.service_installed);
+        assert!(!install.service_started);
+        assert!(
+            warnings.iter().any(|w| w.contains("did not enable it")),
+            "{warnings:?}"
         );
     }
 

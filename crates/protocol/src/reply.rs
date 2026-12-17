@@ -153,13 +153,37 @@ pub struct PingReply {
 pub struct HostAddReply {
     pub host: String,
     pub linger: bool,
+    /// Whether `host-add` enabled linger itself (it turns it off again on
+    /// `host-remove`).
+    #[serde(default)]
+    pub lingered: bool,
     pub registered: bool,
     pub terminfo_pushed: bool,
+    #[serde(default)]
+    pub den_pushed: bool,
+    #[serde(default)]
+    pub den_version: Option<String>,
+    #[serde(default)]
+    pub service_installed: bool,
+    #[serde(default)]
+    pub service_started: bool,
     #[serde(default)]
     pub warnings: Vec<String>,
     pub zmx_note: Option<String>,
     pub zmx_pushed: bool,
     pub zmx_version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostRemoveReply {
+    pub host: String,
+    pub unregistered: bool,
+    #[serde(default)]
+    pub removed: Vec<String>,
+    #[serde(default)]
+    pub kept: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

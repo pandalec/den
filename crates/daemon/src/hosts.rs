@@ -45,6 +45,12 @@ impl Hosts {
         true
     }
 
+    pub fn remove(&mut self, host: &str) -> bool {
+        let before = self.hosts.len();
+        self.hosts.retain(|h| h != host.trim());
+        self.hosts.len() != before
+    }
+
     pub fn contains(&self, host: &str) -> bool {
         self.hosts.iter().any(|h| h == host)
     }
