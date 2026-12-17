@@ -99,13 +99,17 @@ async fn run() -> Result<(), String> {
     });
 
     let daemon_for_poll = daemon.clone();
+    let mut stop_polling = daemon.shutdown.stopping();
     tokio::spawn(async move {
         loop {
             if let Err(e) = daemon_for_poll.refresh_local().await {
                 tracing::warn!("zmx poll failed: {e}");
             }
             daemon_for_poll.reconcile_mounts().await;
-            tokio::time::sleep(Duration::from_secs(2)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                _ = stop_polling.wait() => return,
+            }
         }
     });
 
@@ -121,8 +125,12 @@ async fn run() -> Result<(), String> {
             _ = sigterm.recv() => {}
             _ = sigint.recv() => {}
         }
-        daemon_for_shutdown.shutdown().await;
-        std::process::exit(0);
+        // Everything this daemon started stops here, in order: the accept
+        // loops end, `serve` returns after writing down what it must, and
+        // the runtime drops what is left, which is what kills the children
+        // that would otherwise outlive it.
+        tracing::info!("stopping on a signal");
+        daemon_for_shutdown.shutdown.stop();
     });
 
     den_daemon::fsutil::ensure_private_dir(&den_daemon::remote::ssh_cache_dir()).ok();

@@ -108,6 +108,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// daemon does: a machine with no clipboard to watch logs why and
     /// stops.
     pub(super) fn spawn_clipboard(daemon: Arc<Daemon<S>>) {
+        let mut stopping = daemon.shutdown.stopping();
         tokio::spawn(async move {
             let Some(mut changes) = daemon.clipboard.local().watch().await else {
                 tracing::info!(
@@ -115,7 +116,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 );
                 return;
             };
-            while let Some(image) = changes.recv().await {
+            loop {
+                let image = tokio::select! {
+                    image = changes.recv() => image,
+                    _ = stopping.wait() => return,
+                };
+                let Some(image) = image else {
+                    return;
+                };
                 daemon.push_clipboard(&image).await;
             }
         });

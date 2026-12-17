@@ -34,6 +34,7 @@ mod resolve;
 mod restore_queue;
 mod route_book;
 mod session_table;
+mod shutdown;
 mod socket;
 mod support;
 mod tab_launcher;
@@ -139,6 +140,8 @@ pub struct Daemon<S: Sessions> {
     restores: restore_queue::RestoreQueue,
     /// The screens at both ends of every route (see `route_book`).
     routes: route_book::RouteBook,
+    /// Tells every long-lived task, and the accept loops, to stop.
+    pub shutdown: shutdown::Shutdown,
     /// The directory of the socket this dend serves; client sockets live
     /// beside it. Empty until `serve` has bound it.
     socket_dir: std::sync::OnceLock<PathBuf>,
@@ -192,6 +195,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             tab_launcher: tab_launcher::TabLauncher::default(),
             restores: restore_queue::RestoreQueue::default(),
             routes: route_book::RouteBook::new(),
+            shutdown: shutdown::Shutdown::new(),
             socket_dir: std::sync::OnceLock::new(),
             client_tx,
             client_rx: std::sync::Mutex::new(Some(client_rx)),
@@ -202,8 +206,16 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub fn start_background(self: &Arc<Self>) {
         if let Some(mut clients) = self.client_rx.lock_or_recover().take() {
             let daemon = Arc::clone(self);
+            let mut stopping = self.shutdown.stopping();
             tokio::spawn(async move {
-                while let Some((host, listener)) = clients.recv().await {
+                loop {
+                    let next = tokio::select! {
+                        next = clients.recv() => next,
+                        _ = stopping.wait() => return,
+                    };
+                    let Some((host, listener)) = next else {
+                        return;
+                    };
                     let daemon = Arc::clone(&daemon);
                     tokio::spawn(async move {
                         // A dead acceptor must not leave a socket that only
@@ -235,8 +247,16 @@ impl<S: Sessions + 'static> Daemon<S> {
             return;
         };
         let daemon = Arc::clone(self);
+        let mut stopping = self.shutdown.stopping();
         tokio::spawn(async move {
-            while let Some(first) = rx.recv().await {
+            loop {
+                let first = tokio::select! {
+                    first = rx.recv() => first,
+                    _ = stopping.wait() => return,
+                };
+                let Some(first) = first else {
+                    return;
+                };
                 let mut batch = vec![first];
                 while let Ok(more) = rx.try_recv() {
                     if !batch.contains(&more) {
@@ -314,7 +334,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self
     }
 
-    pub async fn shutdown(&self) {
+    /// Writes down what only lives in memory, before the process goes.
+    pub async fn flush_state(&self) {
         self.status.update_table(Vec::new()).await;
         if let Err(e) = self.registry.flush().await {
             tracing::warn!("registry state left unsaved: {e}");
@@ -326,6 +347,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// poll loop alone would leave up to its interval in between.
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
         let deadline = std::time::Instant::now() + settle_timeout();
+        let mut wait = Duration::from_millis(25);
         loop {
             if self.listing_matches(wanted).await {
                 return true;
@@ -337,7 +359,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             if let Err(err) = self.refresh_local().await {
                 tracing::warn!("settle refresh failed: {err}");
             }
-            tokio::time::sleep(left.min(Duration::from_millis(25))).await;
+            tokio::time::sleep(left.min(wait)).await;
+            wait = (wait * 2).min(Duration::from_millis(400));
         }
     }
 

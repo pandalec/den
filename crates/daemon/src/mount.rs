@@ -269,12 +269,16 @@ pub async fn ensure(
             return Err(format!("sshfs is not installed here: {e}"));
         }
     }
-    // sshfs daemonises; wait for the kernel to show the mount.
-    for _ in 0..100 {
+    // sshfs daemonises; wait for the kernel to show the mount. Each look
+    // reads all of /proc/self/mountinfo, so the interval grows.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut wait = Duration::from_millis(50);
+    while std::time::Instant::now() < deadline {
         if is_mounted(&point) {
             return Ok(path);
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_millis(400));
     }
     let _ = std::fs::remove_dir(&point);
     Err(format!(

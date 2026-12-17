@@ -1311,11 +1311,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         if rest.is_empty() {
             return Ok(());
         }
-        for _ in 0..40 {
+        // The wrapper of the first tab registers its surface once it runs;
+        // a second from the same screen follows it. A second is plenty, and
+        // the rest open either way.
+        let mut wait = Duration::from_millis(100);
+        for _ in 0..10 {
             if self.remote_project_surface(host, project).is_some() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(Duration::from_millis(400));
         }
         for member in rest {
             if let Err(e) = self.open_remote_tab(host, project, member).await {
@@ -1333,9 +1338,14 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// tool that waits for the user shows there as nothing at all.
     pub(super) fn spawn_status_relay(daemon: Arc<Daemon<S>>) {
         let mut live = daemon.bus.live();
+        let mut stopping = daemon.shutdown.stopping();
         tokio::spawn(async move {
             loop {
-                let event = match live.recv().await {
+                let event = tokio::select! {
+                    event = live.recv() => event,
+                    _ = stopping.wait() => return,
+                };
+                let event = match event {
                     Ok(event) => event,
                     // Statuses are cheap and only the newest matters per
                     // session: a lagging relay skips, it never stops.
@@ -2114,8 +2124,13 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
         return;
     };
     let serving = Arc::new(tokio::sync::Semaphore::new(socket::MAX_CONNECTIONS));
+    let mut stopping = daemon.shutdown.stopping();
     loop {
-        let stream = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = stopping.wait() => return,
+        };
+        let stream = match accepted {
             Ok((stream, _)) => stream,
             Err(e) => {
                 tracing::warn!("client accept failed: {e}");

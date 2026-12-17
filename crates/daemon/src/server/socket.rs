@@ -10,6 +10,16 @@ const MAX_REQUEST_LINE: usize = 24 << 20;
 /// for as long as it runs, so this is a bound on tasks, not on churn.
 pub(super) const MAX_CONNECTIONS: usize = 128;
 
+/// Consecutive failed accepts before a listener stops. With the backoff
+/// below this is a minute of trying: a storm of `EMFILE` survives, a
+/// listener that can never accept does not retry forever.
+const MAX_ACCEPT_FAILURES: u32 = 20;
+
+/// How long to wait before the next accept attempt: 50 ms, doubling.
+fn backoff(failures: u32) -> Duration {
+    Duration::from_millis(50 << failures.min(6))
+}
+
 /// Reads one request line, refusing to buffer more than
 /// [`MAX_REQUEST_LINE`]: a peer that sends a stream without a newline gets
 /// its connection closed instead of this daemon's memory.
@@ -92,14 +102,30 @@ pub async fn serve<S: Sessions + 'static>(
     Daemon::spawn_status_relay(daemon.clone());
     Daemon::spawn_clipboard(daemon.clone());
     let serving = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
+    let mut failures = 0u32;
+    let mut stopping = daemon.shutdown.stopping();
     loop {
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            _ = stopping.wait() => break,
+        };
+        let stream = match accepted {
+            Ok((stream, _)) => {
+                failures = 0;
+                stream
+            }
             // Transient (EMFILE, ECONNABORTED, ...): one failed accept must
-            // not take the daemon down.
+            // not take the daemon down, but a permanent one must not be
+            // retried at a fixed rate forever either.
             Err(e) => {
-                tracing::warn!("accept failed: {e}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                failures += 1;
+                if failures > MAX_ACCEPT_FAILURES {
+                    tracing::error!("accept failed {failures} times in a row: {e}; stopping");
+                    return Ok(());
+                }
+                let wait = backoff(failures);
+                tracing::warn!("accept failed: {e}; retrying in {wait:?}");
+                tokio::time::sleep(wait).await;
                 continue;
             }
         };
@@ -166,6 +192,13 @@ pub async fn serve<S: Sessions + 'static>(
             }
         });
     }
+    tracing::info!("stopping: the accept loop has ended");
+    daemon.flush_state().await;
+    for path in daemon.routes.bound_client_sockets() {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(socket_path);
+    Ok(())
 }
 
 /// Restores a project's detached tool tabs whenever its window opens. A
@@ -175,9 +208,14 @@ pub(super) fn spawn_window_open_restore<S: Sessions + 'static>(
     daemon: Arc<Daemon<S>>,
 ) -> tokio::task::JoinHandle<()> {
     let mut live = daemon.bus.live();
+    let mut stopping = daemon.shutdown.stopping();
     tokio::spawn(async move {
         loop {
-            let event = match live.recv().await {
+            let event = tokio::select! {
+                event = live.recv() => event,
+                _ = stopping.wait() => return,
+            };
+            let event = match event {
                 Ok(event) => event,
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
                     tracing::warn!("auto-restore lagged, {missed} events skipped");
