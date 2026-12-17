@@ -308,7 +308,7 @@ scripts/den_test/run.py --remote <user>@<client-host> --restart
 
 ### 5.3 The runner and its output
 
-The 53 cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
+The 53 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
 and the runner decides from its flags which of them it can do here. Measured on the
 VM pair:
 
@@ -367,7 +367,10 @@ cannot be verified there, see KI-01 in DEN-STD-001 5.2.
 
 ### 5.5 What is left for a person
 
-All 53 cases are in the runner, so there is no list to work through by hand.
+All 53 automated cases are in the runner, so there is no list to work through by
+hand. RMT-11 (a session host without a compositor) is the one case recorded by hand,
+because the runner keeps both machines inside their compositor session (DEN-STD-001
+5.4).
 Everything that used to be manual - the tab title modes, the pickers, the panel
 operations, the takeover shapes, the clipboard pictures - is asserted from what den
 writes and from what `niri msg --json` reports.

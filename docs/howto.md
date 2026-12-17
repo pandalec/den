@@ -160,7 +160,7 @@ typos. Run `den config check` after every edit.
 
 | key                                                 | default  | meaning                                                      |
 | --------------------------------------------------- | -------- | ------------------------------------------------------------ |
-| `[wm] backend`                                      | `"auto"` | `auto` or `niri`; niri is the only compositor backend        |
+| `[wm] backend`                                      | `"auto"` | `auto`, `niri` or `none`; `auto` takes the compositor it finds and falls back to `none` |
 | `[launcher] command`                                | `"nvim"` | program for new project sessions: string or array            |
 | `[tab_title] mode`                                  | `"tool"` | `keep`, `tool` or `icon`                                     |
 | `[tab_title.icons]`                                 | empty    | map of tool name to icon text                                |
@@ -252,6 +252,42 @@ terminfo entry (den pushes it), nothing else. `den open host:path`,
 `den focus host/session` and `den list --host` work with that alone: they
 run `zmx` on the host over ssh. den does not install itself there - copy the
 binaries and run dend on the host yourself if you want the mode below.
+
+### A host without a compositor
+
+A server that runs sessions and has no screen is the normal case for the
+mode below, not an exception. It needs Linux, `zmx`, the terminfo entry,
+`den` and `dend` - and no compositor, no Ghostty, no Wayland session. Start
+`dend` there from a systemd user unit with lingering enabled:
+
+```
+systemctl --user enable --now den
+loginctl enable-linger "$USER"
+```
+
+That is the reverse of a desktop, where dend must inherit `NIRI_SOCKET` and
+`WAYLAND_DISPLAY` from niri (see [First run](../README.md#first-run)). On
+the server there is nothing to inherit: `wm.backend = "auto"` finds no
+`NIRI_SOCKET` and falls back to `none`, with one line in the log. You can
+also say `[wm] backend = "none"` yourself.
+
+A daemon on backend `none` never draws:
+
+- `den daemon status` reports `"backend": "none"` and `den ping` answers
+  `"compositor": false` - information for you, not a gate. This machine's
+  `den ssh <server>` still offers the server's projects and draws them here.
+- Nothing that would need a screen happens there. `den open`, `den tool` and
+  `den focus` on the server itself fail with
+  `the screen that shows this session did not answer; nothing was changed`
+  and exit 2, and so does a request routed to a screen that is asleep.
+- `den attach-session`, `remote-argv` and the listings keep working: those
+  are how a screen draws the server's sessions.
+- `den list` on the server shows `?` in the window column for every session
+  instead of `-`: a window is never known there, which is not the same as
+  closed (that would mean "re-attach it").
+
+`den ssh --plain <host>` asks for the plain shell even on a host that runs
+den, which is the way back if the picker is not what you want.
 
 `den ssh` to a host you did not register is a plain `ssh`, without a route
 and without projects or tabs on your screen, but it still runs in a local
@@ -347,8 +383,9 @@ den ssh panda@desktop     # pick a project; this terminal becomes its window
   starts a project on your screen.
 - Opening a project from here closes the host's own window of it, and
   opening it on the host closes the tabs here: the last opener owns it.
-- A host without den (or without a compositor) gets the plain remote
-  session described above.
+- A host without den gets the plain remote session described above. A host
+  with den but no compositor gets everything above - the compositor only
+  decides where windows are drawn, and they are drawn here.
 
 The host's den reaches your screen through a socket that ssh forwards
 (`ssh -R`). Anything running as you on the host, and root there, can ask
@@ -543,7 +580,8 @@ their programs.
 | symptom                                | check                                                                                                                                                          |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dend not running`                     | start it: `den daemon` (from niri), then `den daemon status`                                                                                                   |
-| `no supported compositor detected`     | dend was started outside the niri session: it needs `NIRI_SOCKET`; start it from niri or import the environment (see [First run](../README.md#first-run))      |
+| `wm.backend = "niri" but NIRI_SOCKET is not set` | dend was started outside the niri session with an explicit `niri` backend; start it from niri or import the environment (see [First run](../README.md#first-run)), or let `auto` fall back to `none` |
+| `den daemon status` says `"backend": "none"` on the wrong machine | dend found no `NIRI_SOCKET`, so it draws nothing there. Import the environment, restart dend from niri, and `den list` shows `win` again instead of `?` |
 | `den open` does nothing visible        | `RUST_LOG=debug den daemon` in a terminal, watch the log; check that `ghostty` and `zmx` are on `PATH`                                                         |
 | a tab of a project never appears       | the terminal did not report the tab's surface id. den hands `ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,...` to the terminal it spawns so zmx records it; a terminal process started before that, or one that strips the variable, leaves dend blind. `den tool <name>` opens the tab afterwards, and restarting the terminal once fixes it |
 | `focus-unverified`                     | the compositor accepted the focus action but never reported the focus change; check `den daemon status` and the dend log, and report it with your niri version |

@@ -8,9 +8,9 @@ Companion to: DEN-STP-001 (Software Test Plan)
 
 Structure follows the MIL-STD-498 data item "Software Test Description": Scope,
 Referenced documents, Test preparations, Test descriptions, Notes. Version 2.0
-merges the 117 single-assertion cases of 1.0 into 53 cases that follow a user
-workflow end to end; `scripts/den_test/run.py` runs them and reports each one under
-its case ID.
+merges the 117 single-assertion cases of 1.0 into 54 cases that follow a user
+workflow end to end; `scripts/den_test/run.py` runs 53 of them and reports each one
+under its case ID, and RMT-11 is recorded by hand (5.4).
 
 ## 1. Scope
 
@@ -34,7 +34,7 @@ means.
 | STA   | tool status and its relay                                               | 2     |
 | EVT   | event stream                                                            | 1     |
 | CFG   | `den.toml`: validation, reload, colours                                 | 2     |
-| RMT   | hosts, ssh, mounts, modes, routing, picker, unreachable viewer          | 10    |
+| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host          | 11    |
 | CLP   | clipboard text and images                                               | 4     |
 | REC   | restart and upgrade recovery                                            | 5     |
 | ERR   | error codes, exit codes, host keys, version skew                        | 4     |
@@ -121,6 +121,27 @@ Work through this list before a pass; each line is one command to check it.
    (`scripts/vm-den-test.sh exec a 'den ssh panda@den-b -- true'`).
 6. Keep `den daemon status` and `den list` open in a side terminal on each machine;
    they explain a failure faster than the report does.
+7. For RMT-11 the host is the machine that runs no compositor: its `dend` is
+   started outside the niri session, with `NIRI_SOCKET` unset, so
+   `den ping` there answers `"compositor": false` and `den daemon status`
+   `"backend": "none"`. It is the only case that wants that state, and it is
+   arranged by hand:
+
+   ```bash
+   scripts/vm-den-test.sh exec b 'pkill -x dend'
+   scripts/vm-den-test.sh ssh b 'env -u NIRI_SOCKET -u WAYLAND_DISPLAY \
+     XDG_RUNTIME_DIR=/run/user/1000 nohup setsid dend >/dev/null 2>&1 &'
+   scripts/vm-den-test.sh exec b 'den ping --json; den daemon status'
+   ```
+
+   `XDG_RUNTIME_DIR` stays: without it the daemon binds a socket of its own in
+   `/tmp` instead of the one the client uses.
+
+   The machine in front of the user (`den-a`) keeps its compositor session and
+   draws the host's sessions throughout. After RMT-11 the host's daemon goes back
+   to the compositor session (`pkill -x dend`, then
+   `niri msg action spawn -- den daemon`), or the next `--remote` pass starts
+   against a host with no screen.
 
 How a pass is started, what it writes and what its exit codes mean: DEN-STP-001 5.2
 and 5.3.
@@ -497,6 +518,36 @@ but no focus event followed`; with the output on the same command succeeds.
 - Automated: the wrapper is killed, `den focus` runs on the other machine, and
   its window count is compared before and after; the exit code is recorded.
 
+#### RMT-11 session host without a compositor - `auto+remote`
+
+- Objective: a host that has no compositor at all runs sessions and is driven from
+  this screen, and it draws nothing itself.
+- Preparation: `den-b` runs `dend` outside its niri session (3.2 point 7), so
+  `den ping --json` there reports `"backend": "none"` and
+  `"compositor": false`, and `den-a` still has its compositor session.
+- Procedure: on `den-a`, `den ssh panda@den-b` and pick one of the host's
+  projects; then, inside one of the tabs, `den tool lazygit <dir>` (or another
+  tool of the host's config); then on `den-b` itself `den open <dir>` and
+  `den tool <name> <dir>`; then `den list` and `den list --json` on `den-b`; then
+  suspend or stop `dena` on `den-a` (`pkill -STOP -x dend`) and run
+  `den tool <name> <dir>` in a host session again.
+- Expected: the picker lists the host's projects, and the chosen project opens as
+  tabs and windows on `den-a`, drawn from the host's sessions. The routed
+  `den tool` from a host session also opens on `den-a`. `den open` and `den tool`
+  on `den-b` itself fail with
+  `the screen that shows this session did not answer; nothing was changed` and
+  exit 2, with no window and no error from a terminal that is not there. `den list`
+  on `den-b` shows `?` in the window column for every session, also in
+  `--json`, where `window_alive` is absent rather than `false`. With `den-a`'s
+  daemon stopped, the routed `den tool` ends in the same `unreachable-host`
+  message and exit 2, and nothing is drawn on `den-b`.
+- Pass: `den-a` shows the host's project as its window with the tool tabs; `den-b`
+  drew no window at any step; the two refusals carry `unreachable-host` and exit 2;
+  every row of `den-b`'s listing shows `?`.
+- Recorded by hand (5.4): the runner does not arrange a dend outside the compositor
+  session, so the commands, their exit codes and what both screens showed are
+  recorded as in 5.3.
+
 ### 4.10 CLP
 
 #### CLP-01 text stays with the terminal - `auto`
@@ -693,8 +744,10 @@ but no focus event followed`; with the output on the same command succeeds.
 
 ### 5.1 Automation status
 
-All 53 cases run from `scripts/den_test/run.py`, which writes the draft report with
-PASS/FAIL/SKIP per case and the reason for a skip. On the VM pair that was measured
+53 of the 54 cases run from `scripts/den_test/run.py`, which writes the draft
+report with PASS/FAIL/SKIP per case and the reason for a skip. RMT-11 is the
+exception: it needs a dend that runs outside a compositor session, which the
+runner does not arrange, so it is recorded by hand (5.4). On the VM pair that was measured
 as 29 passed and 24 skipped with `--local`, 46 and 7 with `--remote`, 53 and none in
 the restart pass, so the passes together cover every case.
 
@@ -705,7 +758,8 @@ the restart pass, so the passes together cover every case.
 | restart         | `run.py --remote USER@HOST --restart`    | 53     | 0       |
 
 A `mode` skip means the pass cannot run the case by nature: 17 need the other
-machine and 7 more need the restart pass, so the three passes together cover all 53.
+machine and 7 more need the restart pass, so the three passes together cover all 53
+automated cases. The table was measured before RMT-11 was added.
 A `gap` skip means the case could have run and a precondition was missing (`socat`,
 `nvim`, a second project name).
 
@@ -733,8 +787,13 @@ DEN-STP-001 section 6.
 
 ### 5.4 What a run still leaves to a person
 
-Nothing is left as a list to work through: the cases that were manual assert what
-den writes and what `niri msg --json` reports, including the pickers (through
+One case is recorded by hand: RMT-11 (a session host without a compositor), because
+it needs a `dend` on the host started outside the compositor session with
+`NIRI_SOCKET` unset, and the runner keeps both machines inside theirs. Its commands,
+exit codes and what both screens showed are written down as in 5.3.
+
+Nothing else is left as a list to work through: the cases that were manual assert
+what den writes and what `niri msg --json` reports, including the pickers (through
 `FZF_DEFAULT_OPTS=--filter=`) and the title tokens. What stays with a person is a
 prompt that needs a keyboard (a host key on a pair that is not registered yet, a
 `sudo` password) and the judgement call when a case fails: whether the screen

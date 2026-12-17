@@ -76,15 +76,25 @@ fixed: the terminal (Ghostty) and the compositor (niri).
 
 ## Requirements
 
-Linux, [niri](https://github.com/YaLTeR/niri),
-[Ghostty](https://ghostty.org), [zmx](https://github.com/neurosnap/zmx) and
-`gdbus` (glib2) - den uses it to bring an existing Ghostty tab forward.
-Optional: `fzf` for `den pick` and the `den ssh` project picker, `ssh`/`scp`
-for remote hosts, `sshfs` (with fuse3) for mount mode, `wl-clipboard`
-(`wl-paste`, `wl-copy`) on both machines for
-[copied images across machines](docs/howto.md#copied-images-across-machines),
-and `notify-send` (libnotify) on a screen that should show the notifications a
+Two kinds of machine, with different requirements.
+
+**A screen machine** draws the windows. It needs Linux,
+[niri](https://github.com/YaLTeR/niri), [Ghostty](https://ghostty.org),
+[zmx](https://github.com/neurosnap/zmx) and `gdbus` (glib2) - den uses it to
+bring an existing Ghostty tab forward. Optional here: `fzf` for `den pick`
+and the `den ssh` project picker, `ssh`/`scp` for remote hosts, `sshfs` (with
+fuse3) for mount mode, and `notify-send` (libnotify) for the notifications a
 tool raises on a host.
+
+**A session host** keeps sessions alive and draws nothing: no compositor, no
+Ghostty, no Wayland session. It needs Linux, `zmx`, the `xterm-ghostty`
+terminfo entry and `dend` - `den host add` puts all of that there for you,
+`dend` included (see [Remote hosts](#remote-hosts)). Optional here:
+`wl-clipboard` and `notify-send` only matter on the screen that shows the
+tabs.
+
+Both machines need `wl-clipboard` (`wl-paste`, `wl-copy`) for
+[copied images across machines](docs/howto.md#copied-images-across-machines).
 
 ## Install
 
@@ -118,9 +128,9 @@ in `~/.config/niri/config.kdl`:
 spawn-at-startup "den" "daemon"
 ```
 
-dend must inherit the compositor session environment (`WAYLAND_DISPLAY`,
-`NIRI_SOCKET`, session bus). So start it from niri, not from a bare
-systemd unit. If you want systemd to supervise it, use
+On a machine with a screen, dend must inherit the compositor session
+environment (`WAYLAND_DISPLAY`, `NIRI_SOCKET`, session bus). So start it from
+niri, not from a bare systemd unit. If you want systemd to supervise it, use
 [dist/den.service](dist/den.service)
 (source install; the Arch package has its own `den.service` for `/usr/bin`)
 _and_ import the environment first:
@@ -128,6 +138,20 @@ _and_ import the environment first:
 ```kdl
 spawn-at-startup "systemctl" "--user" "import-environment" "WAYLAND_DISPLAY" "NIRI_SOCKET"
 ```
+
+On a session host it is the other way round: there is no compositor to
+inherit, so a systemd user unit is exactly right, with lingering enabled so
+the sessions outlive your login:
+
+```
+systemctl --user enable --now den
+loginctl enable-linger "$USER"
+```
+
+dend notices that it has no compositor to watch (`NIRI_SOCKET` is unset, and
+`wm.backend = "auto"` falls back to `none` with a line in its log). It then
+draws nothing: `den daemon status` reports `"backend": "none"`, and every
+session it holds is drawn on the screen that asks for it.
 
 Then:
 
@@ -147,9 +171,9 @@ den open ~/Git/some-project
 | `den list [-j] [--kind k] [--host h]`       | all sessions, local and remote; `--kind project` is projects only, `--host` one host |
 | `den pick`                                  | fzf picker over the session list (needs `fzf`)                                       |
 | `den kill <session...> [--project]`         | end sessions; `--project` takes the tools too, also as `host/<project>`              |
-| `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and provisions zmx there    |
+| `den host add <user@host>`                  | register a remote; you confirm its host key, den pins it and provisions zmx and den there |
 | `den path <host>:<path>`                    | mount a remote directory here and print where it is                                  |
-| `den ssh <host>`                            | a durable shell on a host (registered: in that host's zmx)                           |
+| `den ssh <host> [--plain]`                  | a durable shell on a host (registered: its project picker; `--plain`: the shell)      |
 | `den send <session> [text...]`              | type text into a session (argv or stdin)                                             |
 | `den capture <session> [--screen] [--html]` | dump scrollback or the visible screen                                                |
 | `den status [session]`                      | idle / working / blocked state of tool sessions, remote ones as `host/name`          |
@@ -217,24 +241,37 @@ den ssh panda@server                  # a shell that lives in the server's zmx
 den open panda@server:~/Git/proj      # a project on the server
 ```
 
-What the host needs, and what changes with it:
+A host has one of three roles, and only the first needs nothing installed:
 
-| on the host                                   | what you get                                                     |
-| --------------------------------------------- | ---------------------------------------------------------------- |
-| key-based ssh, `zmx`, `xterm-ghostty` terminfo | `den ssh`, `den open host:path`, `den focus`, `den list --host`  |
-| the above plus den and dend in a niri session  | the project picker of `den ssh`, project tabs on your screen, take-back both ways |
+| on the host                                             | what you get                                                                     |
+| ------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| key-based ssh, nothing else                             | mounts (`den open host:path --mode mount`) and your own `ssh`; den writes nothing |
+| the above plus `zmx`, `xterm-ghostty` terminfo           | `den ssh`, `den open host:path`, `den focus`, `den list --host`                   |
+| the above plus `den` and `dend`, no compositor needed   | the project picker of `den ssh`, project tabs on your screen, take-back both ways |
 
-`den host add` checks and provisions the first row: it pins the host key
-you confirm (nothing to pin when ssh already knows the host), checks
-`loginctl enable-linger`, copies your local `zmx` binary if the host has
-none, and installs the Ghostty terminfo entry. The second row is not
-installed for you: den never copies itself to a host. Only a registered host
-gets its sessions on the host's zmx. `den ssh` to any other host is a plain
-`ssh`, but it runs in a local zmx session (`ssh-<host>`), so that shell also
-survives its window; den says so and points at `den open host:<path>` for
-files. From a terminal `den ssh` takes that terminal, from a panel or a key
-binding it opens a window. Right after `den host add` the host has no
-sessions yet; the next poll, about five seconds later, lists them.
+`den host add` provisions the second row: it pins the host key you confirm
+(nothing to pin when ssh already knows the host), checks
+`loginctl enable-linger`, gets `zmx` onto the host, and installs the Ghostty
+terminfo entry. The third role is dend itself: a registered host whose
+`ping` answers with a matching protocol version is driven from here, whether
+or not it has a compositor. The host's compositor has nothing to do with
+where windows are drawn - they are drawn here.
+
+Binaries land on a host only on request, and `den host add` provisions `zmx`
+and the terminfo entry only: it never copies den itself. A session host gets
+`den` and `dend` because you put them there (copy the binaries, start `dend`
+as in [First run](#first-run)), and then `den ssh` offers its projects like
+any other den host. Nothing is ever installed on a machine behind your back,
+and an unregistered host stays read-only: den mounts it or you ssh yourself.
+
+Only a registered host gets its sessions on the host's zmx. `den ssh` to any
+other host is a plain `ssh`, but it runs in a local zmx session
+(`ssh-<host>`), so that shell also survives its window; den says so and
+points at `den open host:<path>` for files. From a terminal `den ssh` takes
+that terminal (and offers that host's projects to pick from), from a panel or
+a key binding it opens a window. `den ssh --plain` asks for the plain shell
+on a host that runs den. Right after `den host add` the host has no sessions
+yet; the next poll, about five seconds later, lists them.
 
 Each machine names its own projects, so nothing is shared behind your back:
 `den open host:~/Git/x` opens the host's copy, `den focus host/<name>` reaches
@@ -256,7 +293,9 @@ weakened". No telemetry, no second credential store.
 - `den host add` is trust on first use with eyes open: it scans the host
   keys, you confirm one fingerprint, and den pins it - unless ssh already
   knows the host, where den pins nothing and ssh keeps deciding. Provisioning
-  happens only in that step, never silently later.
+  happens only in that step, never silently later, and it never copies den
+  itself: `den` and `dend` reach a host because you put them there. `zmx` is
+  the one binary den fetches, pinned like the rest of what it downloads.
 - The one new trust edge is the reverse socket of the den-to-den mode: a
   host reaches a per-host socket of your local dend. That socket speaks only
   project and tab names (`open-project`, `ensure-tab`, `focus-tab`,
@@ -265,6 +304,11 @@ weakened". No telemetry, no second credential store.
   cannot act for another. Anything running as you on the host, root
   included, can use it; a compromised host can ask your screen to show its
   own sessions, up to 60 tabs a minute.
+- A session host cannot draw: it has no screen, so `den open`, `den tool`
+  and `den focus` there that would have to open a window answer
+  `unreachable-host` (exit 2) and change nothing. What it does serve is
+  sessions - `den attach-session`, `remote-argv`, listings - to the screens
+  that ask for them.
 - `den send` passes its text as a process argument, so it is visible in the
   process list while the command runs. Do not send secrets on a shared
   machine.
@@ -276,9 +320,14 @@ weakened". No telemetry, no second credential store.
 - den implements one compositor (niri) and one terminal (Ghostty). Each
   sits behind a small trait (`coupler.rs`, `terminal.rs`), so another
   backend is a new implementation of that trait. `[wm] backend` in den.toml
-  selects which one the daemon uses, but niri is the only implementation
-  today, and a change needs a daemon restart. A terminal must be able to
-  open a tab in an existing window.
+  selects which one the daemon uses; `niri` is the only compositor
+  implementation today, and `none` is the backend of a host without one.
+  A change needs a daemon restart. A terminal must be able to open a tab in
+  an existing window.
+- A daemon on backend `none` is a session host: it never draws, so `den list`
+  there reports every window as `?` (unknown) rather than closed, and the
+  working/blocked status and copied images of its sessions only reach a
+  screen while a tab there views them.
 - A remote session's working/blocked status shows here only while a tab of
   that host views it: the host's dend tails the output and relays what it
   sees, so nothing reports a session nobody views. Copied images cross the

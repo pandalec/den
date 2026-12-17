@@ -30,7 +30,7 @@ marked optional.
 | `focus`         | `session`                                                                 | focus the session's window, or reattach it                            |
 | `open`          | `dir`?, `cmd`? (array), `attach`? (bool)                                  | project session for `dir` (absolute, or `host:path`): focus or create |
 | `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tool session as a tab of the project window                           |
-| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: project picker; `attach`: take the caller's terminal instead of a window |
+| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: project picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a window |
 | `attach`        | `session`                                                                 | force a new window or tab for the session                             |
 | `restore`       | `project`?                                                                | reattach all sessions of a project                                    |
 | `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |
@@ -43,7 +43,7 @@ marked optional.
 | `config-reload` | -                                                                         | re-read `den.toml`                                                    |
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
-| `ping`          | -                                                                         | protocol version, den version, compositor yes/no (what `den ssh` asks a host) |
+| `ping`          | -                                                                         | protocol version, den version, backend and whether that backend has a compositor (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
 | `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote project; registers the tab's surface |
 | `remote-tab-gone` | `host`, `session`                                                       | a remote tab ended                                                    |
@@ -87,7 +87,7 @@ The payload of `ok` depends on the op:
 | `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`; each host carries `host`, `reachable`, `last_ok_unix`, `error`, `client_socket` and `client_socket_bound` (a listener answers there) |
 | `env`                 | `{"value"}`                                                                                                                        |
 | `clipboard`           | `{"bytes"}`                                                                                                                        |
-| `ping`                | `{"protocol_version", "version", "backend", "compositor", "runtime_dir"?}`                                                         |
+| `ping`                | `{"protocol_version", "version", "backend", "compositor", "runtime_dir"?}`; `compositor` is information, not a gate: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
 | `remote-argv`         | `{"argv": [...]}`                                                                                                                  |
 | `open-remote-project` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
@@ -220,14 +220,20 @@ A registered host that runs den can be used from this machine; its windows
 and tabs are drawn here. The host dend decides, this dend draws. The user
 view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 
-- `den ssh <host>` asks the host `ping`. A compatible den with a compositor
-  answers; `ssh` then returns `"mode": "den"` and the client picks a
-  project (or, with none, goes on with `shell`) and sends
-  `open-remote-project`. The CLI then runs `den remote-attach <host>
-  <session>` in the terminal: it asks `remote-argv` for the ssh argv on
-  every (re)connect, registers its own surface (`GHOSTTY_SURFACE_ID`) and
-  pid, and reconnects after a dropped link (ssh exit 255; never for a link
-  that did not connect once).
+- `den ssh <host>` asks the host `ping`. A den that speaks this
+  `PROTOCOL_VERSION` answers; `ssh` then returns `"mode": "den"` and the
+  client picks a project (or, with none, goes on with `shell`) and sends
+  `open-remote-project`. `ping` also says whether the host has a compositor
+  (`"compositor"`, and `"backend": "none"` when it has none): that is what
+  the host can do with its own windows, not a condition for driving it. A
+  session host without a compositor is driven exactly like a desktop, and it
+  is the only party of the two that must never draw: `open`, `tool` and
+  `focus` addressed to it, and any routed request whose screen does not
+  answer, fail with `unreachable-host` and change nothing.
+- The CLI then runs `den remote-attach <host> <session>` in the terminal: it
+  asks `remote-argv` for the ssh argv on every (re)connect, registers its own
+  surface (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped link
+  (ssh exit 255; never for a link that did not connect once).
 - The tab's ssh runs `den attach-session <name>` on the host. Only the name
   crosses: the host's own dend builds the command from its own config.
   `ssh -R` forwards a fresh socket `<host runtime dir>/den-client-<nonce>.sock`
