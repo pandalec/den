@@ -481,9 +481,7 @@ pub fn ssh_tab_argv(
         argv.push("-R".to_string());
         argv.push(format!("{}:{}", route.remote_sock, route.local_sock));
         // DEN_CLIENT names this screen in the host's listings.
-        let client = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|h| h.trim().to_string())
-            .unwrap_or_default();
+        let client = crate::env::hostname().to_string();
         let client = if !client.is_empty()
             && client
                 .chars()

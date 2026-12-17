@@ -24,7 +24,7 @@ pub(super) async fn daemon_status<S: Sessions + 'static>(
                 entry.client_socket_bound = listening;
                 hosts.push(entry);
             }
-            daemon.fill_mount_states(&mut hosts);
+            daemon.fill_mount_states(&mut hosts).await;
             hosts
         },
     };

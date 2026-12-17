@@ -57,7 +57,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// Unmounts the mirrors nothing works on any more, and marks the rest.
     /// Called from the poll loop and after a kill: a mount is derived state.
     pub async fn reconcile_mounts(&self) {
-        let entries = mount::mounts();
+        // `mountinfo` and `fusermount` are blocking calls: they get a
+        // blocking thread, never a runtime one.
+        let Some(entries) = blocking(mount::mounts).await else {
+            return;
+        };
         if entries.is_empty() {
             return;
         }
@@ -89,7 +93,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         for (mountpoint, host, wanted) in busy {
             let leased = leases.get(&host).is_some_and(|at| at.elapsed() < LEASE);
             if wanted || leased {
-                let state = if mount::answers(&mountpoint) {
+                let point = mountpoint.clone();
+                let mounted = blocking(move || mount::answers(&point))
+                    .await
+                    .unwrap_or(false);
+                let state = if mounted {
                     MountState::Mounted
                 } else {
                     MountState::Stale
@@ -97,7 +105,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 states.push((host, state));
                 continue;
             }
-            if let Err(e) = mount::unmount(&mountpoint) {
+            let point = mountpoint.clone();
+            let unmounted = blocking(move || mount::unmount(&point)).await;
+            if let Some(Err(e)) = unmounted {
                 tracing::warn!("unmount {}: {e}", mountpoint.display());
                 continue;
             }
@@ -114,9 +124,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// Fills the mount state of every host `daemon status` knows about, and
     /// adds the hosts that exist only as a mount (an unregistered one that
     /// `den path` or mount mode reached).
-    pub(super) fn fill_mount_states(&self, hosts: &mut Vec<den_protocol::HostHealth>) {
+    pub(super) async fn fill_mount_states(&self, hosts: &mut Vec<den_protocol::HostHealth>) {
         let root = mount::mount_root();
-        let entries: Vec<crate::mount::MountEntry> = mount::mounts()
+        let Some(listed) = blocking(mount::mounts).await else {
+            return;
+        };
+        let entries: Vec<crate::mount::MountEntry> = listed
             .into_iter()
             .filter(|e| e.mountpoint.starts_with(&root))
             .collect();
@@ -125,8 +138,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .iter()
                 .find(|e| mount::host_of(e).as_deref() == Some(health.host.as_str()));
             health.mount = match entry {
-                Some(entry) if mount::answers(&entry.mountpoint) => MountState::Mounted,
-                Some(_) => MountState::Stale,
+                Some(entry) => {
+                    let point = entry.mountpoint.clone();
+                    match blocking(move || mount::answers(&point)).await {
+                        Some(true) => MountState::Mounted,
+                        _ => MountState::Stale,
+                    }
+                }
                 None => MountState::Absent,
             };
         }
@@ -144,7 +162,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                 error: None,
                 client_socket: None,
                 client_socket_bound: false,
-                mount: if mount::answers(&entry.mountpoint) {
+                mount: if blocking({
+                    let point = entry.mountpoint.clone();
+                    move || mount::answers(&point)
+                })
+                .await
+                .unwrap_or(false)
+                {
                     MountState::Mounted
                 } else {
                     MountState::Stale
@@ -319,4 +343,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             })
             .await
     }
+}
+
+/// Runs a blocking call (a subprocess, a `/proc` read) off the runtime.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
 }

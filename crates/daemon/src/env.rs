@@ -1,5 +1,17 @@
 use den_protocol::SessionKind;
 
+/// This machine's name, read once: it is needed on the request path (naming
+/// the screen in a host's listings) and `/proc` there costs a runtime thread.
+pub fn hostname() -> &'static str {
+    static HOSTNAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOSTNAME.get_or_init(|| {
+        std::fs::read_to_string("/proc/sys/kernel/hostname")
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    })
+}
+
 /// zmx only records the variables named here, and only for sessions started
 /// from a process that carries this list: the terminal den spawns has to set
 /// it, or the tab den just opened has no surface id to add further tabs to.

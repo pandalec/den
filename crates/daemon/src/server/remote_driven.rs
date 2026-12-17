@@ -652,7 +652,13 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// holds: without this, the host could not add a tab to a project the
     /// user has open right here.
     pub(super) async fn recover_remote_tabs(&self, host: &str) {
-        for (session, pid, surface) in live_wrappers(host) {
+        // Walking `/proc` is a syscall storm: off the runtime, and off the
+        // request that asked.
+        let wanted = host.to_string();
+        let found = tokio::task::spawn_blocking(move || live_wrappers(&wanted))
+            .await
+            .unwrap_or_default();
+        for (session, pid, surface) in found {
             let Some(surface) = surface else {
                 continue;
             };
@@ -677,7 +683,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn recover_viewers_from(&self, root: &std::path::Path) {
-        let found = live_viewers_in(root);
+        let root = root.to_path_buf();
+        let found = tokio::task::spawn_blocking(move || live_viewers_in(&root))
+            .await
+            .unwrap_or_default();
         if found.is_empty() {
             return;
         }
@@ -1022,20 +1031,27 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn live_viewers(&self, attached: &[String]) -> std::collections::HashMap<String, String> {
         let snapshot: Vec<(String, Viewer)> = self.routes.viewers().await;
-        let mut viewed = std::collections::HashMap::new();
-        let mut gone = Vec::new();
-        for (session, viewer) in snapshot {
-            if viewer.is_live(&session) {
-                if attached.contains(&session) {
-                    viewed.insert(
-                        session,
-                        viewer.client.unwrap_or_else(|| "remote".to_string()),
-                    );
+        // Every one of these is a `/proc` read per viewer.
+        let attached = attached.to_vec();
+        let (viewed, gone) = tokio::task::spawn_blocking(move || {
+            let mut viewed = std::collections::HashMap::new();
+            let mut gone = Vec::new();
+            for (session, viewer) in snapshot {
+                if viewer.is_live(&session) {
+                    if attached.contains(&session) {
+                        viewed.insert(
+                            session,
+                            viewer.client.unwrap_or_else(|| "remote".to_string()),
+                        );
+                    }
+                } else if viewer.since.elapsed() > VIEWER_GRACE {
+                    gone.push((session, viewer.route));
                 }
-            } else if viewer.since.elapsed() > VIEWER_GRACE {
-                gone.push((session, viewer.route));
             }
-        }
+            (viewed, gone)
+        })
+        .await
+        .unwrap_or_default();
         if !gone.is_empty() {
             self.routes
                 .forget_gone(&gone, self.routes_file().as_deref())
@@ -1075,11 +1091,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn host_label(&self) -> String {
-        std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .map(|h| h.trim().to_string())
-            .ok()
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| "this host".to_string())
+        match crate::env::hostname() {
+            "" => "this host".to_string(),
+            hostname => hostname.to_string(),
+        }
     }
 
     pub(super) async fn bind_route(&self, session: &str, route: String) {
