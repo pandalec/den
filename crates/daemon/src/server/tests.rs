@@ -3152,6 +3152,46 @@ async fn daemon_status_reports_backend_and_counts() {
 }
 
 #[tokio::test]
+async fn the_daemon_status_reply_keeps_its_shape() {
+    // Moving the state this reply is assembled from must not change a byte of
+    // it: it already exposes nearly all of it.
+    let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
+    {
+        let mut health = daemon.host_health.lock().unwrap();
+        let entry = health_entry(&mut health, "desk");
+        entry.error = Some("no route to host".to_string());
+    }
+    let Reply::Ok(mut value) = ask(&daemon, Request::DaemonStatus).await else {
+        panic!("expected ok");
+    };
+    value["uptime_secs"] = serde_json::json!(0);
+    value["version"] = serde_json::json!("x");
+    let json = serde_json::to_string_pretty(&value).unwrap();
+    assert_eq!(
+        json,
+        r#"{
+  "backend": "fake",
+  "hosts": [
+    {
+      "client_socket_bound": false,
+      "error": "no route to host",
+      "host": "desk",
+      "last_ok_unix": null,
+      "mount": "absent",
+      "reachable": false
+    }
+  ],
+  "last_reconcile_unix": null,
+  "protocol_version": 1,
+  "registry_size": 0,
+  "sessions": 1,
+  "uptime_secs": 0,
+  "version": "x"
+}"#
+    );
+}
+
+#[tokio::test]
 async fn set_table_publishes_session_lifecycle_events() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     let sub = daemon.bus.subscribe(None);
