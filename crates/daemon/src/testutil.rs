@@ -231,11 +231,18 @@ pub(crate) struct FakeSessions {
     /// whose tabs are closing).
     pub(crate) detach_after: Mutex<Option<usize>>,
     pub(crate) lists: Mutex<usize>,
+    /// The next kill fails, as zmx does for a session that already ended.
+    pub(crate) fail_kill_once: Mutex<bool>,
+    /// The session ended on its own, so listings come back empty.
+    pub(crate) gone_after_kill: Mutex<bool>,
 }
 
 #[async_trait]
 impl Sessions for FakeSessions {
     async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
+        if *self.gone_after_kill.lock().unwrap() {
+            return Ok(vec![]);
+        }
         let mut table = self.table.clone();
         let mut lists = self.lists.lock().unwrap();
         *lists += 1;
@@ -268,6 +275,15 @@ impl Sessions for FakeSessions {
     }
     async fn kill(&self, names: &[String]) -> Result<(), crate::sessions::SessionError> {
         self.kills.lock().unwrap().extend(names.iter().cloned());
+        let mut fail = self.fail_kill_once.lock().unwrap();
+        if *fail {
+            *fail = false;
+            return Err(crate::sessions::SessionError::Failed {
+                command: "zmx kill".to_string(),
+                status: "1".to_string(),
+                stderr: "no such session".to_string(),
+            });
+        }
         Ok(())
     }
     async fn send(&self, _session: &str, _text: &str) -> Result<(), crate::sessions::SessionError> {
@@ -343,6 +359,8 @@ pub(crate) async fn daemon_with_coupler(
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         registry,
         ConfigSource {
@@ -407,6 +425,24 @@ pub(crate) async fn remote_daemon_with_deps(
     config: Config,
     clipboard: Option<Arc<dyn crate::clipboard::Clipboard>>,
 ) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_inner(responses, config, clipboard, vec![]).await
+}
+
+/// The same daemon with local sessions already in its table, for the paths
+/// that end a project on both sides.
+pub(crate) async fn remote_daemon_with_sessions(
+    responses: Vec<(&'static str, std::process::Output)>,
+    table: Vec<ZmxSession>,
+) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_inner(responses, Config::default(), None, table).await
+}
+
+async fn remote_daemon_inner(
+    responses: Vec<(&'static str, std::process::Output)>,
+    config: Config,
+    clipboard: Option<Arc<dyn crate::clipboard::Clipboard>>,
+    table: Vec<ZmxSession>,
+) -> Arc<Daemon<FakeSessions>> {
     let dir = crate::testutil::unique_dir("remote");
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
@@ -424,7 +460,7 @@ pub(crate) async fn remote_daemon_with_deps(
             on_focus: Box::new(|_| {}),
         }),
         Arc::new(FakeSessions {
-            table: vec![],
+            table: table.clone(),
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
@@ -432,13 +468,15 @@ pub(crate) async fn remote_daemon_with_deps(
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         registry,
         ConfigSource {
             config,
             path: crate::testutil::unique_dir("config").join("den.toml"),
         },
-        vec![],
+        table,
         EventBus::default(),
         HostRegistry::new(
             SshTransport::with_runner_and_cache(runner, dir.join("cache")),
@@ -621,6 +659,8 @@ pub(crate) async fn tool_daemon_with_config(
         env_var_errors: Mutex::new(vec![]),
         detach_after: Mutex::new(None),
         lists: Mutex::new(0),
+        fail_kill_once: Mutex::new(false),
+        gone_after_kill: Mutex::new(false),
     });
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let dir2 = crate::testutil::unique_dir("tool-hosts");
@@ -700,6 +740,8 @@ pub(crate) async fn tailed_daemon(
                 env_var_errors: Mutex::new(vec![]),
                 detach_after: Mutex::new(None),
                 lists: Mutex::new(0),
+                fail_kill_once: Mutex::new(false),
+                gone_after_kill: Mutex::new(false),
             }),
             registry,
             ConfigSource {

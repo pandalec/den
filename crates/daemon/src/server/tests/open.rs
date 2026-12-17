@@ -358,3 +358,99 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1, "a fresh window is drawn: {launches:?}");
 }
+
+/// A kill can fail because the session ended between the listing and the
+/// kill. Ending a project is idempotent, so that is not an error; what is
+/// still listed afterwards is.
+#[tokio::test]
+async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let project = naming::project_name_in(
+        Path::new("/home/panda/Git/den"),
+        Some(Path::new("/home/panda")),
+        Some("hostbox"),
+    );
+    // The mount-mode project is still open here, as RMT-05 leaves it before
+    // the reopen.
+    let mut local = session(&project, 1);
+    local
+        .labels
+        .insert("host".to_string(), naming::label_value("testhost"));
+    local.labels.insert("mode".to_string(), "mount".to_string());
+    let daemon = remote_daemon_with_sessions(
+        vec![
+            (
+                command,
+                ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+            ),
+            ("zmx list", ok_output("")),
+        ],
+        vec![local],
+    )
+    .await;
+    *daemon.sessions.fail_kill_once.lock().unwrap() = true;
+    *daemon.sessions.gone_after_kill.lock().unwrap() = true;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_protocol::config::HostMode::Ssh),
+            reopen: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("a session that ended on its own is not an error: {reply:?}");
+    };
+    assert_eq!(value["existing"], false, "{value}");
+    let kills = daemon.sessions.kills.lock().unwrap();
+    assert!(kills.contains(&project), "{kills:?}");
+}
+
+/// The same failed kill is an error when the project is still listed
+/// afterwards: something was not ended, and the caller must hear about it.
+#[tokio::test]
+async fn reopen_reports_a_kill_that_left_the_project_listed() {
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let project = naming::project_name_in(
+        Path::new("/home/panda/Git/den"),
+        Some(Path::new("/home/panda")),
+        Some("hostbox"),
+    );
+    let mut local = session(&project, 1);
+    local
+        .labels
+        .insert("host".to_string(), naming::label_value("testhost"));
+    let daemon = remote_daemon_with_sessions(
+        vec![
+            (
+                command,
+                ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+            ),
+            ("zmx list", ok_output("")),
+        ],
+        vec![local],
+    )
+    .await;
+    // The kill fails and the session stays listed.
+    *daemon.sessions.fail_kill_once.lock().unwrap() = true;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_protocol::config::HostMode::Ssh),
+            reopen: true,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("a project that is still listed must not be reported as ended: {reply:?}");
+    };
+    assert!(error.message.contains("could not end"), "{error:?}");
+}

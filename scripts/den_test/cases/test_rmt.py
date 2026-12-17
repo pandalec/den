@@ -154,7 +154,11 @@ def test_rmt_05_open_modes(run):
         for row in run.local.den_list()
         if row.get("name", "").endswith(marker) and row.get("mode")
     }
-    run.check("--reopen leaves one mode in effect", reopened.code == 0 and not modes, str(modes))
+    run.check(
+        "--reopen leaves one mode in effect",
+        reopened.code == 0 and not modes,
+        f"modes {modes}; reopen said: {reopened.text[:300]}",
+    )
     run.kill_started()
     run.host.shell(f"den kill --project --force '{marker}'")
     run.close_tabs()

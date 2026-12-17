@@ -59,6 +59,8 @@ async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         registry,
         ConfigSource {
@@ -163,6 +165,8 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         registry,
         ConfigSource {
@@ -331,6 +335,8 @@ async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         registry.clone(),
         ConfigSource {
@@ -460,6 +466,8 @@ async fn focus_attached_tool_presents_its_tab() {
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         registry,
         ConfigSource {

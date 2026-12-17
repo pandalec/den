@@ -198,17 +198,48 @@ impl<S: Sessions + 'static> Daemon<S> {
         project: &str,
     ) -> Result<(), ApiError> {
         let (local, remote) = self.project_sessions(host, project).await;
-        if !local.is_empty() {
-            self.sessions.kill(&local).await?;
+        let mut problems = Vec::new();
+        if !local.is_empty()
+            && let Err(e) = self.sessions.kill(&local).await
+        {
+            problems.push(format!("here: {e}"));
         }
-        if !remote.is_empty() {
-            self.host_state.remotes.kill(host, &remote).await?;
+        if !remote.is_empty()
+            && let Err(e) = self.host_state.remotes.kill(host, &remote).await
+        {
+            problems.push(format!("{host}: {}", e.message()));
         }
         for name in local.iter().chain(remote.iter()) {
             self.registry.drop_session(&format!("{host}/{name}")).await;
             self.registry.drop_session(name).await;
         }
-        Ok(())
+        if problems.is_empty() {
+            return Ok(());
+        }
+        // A kill fails when the session ended between the listing and the
+        // kill, and a table can list a session that is already gone. Ending a
+        // project is idempotent, so what matters is that nothing is left:
+        // look again before refusing.
+        let _ = self.refresh_local().await;
+        if let Ok(sessions) = self.host_state.remotes.list(host).await {
+            self.host_poll_ok(host, sessions).await;
+        }
+        let (local_left, remote_left) = self.project_sessions(host, project).await;
+        if local_left.is_empty() && remote_left.is_empty() {
+            tracing::debug!(
+                "{project}: kill said {} but nothing is left",
+                problems.join("; ")
+            );
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorCode::Io,
+            format!(
+                "could not end {project} on {host}: {} ({} still listed)",
+                problems.join("; "),
+                local_left.len() + remote_left.len()
+            ),
+        ))
     }
 
     /// Opens a remote project in mount mode: the mirror is mounted here and

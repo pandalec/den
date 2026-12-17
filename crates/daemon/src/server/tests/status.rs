@@ -73,6 +73,8 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
         }),
         RegistryActor::start(
             {
