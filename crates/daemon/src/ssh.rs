@@ -160,6 +160,9 @@ pub struct HostFacts {
     /// Whether the host has this terminal's terminfo entry; `None` when den
     /// has no entry of its own to look for.
     pub terminfo: Option<bool>,
+    /// Whether the host runs a compositor session, where `host-add` leaves the
+    /// unit installed but not started on purpose.
+    pub graphical: Option<bool>,
 }
 
 impl HostFacts {
@@ -191,6 +194,7 @@ impl HostFacts {
                     facts.unit_active = Some(value == "active");
                 }
                 "terminfo" if terminfo_asked => facts.terminfo = flag,
+                "graphical" if !value.is_empty() => facts.graphical = Some(value == "active"),
                 _ => {}
             }
         }
@@ -1521,21 +1525,41 @@ impl SshTransport {
         let script = format!(
             r#"echo "arch $(uname -m)"
 echo "linger $(loginctl show-user "$USER" --property=Linger 2>/dev/null | cut -d= -f2)"
-echo "den_version $([ -x "$HOME/.local/bin/den" ] && "$HOME/.local/bin/den" --version 2>&1 | head -1)"
-echo "dend_version $([ -x "$HOME/.local/bin/dend" ] && "$HOME/.local/bin/dend" --version 2>&1 | head -1)"
-echo "zmx_version $([ -e "$HOME/.local/bin/zmx" ] && "$HOME/.local/bin/zmx" version 2>&1 | head -1)"
-if [ -e "$HOME/.local/bin/den" ]; then echo "den_present 1"; else echo "den_present 0"; fi
-if [ -e "$HOME/.local/bin/dend" ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
-if [ -e "$HOME/.local/bin/zmx" ]; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
+echo "den_version $({den} --version 2>&1 | head -1)"
+echo "dend_version $({dend} --version 2>&1 | head -1)"
+echo "zmx_version $({zmx} version 2>&1 | head -1)"
+if [ -x {den} ]; then echo "den_present 1"; else echo "den_present 0"; fi
+if [ -x {dend} ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
+if [ -x {zmx} ] || command -v zmx >/dev/null 2>&1; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
 if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
 echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
-{terminfo_line}"#
+echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/null | head -1)"
+{terminfo_line}"#,
+            den = "$(command -v den || echo \"$HOME/.local/bin/den\")",
+            dend = "$(command -v dend || echo \"$HOME/.local/bin/dend\")",
+            zmx = "$(command -v zmx || echo \"$HOME/.local/bin/zmx\")",
         );
         let output = self
             .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
             .await
             .map_err(|e| RemoteError::Unreachable(e.message().to_string()))?;
-        let facts = HostFacts::parse(&stdout_string(&output), terminfo.is_some());
+        let mut facts = HostFacts::parse(&stdout_string(&output), terminfo.is_some());
+        // A shell that could not run the binary answers with prose; only
+        // `den <version>` is a version.
+        if facts
+            .den_version
+            .as_deref()
+            .is_none_or(|v| parse_den_version(v).is_none())
+        {
+            facts.den_version = None;
+        }
+        if facts
+            .dend_version
+            .as_deref()
+            .is_none_or(|v| parse_den_version(v).is_none())
+        {
+            facts.dend_version = None;
+        }
         Ok(facts)
     }
 
@@ -3170,6 +3194,19 @@ mod tests {
         .unwrap();
         assert_eq!(spanning.protocol_range(), "1-2");
         assert!(spanning.speaks_our_protocol());
+    }
+
+    #[test]
+    fn a_shell_that_could_not_run_the_binary_is_not_a_version() {
+        let facts = HostFacts::parse(
+            "den_version sh: 1: /home/p/.local/bin/den: not found\ngraphical active\n",
+            false,
+        );
+        assert!(facts.den_version.is_some(), "the raw line is kept");
+        assert_eq!(facts.graphical, Some(true));
+        assert!(parse_den_version("sh: 1: den: not found").is_none());
+        assert_eq!(parse_den_version("den 0.8.1"), Some("0.8.1".to_string()));
+        assert_eq!(parse_den_version("dend 0.8.1"), Some("0.8.1".to_string()));
     }
 
     #[test]

@@ -203,11 +203,14 @@ pub(super) async fn status<S: Sessions + 'static>(
         }
         .to_string(),
         version: None,
-        drift: match (facts.unit_present, facts.unit_active) {
-            (false, _) => Some(format!(
+        drift: match (facts.unit_present, facts.unit_active, facts.graphical) {
+            (false, _, _) => Some(format!(
                 "nothing starts dend there: `den host add {user_at_host}`"
             )),
-            (true, Some(false)) => Some(format!(
+            // A host that runs a compositor keeps its unit installed and
+            // stopped on purpose: dend there needs that session's environment.
+            (true, Some(false), Some(true)) => None,
+            (true, Some(false), _) => Some(format!(
                 "installed but not running: `systemctl --user start den.service` on {user_at_host}, \
                  or `den host update {user_at_host}`"
             )),
