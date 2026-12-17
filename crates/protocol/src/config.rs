@@ -117,21 +117,15 @@ pub struct HostConfig {
 
 /// Looks of remote tabs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct RemoteConfig {
     /// Background color per host (`"user@host"` or just `"host"`), as
     /// `#rgb` or `#rrggbb`. Set with OSC 11 while the tab is attached.
-    #[serde(default)]
     pub colors: std::collections::BTreeMap<String, String>,
     /// Carry copied images between this machine and the host a tab views,
     /// so a screenshot copied on one side pastes on the other. Needs
     /// wl-clipboard on both.
-    #[serde(default = "default_true")]
     pub clipboard: bool,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Default for RemoteConfig {
@@ -175,9 +169,8 @@ fn valid_color(color: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct WmConfig {
-    #[serde(default = "default_backend")]
     pub backend: Backend,
 }
 
@@ -196,10 +189,6 @@ impl Backend {
             Backend::Niri => "niri",
         }
     }
-}
-
-fn default_backend() -> Backend {
-    Backend::Auto
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -257,8 +246,8 @@ impl AutostartTool {
     /// first (a string is split on whitespace, an array is taken as is) and
     /// placeholders are filled in per word, so a directory with spaces stays
     /// one argument.
-    pub fn argv_for(&self, dir: &Path, hash: &str) -> Vec<String> {
-        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run".to_string());
+    pub fn argv_for(&self, dir: &Path, hash: &str, runtime_dir: &Path) -> Vec<String> {
+        let runtime = runtime_dir.display().to_string();
         let dir = dir.display().to_string();
         self.cmd
             .words()
@@ -272,33 +261,34 @@ impl AutostartTool {
     }
 }
 
+pub fn runtime_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR").map_or_else(|| PathBuf::from("/run"), PathBuf::from)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct LauncherConfig {
-    #[serde(default = "default_command")]
     pub command: CommandLine,
 }
 
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
-            command: default_command(),
+            command: CommandLine::from("nvim"),
         }
     }
 }
 
-fn default_command() -> CommandLine {
-    CommandLine::from("nvim")
-}
-
-#[derive(Debug, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("unknown top-level key {0:?}")]
-    UnknownKeys(String),
-    #[error("cannot read: {0}")]
-    Io(String),
+    #[error("cannot read: {source}")]
+    Read { source: std::io::Error },
+    #[error("{source}")]
+    Toml { source: toml::de::Error },
     #[error("{0}")]
-    Parse(String),
+    Invalid(String),
+    #[error("neither XDG_CONFIG_HOME nor HOME is set: there is no directory for den.toml")]
+    NoConfigDir,
 }
 
 impl Config {
@@ -306,44 +296,32 @@ impl Config {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = std::fs::read_to_string(path).map_err(|e| ConfigError::Io(e.to_string()))?;
+        let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::Read { source })?;
         Self::parse(&raw)
     }
 
     pub fn parse(raw: &str) -> Result<Self, ConfigError> {
-        let value: toml::Value =
-            toml::from_str::<toml::Value>(raw).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        let known = ["wm", "launcher", "tab_title", "project", "remote", "host"];
-        if let Some(table) = value.as_table() {
-            for key in table.keys() {
-                if !known.contains(&key.as_str()) {
-                    return Err(ConfigError::UnknownKeys(key.clone()));
-                }
-            }
-        }
-        let config: Config = value
-            .try_into()
-            .map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let config: Config = toml::from_str(raw).map_err(|source| ConfigError::Toml { source })?;
         config.validate()?;
         Ok(config)
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
         if self.launcher.command.is_empty() {
-            return Err(ConfigError::Parse(
+            return Err(ConfigError::Invalid(
                 "[launcher] command must name a program".to_string(),
             ));
         }
         for (host, color) in &self.remote.colors {
             if !valid_color(color) {
-                return Err(ConfigError::Parse(format!(
+                return Err(ConfigError::Invalid(format!(
                     "[remote.colors] {host:?}: {color:?} is not #rgb or #rrggbb"
                 )));
             }
         }
         for tool in &self.project.autostart {
             if tool.cmd.is_empty() {
-                return Err(ConfigError::Parse(format!(
+                return Err(ConfigError::Invalid(format!(
                     "[[project.autostart]] {:?}: cmd must name a program",
                     tool.name
                 )));
@@ -352,14 +330,23 @@ impl Config {
         Ok(())
     }
 
-    pub fn path() -> PathBuf {
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-            .unwrap_or_default()
-            .join("den")
-            .join("den.toml")
+    pub fn path() -> Result<PathBuf, ConfigError> {
+        config_path(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
     }
+}
+
+fn config_path(
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Result<PathBuf, ConfigError> {
+    let base = xdg_config_home
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| PathBuf::from(home).join(".config")))
+        .ok_or(ConfigError::NoConfigDir)?;
+    Ok(base.join("den").join("den.toml"))
 }
 
 #[cfg(test)]
@@ -372,10 +359,10 @@ mod tests {
             name: "nvim".to_string(),
             cmd: "nvim --listen {runtime}/nvim-{hash}.sock {dir}".into(),
         };
-        let argv = tool.argv_for(Path::new("/home/p/My Proj"), "abcd1234");
+        let argv = tool.argv_for(Path::new("/home/p/My Proj"), "abcd1234", Path::new("/run"));
         assert_eq!(argv.len(), 4);
         assert_eq!(argv[3], "/home/p/My Proj");
-        assert!(argv[2].ends_with("/nvim-abcd1234.sock"));
+        assert_eq!(argv[2], "/run/nvim-abcd1234.sock");
     }
 
     #[test]
@@ -487,13 +474,14 @@ mod tests {
     #[test]
     fn unknown_keys_are_errors_not_warnings() {
         let err = Config::parse("[totally_unknown]\nx = 1\n").unwrap_err();
-        assert_eq!(err, ConfigError::UnknownKeys("totally_unknown".to_string()));
+        assert!(matches!(err, ConfigError::Toml { .. }), "{err:?}");
+        assert!(err.to_string().contains("totally_unknown"), "{err}");
     }
 
     #[test]
     fn parse_errors_are_typed() {
         let err = Config::parse("[wm\n").unwrap_err();
-        assert!(matches!(err, ConfigError::Parse(_)));
+        assert!(matches!(err, ConfigError::Toml { .. }), "{err:?}");
     }
 
     #[test]
@@ -514,7 +502,11 @@ mod tests {
             "[[project.autostart]]\nname = \"e\"\ncmd = [\"my editor\", \"--root\", \"{dir}/src\"]\n",
         )
         .unwrap();
-        let argv = config.project.autostart[0].argv_for(Path::new("/p/My Proj"), "abcd1234");
+        let argv = config.project.autostart[0].argv_for(
+            Path::new("/p/My Proj"),
+            "abcd1234",
+            Path::new("/run"),
+        );
         assert_eq!(argv, ["my editor", "--root", "/p/My Proj/src"]);
     }
 
@@ -527,8 +519,24 @@ mod tests {
             "[[project.autostart]]\nname = \"x\"\ncmd = \"\"\n",
         ] {
             let err = Config::parse(bad).unwrap_err();
-            assert!(matches!(err, ConfigError::Parse(_)), "{bad}: {err:?}");
+            assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err:?}");
         }
+    }
+
+    #[test]
+    fn a_config_path_is_never_relative() {
+        assert_eq!(
+            config_path(Some("/x".into()), None).unwrap(),
+            PathBuf::from("/x/den/den.toml")
+        );
+        assert_eq!(
+            config_path(None, Some("/home/p".into())).unwrap(),
+            PathBuf::from("/home/p/.config/den/den.toml")
+        );
+        let err = config_path(None, None).unwrap_err();
+        assert!(matches!(err, ConfigError::NoConfigDir), "{err:?}");
+        assert!(err.to_string().contains("XDG_CONFIG_HOME"), "{err}");
+        assert!(err.to_string().contains("HOME"), "{err}");
     }
 
     #[test]

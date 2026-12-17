@@ -35,8 +35,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("HOME").is_none_or(|h| !std::path::Path::new(&h).is_absolute()) {
         return Err("HOME is not set to an absolute path".into());
     }
-    let config = Config::load(&Config::path())
-        .map_err(|e| format!("config {}: {e}", Config::path().display()))?;
+    let config_path = Config::path().map_err(|e| format!("config: {e}"))?;
+    let config =
+        Config::load(&config_path).map_err(|e| format!("config {}: {e}", config_path.display()))?;
     let socket = den_protocol::socket::socket_path().map_err(|e| format!("socket: {e}"))?;
     den_protocol::socket::prepare_socket_dir(&socket).map_err(|e| format!("socket: {e}"))?;
 
@@ -76,7 +77,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         coupler.clone(),
         sessions.clone(),
         registry.clone(),
-        config,
+        den_daemon::server::ConfigSource {
+            config,
+            path: config_path,
+        },
         initial,
         bus,
         den_daemon::server::HostRegistry::new(

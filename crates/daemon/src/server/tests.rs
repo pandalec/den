@@ -182,7 +182,10 @@ async fn test_daemon(
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         table,
         EventBus::default(),
         HostRegistry::new(
@@ -268,7 +271,10 @@ async fn remote_daemon_with_deps(
             lists: Mutex::new(0),
         }),
         registry,
-        config,
+        ConfigSource {
+            config,
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![],
         EventBus::default(),
         HostRegistry::new(
@@ -605,7 +611,10 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
             EventBus::default(),
         )
         .await,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![],
         EventBus::default(),
         HostRegistry::new(
@@ -1553,7 +1562,10 @@ async fn host_add_unreachable_host_is_exit_two() {
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![],
         EventBus::default(),
         HostRegistry::new(
@@ -1661,7 +1673,10 @@ async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![session("abcd1234-den", 1)],
         EventBus::default(),
         HostRegistry::new(
@@ -1762,7 +1777,10 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![session("abcd1234-den", 1)],
         EventBus::default(),
         HostRegistry::new(
@@ -2195,7 +2213,10 @@ async fn tool_daemon_with_config(
         coupler,
         sessions,
         registry,
-        config,
+        ConfigSource {
+            config,
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         table,
         EventBus::default(),
         HostRegistry::new(
@@ -2303,7 +2324,10 @@ async fn tailed_daemon(
                 lists: Mutex::new(0),
             }),
             registry,
-            Config::default(),
+            ConfigSource {
+                config: Config::default(),
+                path: crate::testutil::unique_dir("config").join("den.toml"),
+            },
             table.clone(),
             EventBus::default(),
             HostRegistry::new(
@@ -2422,7 +2446,10 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![],
         EventBus::default(),
         HostRegistry::new(
@@ -2546,7 +2573,10 @@ async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
             lists: Mutex::new(0),
         }),
         registry.clone(),
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         table,
         EventBus::default(),
         HostRegistry::new(
@@ -3022,7 +3052,10 @@ async fn focus_attached_tool_presents_its_tab() {
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         table,
         EventBus::default(),
         HostRegistry::new(
@@ -3652,7 +3685,10 @@ async fn events_gap_on_ring_overflow_over_socket() {
             lists: Mutex::new(0),
         }),
         registry,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![],
         bus,
         HostRegistry::new(
@@ -3847,7 +3883,10 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
             bus.clone(),
         )
         .await,
-        Config::default(),
+        ConfigSource {
+            config: Config::default(),
+            path: crate::testutil::unique_dir("config").join("den.toml"),
+        },
         vec![],
         bus,
         HostRegistry::new(

@@ -644,7 +644,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let hash = project.split('-').next().unwrap_or_default().to_string();
         let config = self.config();
         let argv = match config.project.autostart.iter().find(|t| t.name == tool) {
-            Some(autostart) => autostart.argv_for(&dir, &hash),
+            Some(autostart) => autostart.argv_for(&dir, &hash, &crate::config::runtime_dir()),
             None => Self::tool_command(tool),
         };
         ensure_socket_parents(&argv);
@@ -1912,7 +1912,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 plan.push((
                     naming::tool_name(project, &tool.name),
                     Some(tool.name.clone()),
-                    tool.argv_for(path, &hash),
+                    tool.argv_for(path, &hash, &crate::config::runtime_dir()),
                 ));
             }
         }

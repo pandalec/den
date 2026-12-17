@@ -196,7 +196,7 @@ async fn attach_first_member<S: Sessions + 'static>(
                     format!("tool={}", naming::slug(&tool.name)),
                     format!("project={}", naming::slug(name)),
                 ],
-                tool.argv_for(path, &hash),
+                tool.argv_for(path, &hash, &crate::config::runtime_dir()),
             ),
             None => (name.to_string(), vec!["kind=project".to_string()], argv),
         },

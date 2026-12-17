@@ -408,8 +408,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         first: &AutostartTool,
     ) -> Result<Vec<String>, ApiError> {
         let hash = naming::dir_hash(dir);
+        let runtime = crate::config::runtime_dir();
         let session = naming::tool_name(project, &first.name);
-        let argv = first.argv_for(dir, &hash);
+        let argv = first.argv_for(dir, &hash, &runtime);
         self.spawn_project_window(
             project,
             &ProjectSpawn {
@@ -426,7 +427,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut errors = Vec::new();
         for tool in config.project.autostart.iter().skip(1) {
             let session = naming::tool_name(project, &tool.name);
-            let argv = tool.argv_for(dir, &hash);
+            let argv = tool.argv_for(dir, &hash, &runtime);
             if let Err(e) = self
                 .create_tab(
                     &Target::local(project.to_string()),

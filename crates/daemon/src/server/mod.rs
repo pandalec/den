@@ -165,6 +165,11 @@ struct TabExtras {
     labels: Vec<(String, String)>,
 }
 
+pub struct ConfigSource {
+    pub config: Config,
+    pub path: PathBuf,
+}
+
 struct ProjectSpawn<'a> {
     session: &'a str,
     tool_name: Option<&'a str>,
@@ -179,18 +184,22 @@ impl<S: Sessions + 'static> Daemon<S> {
         coupler: Arc<dyn Coupler>,
         sessions: Arc<S>,
         registry: RegistryActor,
-        config: Config,
+        config: ConfigSource,
         table: Vec<ZmxSession>,
         bus: EventBus,
         host_state: HostRegistry,
     ) -> Self {
         let (client_tx, client_rx) = tokio::sync::mpsc::unbounded_channel();
+        let ConfigSource {
+            config,
+            path: config_path,
+        } = config;
         Self {
             coupler,
             sessions,
             registry,
             config: std::sync::RwLock::new(Arc::new(config)),
-            config_path: Config::path(),
+            config_path,
             started: std::time::Instant::now(),
             table: session_table::SessionTable::new(table),
             bus: bus.clone(),

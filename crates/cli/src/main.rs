@@ -656,8 +656,9 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     let mut state = Reconnect::default();
     let mut code = std::process::ExitCode::SUCCESS;
     // A bad or missing den.toml only means no color: the tab must still work.
-    let color = den_protocol::config::Config::load(&den_protocol::config::Config::path())
+    let color = den_protocol::config::Config::path()
         .ok()
+        .and_then(|path| den_protocol::config::Config::load(&path).ok())
         .and_then(|c| c.remote.color_for(host).map(str::to_string));
     loop {
         if let Some(color) = &color {
@@ -1197,7 +1198,16 @@ fn run_host_add(
 
 fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
     use den_protocol::config::Config;
-    let path = path.map_or_else(Config::path, std::path::Path::to_path_buf);
+    let path = match path {
+        Some(path) => path.to_path_buf(),
+        None => match Config::path() {
+            Ok(path) => path,
+            Err(e) => {
+                eprintln!("den: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+        },
+    };
     if !path.exists() {
         println!("{}: not present, defaults apply", path.display());
         return std::process::ExitCode::SUCCESS;
