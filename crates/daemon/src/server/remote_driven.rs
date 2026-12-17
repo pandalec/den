@@ -299,7 +299,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// Whether `host` runs a compatible den, cached for a short while so a
     /// burst of requests does not become a burst of ssh connections.
     pub(super) async fn probe_host(&self, host: &str) -> Result<Option<DenProbe>, ApiError> {
-        if let Some((at, probe)) = self.probes.lock().await.get(host)
+        if let Some((at, probe)) = self.host_state.probes.lock().await.get(host)
             && at.elapsed() < PROBE_TTL
         {
             return Ok(probe.clone());
@@ -310,7 +310,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             .probe(host)
             .await
             .map_err(remote_error)?;
-        self.probes
+        self.host_state
+            .probes
             .lock()
             .await
             .insert(host.to_string(), (std::time::Instant::now(), probe.clone()));

@@ -87,7 +87,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ));
             }
         }
-        let mut health = self.host_health.lock_or_recover();
+        let mut health = self.host_state.health.lock_or_recover();
         for (mountpoint, host, wanted) in busy {
             let leased = leases.get(&host).is_some_and(|at| at.elapsed() < LEASE);
             if wanted || leased {

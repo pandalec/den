@@ -16,12 +16,7 @@ pub(super) async fn daemon_status<S: Sessions + 'static>(
         last_reconcile_unix: stats.last_reconcile_unix,
         version: env!("CARGO_PKG_VERSION").to_string(),
         hosts: {
-            let health: Vec<den_protocol::HostHealth> = daemon
-                .host_health
-                .lock_or_recover()
-                .values()
-                .cloned()
-                .collect();
+            let health = daemon.host_state.health_snapshot();
             let mut hosts = Vec::with_capacity(health.len());
             for mut entry in health {
                 let (path, listening) = daemon.client_socket_state(&entry.host).await;

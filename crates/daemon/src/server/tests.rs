@@ -185,14 +185,14 @@ async fn test_daemon(
         Config::default(),
         table,
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts {
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts {
                 hosts: vec!["testhost".to_string()],
             }),
-            hosts_file: dir.join("hosts.toml"),
-            host_watch: host_tx,
-        },
+            dir.join("hosts.toml"),
+            host_tx,
+        ),
     ))
 }
 
@@ -271,14 +271,14 @@ async fn remote_daemon_with_deps(
         config,
         vec![],
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner_and_cache(runner, dir.join("cache")),
-            hosts: RwLock::new(Hosts {
+        HostRegistry::new(
+            SshRemotes::with_runner_and_cache(runner, dir.join("cache")),
+            RwLock::new(Hosts {
                 hosts: vec!["testhost".to_string()],
             }),
-            hosts_file: dir.join("hosts.toml"),
-            host_watch: host_tx,
-        },
+            dir.join("hosts.toml"),
+            host_tx,
+        ),
     );
     let daemon = match clipboard {
         Some(clipboard) => daemon.with_clipboard(clipboard),
@@ -454,12 +454,12 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
         Config::default(),
         vec![],
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: crate::testutil::unique_dir("status-hosts").join("hosts.toml"),
-            host_watch: watch::channel(Vec::<String>::new()).0,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            crate::testutil::unique_dir("status-hosts").join("hosts.toml"),
+            watch::channel(Vec::<String>::new()).0,
+        ),
     )
     .with_status_tracker(tracker);
 
@@ -1404,12 +1404,12 @@ async fn host_add_unreachable_host_is_exit_two() {
         Config::default(),
         vec![],
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(UnreachableRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: dir.join("hosts2.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(UnreachableRunner)),
+            RwLock::new(Hosts::default()),
+            dir.join("hosts2.toml"),
+            host_tx,
+        ),
     ));
     let reply = ask(
         &daemon,
@@ -1512,12 +1512,12 @@ async fn focus_on_live_window_focuses_via_coupler_and_verifies() {
         Config::default(),
         vec![session("abcd1234-den", 1)],
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: crate::testutil::unique_dir("focus-hosts").join("hosts.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            crate::testutil::unique_dir("focus-hosts").join("hosts.toml"),
+            host_tx,
+        ),
     ));
 
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
@@ -1613,12 +1613,12 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
         Config::default(),
         vec![session("abcd1234-den", 1)],
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: crate::testutil::unique_dir("snap-hosts").join("hosts.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            crate::testutil::unique_dir("snap-hosts").join("hosts.toml"),
+            host_tx,
+        ),
     ));
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
     let title = crate::token::title_for(&token, "den");
@@ -2046,12 +2046,12 @@ async fn tool_daemon_with_config(
         config,
         table,
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: dir2.join("hosts.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            dir2.join("hosts.toml"),
+            host_tx,
+        ),
     ))
 }
 
@@ -2154,12 +2154,12 @@ async fn tailed_daemon(
             Config::default(),
             table.clone(),
             EventBus::default(),
-            HostState {
-                remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-                hosts: RwLock::new(Hosts::default()),
-                hosts_file: sdir.join("hosts.toml"),
-                host_watch: host_tx,
-            },
+            HostRegistry::new(
+                SshRemotes::with_runner(Arc::new(FakeRunner)),
+                RwLock::new(Hosts::default()),
+                sdir.join("hosts.toml"),
+                host_tx,
+            ),
         )
         .with_status_tracker(tracker),
     );
@@ -2273,12 +2273,12 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
         Config::default(),
         vec![],
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: sdir.join("hosts.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            sdir.join("hosts.toml"),
+            host_tx,
+        ),
     ));
     let reply = ask(
         &daemon,
@@ -2397,12 +2397,12 @@ async fn focus_attached_tool_focuses_the_project_window_not_a_new_window() {
         Config::default(),
         table,
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: sdir.join("hosts.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            sdir.join("hosts.toml"),
+            host_tx,
+        ),
     ));
     let token = daemon.registry.launch(&project).await.unwrap();
     let title = crate::token::title_for(&token, "proj");
@@ -2846,12 +2846,12 @@ async fn focus_attached_tool_presents_its_tab() {
         Config::default(),
         table,
         EventBus::default(),
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: sdir.join("hosts.toml"),
-            host_watch: host_tx,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            sdir.join("hosts.toml"),
+            host_tx,
+        ),
     ));
     let token = daemon.registry.launch(&project).await.unwrap();
     let title = crate::token::title_for(&token, "proj");
@@ -3157,7 +3157,7 @@ async fn the_daemon_status_reply_keeps_its_shape() {
     // it: it already exposes nearly all of it.
     let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
     {
-        let mut health = daemon.host_health.lock().unwrap();
+        let mut health = daemon.host_state.health.lock().unwrap();
         let entry = health_entry(&mut health, "desk");
         entry.error = Some("no route to host".to_string());
     }
@@ -3393,12 +3393,12 @@ async fn events_gap_on_ring_overflow_over_socket() {
         Config::default(),
         vec![],
         bus,
-        HostState {
-            remotes: SshRemotes::with_runner(Arc::new(FakeRunner)),
-            hosts: RwLock::new(Hosts::default()),
-            hosts_file: dir2.join("hosts.toml"),
-            host_watch: watch::channel(Vec::<String>::new()).0,
-        },
+        HostRegistry::new(
+            SshRemotes::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            dir2.join("hosts.toml"),
+            watch::channel(Vec::<String>::new()).0,
+        ),
     ));
     let server = tokio::spawn(serve(path.clone(), daemon.clone()));
     drop(crate::testutil::connect(&path).await);

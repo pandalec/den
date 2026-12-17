@@ -78,12 +78,12 @@ async fn run() -> Result<(), String> {
         config,
         initial,
         bus,
-        den_daemon::server::HostState {
-            remotes: SshRemotes::new(),
-            hosts: tokio::sync::RwLock::new(hosts),
-            hosts_file: hosts_path(),
-            host_watch: host_tx,
-        },
+        den_daemon::server::HostRegistry::new(
+            SshRemotes::new(),
+            tokio::sync::RwLock::new(hosts),
+            hosts_path(),
+            host_tx,
+        ),
     ));
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);

@@ -25,6 +25,7 @@ use tokio::sync::{RwLock, watch};
 
 mod clipboard;
 mod handle;
+mod host_registry;
 mod mounts;
 mod ops;
 mod remote_driven;
@@ -33,10 +34,11 @@ mod socket;
 mod support;
 mod windows;
 
+pub use host_registry::HostRegistry;
 pub use socket::serve;
 #[cfg(test)]
 use socket::*;
-use support::{health_entry, unix_now};
+use support::health_entry;
 
 #[cfg(test)]
 mod tests;
@@ -109,13 +111,6 @@ impl Tables {
     }
 }
 
-pub struct HostState {
-    pub remotes: SshRemotes,
-    pub hosts: RwLock<Hosts>,
-    pub hosts_file: PathBuf,
-    pub host_watch: watch::Sender<Vec<String>>,
-}
-
 pub struct Daemon<S: Sessions> {
     coupler: Arc<dyn Coupler>,
     sessions: Arc<S>,
@@ -126,7 +121,7 @@ pub struct Daemon<S: Sessions> {
     started: std::time::Instant,
     table: RwLock<Tables>,
     pub bus: EventBus,
-    pub host_state: HostState,
+    pub host_state: HostRegistry,
     pub status: StatusTracker,
     /// This machine's own clipboard, for the bridge with the machines a tab
     /// connects to (see `clipboard`).
@@ -138,8 +133,6 @@ pub struct Daemon<S: Sessions> {
     /// Local ends of the tabs' clipboard forwards (client side): one per
     /// open tab, removed when ssh unsockets it.
     clipboard_forwards: std::sync::Mutex<Vec<String>>,
-    /// Poll results per registered host.
-    host_health: std::sync::Mutex<BTreeMap<String, den_protocol::HostHealth>>,
     /// Mounts kept alive for `den path` without a session (host -> when it
     /// was last asked for). In memory only: a lease dies with the daemon.
     mount_leases: std::sync::Mutex<BTreeMap<String, std::time::Instant>>,
@@ -162,10 +155,6 @@ pub struct Daemon<S: Sessions> {
     /// Local surfaces of the tabs of remote projects (see `remote_driven`).
     remote_tabs:
         std::sync::Mutex<std::collections::HashMap<(String, String), remote_driven::RemoteTab>>,
-    /// Whether a registered host runs den, by host, with the time of asking.
-    probes: tokio::sync::Mutex<
-        std::collections::HashMap<String, (std::time::Instant, Option<crate::remote::DenProbe>)>,
-    >,
     /// Display route (unix socket path) per session attached from a client.
     routes: tokio::sync::Mutex<std::collections::HashMap<String, String>>,
     /// Who views each session that a client screen attached: the connection
@@ -251,7 +240,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         config: Config,
         table: Vec<ZmxSession>,
         bus: EventBus,
-        host_state: HostState,
+        host_state: HostRegistry,
     ) -> Self {
         let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
         let (client_tx, client_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -272,7 +261,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             clipboard: Arc::new(crate::clipboard::WlClipboard),
             clipboard_sent: std::sync::Mutex::new(None),
             clipboard_forwards: std::sync::Mutex::new(Vec::new()),
-            host_health: std::sync::Mutex::new(BTreeMap::new()),
             mount_leases: std::sync::Mutex::new(BTreeMap::new()),
             tab_launch: tokio::sync::Mutex::new(()),
             refreshing: tokio::sync::Mutex::new(()),
@@ -282,7 +270,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             restore_tx,
             restore_rx: std::sync::Mutex::new(Some(restore_rx)),
             remote_tabs: std::sync::Mutex::new(std::collections::HashMap::new()),
-            probes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             routes: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             viewers: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             taken_back: tokio::sync::Mutex::new(std::collections::HashSet::new()),
@@ -534,16 +521,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// A successful poll of `host`.
     pub async fn host_poll_ok(&self, host: &str, sessions: Vec<ZmxSession>) {
-        let recovered = {
-            let mut health = self.host_health.lock_or_recover();
-            let entry = health_entry(&mut health, host);
-            let recovered = !entry.reachable && entry.error.is_some();
-            entry.reachable = true;
-            entry.last_ok_unix = Some(unix_now());
-            entry.error = None;
-            recovered
-        };
-        if recovered {
+        if self.host_state.poll_ok(host) {
             tracing::info!("host {host} is reachable again");
         }
         self.set_host_table(host, sessions).await;
@@ -553,15 +531,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// blip must not make the host's sessions vanish (and reappear as
     /// "new" a poll later); `daemon status` reports the host unreachable.
     pub fn host_poll_failed(&self, host: &str, error: &str) {
-        let first = {
-            let mut health = self.host_health.lock_or_recover();
-            let entry = health_entry(&mut health, host);
-            let first = entry.error.is_none();
-            entry.reachable = false;
-            entry.error = Some(error.to_string());
-            first
-        };
-        if first {
+        if self.host_state.poll_failed(host, error) {
             tracing::warn!("host {host} poll failed: {error}; keeping its last session list");
         } else {
             tracing::debug!("host {host} still unreachable: {error}");
