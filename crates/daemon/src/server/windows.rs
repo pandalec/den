@@ -1,5 +1,6 @@
 use super::*;
 use crate::config::AutostartTool;
+use crate::server::remote_driven::SessionTarget;
 
 enum RestorePlan<'a> {
     Members,
@@ -717,52 +718,43 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
-        if let Some((root, tool)) = target.session.split_once(':') {
-            let root_target = Target {
-                host: target.host.clone(),
-                session: root.to_string(),
-            };
-            let (attached, cwd) = self
-                .table
-                .with(|table| {
-                    let sessions: &[ZmxSession] = match &target.host {
-                        None => &table.local,
-                        Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
-                    };
-                    let attached = sessions
-                        .iter()
-                        .find(|s| s.name == target.session)
-                        .is_some_and(|s| self.is_attached(s));
-                    // A host's session cwd is the host's say-so: never a local path.
-                    let cwd = match &target.host {
-                        None => sessions
-                            .iter()
-                            .find(|s| s.name == root)
-                            .and_then(crate::sessions::table_cwd_path),
-                        Some(_) => None,
-                    };
-                    (attached, cwd)
-                })
-                .await;
-            if attached {
-                Box::pin(self.focus_or_reopen(&root_target)).await?;
-                if target.host.is_none() {
-                    self.present_tool_tab(&target.session).await;
-                }
-                return Ok(());
-            }
-            let command = Self::tool_command(tool);
-            return self
-                .create_tab(
-                    &root_target,
-                    &target.session,
-                    tool,
-                    cwd.as_deref().map(Path::new),
-                    &command,
-                    &TabExtras::default(),
-                )
-                .await;
+        match target.session.split_once(':') {
+            Some((root, tool)) => self.focus_or_open_tool(target, root, tool).await,
+            None => self.focus_window(target).await,
         }
+    }
+
+    async fn focus_or_open_tool(
+        &self,
+        target: &Target,
+        root: &str,
+        tool: &str,
+    ) -> Result<(), ApiError> {
+        let root_target = Target {
+            host: target.host.clone(),
+            session: root.to_string(),
+        };
+        if self.session_attached(target).await {
+            self.focus_window(&root_target).await?;
+            if target.host.is_none() {
+                self.present_tool_tab(&target.session).await;
+            }
+            return Ok(());
+        }
+        let cwd = self.table_cwd_of(target, root).await;
+        let command = Self::tool_command(tool);
+        self.create_tab(
+            &root_target,
+            &target.session,
+            tool,
+            cwd.as_deref().map(Path::new),
+            &command,
+            &TabExtras::default(),
+        )
+        .await
+    }
+
+    async fn focus_window(&self, target: &Target) -> Result<(), ApiError> {
         let address = target.address();
         match self.registry.focus_query(&address).await? {
             FocusDecision::FocusWindow(id) => {
@@ -784,43 +776,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ))
             }
             FocusDecision::Reattach | FocusDecision::Unknown => {
-                let is_ssh = if target.host.is_none() {
-                    self.table
-                        .with(|table| {
-                            table
-                                .local
-                                .iter()
-                                .find(|s| s.name == target.session)
-                                .map(|s| {
-                                    naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh
-                                })
-                                .unwrap_or_else(|| target.session.starts_with("ssh-"))
-                        })
-                        .await
-                } else {
-                    true
-                };
-                if !is_ssh {
+                if !self.ssh_session(target).await {
                     tracing::debug!("focus {address}: no live window, restoring project");
                     self.restore_project(&target.session, None).await?;
                     return Ok(());
                 }
-                let attached = self
-                    .table
-                    .with(|table| {
-                        let sessions: &[ZmxSession] = match &target.host {
-                            None => &table.local,
-                            Some(host) => {
-                                table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[])
-                            }
-                        };
-                        sessions
-                            .iter()
-                            .find(|s| s.name == target.session)
-                            .is_some_and(|s| self.is_attached(s))
-                    })
-                    .await;
-                if attached && target.host.is_none() && self.present_tool_tab(&target.session).await
+                if self.session_attached(target).await
+                    && target.host.is_none()
+                    && self.present_tool_tab(&target.session).await
                 {
                     tracing::debug!("focus {address}: untracked window, presented live surface");
                     return Ok(());
@@ -829,6 +792,58 @@ impl<S: Sessions + 'static> Daemon<S> {
                 self.attach_window(target).await
             }
         }
+    }
+
+    async fn ssh_session(&self, target: &Target) -> bool {
+        if target.host.is_some() {
+            return true;
+        }
+        self.table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .find(|s| s.name == target.session)
+                    .map(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Ssh)
+                    .unwrap_or_else(|| {
+                        matches!(
+                            SessionTarget::parse(&target.session),
+                            SessionTarget::Ssh | SessionTarget::NewProject(_)
+                        )
+                    })
+            })
+            .await
+    }
+
+    async fn session_attached(&self, target: &Target) -> bool {
+        self.table
+            .with(|table| {
+                let sessions: &[ZmxSession] = match &target.host {
+                    None => &table.local,
+                    Some(host) => table.host_table(host).map(|v| v.as_slice()).unwrap_or(&[]),
+                };
+                sessions
+                    .iter()
+                    .find(|s| s.name == target.session)
+                    .is_some_and(|s| self.is_attached(s))
+            })
+            .await
+    }
+
+    async fn table_cwd_of(&self, target: &Target, root: &str) -> Option<PathBuf> {
+        // A host's session cwd is the host's say-so: never a local path.
+        if target.host.is_some() {
+            return None;
+        }
+        self.table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .find(|s| s.name == root)
+                    .and_then(crate::sessions::table_cwd_path)
+            })
+            .await
     }
 
     pub(super) async fn snapshot_focus(&self, id: WindowId) -> bool {

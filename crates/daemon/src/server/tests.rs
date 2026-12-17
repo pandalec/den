@@ -2610,6 +2610,30 @@ async fn focus_detached_tool_reattaches_as_a_tab_not_a_window() {
 }
 
 #[tokio::test]
+async fn a_focus_on_an_attached_tool_presents_its_project_not_a_new_tab() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let tool = format!("{project}:shell");
+    let daemon = tool_daemon(vec![session(&project, 1), session(&tool, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: tool.clone(),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+    assert_eq!(launches[0][0], "gdbus");
+    assert!(
+        launches[0].iter().any(|a| a.contains("0x1234")),
+        "the project's own surface: {launches:?}"
+    );
+    assert!(!launches[0].contains(&tool), "{launches:?}");
+}
+
+#[tokio::test]
 async fn tool_retries_through_transient_surface_env_not_found() {
     let dir = "/home/p/x";
     let project = naming::project_name(std::path::Path::new(dir));
