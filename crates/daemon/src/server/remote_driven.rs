@@ -1472,7 +1472,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 else {
                     continue;
                 };
-                let Some(route) = daemon.route_for(&session).await else {
+                let Some(route) = daemon.display_route(&session).await else {
                     continue;
                 };
                 // One at a time: two statuses of one session must reach the
@@ -1506,7 +1506,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    async fn route_for(&self, session: &str) -> Option<String> {
+    async fn display_route(&self, session: &str) -> Option<String> {
         self.routes.lock().await.get(session).cloned()
     }
 
@@ -1597,7 +1597,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         // take its project away from that screen: when the screen cannot be
         // reached, nothing is drawn here and nothing is taken back.
         let viewed = self.is_viewed(from).await;
-        let Some(route) = self.route_for(from).await else {
+        let Some(route) = self.display_route(from).await else {
             return Box::pin(self.try_handle_as(request, !viewed)).await;
         };
         let mut attempt = 0;

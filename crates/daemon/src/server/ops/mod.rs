@@ -1,9 +1,13 @@
 //! Request dispatch: one call per protocol operation.
 
-use super::support::{check_host, local_dir, remote_error, scan_dirs};
+use super::support::{check_host, remote_error, scan_dirs};
 use super::*;
 
+mod focus;
 mod list;
+mod open;
+mod restore;
+mod tool;
 
 /// Who a request speaks for. `Deferred` is a request made from a session a
 /// client screen shows: it must not take its own project away from that
@@ -14,49 +18,24 @@ pub(super) enum Ownership {
     Deferred,
 }
 
+/// Where a request belongs: this screen, the panel of the host that drives
+/// the session, or - when this screen claims a project a client screen shows
+/// - back here.
+pub(super) enum Route {
+    Local,
+    RemotePanel { host: String, session: String },
+    TakeBack { root: String },
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn dispatch(
         &self,
         request: Request,
         ownership: Ownership,
     ) -> Result<Reply, ApiError> {
-        let takeover = ownership == Ownership::Own;
         match request {
             Request::List { kind, host } => list::run(self, kind, host).await,
-            Request::Focus { session } => {
-                let target = match self.resolve(&session).await {
-                    Ok(target) => target,
-                    Err(e) => match self.tools_only_project(&session).await {
-                        Some(target) => target,
-                        None => return Err(e),
-                    },
-                };
-                if let Some(host) = &target.host
-                    && self.is_remote_driven(host).await
-                    && !self.host_has_session(host, &target.session).await
-                {
-                    return self.open_remote_from_panel(host, &target.session).await;
-                }
-                if takeover
-                    && let Some(host) = &target.host
-                    && self.is_remote_driven(host).await
-                {
-                    let root = target.session.split(':').next().unwrap_or(&target.session);
-                    return self.open_remote_from_panel(host, root).await;
-                }
-                if takeover && target.host.is_none() {
-                    // Showing a session here that a client screen views is
-                    // opening it here: last opener owns.
-                    let root = target.session.split(':').next().unwrap_or(&target.session);
-                    if self.has_viewers(root).await {
-                        self.take_back(root).await;
-                    }
-                }
-                self.focus_or_reopen(&target).await?;
-                Ok(Reply::ok(
-                    serde_json::json!({ "session": target.address(), "host": target.host }),
-                ))
-            }
+            Request::Focus { session } => focus::run(self, session, ownership).await,
             Request::Attach { session } => {
                 let target = self.resolve(&session).await?;
                 self.attach_window(&target).await?;
@@ -70,204 +49,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 attach,
                 mode,
                 reopen,
-            } => {
-                let _ = reopen;
-                let Some(dir) = dir else {
-                    return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
-                };
-                let argv: Vec<String> = if cmd.is_empty() {
-                    self.config().launcher.command.words()
-                } else {
-                    cmd.clone()
-                };
-                let explicit_cmd = !cmd.is_empty();
-                if let Some(remote) = self.resolve_remote_dir(&dir).await? {
-                    let host = remote.host;
-                    let remote_path = remote.path;
-                    let remote_home = remote.home.clone().map(PathBuf::from);
-                    let path = PathBuf::from(&remote_path);
-                    let name = naming::project_name_in(
-                        &path,
-                        remote_home.as_deref(),
-                        remote.machine.as_deref(),
-                    );
-                    let registered = self.host_state.hosts.read().await.contains(&host);
-                    let mode = self.mode_for(&host, mode).await;
-                    if mode == den_protocol::config::HostMode::Ssh && !registered {
-                        return Err(ApiError::new(
-                            ErrorCode::NotProvisioned,
-                            format!(
-                                "host {host} is not registered: den would have to write there, so \
-                                 it can only mount it - `den open {host}:{remote_path} --mode mount`, \
-                                 or `den host add {host}` if that machine is yours"
-                            ),
-                        ));
-                    }
-                    let display = path
-                        .file_name()
-                        .map(|d| d.to_string_lossy().to_string())
-                        .unwrap_or_else(|| name.clone());
-                    if mode == den_protocol::config::HostMode::Mount {
-                        return self
-                            .open_mounted_project(
-                                &host,
-                                &name,
-                                &remote_path,
-                                &argv,
-                                explicit_cmd,
-                                reopen,
-                            )
-                            .await;
-                    }
-                    let target = Target {
-                        host: Some(host.clone()),
-                        session: name.clone(),
-                    };
-                    if self.host_has_session(&host, &name).await {
-                        if let Err(e) = self.host_state.remotes.claim(&host, &name).await {
-                            tracing::warn!("claim {name} on {host}: {}", e.message());
-                        }
-                        self.focus_or_reopen(&target).await?;
-                        return Ok(Reply::ok(serde_json::json!({
-                            "session": target.address(),
-                            "existing": true,
-                            "mode": mode.as_str(),
-                        })));
-                    }
-                    if reopen {
-                        self.kill_project_sessions(&host, &name).await?;
-                    }
-                    self.launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
-                        .await?;
-                    return Ok(Reply::ok(serde_json::json!({
-                        "session": target.address(),
-                        "existing": false,
-                        "mode": mode.as_str(),
-                    })));
-                }
-                let path = local_dir(&dir)?;
-                let name = naming::project_name(&path);
-                if takeover {
-                    self.take_back(&name).await;
-                }
-                let alive = self.registry.alive_query(&name).await;
-                if alive == Some(true) {
-                    self.focus_or_reopen(&Target::local(name.clone())).await?;
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": name, "existing": true }),
-                    ));
-                }
-                let members = {
-                    let table = self.table.read().await;
-                    self.project_members(&table, &name)
-                };
-                if let Some(member) = members.iter().find(|m| self.is_attached(m))
-                    && self.present_tool_tab(&member.name).await
-                {
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": name, "existing": true }),
-                    ));
-                }
-                if attach {
-                    let display = path
-                        .file_name()
-                        .map(|d| d.to_string_lossy().to_string())
-                        .unwrap_or_else(|| name.clone());
-                    let hash = naming::dir_hash(&path);
-                    let (session, labels, argv) = match members.first() {
-                        Some(first) => {
-                            let argv = first
-                                .labels
-                                .get("tool")
-                                .map(|t| Self::tool_command(t))
-                                .unwrap_or_default();
-                            let mut labels = vec!["kind=project".to_string()];
-                            if let Some(tool) = first.labels.get("tool") {
-                                labels = vec![
-                                    "kind=tool".to_string(),
-                                    format!("tool={}", naming::slug(tool)),
-                                    format!("project={}", naming::slug(&name)),
-                                ];
-                            }
-                            (first.name.clone(), labels, argv)
-                        }
-                        None => match self.config().project.autostart.first() {
-                            Some(tool) => (
-                                naming::tool_name(&name, &tool.name),
-                                vec![
-                                    "kind=tool".to_string(),
-                                    format!("tool={}", naming::slug(&tool.name)),
-                                    format!("project={}", naming::slug(&name)),
-                                ],
-                                tool.argv_for(&path, &hash),
-                            ),
-                            None => (name.clone(), vec!["kind=project".to_string()], argv),
-                        },
-                    };
-                    let token = self.registry.launch(&name).await?;
-                    let icon = match members.first() {
-                        Some(first) => first
-                            .labels
-                            .get("tool")
-                            .cloned()
-                            .or_else(|| naming::program_of(&first.cmd)),
-                        None => self
-                            .config()
-                            .project
-                            .autostart
-                            .first()
-                            .map(|t| t.name.clone()),
-                    };
-                    let tab = match icon {
-                        Some(icon) => self
-                            .config()
-                            .tab_title
-                            .title_with_icon(&icon, &display)
-                            .unwrap_or_else(|| display.clone()),
-                        None => display.clone(),
-                    };
-                    let title = crate::token::title_for(&token, &tab);
-                    return Ok(Reply::ok(serde_json::json!({
-                        "session": session,
-                        "existing": !members.is_empty(),
-                        "attach": {
-                            "session": session,
-                            "dir": dir,
-                            "labels": labels,
-                            "argv": argv,
-                            "title": title,
-                        },
-                    })));
-                }
-                let existing = !members.is_empty();
-                if !existing && explicit_cmd {
-                    let display = path
-                        .file_name()
-                        .map(|d| d.to_string_lossy().to_string())
-                        .unwrap_or_else(|| name.clone());
-                    let env = env_for(&name, Some(&name), SessionKind::Project);
-                    self.launch_session(
-                        &name,
-                        &display,
-                        Some(&path),
-                        &[("kind".to_string(), "project".to_string())],
-                        env,
-                        &argv,
-                    )
-                    .await?;
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": name, "existing": false }),
-                    ));
-                }
-                let dir_arg = Some(path.as_path());
-                let (_, errors) = self.restore_project(&name, dir_arg).await?;
-                for error in &errors {
-                    tracing::warn!("open {name}: {error}");
-                }
-                Ok(Reply::ok(
-                    serde_json::json!({ "session": name, "existing": existing }),
-                ))
-            }
+            } => open::run(self, dir, cmd, attach, mode, reopen, ownership).await,
             Request::Ping => Ok(self.ping()),
             // The socket loop passes the connection's pid; a request that
             // arrives some other way has none.
@@ -634,164 +416,50 @@ impl<S: Sessions + 'static> Daemon<S> {
                 project,
                 argv,
                 env,
-            } => {
-                if name.trim().is_empty() || naming::slug(&name).is_empty() {
-                    return Err(ApiError::new(
-                        ErrorCode::InvalidArgument,
-                        "a tool needs a name: den tool <name> <dir> [-- argv]",
-                    ));
-                }
-                let dir =
-                    dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
-                let path = local_dir(&dir)?;
-                let project = match project {
-                    Some(project) => self.known_project(&project).await?,
-                    None => naming::project_name(&path),
-                };
-                let tool_session = naming::tool_name(&project, &name);
-                let command = if argv.is_empty() {
-                    Self::tool_command(&name)
-                } else {
-                    argv.clone()
-                };
-                let args_label = (!argv.is_empty()).then(|| naming::argv_hash(&argv));
-                let mut session_exists = self.exists(&tool_session).await;
-                if !session_exists {
-                    if let Err(err) = self.refresh_local().await {
-                        tracing::warn!("tool existence refresh failed: {err}");
-                    }
-                    session_exists = self.exists(&tool_session).await;
-                }
-                if let (true, Some(want)) = (session_exists, &args_label) {
-                    let stale = {
-                        let table = self.table.read().await;
-                        table
-                            .local
-                            .iter()
-                            .find(|s| s.name == tool_session)
-                            .is_some_and(|s| s.args != *want)
-                    };
-                    if stale {
-                        self.sessions
-                            .kill(std::slice::from_ref(&tool_session))
-                            .await
-                            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
-                        session_exists = false;
-                    }
-                }
-                if session_exists {
-                    let attached = self
-                        .table
-                        .read()
-                        .await
-                        .local
-                        .iter()
-                        .find(|s| s.name == tool_session)
-                        .is_some_and(|s| self.is_attached(s));
-                    if attached {
-                        self.focus_or_reopen(&Target::local(tool_session.clone()))
-                            .await?;
-                    } else {
-                        self.create_tab(
-                            &Target::local(project.clone()),
-                            &tool_session,
-                            &name,
-                            Some(&path),
-                            &command,
-                            &TabExtras::default(),
-                        )
-                        .await?;
-                    }
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": tool_session, "existing": true }),
-                    ));
-                }
-                let Some(_creating) = mark(&self.tool_creating, &tool_session) else {
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": tool_session, "existing": true }),
-                    ));
-                };
-                let mut extra_labels = Vec::new();
-                if let Some(hash) = &args_label {
-                    extra_labels.push(("args".to_string(), hash.clone()));
-                }
-                let extra_env = env
-                    .iter()
-                    .filter_map(|kv| {
-                        kv.split_once('=')
-                            .map(|(k, v)| (k.to_string(), v.to_string()))
-                    })
-                    .collect::<Vec<(String, String)>>();
-                let created = self
-                    .create_tab(
-                        &Target::local(project),
-                        &tool_session,
-                        &name,
-                        Some(&path),
-                        &command,
-                        &TabExtras {
-                            env: extra_env,
-                            labels: extra_labels,
-                        },
-                    )
-                    .await;
-                created?;
-                Ok(Reply::ok(
-                    serde_json::json!({ "session": tool_session, "existing": false }),
-                ))
-            }
-            Request::Restore { project } => {
-                let Some(project) = project else {
-                    return Err(ApiError::new(ErrorCode::Io, "restore requires a project"));
-                };
-                let target = self.resolve(&project).await?;
-                let root = target
-                    .session
-                    .split(':')
-                    .next()
-                    .unwrap_or(&target.session)
-                    .to_string();
-                if takeover && target.host.is_none() {
-                    self.take_back(&root).await;
-                }
-                if takeover
-                    && let Some(host) = &target.host
-                    && self.is_remote_driven(host).await
-                {
-                    return self.open_remote_from_panel(host, &root).await;
-                }
-                let root_target = Target {
-                    host: target.host.clone(),
-                    session: root.clone(),
-                };
-                let alive = self.registry.alive_query(&root).await;
-                let (restored, errors) = match (&target.host, alive) {
-                    (None, Some(true)) => {
-                        self.focus_or_reopen(&root_target).await?;
-                        self.restore_members(None, &root).await
-                    }
-                    (None, _) => {
-                        self.remount_project(&root).await;
-                        let (members, errors) = self.restore_project(&root, None).await?;
-                        (members, errors)
-                    }
-                    (Some(host), _) => {
-                        self.focus_or_reopen(&root_target).await?;
-                        let (mut members, errors) = self.restore_members(Some(host), &root).await;
-                        for m in members.iter_mut() {
-                            *m = format!("{host}/{m}");
-                        }
-                        (members, errors)
-                    }
-                };
-                Ok(Reply::ok(
-                    serde_json::json!({ "restored": restored, "errors": errors }),
-                ))
-            }
+            } => tool::run(self, name, dir, project, argv, env).await,
+            Request::Restore { project } => restore::run(self, project, ownership).await,
             Request::Dirs => {
                 let dirs = scan_dirs().await;
                 Ok(Reply::ok(serde_json::json!({ "dirs": dirs })))
             }
         }
+    }
+
+    /// The one place that decides which screen a request for `target` belongs
+    /// to. `focus`, `restore` and `open` used to work this out each on their
+    /// own, with slightly different rules.
+    pub(super) async fn route_for(&self, target: &Target, ownership: Ownership) -> Route {
+        let root = || target.session.split(':').next().unwrap_or(&target.session);
+        if let Some(host) = &target.host
+            && self.is_remote_driven(host).await
+        {
+            // A host that drives this and has no such session is asked to
+            // draw it there; otherwise only a request made on this screen's
+            // own behalf may move it.
+            if !self.host_has_session(host, &target.session).await {
+                return Route::RemotePanel {
+                    host: host.clone(),
+                    session: target.session.clone(),
+                };
+            }
+            if ownership == Ownership::Own {
+                return Route::RemotePanel {
+                    host: host.clone(),
+                    session: root().to_string(),
+                };
+            }
+        }
+        if ownership == Ownership::Own && target.host.is_none() && self.has_viewers(root()).await {
+            return Route::TakeBack {
+                root: root().to_string(),
+            };
+        }
+        Route::Local
+    }
+
+    /// Whether this request takes `project` back from a client screen that
+    /// shows it: showing it here is opening it here, last opener owns.
+    pub(super) async fn takes_back(&self, project: &str, ownership: Ownership) -> bool {
+        ownership == Ownership::Own && self.has_viewers(project).await
     }
 }

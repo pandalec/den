@@ -1,0 +1,203 @@
+//! `den open`: put a project on screen, here or on the host that has it.
+
+use super::super::support::local_dir;
+use super::super::*;
+use super::Ownership;
+pub(super) async fn run<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    dir: Option<String>,
+    cmd: Vec<String>,
+    attach: bool,
+    mode: Option<den_protocol::config::HostMode>,
+    reopen: bool,
+    ownership: Ownership,
+) -> Result<Reply, ApiError> {
+    let _ = reopen;
+    let Some(dir) = dir else {
+        return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
+    };
+    let argv: Vec<String> = if cmd.is_empty() {
+        daemon.config().launcher.command.words()
+    } else {
+        cmd.clone()
+    };
+    let explicit_cmd = !cmd.is_empty();
+    if let Some(remote) = daemon.resolve_remote_dir(&dir).await? {
+        let host = remote.host;
+        let remote_path = remote.path;
+        let remote_home = remote.home.clone().map(PathBuf::from);
+        let path = PathBuf::from(&remote_path);
+        let name =
+            naming::project_name_in(&path, remote_home.as_deref(), remote.machine.as_deref());
+        let registered = daemon.host_state.hosts.read().await.contains(&host);
+        let mode = daemon.mode_for(&host, mode).await;
+        if mode == den_protocol::config::HostMode::Ssh && !registered {
+            return Err(ApiError::new(
+                ErrorCode::NotProvisioned,
+                format!(
+                    "host {host} is not registered: den would have to write there, so \
+                     it can only mount it - `den open {host}:{remote_path} --mode mount`, \
+                     or `den host add {host}` if that machine is yours"
+                ),
+            ));
+        }
+        let display = path
+            .file_name()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.clone());
+        if mode == den_protocol::config::HostMode::Mount {
+            return daemon
+                .open_mounted_project(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
+                .await;
+        }
+        let target = Target {
+            host: Some(host.clone()),
+            session: name.clone(),
+        };
+        if daemon.host_has_session(&host, &name).await {
+            if let Err(e) = daemon.host_state.remotes.claim(&host, &name).await {
+                tracing::warn!("claim {name} on {host}: {}", e.message());
+            }
+            daemon.focus_or_reopen(&target).await?;
+            return Ok(Reply::ok(serde_json::json!({
+                "session": target.address(),
+                "existing": true,
+                "mode": mode.as_str(),
+            })));
+        }
+        if reopen {
+            daemon.kill_project_sessions(&host, &name).await?;
+        }
+        daemon
+            .launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
+            .await?;
+        return Ok(Reply::ok(serde_json::json!({
+            "session": target.address(),
+            "existing": false,
+            "mode": mode.as_str(),
+        })));
+    }
+    let path = local_dir(&dir)?;
+    let name = naming::project_name(&path);
+    if daemon.takes_back(&name, ownership).await {
+        daemon.take_back(&name).await;
+    }
+    let alive = daemon.registry.alive_query(&name).await;
+    if alive == Some(true) {
+        daemon.focus_or_reopen(&Target::local(name.clone())).await?;
+        return Ok(Reply::ok(
+            serde_json::json!({ "session": name, "existing": true }),
+        ));
+    }
+    let members = {
+        let table = daemon.table.read().await;
+        daemon.project_members(&table, &name)
+    };
+    if let Some(member) = members.iter().find(|m| daemon.is_attached(m))
+        && daemon.present_tool_tab(&member.name).await
+    {
+        return Ok(Reply::ok(
+            serde_json::json!({ "session": name, "existing": true }),
+        ));
+    }
+    if attach {
+        let display = path
+            .file_name()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.clone());
+        let hash = naming::dir_hash(&path);
+        let (session, labels, argv) = match members.first() {
+            Some(first) => {
+                let argv = first
+                    .labels
+                    .get("tool")
+                    .map(|t| Daemon::<S>::tool_command(t))
+                    .unwrap_or_default();
+                let mut labels = vec!["kind=project".to_string()];
+                if let Some(tool) = first.labels.get("tool") {
+                    labels = vec![
+                        "kind=tool".to_string(),
+                        format!("tool={}", naming::slug(tool)),
+                        format!("project={}", naming::slug(&name)),
+                    ];
+                }
+                (first.name.clone(), labels, argv)
+            }
+            None => match daemon.config().project.autostart.first() {
+                Some(tool) => (
+                    naming::tool_name(&name, &tool.name),
+                    vec![
+                        "kind=tool".to_string(),
+                        format!("tool={}", naming::slug(&tool.name)),
+                        format!("project={}", naming::slug(&name)),
+                    ],
+                    tool.argv_for(&path, &hash),
+                ),
+                None => (name.clone(), vec!["kind=project".to_string()], argv),
+            },
+        };
+        let token = daemon.registry.launch(&name).await?;
+        let icon = match members.first() {
+            Some(first) => first
+                .labels
+                .get("tool")
+                .cloned()
+                .or_else(|| naming::program_of(&first.cmd)),
+            None => daemon
+                .config()
+                .project
+                .autostart
+                .first()
+                .map(|t| t.name.clone()),
+        };
+        let tab = match icon {
+            Some(icon) => daemon
+                .config()
+                .tab_title
+                .title_with_icon(&icon, &display)
+                .unwrap_or_else(|| display.clone()),
+            None => display.clone(),
+        };
+        let title = crate::token::title_for(&token, &tab);
+        return Ok(Reply::ok(serde_json::json!({
+            "session": session,
+            "existing": !members.is_empty(),
+            "attach": {
+                "session": session,
+                "dir": dir,
+                "labels": labels,
+                "argv": argv,
+                "title": title,
+            },
+        })));
+    }
+    let existing = !members.is_empty();
+    if !existing && explicit_cmd {
+        let display = path
+            .file_name()
+            .map(|d| d.to_string_lossy().to_string())
+            .unwrap_or_else(|| name.clone());
+        let env = env_for(&name, Some(&name), SessionKind::Project);
+        daemon
+            .launch_session(
+                &name,
+                &display,
+                Some(&path),
+                &[("kind".to_string(), "project".to_string())],
+                env,
+                &argv,
+            )
+            .await?;
+        return Ok(Reply::ok(
+            serde_json::json!({ "session": name, "existing": false }),
+        ));
+    }
+    let dir_arg = Some(path.as_path());
+    let (_, errors) = daemon.restore_project(&name, dir_arg).await?;
+    for error in &errors {
+        tracing::warn!("open {name}: {error}");
+    }
+    Ok(Reply::ok(
+        serde_json::json!({ "session": name, "existing": existing }),
+    ))
+}
