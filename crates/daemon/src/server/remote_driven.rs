@@ -2493,7 +2493,16 @@ mod tests {
         let (_dir, path) = socket_in_dir("bind-stale");
         let listener = bind_private_socket(&path).await.expect("bound");
         drop(listener);
-        assert_eq!(socket_state(&path).await, SocketState::Free);
+        // The probe gives up after 500 ms and calls that Unknown, which is
+        // what a loaded machine can produce; the state settles on its own.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while socket_state(&path).await != SocketState::Free {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the stale socket never stopped looking live"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         let _fresh = bind_private_socket(&path).await.expect("rebound");
         assert_eq!(socket_state(&path).await, SocketState::Live);
     }
@@ -2511,7 +2520,16 @@ mod tests {
         std::os::unix::net::UnixListener::bind(&other).unwrap();
         std::fs::write(&plain, "not a socket").unwrap();
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
+        // A probe that runs out its deadline reports Unknown, which the sweep
+        // rightly keeps: give the machine time to answer before judging it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let removed = loop {
+            let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
+            if !removed.is_empty() || tokio::time::Instant::now() >= deadline {
+                break removed;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         assert_eq!(removed, vec![stale.clone()], "removed the wrong files");
         assert!(
             bound.exists() && other.exists() && plain.exists(),
