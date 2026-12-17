@@ -101,8 +101,8 @@ fn split_field(field: &str) -> Option<(&str, &str)> {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
     /// The command could not run: missing binary, timeout, I/O.
-    #[error("{0}")]
-    Run(String),
+    #[error(transparent)]
+    Run(#[from] crate::process::ProcessError),
     /// The command ran and exited unsuccessfully.
     #[error("`{command}` failed ({status}){}", detail(.stderr))]
     Failed {
@@ -214,10 +214,8 @@ pub struct ZmxSessions;
 impl ZmxSessions {
     /// Runs `argv`; a non-zero exit is an error carrying zmx's stderr.
     async fn run(&self, argv: &[String]) -> Result<std::process::Output, SessionError> {
-        let command = crate::process::command(argv).map_err(SessionError::Run)?;
-        let output = crate::process::output(command, None, crate::process::LOCAL_TIMEOUT)
-            .await
-            .map_err(SessionError::Run)?;
+        let command = crate::process::command(argv)?;
+        let output = crate::process::output(command, None, crate::process::LOCAL_TIMEOUT).await?;
         if !output.status.success() {
             return Err(SessionError::failed(argv, &output));
         }
@@ -292,15 +290,13 @@ impl Sessions for ZmxSessions {
         env: &[(String, String)],
         argv: &[String],
     ) -> Result<(), SessionError> {
-        let mut command = crate::process::command(argv).map_err(SessionError::Run)?;
+        let mut command = crate::process::command(argv)?;
         command
             .envs(env.iter().cloned())
             .env_remove("ZMX_SESSION")
             .env_remove(crate::terminal::current().surface_env_var())
             .current_dir(dir.unwrap_or(std::path::Path::new("/")));
-        let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT)
-            .await
-            .map_err(SessionError::Run)?;
+        let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT).await?;
         if !output.status.success() {
             return Err(SessionError::failed(argv, &output));
         }

@@ -6,7 +6,7 @@
 //! environment (that value is absent, or a stale id of another screen): the
 //! tab wrapper `den remote-attach` registers its own.
 
-use super::support::{check_host, local_dir, remote_error};
+use super::support::{check_host, local_dir};
 use super::*;
 use crate::remote::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;
@@ -304,12 +304,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             return Ok(probe.clone());
         }
-        let probe = self
-            .host_state
-            .remotes
-            .probe(host)
-            .await
-            .map_err(remote_error)?;
+        let probe = self.host_state.remotes.probe(host).await?;
         self.host_state
             .probes
             .lock()

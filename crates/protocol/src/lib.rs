@@ -276,11 +276,26 @@ impl ApiError {
 
     pub fn exit_code(&self) -> u8 {
         match self.code {
-            ErrorCode::NotFound | ErrorCode::NoSession => 1,
             ErrorCode::UnreachableHost => 2,
             ErrorCode::Ambiguous => 3,
-            _ => 1,
+            ErrorCode::NotFound
+            | ErrorCode::NoSession
+            | ErrorCode::SpawnFailed
+            | ErrorCode::NotProvisioned
+            | ErrorCode::Unsupported
+            | ErrorCode::FocusUnverified
+            | ErrorCode::InvalidArgument
+            | ErrorCode::Unconfirmed
+            | ErrorCode::Io
+            | ErrorCode::TakenOver
+            | ErrorCode::Unknown => 1,
         }
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(error: std::io::Error) -> Self {
+        ApiError::new(ErrorCode::Io, error.to_string())
     }
 }
 

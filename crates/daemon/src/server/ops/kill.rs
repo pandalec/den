@@ -1,6 +1,5 @@
 //! `den kill`: end sessions here or on their host, and forget their windows.
 
-use super::super::support::remote_error;
 use super::super::*;
 use den_protocol::reply::KillReply;
 
@@ -39,23 +38,14 @@ pub(super) async fn run<S: Sessions + 'static>(
         }
     }
     if !local.is_empty() {
-        daemon
-            .sessions
-            .kill(&local)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+        daemon.sessions.kill(&local).await?;
         let gone: Vec<(String, bool)> = local.iter().map(|name| (name.clone(), false)).collect();
         if !daemon.settle_local(&gone).await {
             tracing::warn!("killed sessions are still listed: {local:?}");
         }
     }
     for (host, names) in &remote {
-        daemon
-            .host_state
-            .remotes
-            .kill(host, names)
-            .await
-            .map_err(remote_error)?;
+        daemon.host_state.remotes.kill(host, names).await?;
     }
     for target in &targets {
         daemon.registry.drop_session(&target.address()).await;

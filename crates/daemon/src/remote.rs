@@ -583,7 +583,10 @@ impl Runner for ProcessRunner {
         } else {
             crate::process::REMOTE_TIMEOUT
         };
-        crate::process::output(crate::process::command(argv)?, stdin, timeout).await
+        let command = crate::process::command(argv).map_err(|e| e.to_string())?;
+        crate::process::output(command, stdin, timeout)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

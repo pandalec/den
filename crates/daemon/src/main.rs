@@ -29,11 +29,11 @@ fn state_path() -> PathBuf {
     base.join("den").join("registry.json")
 }
 
-async fn run() -> Result<(), String> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // State, config and ssh sockets live under $HOME: without an absolute
     // one they would land relative to whatever directory dend started in.
     if std::env::var_os("HOME").is_none_or(|h| !std::path::Path::new(&h).is_absolute()) {
-        return Err("HOME is not set to an absolute path".to_string());
+        return Err("HOME is not set to an absolute path".into());
     }
     let config = Config::load(&Config::path())
         .map_err(|e| format!("config {}: {e}", Config::path().display()))?;
@@ -44,12 +44,13 @@ async fn run() -> Result<(), String> {
         return Err(format!(
             "socket {} answers - another dend is running; refusing takeover",
             socket.display()
-        ));
+        )
+        .into());
     }
 
     let coupler: Arc<dyn Coupler> = match NiriCoupler::for_backend(config.wm.backend) {
         Ok(c) => Arc::new(c),
-        Err(e) => return Err(format!("coupler: {e}")),
+        Err(e) => return Err(format!("coupler: {e}").into()),
     };
 
     let bus = EventBus::default();
@@ -184,7 +185,8 @@ async fn run() -> Result<(), String> {
         socket.display(),
         coupler.backend()
     );
-    serve(socket, daemon).await
+    serve(socket, daemon).await?;
+    Ok(())
 }
 
 fn main() -> std::process::ExitCode {

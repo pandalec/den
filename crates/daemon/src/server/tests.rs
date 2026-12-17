@@ -106,7 +106,7 @@ impl Sessions for FakeSessions {
         key: &str,
     ) -> Result<Option<String>, crate::sessions::SessionError> {
         if let Some(err) = self.env_var_errors.lock().unwrap().pop() {
-            return Err(crate::sessions::SessionError::Run(err));
+            return Err(crate::sessions::SessionError::Run(err.into()));
         }
         if key == "GHOSTTY_SURFACE_ID" {
             Ok(self.surface.lock().unwrap().get(session).cloned())
@@ -3829,7 +3829,12 @@ async fn second_daemon_refuses_takeover() {
     let daemon2 = test_daemon(vec![], Box::new(|_| {})).await;
     let result = serve(path.clone(), daemon2).await;
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("refusing takeover"));
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("refusing takeover")
+    );
     server.abort();
 }
 

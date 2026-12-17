@@ -1,7 +1,7 @@
 //! The requests that touch one thing: send, capture, env, the directory scan
 //! and the config reload.
 
-use super::super::support::{remote_error, scan_dirs};
+use super::super::support::scan_dirs;
 use super::super::*;
 use den_protocol::CaptureFormat;
 use den_protocol::reply::{CaptureReply, ConfigReloadReply, DirsReply, EnvReply, SendReply};
@@ -15,19 +15,14 @@ pub(super) async fn send<S: Sessions + 'static>(
     let text = text.unwrap_or_default();
     match &target.host {
         None => {
-            daemon
-                .sessions
-                .send(&target.session, &text)
-                .await
-                .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+            daemon.sessions.send(&target.session, &text).await?;
         }
         Some(host) => {
             daemon
                 .host_state
                 .remotes
                 .send(host, &target.session, &text)
-                .await
-                .map_err(remote_error)?;
+                .await?;
         }
     }
     Ok(Reply::ok(SendReply { sent: true }))
@@ -41,17 +36,19 @@ pub(super) async fn capture<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     let target = daemon.resolve(&session).await?;
     let output = match &target.host {
-        None => daemon
-            .sessions
-            .capture(&target.session, screen, format)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?,
-        Some(host) => daemon
-            .host_state
-            .remotes
-            .capture(host, &target.session, screen, format)
-            .await
-            .map_err(remote_error)?,
+        None => {
+            daemon
+                .sessions
+                .capture(&target.session, screen, format)
+                .await?
+        }
+        Some(host) => {
+            daemon
+                .host_state
+                .remotes
+                .capture(host, &target.session, screen, format)
+                .await?
+        }
     };
     Ok(Reply::ok(CaptureReply { capture: output }))
 }
@@ -68,11 +65,7 @@ pub(super) async fn env<S: Sessions + 'static>(
             "remote env reads are post-v1 - use the poll table",
         ));
     }
-    let value = daemon
-        .sessions
-        .env_var(&target.session, &key)
-        .await
-        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+    let value = daemon.sessions.env_var(&target.session, &key).await?;
     Ok(Reply::ok(EnvReply { value }))
 }
 

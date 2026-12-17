@@ -1,6 +1,6 @@
 //! `den host add`: provision zmx on a host and remember it.
 
-use super::super::support::{check_host, remote_error};
+use super::super::support::check_host;
 use super::super::*;
 use den_protocol::reply::HostAddReply;
 
@@ -11,14 +11,12 @@ pub(super) async fn add<S: Sessions + 'static>(
     zmx: Option<String>,
 ) -> Result<Reply, ApiError> {
     check_host(&user_at_host)?;
-    crate::fsutil::ensure_private_dir(&crate::remote::ssh_cache_dir())
-        .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+    crate::fsutil::ensure_private_dir(&crate::remote::ssh_cache_dir())?;
     let info = daemon
         .host_state
         .remotes
         .provision(&user_at_host, fingerprint.as_deref(), zmx.as_deref())
-        .await
-        .map_err(remote_error)?;
+        .await?;
     let mut hosts = daemon.host_state.hosts.write().await;
     let file = &daemon.host_state.hosts_file;
     // The file is the source of truth: re-read it so edits made
@@ -34,9 +32,7 @@ pub(super) async fn add<S: Sessions + 'static>(
         }
     };
     if updated.add(&user_at_host) {
-        updated
-            .save(file)
-            .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+        updated.save(file)?;
     }
     if *hosts != updated {
         *hosts = updated;

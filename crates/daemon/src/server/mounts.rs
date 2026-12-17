@@ -2,7 +2,6 @@
 //! sshfs mirror alive exactly as long as something works there, and reports
 //! the state of each mount.
 
-use super::support::remote_error;
 use super::*;
 use crate::mount::{self, LEASE};
 use den_protocol::MountState;
@@ -185,17 +184,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<(), ApiError> {
         let (local, remote) = self.project_sessions(host, project).await;
         if !local.is_empty() {
-            self.sessions
-                .kill(&local)
-                .await
-                .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+            self.sessions.kill(&local).await?;
         }
         if !remote.is_empty() {
-            self.host_state
-                .remotes
-                .kill(host, &remote)
-                .await
-                .map_err(remote_error)?;
+            self.host_state.remotes.kill(host, &remote).await?;
         }
         for name in local.iter().chain(remote.iter()) {
             self.registry.drop_session(&format!("{host}/{name}")).await;

@@ -48,21 +48,35 @@ impl From<crate::actor::RegistryStopped> for ApiError {
     }
 }
 
-pub(super) fn remote_error(error: RemoteError) -> ApiError {
-    match error {
-        RemoteError::Unreachable(message) => ApiError::new(ErrorCode::UnreachableHost, message),
-        RemoteError::FingerprintMismatch(message) => {
-            ApiError::new(ErrorCode::NotProvisioned, message)
+impl From<crate::sessions::SessionError> for ApiError {
+    fn from(error: crate::sessions::SessionError) -> Self {
+        ApiError::new(ErrorCode::Io, error.to_string())
+    }
+}
+
+impl From<crate::process::ProcessError> for ApiError {
+    fn from(error: crate::process::ProcessError) -> Self {
+        ApiError::new(ErrorCode::Io, error.to_string())
+    }
+}
+
+impl From<RemoteError> for ApiError {
+    fn from(error: RemoteError) -> Self {
+        match error {
+            RemoteError::Unreachable(message) => ApiError::new(ErrorCode::UnreachableHost, message),
+            RemoteError::FingerprintMismatch(message) => {
+                ApiError::new(ErrorCode::NotProvisioned, message)
+            }
+            RemoteError::Unconfirmed {
+                message,
+                fingerprints,
+            } => ApiError {
+                code: ErrorCode::Unconfirmed,
+                message,
+                matches: fingerprints,
+            },
+            RemoteError::Failed(message) => ApiError::new(ErrorCode::Io, message),
         }
-        RemoteError::Unconfirmed {
-            message,
-            fingerprints,
-        } => ApiError {
-            code: ErrorCode::Unconfirmed,
-            message,
-            matches: fingerprints,
-        },
-        RemoteError::Failed(message) => ApiError::new(ErrorCode::Io, message),
     }
 }
 

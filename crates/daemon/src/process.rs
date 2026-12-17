@@ -15,11 +15,29 @@ pub const REMOTE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Copying the zmx binary to a host over a slow link.
 pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(600);
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ProcessError {
+    #[error("empty command line")]
+    Empty,
+    #[error("{program}: {message}")]
+    Spawn { program: String, message: String },
+    #[error("{program} timed out after {secs}s")]
+    TimedOut { program: String, secs: u64 },
+    #[error("{program}: {message}")]
+    Unfed { program: String, message: String },
+    #[error("{0}")]
+    Message(String),
+}
+
+impl From<String> for ProcessError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
 /// A command for `argv`, or an error for an empty one.
-pub fn command(argv: &[String]) -> Result<Command, String> {
-    let (program, args) = argv
-        .split_first()
-        .ok_or_else(|| "empty command line".to_string())?;
+pub fn command(argv: &[String]) -> Result<Command, ProcessError> {
+    let (program, args) = argv.split_first().ok_or(ProcessError::Empty)?;
     let mut command = Command::new(program);
     command.args(args);
     Ok(command)
@@ -32,7 +50,7 @@ pub async fn output(
     mut command: Command,
     stdin: Option<Vec<u8>>,
     timeout: Duration,
-) -> Result<Output, String> {
+) -> Result<Output, ProcessError> {
     let program = command
         .as_std()
         .get_program()
@@ -47,7 +65,10 @@ pub async fn output(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = command.spawn().map_err(|e| format!("{program}: {e}"))?;
+    let mut child = command.spawn().map_err(|e| ProcessError::Spawn {
+        program: program.clone(),
+        message: e.to_string(),
+    })?;
     let input = child.stdin.take();
     // Feed stdin concurrently with reading output: a child that writes
     // before it has read everything would otherwise deadlock on full pipes.
@@ -61,14 +82,24 @@ pub async fn output(
     };
     let run = async move { tokio::join!(feed, child.wait_with_output()) };
     // Dropping `run` on timeout drops the child, and kill_on_drop kills it.
-    let (fed, out) = tokio::time::timeout(timeout, run)
-        .await
-        .map_err(|_| format!("{program} timed out after {}s", timeout.as_secs()))?;
-    let out = out.map_err(|e| format!("{program}: {e}"))?;
+    let (fed, out) =
+        tokio::time::timeout(timeout, run)
+            .await
+            .map_err(|_| ProcessError::TimedOut {
+                program: program.clone(),
+                secs: timeout.as_secs(),
+            })?;
+    let out = out.map_err(|e| ProcessError::Spawn {
+        program: program.clone(),
+        message: e.to_string(),
+    })?;
     match fed {
         // The child exited without reading all of its input: its exit
         // status and stderr say more than EPIPE.
-        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("{program}: {e}")),
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(ProcessError::Unfed {
+            program,
+            message: e.to_string(),
+        }),
         _ => Ok(out),
     }
 }
@@ -108,7 +139,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("timed out"), "{error}");
+        assert!(error.to_string().contains("timed out"), "{error}");
         let pid = std::fs::read_to_string(&pidfile).unwrap();
         let proc_dir = std::path::PathBuf::from(format!("/proc/{}", pid.trim()));
         crate::testutil::eventually("the child is gone", || {

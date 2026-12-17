@@ -65,28 +65,42 @@ async fn next_line_upto<R: tokio::io::AsyncBufRead + Unpin>(
     Some(line)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum ServeError {
+    #[error("socket {} answers - another dend is running; refusing takeover", .0.display())]
+    AlreadyServing(PathBuf),
+    #[error("{what}: {source}")]
+    Io {
+        what: &'static str,
+        source: std::io::Error,
+    },
+}
+
+impl ServeError {
+    fn io(what: &'static str, source: std::io::Error) -> Self {
+        Self::Io { what, source }
+    }
+}
+
 pub async fn serve<S: Sessions + 'static>(
     socket_path: PathBuf,
     daemon: Arc<Daemon<S>>,
-) -> Result<(), String> {
+) -> Result<(), ServeError> {
     let socket_path = &socket_path;
     if socket_path.exists() {
         match UnixStream::connect(socket_path).await {
             Ok(_) => {
-                return Err(format!(
-                    "socket {} answers - another dend is running; refusing takeover",
-                    socket_path.display()
-                ));
+                return Err(ServeError::AlreadyServing(socket_path.to_path_buf()));
             }
             Err(_) => {
                 let _ = std::fs::remove_file(socket_path);
             }
         }
     }
-    let listener = UnixListener::bind(socket_path).map_err(|e| e.to_string())?;
+    let listener = UnixListener::bind(socket_path).map_err(|e| ServeError::io("bind", e))?;
     let perms = std::fs::Permissions::from_mode(0o600);
-    std::fs::set_permissions(socket_path, perms).map_err(|e| e.to_string())?;
-    let uid = den_protocol::socket::current_uid().map_err(|e| e.to_string())?;
+    std::fs::set_permissions(socket_path, perms).map_err(|e| ServeError::io("permissions", e))?;
+    let uid = den_protocol::socket::current_uid().map_err(|e| ServeError::io("uid", e))?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
     if let Some(dir) = socket_path.parent() {
         let _ = daemon.socket_dir.set(dir.to_path_buf());

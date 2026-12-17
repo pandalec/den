@@ -81,8 +81,7 @@ async fn present_or_refresh<S: Sessions + 'static>(
             daemon
                 .sessions
                 .kill(std::slice::from_ref(&tab.session))
-                .await
-                .map_err(|e| ApiError::new(ErrorCode::Io, e.to_string()))?;
+                .await?;
             session_exists = false;
         }
     }

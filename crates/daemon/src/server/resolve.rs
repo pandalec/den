@@ -1,6 +1,6 @@
 //! Turning what the user typed into a session address (local or host/).
 
-use super::support::{check_host, remote_error};
+use super::support::check_host;
 use super::*;
 
 /// A `host:path` directory as the host sees it. Together with the host
@@ -276,12 +276,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some((host, path)) = den_protocol::split_remote_dir(dir) else {
             return Ok(None);
         };
-        let (path, home, machine) = self
-            .host_state
-            .remotes
-            .remote_path(host, path)
-            .await
-            .map_err(remote_error)?;
+        let (path, home, machine) = self.host_state.remotes.remote_path(host, path).await?;
         Ok(Some(RemoteDir {
             host: host.to_string(),
             path,
