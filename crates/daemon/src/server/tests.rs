@@ -2592,7 +2592,7 @@ async fn tool_create_in_flight_is_not_duplicated() {
     let project = naming::project_name(std::path::Path::new(dir));
     let tool = format!("{project}:lazygit");
     let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
-    daemon.tool_creating.lock().await.insert(tool);
+    daemon.tool_creating.lock().unwrap().insert(tool);
     let reply = ask(
         &daemon,
         Request::Tool {
@@ -2609,6 +2609,42 @@ async fn tool_create_in_flight_is_not_duplicated() {
     assert!(
         launches.is_empty(),
         "a create already in flight must not spawn a second tab: {launches:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_dropped_tool_request_does_not_leave_its_tab_marked() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
+    let request = || Request::Tool {
+        name: "lazygit".to_string(),
+        dir: Some(dir.to_string()),
+        project: None,
+        argv: vec!["lazygit".to_string()],
+        env: vec![],
+    };
+
+    // Tab launches are serialized: holding that lock parks the request after
+    // it marked the tab, and the timeout drops it like a client that hung up.
+    let stalled = daemon.tab_launch.lock().await;
+    let dropped = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        ask(&daemon, request()),
+    )
+    .await;
+    assert!(
+        dropped.is_err(),
+        "the launch is parked behind the held lock"
+    );
+    drop(stalled);
+
+    let reply = ask(&daemon, request()).await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    assert_eq!(
+        daemon.sessions.launches.lock().unwrap().len(),
+        1,
+        "a request dropped mid-flight must not answer a later one as already created"
     );
 }
 

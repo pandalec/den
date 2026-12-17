@@ -800,11 +800,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                         session_exists = false;
                     }
                 }
-                if self.tool_creating.lock().await.contains(&tool_session) {
-                    return Ok(Reply::ok(
-                        serde_json::json!({ "session": tool_session, "existing": true }),
-                    ));
-                }
                 if session_exists {
                     let attached = self
                         .table
@@ -832,15 +827,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                         serde_json::json!({ "session": tool_session, "existing": true }),
                     ));
                 }
-                {
-                    let mut creating = self.tool_creating.lock().await;
-                    if creating.contains(&tool_session) {
-                        return Ok(Reply::ok(
-                            serde_json::json!({ "session": tool_session, "existing": true }),
-                        ));
-                    }
-                    creating.insert(tool_session.clone());
-                }
+                let Some(_creating) = mark(&self.tool_creating, &tool_session) else {
+                    return Ok(Reply::ok(
+                        serde_json::json!({ "session": tool_session, "existing": true }),
+                    ));
+                };
                 let mut extra_labels = Vec::new();
                 if let Some(hash) = &args_label {
                     extra_labels.push(("args".to_string(), hash.clone()));
@@ -865,7 +856,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                         },
                     )
                     .await;
-                self.tool_creating.lock().await.remove(&tool_session);
                 created?;
                 Ok(Reply::ok(
                     serde_json::json!({ "session": tool_session, "existing": false }),

@@ -146,7 +146,7 @@ pub struct Daemon<S: Sessions> {
     /// Held across `zmx list` and the table swap, so an older listing can
     /// never overwrite a newer one.
     refreshing: tokio::sync::Mutex<()>,
-    tool_creating: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    tool_creating: std::sync::Mutex<std::collections::HashSet<String>>,
     /// When a window or tab was last created, by session address. The
     /// session table lags by up to a poll interval, so a just-created tab
     /// still looks detached; restores skip anything spawned this recently.
@@ -190,6 +190,32 @@ pub struct Daemon<S: Sessions> {
     client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
     client_rx:
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
+}
+
+/// A marker in a busy set, held while the work it marks is in flight. A
+/// request future that is dropped (the client hung up) unmarks on the way
+/// out: the next request then must not see work that never happened.
+pub(super) struct Marked<'a> {
+    set: &'a std::sync::Mutex<std::collections::HashSet<String>>,
+    key: String,
+}
+
+impl Drop for Marked<'_> {
+    fn drop(&mut self) {
+        self.set.lock_or_recover().remove(&self.key);
+    }
+}
+
+/// Marks `key` busy, or `None` when it already is.
+pub(super) fn mark<'a>(
+    set: &'a std::sync::Mutex<std::collections::HashSet<String>>,
+    key: &str,
+) -> Option<Marked<'a>> {
+    let mut busy = set.lock_or_recover();
+    busy.insert(key.to_string()).then(|| Marked {
+        set,
+        key: key.to_string(),
+    })
 }
 
 /// Upper bound of automatic restores queued by one table update.
@@ -245,7 +271,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             mount_leases: std::sync::Mutex::new(BTreeMap::new()),
             tab_launch: tokio::sync::Mutex::new(()),
             refreshing: tokio::sync::Mutex::new(()),
-            tool_creating: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            tool_creating: std::sync::Mutex::new(std::collections::HashSet::new()),
             spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             restoring: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             restore_tx,
