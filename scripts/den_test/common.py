@@ -341,6 +341,7 @@ class Ssh(Machine):
 @dataclass
 class Config:
     remote: str | None = None
+    headless: str | None = None
     restart: bool = False
     only: str | None = None
     out: Path = field(default_factory=lambda: ROOT / "target" / "test-reports" / "pytest")
@@ -370,6 +371,11 @@ class Config:
     @property
     def host(self) -> Machine:
         return Ssh(self.remote) if self.remote else Local()
+
+    @property
+    def headless_machine(self) -> Machine:
+        """The server without a compositor: den-c in the vm rig."""
+        return Ssh(self.headless) if self.headless else Local()
 
     def work(self, name: str) -> Path:
         path = Path("/tmp") / f"dentest-{self.stamp}" / name

@@ -245,6 +245,35 @@ fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
         .collect()
 }
 
+/// What `host-remove` runs on the host: stop and disable the unit `add`
+/// installed, delete only the files it created, turn linger off only if it was
+/// the one turning it on, then drop the manifest and the empty directories.
+fn undo_script(entries: &[ManifestEntry]) -> String {
+    let mut script = String::new();
+    for entry in entries {
+        match entry.kind.as_str() {
+            "linger" if !entry.existed => {
+                script.push_str("loginctl disable-linger >/dev/null 2>&1 || true\n");
+            }
+            "file" => {
+                if entry.name.ends_with("den.service") {
+                    script.push_str(
+                        "systemctl --user disable --now den.service >/dev/null 2>&1 || true\n",
+                    );
+                    script.push_str("systemctl --user daemon-reload >/dev/null 2>&1 || true\n");
+                }
+                if !entry.existed {
+                    script.push_str(&format!("rm -f {}\n", sh_quote(&entry.name)));
+                }
+            }
+            _ => {}
+        }
+    }
+    script.push_str(&format!("rm -f {HOST_MANIFEST}\n"));
+    script.push_str("rmdir ~/.local/state/den ~/.local/bin 2>/dev/null || true\n");
+    script
+}
+
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -995,8 +1024,9 @@ impl SshTransport {
             }
             Err(e) => {
                 warnings.push(format!(
-                    "could not enable linger on {host} ({}): remote sessions die when the last \
-                     ssh logout ends the user manager",
+                    "could not enable linger on {host} ({}): run `loginctl enable-linger` there, \
+                     with sudo if logind refuses it - until then sessions die when the last ssh \
+                     logout ends the user manager",
                     e.message()
                 ));
                 (false, false)
@@ -1140,29 +1170,8 @@ impl SshTransport {
             )
             .await?;
         let entries = parse_manifest(&stdout_string(&output));
-        let mut script = String::new();
-        for entry in &entries {
-            match entry.kind.as_str() {
-                "linger" if !entry.existed => {
-                    script.push_str("loginctl disable-linger >/dev/null 2>&1 || true\n");
-                }
-                "file" => {
-                    if entry.name.ends_with("den.service") {
-                        script.push_str(
-                            "systemctl --user disable --now den.service >/dev/null 2>&1 || true\n",
-                        );
-                        script.push_str("systemctl --user daemon-reload >/dev/null 2>&1 || true\n");
-                    }
-                    if !entry.existed {
-                        script.push_str(&format!("rm -f {}\n", sh_quote(&entry.name)));
-                    }
-                }
-                _ => {}
-            }
-        }
-        script.push_str(&format!("rm -f {HOST_MANIFEST}\n"));
-        script.push_str("rmdir ~/.local/state/den ~/.local/bin 2>/dev/null || true\n");
-        self.must_succeed(&self.remote(host, &script), None)
+        let script = undo_script(&entries);
+        self.must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
             .await
             .map_err(|e| {
                 RemoteError::Failed(format!(
@@ -1578,17 +1587,21 @@ impl SshTransport {
         self.must_succeed(&scp, None).await.map(|_| ())
     }
 
+    /// Whether each path exists on the host. The script goes over stdin and
+    /// runs under `sh -s`, so the host's login shell (fish, zsh) cannot change
+    /// what it means.
     async fn path_exists(&self, host: &str, paths: &[&str]) -> Vec<bool> {
         if paths.is_empty() {
             return Vec::new();
         }
-        let mut command = String::from("for p in");
+        let mut script = String::new();
         for path in paths {
-            command.push(' ');
-            command.push_str(path);
+            script.push_str(&format!("if [ -e {path} ]; then echo 1; else echo 0; fi\n"));
         }
-        command.push_str("; do if [ -e \"$p\" ]; then echo 1; else echo 0; fi; done");
-        match self.must_succeed(&self.remote(host, &command), None).await {
+        match self
+            .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
+            .await
+        {
             Ok(output) => {
                 let mut found: Vec<bool> = stdout_string(&output)
                     .lines()
@@ -1972,8 +1985,18 @@ mod tests {
                             .to_string(),
                     ));
                 }
-                if line.contains("for p in") {
-                    return Some((0, "0\n1\n".to_string()));
+                if line.contains("sh -s") {
+                    let rounds = seen
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|l| l.contains("sh -s"))
+                        .count();
+                    return Some(if rounds == 1 {
+                        (0, String::new())
+                    } else {
+                        (0, "0\n1\n".to_string())
+                    });
                 }
                 Some((0, String::new()))
             }),
@@ -1984,9 +2007,35 @@ mod tests {
         assert_eq!(info.kept, vec!["~/.local/bin/dend"]);
         assert!(info.warnings.is_empty(), "{:?}", info.warnings);
         let calls = calls.lock().unwrap().join("\n");
-        assert!(calls.contains("rm -f ~/.local/bin/den"), "{calls}");
-        assert!(!calls.contains("rm -f ~/.local/bin/dend"), "{calls}");
-        assert!(calls.contains("loginctl disable-linger"), "{calls}");
+        assert!(calls.contains("cat ~/.local/state/den/host-add"), "{calls}");
+        assert_eq!(calls.matches("sh -s").count(), 2, "{calls}");
+    }
+
+    #[test]
+    fn the_undo_script_leaves_what_was_there_before() {
+        let entries = parse_manifest(
+            "file\t~/.local/bin/den\t0\nfile\t~/.local/bin/dend\t1\n\
+             file\t~/.config/systemd/user/den.service\t0\nlinger\tuser\t0\n",
+        );
+        let script = undo_script(&entries);
+        assert!(script.contains("rm -f ~/.local/bin/den\n"), "{script}");
+        assert!(!script.contains("rm -f ~/.local/bin/dend"), "{script}");
+        assert!(
+            script.contains("systemctl --user disable --now den.service"),
+            "{script}"
+        );
+        assert!(
+            script.contains("rm -f ~/.config/systemd/user/den.service"),
+            "{script}"
+        );
+        assert!(script.contains("loginctl disable-linger"), "{script}");
+        assert!(
+            script.contains("rm -f ~/.local/state/den/host-add"),
+            "{script}"
+        );
+
+        let kept = undo_script(&parse_manifest("linger\tuser\t1\n"));
+        assert!(!kept.contains("disable-linger"), "{kept}");
     }
 
     #[tokio::test]

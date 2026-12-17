@@ -93,10 +93,12 @@ nothing but a Linux host with KVM: no root, no libvirt.
 | ------ | ---------------------------------- | -------------------------------------------------- |
 | host   | `den-a`, 10.10.10.10               | holds the sessions, draws, runs the passes         |
 | client | `den-b`, 10.10.10.11               | runs `den ssh <user>@den-a`                        |
-| shared | niri 26.04 + ghostty + zmx on both | clone of one image, same den version, sshd on both |
+| server | `den-c`, 10.10.10.12               | a bare server: terminal, user, neovim; no compositor, no ghostty, no den, linger off |
+| shared | niri 26.04 + ghostty + zmx on a/b  | `den-a`/`den-b` are clones of one image, same den version, sshd on all three |
 
 Each guest is Arch with 2 vCPU and 3 GiB and is reached from the host over
-`127.0.0.1:2222` (`den-a`) and `127.0.0.1:2223` (`den-b`). A qemu socket LAN with a
+`127.0.0.1:2222` (`den-a`), `127.0.0.1:2223` (`den-b`) and `127.0.0.1:2224`
+(`den-c`, headless: qemu runs it without a display). A qemu socket LAN with a
 multicast group (`230.10.10.1:10101`) puts both names into one `/etc/hosts`, and
 both carry the same ssh key, so `ssh den-b` inside `den-a` works without a prompt -
 what `den host add` and `--remote` need. Single-machine tests run on `den-a`; one
@@ -236,7 +238,8 @@ the test cases in DEN-STD-001.
 | `den pick`                                       | F-16       | fzf picker that focuses the chosen session                       |
 | `den ping [--json]`                              | F-17       | protocol version and capabilities                                |
 | `den ssh HOST [-- ARGS]`                         | F-18       | ssh inside a session that survives the window                    |
-| `den host add USER@HOST [--fingerprint] [--zmx]` | F-19       | register and provision a remote host                             |
+| `den host add USER@HOST [--fingerprint] [--zmx]` | F-19       | install den, dend, zmx, terminfo, linger and the unit there, register the host |
+| `den host remove USER@HOST [--keep]`             | F-47       | take back what `add` installed, forget the host                  |
 | `den path TARGET`                                | F-20       | mount a remote directory and print the path                      |
 | `den claim PROJECT`                              | F-21       | close this machine's window when another screen took the project |
 | `den gate [-- CMD]`                              | F-22       | hold until the session has a client, then exec                   |
@@ -515,7 +518,7 @@ whether the screen showed what a step line claims.
 | F-16    | PRJ-02                                 |
 | F-17    | ENV-01                                 |
 | F-18    | RMT-02, RMT-06                         |
-| F-19    | RMT-01                                 |
+| F-19    | RMT-01, RMT-12                         |
 | F-20    | RMT-04                                 |
 | F-21    | WIN-04                                 |
 | F-22    | SES-04                                 |
@@ -542,6 +545,7 @@ whether the screen showed what a step line claims.
 | F-44    | ERR-01, ERR-02, ERR-03                 |
 | F-45    | PKG-01, PKG-02, PKG-03                 |
 | F-46    | ENV-01                                 |
+| F-47    | RMT-12                                 |
 
 Cases not tied to a single feature: ENV-01 (socket privacy, also F-46) and
 ROB-01 to ROB-02 (load, churn and limits), which apply to every feature above.

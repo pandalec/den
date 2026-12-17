@@ -548,6 +548,36 @@ but no focus event followed`; with the output on the same command succeeds.
   session, so the commands, their exit codes and what both screens showed are
   recorded as in 5.3.
 
+#### RMT-12 host add on a bare server - `auto+headless`
+
+- Objective: `den host add` is all a server needs. On a machine with no
+  compositor, no ghostty and nothing of den, it installs den, dend, zmx, the
+  terminfo entry and a dend user unit, turns linger on, starts dend - and
+  `den host remove` takes exactly that back.
+- Preparation: `den-c` (`scripts/vm-den-test.sh`, the bare base image: a
+  terminal, a user, neovim; no compositor, no ghostty, linger off, no den),
+  reached as `--headless panda@den-c`. It is registered neither on `den-a` nor on
+  `den-b`.
+- Procedure: on `den-a`, `ssh-keyscan -t ed25519 den-c`, then
+  `den host add panda@den-c --fingerprint <fp>`; check `~/.local/bin/den`,
+  `~/.local/bin/dend`, `~/.config/systemd/user/den.service`,
+  `loginctl show-user panda --property=Linger` and
+  `systemctl --user is-active den.service` on `den-c`, then `den --version` and
+  `den ping --json` there; then `den host remove panda@den-c` and check the same
+  five things again plus `~/.config/den/hosts.toml` on `den-a`.
+- Expected: before the add, no den, no unit and `Linger=no`; after it, both
+  binaries and the unit exist, linger is on, the unit is `active`, `den
+  --version` answers and the server's dend answers `den ping --json` with a
+  matching protocol version - no compositor anywhere. After the remove, both
+  binaries and the unit are gone, linger is off again, the unit is `inactive`
+  and the host no longer appears in `hosts.toml`. Every step is a screenshot of
+  `den-a`'s screen, which must show the command and its output without an
+  unexpected error.
+- Pass: every state check holds, both commands exit 0, and the screenshots show
+  no error text the case did not ask for.
+- Automated: `RMT-12` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--remote panda@den-b --headless panda@den-c`.
+
 ### 4.10 CLP
 
 #### CLP-01 text stays with the terminal - `auto`

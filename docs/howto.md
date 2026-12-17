@@ -212,8 +212,8 @@ den kill --project panda@server/<project>   # that project and all its tools
 2. It shows the fingerprints and asks you to confirm one (non-interactive:
    `--fingerprint SHA256:...`). Then it pins that key in `known_hosts`, unless
    ssh already knows the host, in which case there is nothing to pin.
-3. It checks `loginctl enable-linger` and warns you if sessions would die on
-   logout.
+3. It turns `loginctl enable-linger` on, so the host's user manager (and
+   with it dend) survives your logout. If the host refuses, it warns.
 4. It gets `zmx` onto the host and installs the Ghostty terminfo entry.
    zmx comes from the host itself when it can: the host downloads the
    upstream release that matches your `zmx version` for its own architecture,
@@ -226,6 +226,26 @@ den kill --project panda@server/<project>   # that project and all its tools
    host is registered, its sessions just will not survive your laptop. A
    terminfo push that fails is a warning too. `den host add --zmx PATH` copies
    that binary instead of fetching anything.
+5. It copies your `den` and `dend` to `~/.local/bin` there and installs
+   `~/.config/systemd/user/den.service`, a user unit that runs dend with
+   `Restart=on-failure`. On a host without a compositor session it enables and
+   starts that unit, so the host is drivable right away; on a host that runs a
+   compositor it installs the unit but does not start it, because dend there
+   needs the session's `WAYLAND_DISPLAY` and `NIRI_SOCKET`. A `den` the host
+   already has is left alone rather than replaced, and a host of another
+   architecture gets no binaries at all: build den there.
+6. It records what it installed in `~/.local/state/den/host-add` on the host,
+   one line per item with whether it was there before.
+
+`den` lands in `~/.local/bin` on the host, which is where ssh commands look for
+it whether or not it is on the PATH of a login shell. If you want to type `den`
+in a shell on the server yourself, put `~/.local/bin` on that shell's PATH.
+
+`den host remove <user@host>` undoes step 6 first: it stops and disables the
+unit, deletes the files it recorded as its own, turns linger off again if add
+turned it on, and leaves everything that was there before. Then it drops the
+host from `~/.config/den/hosts.toml`. `den host remove --keep` only forgets the
+host and touches nothing on it.
 
 Registration is a statement about the machine, not about a single command:
 after it, den may leave zmx there and keep sessions running on it. A host you

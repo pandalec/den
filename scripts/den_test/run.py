@@ -4,6 +4,7 @@
     scripts/den_test/run.py --local
     scripts/den_test/run.py --remote panda@den-b
     scripts/den_test/run.py --remote panda@den-b --restart
+    scripts/den_test/run.py --remote panda@den-b --headless panda@den-c
     scripts/den_test/run.py --local --only ENV-01,SES-03
 
 A case is a `test_*` function that takes a single `run` argument and records
@@ -60,6 +61,8 @@ PLAN: list[tuple[str, str]] = [
     ("RMT-08", "routed open and tool"),
     ("RMT-09", "ssh picker"),
     ("RMT-10", "no route on the host"),
+    ("RMT-11", "session host without a compositor"),
+    ("RMT-12", "host add on a bare server"),
     ("CLP-01", "text stays with the terminal"),
     ("CLP-02", "images both ways"),
     ("CLP-03", "images after a restart"),
@@ -128,6 +131,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(add_help=True)
     parser.add_argument("--local", action="store_true", help="only what this machine can do")
     parser.add_argument("--remote", metavar="USER@HOST", help="the other PC")
+    parser.add_argument(
+        "--headless",
+        metavar="USER@HOST",
+        help="a server without a compositor (den-11 host install cases)",
+    )
     parser.add_argument("--restart", action="store_true", help="the pass that stops the daemon")
     parser.add_argument("--only", metavar="CASES", help="ENV,SES-03,...")
     parser.add_argument("--out", metavar="DIR", help="where the report goes")
@@ -139,7 +147,12 @@ def main() -> int:
             print(f"{case_id} {title}")
         return 0
 
-    cfg = common.Config(remote=args.remote, restart=args.restart, only=args.only)
+    cfg = common.Config(
+        remote=args.remote,
+        headless=args.headless,
+        restart=args.restart,
+        only=args.only,
+    )
     if args.out:
         cfg.out = Path(args.out)
     if not cfg.local.has("den"):

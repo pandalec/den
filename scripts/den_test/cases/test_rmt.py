@@ -356,3 +356,119 @@ def test_rmt_08_routed_open_and_tool(run):
     for name in (project, routed or "none"):
         run.local.den("kill", "--project", "--force", name)
         run.host.shell(f"den kill --project --force '{name}' >/dev/null 2>&1 || true")
+
+
+def test_rmt_12_bare_server_install(run):
+    """den host add puts everything a bare server needs there, remove takes it back.
+
+    The third machine is a server as you find one: a terminal, a user and
+    neovim. No compositor, no ghostty, no den, linger off.
+    """
+    if not run.cfg.headless:
+        run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
+        return
+    bare = run.cfg.headless_machine
+    address = run.cfg.headless
+    hostname = address.rsplit("@", 1)[-1]
+    # The rig rebuilds this machine from an image, so an entry from the last
+    # clone is stale by design; a fresh server has no entry to drop.
+    run.local.shell(f"ssh-keygen -R {hostname} >/dev/null 2>&1; rm -f ~/.ssh/known_hosts.old")
+    known = run.local.shell(f"ssh -o StrictHostKeyChecking=accept-new {address} true")
+    run.check("this screen learned the server's host key", known.code == 0, known.text)
+    home = bare.shell('printf %s "$HOME"').out.strip()
+    run.check("the server answered and has a home", home.startswith("/"), home)
+
+    den = f"{home}/.local/bin/den"
+    dend = f"{home}/.local/bin/dend"
+    unit = f"{home}/.config/systemd/user/den.service"
+
+    def state() -> str:
+        return bare.shell(
+            f'for f in {den} {dend} {unit}; do'
+            ' if [ -e "$f" ]; then echo "there $f"; else echo "gone $f"; fi; done;'
+            ' loginctl show-user "$USER" --property=Linger;'
+            ' systemctl --user is-active den.service 2>/dev/null || true'
+        ).out
+
+    before = state()
+    if f"there {den}" in before:
+        # An earlier pass left the host installed: take that back first, so the
+        # case starts where a fresh server does.
+        leftover = run.local.den("host", "remove", address)
+        before = state()
+        run.check(
+            "a leftover install was taken back before the case",
+            leftover.code == 0 and f"gone {den}" in before,
+            before.replace("\n", " | "),
+        )
+    run.check(
+        "the server starts without den, without its unit and with linger off",
+        f"gone {den}" in before and f"gone {unit}" in before and "Linger=no" in before,
+        before.replace("\n", " | "),
+    )
+
+    scanned = run.local.shell(
+        f"ssh-keyscan -t ed25519 {bare.hostname()} 2>/dev/null | ssh-keygen -lf - | awk '{{print $2}}'"
+    ).out.strip()
+    fingerprint = scanned.splitlines()[-1] if scanned else ""
+    run.check("this screen scanned the server's host key", bool(fingerprint), scanned or "no key")
+
+    added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
+    run.check(
+        "den host add installed den there",
+        added.code == 0 and "installed" in added.out,
+        added.text,
+    )
+
+    after = state()
+    run.check(
+        "den and dend are on the server",
+        f"there {den}" in after and f"there {dend}" in after,
+        after.replace("\n", " | "),
+    )
+    run.check("the unit is on the server", f"there {unit}" in after, after.replace("\n", " | "))
+    run.check("linger is on now", "Linger=yes" in after, after.replace("\n", " | "))
+    run.check(
+        "dend runs there without a compositor",
+        "active" in after,
+        after.replace("\n", " | "),
+    )
+    version = bare.shell(f"{den} --version")
+    run.check(
+        "den runs on the server",
+        version.code == 0 and "den " in version.out,
+        version.text,
+    )
+    pong = bare.shell(f"{den} ping --json")
+    try:
+        ping = json.loads(pong.out)
+    except json.JSONDecodeError:
+        ping = None
+    run.check(
+        "the server's dend answers ping",
+        isinstance(ping, dict) and "protocol_version" in ping,
+        pong.text[:200],
+    )
+
+    removed = run.local.den("host", "remove", address)
+    run.check(
+        "den host remove took the install back",
+        removed.code == 0 and f"host {address} unregistered" in removed.out,
+        removed.text,
+    )
+    final = state()
+    run.check(
+        "the server has no den, no unit and no linger again",
+        f"gone {den}" in final
+        and f"gone {dend}" in final
+        and f"gone {unit}" in final
+        and "Linger=no" in final,
+        final.replace("\n", " | "),
+    )
+    run.check(
+        "the server's dend stopped with its unit",
+        "inactive" in final or "failed" in final or "unknown" in final,
+        final.replace("\n", " | "),
+    )
+    hosts = run.local.shell('cat "$HOME/.config/den/hosts.toml" 2>/dev/null').out
+    run.check("the host is gone from hosts.toml", address not in hosts, hosts.strip() or "empty")

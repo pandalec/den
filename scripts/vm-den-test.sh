@@ -12,6 +12,7 @@ GL=${GL:-gl}
 MCAST=${MCAST:-230.10.10.1:10101}
 PORT_A=${PORT_A:-2222}
 PORT_B=${PORT_B:-2223}
+PORT_C=${PORT_C:-2224}
 RUN_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 WAYLAND=${WAYLAND_DISPLAY:-wayland-1}
 USER_NAME=panda
@@ -98,6 +99,7 @@ guest_mac() { # name
     case $1 in
         a) printf '%s' 52:54:00:00:00:0a ;;
         b) printf '%s' 52:54:00:00:00:0b ;;
+        c) printf '%s' 52:54:00:00:00:0c ;;
         *) die "unknown machine $1" ;;
     esac
 }
@@ -106,6 +108,7 @@ guest_inet_mac() {
     case $1 in
         a) printf '%s' 52:54:00:00:01:0a ;;
         b) printf '%s' 52:54:00:00:01:0b ;;
+        c) printf '%s' 52:54:00:00:01:0c ;;
         *) die "unknown machine $1" ;;
     esac
 }
@@ -114,6 +117,7 @@ guest_port() {
     case $1 in
         a) printf '%s' "$PORT_A" ;;
         b) printf '%s' "$PORT_B" ;;
+        c) printf '%s' "$PORT_C" ;;
         *) die "unknown machine $1" ;;
     esac
 }
@@ -163,6 +167,45 @@ start_machine() { # name
         return 1
     fi
     say "den-$name up"
+}
+
+start_bare_machine() { # name
+    local name=$1 port pid
+    port=$(guest_port "$name")
+    [[ -f $VM/den-$name.qcow2 ]] || die "no disk for $name, run: $0 clones"
+    if [[ -f $VM/den-$name.pid ]] && kill -0 "$(cat "$VM/den-$name.pid")" 2>/dev/null; then
+        say "den-$name already running"
+        return 0
+    fi
+    qemu-system-x86_64 \
+        -name "den-$name" \
+        -enable-kvm -cpu host -smp "$SMP" -m "$MEM" \
+        -drive "file=$VM/den-$name.qcow2,if=virtio,cache=writeback" \
+        -drive "file=$VM/den-$name-seed.img,if=virtio,format=raw,readonly=on" \
+        -display none -serial "file:$VM/den-$name-console.log" \
+        -netdev "user,id=inet,hostfwd=tcp:127.0.0.1:$port-:22" \
+        -device "virtio-net-pci,netdev=inet,mac=$(guest_inet_mac "$name")" \
+        -netdev "socket,id=lan,mcast=$MCAST" \
+        -device "virtio-net-pci,netdev=lan,mac=$(guest_mac "$name")" \
+        -daemonize -pidfile "$VM/den-$name.pid" -D "$VM/den-$name.qemu.log"
+    pid=$(cat "$VM/den-$name.pid")
+    say "den-$name started headless, pid $pid, ssh port $port"
+    if ! wait_guest "$port" 120; then
+        say "den-$name did not answer on port $port, see $VM/den-$name-console.log"
+        return 1
+    fi
+    say "den-$name up"
+}
+
+# The guests resolve each other by name so a case can say `den host add
+# panda@den-c`. The base images were built at different times, so this is
+# re-applied on every start.
+ensure_hosts_entries() { # name
+    guest_ssh "$(guest_port "$1")" '
+        for entry in 10.10.10.10:den-a 10.10.10.11:den-b 10.10.10.12:den-c; do
+            name=${entry#*:}
+            grep -qw "$name" /etc/hosts || echo "${entry%%:*} $name" | sudo tee -a /etc/hosts >/dev/null
+        done' >/dev/null 2>&1 || true
 }
 
 peer_fingerprint() { # name peer
@@ -315,6 +358,46 @@ sync
 GUEST
 }
 
+# The third machine is a server as you would find one: a terminal, a user and
+# neovim. No compositor, no ghostty, and nothing of den - so a test can prove
+# `den host add` is what puts den there.
+provision_bare_script() {
+    cat <<'GUEST'
+set -euo pipefail
+# polkit is what lets the user turn linger on (logind asks it); a server
+# without it refuses `loginctl enable-linger` with "Access denied".
+pacman -Syu --noconfirm --needed \
+    neovim openssh curl tar gzip util-linux inetutils socat iproute2 procps-ng \
+    cloud-guest-utils systemd sudo polkit
+growpart /dev/vda 3 || true
+resize2fs /dev/vda3 || true
+systemctl enable sshd.service systemd-networkd.service
+cat >/etc/systemd/network/10-lan-c.network <<'EON'
+[Match]
+MACAddress=52:54:00:00:00:0c
+[Network]
+Address=10.10.10.12/24
+EON
+cat >/etc/systemd/network/90-inet.network <<'EON'
+[Match]
+Name=en*
+[Network]
+DHCP=yes
+EON
+cat >/etc/hosts <<'EOH'
+127.0.0.1 localhost
+10.10.10.10 den-a
+10.10.10.11 den-b
+10.10.10.12 den-c
+EOH
+install -d -m700 -o panda -g panda /home/panda/.ssh
+install -m600 -o panda -g panda /tmp/den-vm/id_den_test /home/panda/.ssh/id_ed25519
+install -m644 -o panda -g panda /tmp/den-vm/id_den_test.pub /home/panda/.ssh/id_ed25519.pub
+rm -rf /tmp/den-vm
+sync
+GUEST
+}
+
 cmd_base() {
     [[ -f $CLOUDIMG ]] || die "no cloud image at $CLOUDIMG"
     ensure_key
@@ -372,6 +455,61 @@ stop_machine_base() {
     rm -f "$VM/base.pid"
 }
 
+cmd_base_bare() {
+    [[ -f $CLOUDIMG ]] || die "no cloud image at $CLOUDIMG"
+    ensure_key
+    mkdir -p "$VM"
+    if [[ -f $VM/bare-provisioned ]]; then
+        say "bare base already provisioned, remove $VM/bare-provisioned to redo"
+        return 0
+    fi
+    say "creating $VM/bare.qcow2 from $CLOUDIMG"
+    rm -f "$VM/bare.qcow2"
+    cp --reflink=auto --sparse=always "$CLOUDIMG" "$VM/bare.qcow2"
+    qemu-img resize "$VM/bare.qcow2" "${DISK_GB}G"
+    write_seed "$VM/bare-seed.img" den-bare den-bare-1
+    say "booting den-bare for provisioning (serial log $VM/bare-console.log)"
+    qemu-system-x86_64 \
+        -name den-bare \
+        -enable-kvm -cpu host -smp "$SMP" -m "$MEM" \
+        -drive "file=$VM/bare.qcow2,if=virtio,cache=writeback" \
+        -drive "file=$VM/bare-seed.img,if=virtio,format=raw,readonly=on" \
+        -display none -serial "file:$VM/bare-console.log" \
+        -netdev "user,id=inet,hostfwd=tcp:127.0.0.1:$PORT_C-:22" \
+        -device "virtio-net-pci,netdev=inet,mac=$(guest_inet_mac c)" \
+        -daemonize -pidfile "$VM/bare.pid" -D "$VM/bare.qemu.log"
+    if ! wait_guest "$PORT_C" 300; then
+        say "den-bare never answered, serial log:"
+        tail -40 "$VM/bare-console.log" >&2 || true
+        die "provisioning failed"
+    fi
+    say "bare base is up, provisioning"
+    guest_ssh "$PORT_C" 'mkdir -p /tmp/den-vm && chmod 777 /tmp/den-vm'
+    guest_scp "$PORT_C" "$KEY" "$KEY".pub "127.0.0.1:/tmp/den-vm/"
+    provision_bare_script | guest_ssh "$PORT_C" 'sudo bash -s'
+    say "clearing cloud-init state so the clone boots as its own instance"
+    guest_ssh "$PORT_C" 'sudo cloud-init clean --logs --seed || sudo cloud-init clean --logs || true
+        sudo truncate -s 0 /etc/machine-id
+        sudo rm -f /var/lib/dbus/machine-id /etc/ssh/ssh_host_* /var/lib/systemd/random-seed'
+    guest_ssh "$PORT_C" 'nvim --version | head -1; systemctl is-enabled sshd; pacman -Q polkit' || true
+    stop_machine_bare
+    touch "$VM/bare-provisioned"
+    say "bare base image ready at $VM/bare.qcow2"
+}
+
+stop_machine_bare() {
+    local pid
+    [[ -f $VM/bare.pid ]] || return 0
+    pid=$(cat "$VM/bare.pid")
+    guest_ssh "$PORT_C" 'sudo systemctl poweroff' >/dev/null 2>&1 || true
+    for _ in $(seq 1 60); do
+        kill -0 "$pid" 2>/dev/null || break
+        sleep 0.5
+    done
+    kill -0 "$pid" 2>/dev/null && kill -TERM "$pid" 2>/dev/null || true
+    rm -f "$VM/bare.pid"
+}
+
 running_pid() { # name
     local pidfile=$VM/den-$1.pid pid
     [[ -f $pidfile ]] || return 1
@@ -382,7 +520,7 @@ running_pid() { # name
 
 require_stopped() {
     local name pid
-    for name in a b; do
+    for name in a b c; do
         pid=$(running_pid "$name") || continue
         die "den-$name is running (pid $pid); run: $0 stop all"
     done
@@ -391,7 +529,7 @@ require_stopped() {
 cmd_snapshot() { # tag
     local tag=${1:-clean} name
     require_stopped
-    for name in a b; do
+    for name in a b c; do
         [[ -f $VM/den-$name.qcow2 ]] || die "no disk for $name, run: $0 clones"
         qemu-img snapshot -l "$VM/den-$name.qcow2" 2>/dev/null | grep -qw "$tag" &&
             qemu-img snapshot -d "$tag" "$VM/den-$name.qcow2"
@@ -403,7 +541,7 @@ cmd_snapshot() { # tag
 cmd_restore() { # tag
     local tag=${1:-clean} name
     require_stopped
-    for name in a b; do
+    for name in a b c; do
         qemu-img snapshot -l "$VM/den-$name.qcow2" | grep -qw "$tag" ||
             die "den-$name has no snapshot $tag, see: $0 snapshots"
         qemu-img snapshot -a "$tag" "$VM/den-$name.qcow2"
@@ -413,7 +551,7 @@ cmd_restore() { # tag
 
 cmd_snapshots() {
     local name
-    for name in a b; do
+    for name in a b c; do
         printf 'den-%s %s\n' "$name" "$VM/den-$name.qcow2"
         if running_pid "$name" >/dev/null; then
             printf '  running, snapshots are unreadable until it stops\n'
@@ -424,11 +562,29 @@ cmd_snapshots() {
     done
 }
 
-cmd_clones() {
+cmd_clones() { # [a|b|c|all]
+    local targets=() name
+    case ${1:-all} in
+        all) targets=(a b c) ;;
+        a | b | c) targets=("$1") ;;
+        *) die "clones takes a, b, c or all" ;;
+    esac
     [[ -f $VM/base-provisioned ]] || die "provision the base first: $0 base"
-    require_stopped
+    for name in "${targets[@]}"; do
+        local pid
+        pid=$(running_pid "$name") || continue
+        die "den-$name is running (pid $pid); run: $0 stop $name"
+    done
     ensure_key
-    for name in a b; do
+    [[ -f $VM/bare-provisioned ]] || die "provision the bare base first: $0 base-bare"
+    for name in "${targets[@]}"; do
+        if [[ $name == c ]]; then
+            rm -f "$VM/den-c.qcow2" "$VM/den-c.pid"
+            qemu-img create -q -f qcow2 -b "$VM/bare.qcow2" -F qcow2 "$VM/den-c.qcow2"
+            write_seed "$VM/den-c-seed.img" den-c den-c-1
+            say "den-c: overlay + seed ready (bare base, no compositor)"
+            continue
+        fi
         rm -f "$VM/den-$name.qcow2" "$VM/den-$name.pid"
         qemu-img create -q -f qcow2 -b "$VM/base.qcow2" -F qcow2 "$VM/den-$name.qcow2"
         write_seed "$VM/den-$name-seed.img" "den-$name" "den-$name-1"
@@ -438,7 +594,7 @@ cmd_clones() {
 
 cmd_status() {
     local name pidfile port info
-    for name in a b; do
+    for name in a b c; do
         pidfile=$VM/den-$name.pid
         port=$(guest_port "$name")
         if [[ -f $pidfile ]] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
@@ -453,9 +609,9 @@ cmd_status() {
 cmd_sync() { # a|b|all
     local targets=() name
     case ${1:-all} in
-        all) targets=(a b) ;;
-        a | b) targets=("$1") ;;
-        *) die "sync takes a, b or all" ;;
+        all) targets=(a b c) ;;
+        a | b | c) targets=("$1") ;;
+        *) die "sync takes a, b, c or all" ;;
     esac
     for name in "${targets[@]}"; do
         tar -C "$ROOT" -cf - scripts docs packaging integrations .github README.md LICENSE Cargo.toml Cargo.lock deny.toml target/release/den target/release/dend target/prev/den |
@@ -482,9 +638,13 @@ cmd_clip() { # get|put a|b
     fi
 }
 
-cmd_exec() { # a|b command...
+cmd_exec() { # a|b|c command...
     local name=$1
     shift
+    if [[ $name == c ]]; then
+        guest_ssh "$(guest_port "$name")" "$*"
+        return
+    fi
     guest_ssh "$(guest_port "$name")" \
         "export XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-1
          export NIRI_SOCKET=\$(ls /run/user/1000 | grep '^niri\.' | head -1 | sed 's|^|/run/user/1000/|')
@@ -493,7 +653,7 @@ cmd_exec() { # a|b command...
 
 cmd_destroy() {
     [[ ${1:-} == --yes ]] || die "this removes $VM (overlays, seeds, key); pass --yes"
-    for name in a b; do
+    for name in a b c; do
         [[ -f $VM/den-$name.pid ]] && kill -KILL "$(cat "$VM/den-$name.pid")" 2>/dev/null || true
     done
     rm -rf "$VM"
@@ -505,43 +665,51 @@ usage() {
 usage: $(basename "$0") <command>
 
   base            create images/vm/base.qcow2 from the cloud image and provision it
-  clones          create den-a and den-b as overlays of the base, with their own seeds
-  start [a|b|all] start machines (default all, a first)
-  stop [a|b|all]  stop machines (default all)
-  ssh <a|b> [cmd] ssh into a machine, no command gives a shell
-  exec <a|b> cmd  run a command with the wayland session environment
-  pair            each machine registers the other (after clones, before --remote)
-  sync [a|b|all]  copy scripts, docs, packaging and the built binaries into ~/den
-  snapshot [tag]  save a disk snapshot of both stopped machines (default tag: clean)
-  restore [tag]   go back to a snapshot, both machines stopped
-  snapshots       list the snapshots of both disks
+  base-bare       the same for images/vm/bare.qcow2: a server with a terminal, a
+                  user and neovim, no compositor, no ghostty, no den
+  clones          create den-a, den-b (base) and den-c (bare) with their own seeds
+  start [a|b|c|all] start machines (default all, a first, then pair)
+  stop [a|b|c|all] stop machines (default all)
+  ssh <a|b|c> [cmd] ssh into a machine, no command gives a shell
+  exec <a|b|c> cmd  run a command with the wayland session environment (den-c has none)
+  pair            den-a and den-b register each other (after clones, before --remote)
+  sync [a|b|c|all] copy scripts, docs, packaging and the built binaries into ~/den
+  snapshot [tag]  save a disk snapshot of the stopped machines (default tag: clean)
+  restore [tag]   go back to a snapshot, the machines stopped
+  snapshots       list the snapshots of the disks
   status          what is running
   destroy --yes   remove images/vm entirely
 
 env: GL=none for a VM without virgl, MEM=$MEM SMP=$SMP DISK_GB=$DISK_GB
-     MCAST=$MCAST PORT_A=$PORT_A PORT_B=$PORT_B
+     MCAST=$MCAST PORT_A=$PORT_A PORT_B=$PORT_B PORT_C=$PORT_C
 EOF
 }
 
 case ${1:-} in
     base) cmd_base ;;
-    clones) cmd_clones ;;
+    base-bare) cmd_base_bare ;;
+    clones) shift; cmd_clones "${1:-all}" ;;
     start)
         case ${2:-all} in
-            all) start_machine a && start_machine b && cmd_pair ;;
-            a | b) start_machine "$2" ;;
-            *) die "start takes a, b or all" ;;
+            all)
+                start_machine a && start_machine b && cmd_pair &&
+                    start_bare_machine c &&
+                    { for name in a b c; do ensure_hosts_entries "$name"; done; }
+                ;;
+            a | b) start_machine "$2" && ensure_hosts_entries "$2" ;;
+            c) start_bare_machine c && ensure_hosts_entries c ;;
+            *) die "start takes a, b, c or all" ;;
         esac
         ;;
     stop)
         case ${2:-all} in
-            all) stop_machine b; stop_machine a ;;
-            a | b) stop_machine "$2" ;;
-            *) die "stop takes a, b or all" ;;
+            all) stop_machine c; stop_machine b; stop_machine a ;;
+            a | b | c) stop_machine "$2" ;;
+            *) die "stop takes a, b, c or all" ;;
         esac
         ;;
     ssh)
-        [[ -n ${2:-} ]] || die "ssh needs a or b"
+        [[ -n ${2:-} ]] || die "ssh needs a, b or c"
         port=$(guest_port "$2")
         shift 2
         if (($#)); then guest_ssh "$port" "$@"; else exec ssh -i "$KEY" -p "$port" \
@@ -560,7 +728,7 @@ case ${1:-} in
     snapshots) cmd_snapshots ;;
     exec)
         shift
-        [[ -n ${1:-} ]] || die "exec needs a or b"
+        [[ -n ${1:-} ]] || die "exec needs a, b or c"
         (($# >= 2)) || die "exec needs a command"
         cmd_exec "$@"
         ;;
