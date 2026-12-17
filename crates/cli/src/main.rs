@@ -641,19 +641,29 @@ fn run_pick_dir() -> std::process::ExitCode {
         .map(|l| format!("{home}/{l}"))
         .collect();
     let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
-    let mut code = std::process::ExitCode::SUCCESS;
+    let mut code = 0u8;
     for (i, dir) in picked.iter().enumerate() {
         let mut command = std::process::Command::new(&program);
         command.arg("open");
         if i > 0 {
             command.arg("--window");
         }
-        match command.arg(dir).status() {
-            Ok(status) if status.success() => {}
-            _ => code = std::process::ExitCode::FAILURE,
+        let exit = command
+            .arg(dir)
+            .status()
+            .ok()
+            .and_then(|status| status.code());
+        // The code of the first failure, not 1: an unreachable host (2) or an
+        // ambiguous name (3) must keep reaching the caller of the picker.
+        if code == 0 {
+            code = match exit {
+                Some(0) => 0,
+                Some(code) => u8::try_from(code).unwrap_or(1),
+                None => 1,
+            };
         }
     }
-    code
+    std::process::ExitCode::from(code)
 }
 
 /// The project picker of `den ssh` on a host that runs den: projects only.
