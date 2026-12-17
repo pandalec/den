@@ -37,7 +37,7 @@ pub enum RegistryCmd {
         session: String,
     },
     Flush {
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<Result<(), PersistFailed>>,
     },
 }
 
@@ -46,8 +46,13 @@ const PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(2
 
 enum Persist {
     Save(Vec<u8>),
-    Flush(oneshot::Sender<()>),
+    Flush(oneshot::Sender<Result<(), PersistFailed>>),
 }
+
+/// A registry snapshot could not be written to the state file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("cannot write the registry state file")]
+pub struct PersistFailed;
 
 /// Writes registry snapshots off the async runtime (atomic write plus
 /// fsync), coalescing bursts into one write of the newest snapshot. Every
@@ -59,7 +64,7 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
     let mut pending: Option<Vec<u8>> = None;
     let mut on_disk: Option<Vec<u8>> = None;
     loop {
-        let mut flushes: Vec<oneshot::Sender<()>> = Vec::new();
+        let mut flushes: Vec<oneshot::Sender<Result<(), PersistFailed>>> = Vec::new();
         let mut closed = match rx.recv().await {
             Some(Persist::Save(bytes)) => {
                 pending = Some(bytes);
@@ -91,7 +96,10 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
                 }
             }
         }
-        let unsaved = pending.take().filter(|bytes| on_disk.as_deref() != Some(bytes));
+        let mut outcome = Ok(());
+        let unsaved = pending
+            .take()
+            .filter(|bytes| on_disk.as_deref() != Some(bytes));
         if let Some(bytes) = unsaved {
             let path = path.clone();
             let written = tokio::task::spawn_blocking(move || {
@@ -104,12 +112,16 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<Persist>) {
                 Ok((bytes, Err(e))) => {
                     tracing::warn!("cannot persist the registry: {e}");
                     pending = Some(bytes);
+                    outcome = Err(PersistFailed);
                 }
-                Err(e) => tracing::warn!("registry persist task failed: {e}"),
+                Err(e) => {
+                    tracing::warn!("registry persist task failed: {e}");
+                    outcome = Err(PersistFailed);
+                }
             }
         }
         for reply in flushes {
-            let _ = reply.send(());
+            let _ = reply.send(outcome);
         }
         if closed {
             return;
@@ -327,16 +339,13 @@ impl RegistryActor {
     }
 
     /// Waits until every state change so far is on disk.
-    pub async fn flush(&self) {
+    pub async fn flush(&self) -> Result<(), PersistFailed> {
         let (reply_tx, reply_rx) = oneshot::channel();
-        if self
-            .cmd
+        self.cmd
             .send(RegistryCmd::Flush { reply: reply_tx })
             .await
-            .is_ok()
-        {
-            let _ = reply_rx.await;
-        }
+            .map_err(|_| PersistFailed)?;
+        reply_rx.await.map_err(|_| PersistFailed)?
     }
 
     pub async fn drop_session(&self, session: &str) {
@@ -408,7 +417,7 @@ mod tests {
         );
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(true));
 
-        actor.flush().await;
+        actor.flush().await.unwrap();
         let raw = std::fs::read_to_string(&state).unwrap();
         assert!(raw.contains("abcd1234-den"));
         assert!(raw.contains(&token.to_string()));
@@ -518,7 +527,7 @@ mod tests {
                 focused: false,
             }))
             .await;
-        actor.flush().await;
+        actor.flush().await.unwrap();
 
         let actor2 = actor_with(&state).await;
         assert_eq!(
@@ -556,7 +565,7 @@ mod tests {
                 focused: false,
             }))
             .await;
-        actor.flush().await;
+        actor.flush().await.unwrap();
         // Every write replaces the file (atomic rename): a new inode.
         let inode = std::fs::metadata(&state).unwrap().ino();
         for i in 0..50 {
@@ -575,14 +584,14 @@ mod tests {
                 })
                 .await;
         }
-        actor.flush().await;
+        actor.flush().await.unwrap();
         assert_eq!(
             std::fs::metadata(&state).unwrap().ino(),
             inode,
             "title and focus changes are not persisted state"
         );
         actor.wm_event(WmEvent::Closed(WindowId(3))).await;
-        actor.flush().await;
+        actor.flush().await.unwrap();
         assert_ne!(std::fs::metadata(&state).unwrap().ino(), inode);
     }
 
@@ -595,16 +604,40 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
 
         actor.launch("abcd1234-den").await.unwrap();
-        actor.flush().await;
+        let _ = actor.flush().await;
         let blocked = !state.exists();
 
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(blocked, "a read-only directory cannot take the write");
-        actor.flush().await;
+        actor.flush().await.unwrap();
         let raw = std::fs::read_to_string(&state).unwrap();
         assert!(
             raw.contains("abcd1234-den"),
             "the snapshot a failed write dropped is retried by the next flush"
+        );
+    }
+
+    #[tokio::test]
+    async fn flush_reports_a_write_that_could_not_land() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::unique_dir("actor-flush");
+        let state = dir.join("locked.json");
+        let actor = actor_with(&state).await;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        actor.launch("abcd1234-den").await.unwrap();
+        assert_eq!(
+            actor.flush().await,
+            Err(PersistFailed),
+            "a flush after a failed write must not report the state as saved"
+        );
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(actor.flush().await, Ok(()));
+        assert!(
+            std::fs::read_to_string(&state)
+                .unwrap()
+                .contains("abcd1234-den")
         );
     }
 

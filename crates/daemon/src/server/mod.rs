@@ -385,7 +385,9 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub async fn shutdown(&self) {
         self.status.update_table(Vec::new()).await;
-        self.registry.flush().await;
+        if let Err(e) = self.registry.flush().await {
+            tracing::warn!("registry state left unsaved: {e}");
+        }
     }
 
     /// Blocks until the local listing agrees with `wanted`, so a command that
