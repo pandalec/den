@@ -156,12 +156,13 @@ impl Registry {
                 deadline: now + GRACE_WINDOW_MS,
             },
         );
+        let window = self.entries.get(session).and_then(|e| e.window);
         self.entries.insert(
             session.to_string(),
             Entry {
                 session: session.to_string(),
                 token,
-                window: None,
+                window,
                 launched_at: now,
             },
         );
@@ -335,6 +336,25 @@ mod tests {
             FocusDecision::FocusWindow(WindowId(7))
         );
         assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn a_relaunch_keeps_the_window_it_already_has() {
+        let mut r = Registry::new();
+        let (_, first) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&WmEvent::Opened(window(5, &first)));
+        let (_, second) = launched(&mut r, "abcd1234-proj");
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(5)),
+            "a second launch must not forget the window that is still open"
+        );
+        let events = r.on_event(&WmEvent::Opened(window(6, &second)));
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            r.focus("abcd1234-proj"),
+            FocusDecision::FocusWindow(WindowId(6))
+        );
     }
 
     #[test]
