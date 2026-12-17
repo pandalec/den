@@ -457,7 +457,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             // `ghostty +new-tab` calls race and one tab is lost. The surface
             // lookup above (retries, ssh) runs outside, so one slow host no
             // longer stalls every other tab.
-            let _serialized = self.tab_launch.lock().await;
+            let _serialized = self.tab_launcher.slot().await;
             self.sessions
                 .launch("", dir, &env, &argv)
                 .await
@@ -497,7 +497,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             tracing::debug!("restore of {project} skipped: it lives on another screen");
             return (Vec::new(), Vec::new());
         }
-        let Some(_restoring) = mark(&self.restoring, &project) else {
+        let Some(_restoring) = crate::sync::mark(&self.restoring, &project) else {
             tracing::debug!("restore of {project} already in flight");
             return (Vec::new(), Vec::new());
         };

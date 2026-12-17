@@ -2592,7 +2592,10 @@ async fn tool_create_in_flight_is_not_duplicated() {
     let project = naming::project_name(std::path::Path::new(dir));
     let tool = format!("{project}:lazygit");
     let daemon = tool_daemon(vec![session(&project, 1)], &project).await;
-    daemon.tool_creating.lock().unwrap().insert(tool);
+    let _marked = daemon
+        .tab_launcher
+        .creating(&tool)
+        .expect("nothing marks it yet");
     let reply = ask(
         &daemon,
         Request::Tool {
@@ -2627,7 +2630,7 @@ async fn a_dropped_tool_request_does_not_leave_its_tab_marked() {
 
     // Tab launches are serialized: holding that lock parks the request after
     // it marked the tab, and the timeout drops it like a client that hung up.
-    let stalled = daemon.tab_launch.lock().await;
+    let stalled = daemon.tab_launcher.slot().await;
     let dropped = tokio::time::timeout(
         std::time::Duration::from_millis(100),
         ask(&daemon, request()),
@@ -3043,7 +3046,7 @@ async fn a_dropped_restore_does_not_block_the_next_one() {
 
     // The member tab launch is serialized: holding that lock parks the
     // restore after it marked the project, and the timeout drops it.
-    let stalled = daemon.tab_launch.lock().await;
+    let stalled = daemon.tab_launcher.slot().await;
     let dropped = tokio::time::timeout(
         std::time::Duration::from_millis(100),
         daemon.restore_members(None, "abcd1234-den"),

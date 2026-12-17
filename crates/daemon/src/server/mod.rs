@@ -33,6 +33,7 @@ mod remote_driven;
 mod resolve;
 mod socket;
 mod support;
+mod tab_launcher;
 mod windows;
 
 pub use host_registry::HostRegistry;
@@ -136,12 +137,11 @@ pub struct Daemon<S: Sessions> {
     clipboard_forwards: std::sync::Mutex<Vec<String>>,
     /// Mounts kept alive for `den path` without a session.
     mount_leases: mount_leases::MountLeases,
-    /// Serializes `ghostty +new-tab` launches (see `create_tab`).
-    tab_launch: tokio::sync::Mutex<()>,
+    /// The terminal's tab slot, and the names whose tab is being created.
+    tab_launcher: tab_launcher::TabLauncher,
     /// Held across `zmx list` and the table swap, so an older listing can
     /// never overwrite a newer one.
     refreshing: tokio::sync::Mutex<()>,
-    tool_creating: std::sync::Mutex<std::collections::HashSet<String>>,
     /// When a window or tab was last created, by session address. The
     /// session table lags by up to a poll interval, so a just-created tab
     /// still looks detached; restores skip anything spawned this recently.
@@ -184,32 +184,6 @@ pub struct Daemon<S: Sessions> {
     client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
     client_rx:
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
-}
-
-/// A marker in a busy set, held while the work it marks is in flight. A
-/// request future that is dropped (the client hung up) unmarks on the way
-/// out: the next request then must not see work that never happened.
-pub(super) struct Marked<'a> {
-    set: &'a std::sync::Mutex<std::collections::HashSet<String>>,
-    key: String,
-}
-
-impl Drop for Marked<'_> {
-    fn drop(&mut self) {
-        self.set.lock_or_recover().remove(&self.key);
-    }
-}
-
-/// Marks `key` busy, or `None` when it already is.
-pub(super) fn mark<'a>(
-    set: &'a std::sync::Mutex<std::collections::HashSet<String>>,
-    key: &str,
-) -> Option<Marked<'a>> {
-    let mut busy = set.lock_or_recover();
-    busy.insert(key.to_string()).then(|| Marked {
-        set,
-        key: key.to_string(),
-    })
 }
 
 /// Upper bound of automatic restores queued by one table update.
@@ -262,9 +236,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             clipboard_sent: std::sync::Mutex::new(None),
             clipboard_forwards: std::sync::Mutex::new(Vec::new()),
             mount_leases: mount_leases::MountLeases::default(),
-            tab_launch: tokio::sync::Mutex::new(()),
+            tab_launcher: tab_launcher::TabLauncher::default(),
             refreshing: tokio::sync::Mutex::new(()),
-            tool_creating: std::sync::Mutex::new(std::collections::HashSet::new()),
             spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
             restoring: std::sync::Mutex::new(std::collections::HashSet::new()),
             restore_tx,

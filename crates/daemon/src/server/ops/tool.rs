@@ -120,7 +120,7 @@ async fn open_tab<S: Sessions + 'static>(
     tab: &ToolTab,
     env: Vec<String>,
 ) -> Result<Reply, ApiError> {
-    let Some(_creating) = mark(&daemon.tool_creating, &tab.session) else {
+    let Some(_creating) = daemon.tab_launcher.creating(&tab.session) else {
         return Ok(Reply::ok(
             serde_json::json!({ "session": tab.session, "existing": true }),
         ));

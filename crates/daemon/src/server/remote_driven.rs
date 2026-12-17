@@ -891,7 +891,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(surface) => {
                 let argv = terminal.new_tab_argv(surface, title.as_deref(), &wrapper);
                 // Two concurrent `+new-tab` calls race and one tab is lost.
-                let _serialized = self.tab_launch.lock().await;
+                let _serialized = self.tab_launcher.slot().await;
                 self.sessions
                     .launch("", None, &[], &argv)
                     .await
