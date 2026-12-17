@@ -2,6 +2,59 @@
 
 use super::*;
 
+/// The longest request line accepted. An image crosses as base64 inside the
+/// JSON, so a 16 MiB clipboard payload needs a little over 21 MiB.
+const MAX_REQUEST_LINE: usize = 24 << 20;
+
+/// Connections one listener serves at once: an event stream holds its own
+/// for as long as it runs, so this is a bound on tasks, not on churn.
+pub(super) const MAX_CONNECTIONS: usize = 128;
+
+/// Reads one request line, refusing to buffer more than
+/// [`MAX_REQUEST_LINE`]: a peer that sends a stream without a newline gets
+/// its connection closed instead of this daemon's memory.
+pub(super) async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut R) -> Option<String> {
+    next_line_upto(lines, MAX_REQUEST_LINE).await
+}
+
+async fn next_line_upto<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut R,
+    cap: usize,
+) -> Option<String> {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let available = match lines.fill_buf().await {
+            Ok(available) => available,
+            Err(e) => {
+                tracing::debug!("request read failed: {e}");
+                return None;
+            }
+        };
+        if available.is_empty() {
+            return String::from_utf8(buf).ok().filter(|line| !line.is_empty());
+        }
+        let (chunk, complete) = match available.iter().position(|b| *b == b'\n') {
+            Some(end) => (&available[..=end], true),
+            None => (available, false),
+        };
+        if buf.len() + chunk.len() > cap {
+            tracing::warn!("refused a request line over {cap} bytes");
+            return None;
+        }
+        buf.extend_from_slice(chunk);
+        let used = chunk.len();
+        lines.consume(used);
+        if complete {
+            break;
+        }
+    }
+    let mut line = String::from_utf8(buf).ok()?;
+    while line.ends_with(['\n', '\r']) {
+        line.pop();
+    }
+    Some(line)
+}
+
 pub async fn serve<S: Sessions + 'static>(
     socket_path: PathBuf,
     daemon: Arc<Daemon<S>>,
@@ -38,6 +91,7 @@ pub async fn serve<S: Sessions + 'static>(
     spawn_window_open_restore(daemon.clone());
     Daemon::spawn_status_relay(daemon.clone());
     Daemon::spawn_clipboard(daemon.clone());
+    let serving = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -48,6 +102,10 @@ pub async fn serve<S: Sessions + 'static>(
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
+        };
+        let Ok(permit) = Arc::clone(&serving).try_acquire_owned() else {
+            tracing::warn!("refused a connection: {MAX_CONNECTIONS} are being served");
+            continue;
         };
         // Requests can open windows and run commands: only this user may
         // talk to the daemon, whatever the socket's file mode says.
@@ -64,9 +122,10 @@ pub async fn serve<S: Sessions + 'static>(
         };
         let daemon = daemon.clone();
         tokio::spawn(async move {
+            let _serving = permit;
             let (rd, mut wr) = stream.into_split();
-            let mut lines = BufReader::new(rd).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(rd);
+            while let Some(line) = next_line(&mut lines).await {
                 let reply = match serde_json::from_str::<Request>(&line) {
                     Ok(Request::Events { since }) => {
                         stream_events(daemon.bus.clone(), since, wr).await;
@@ -199,5 +258,35 @@ pub(super) async fn stream_events(
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn read_all(bytes: &[u8], cap: usize) -> Option<String> {
+        let mut lines = BufReader::new(std::io::Cursor::new(bytes.to_vec()));
+        next_line_upto(&mut lines, cap).await
+    }
+
+    #[tokio::test]
+    async fn a_request_line_is_read_without_its_newline() {
+        assert_eq!(
+            read_all(b"{\"op\":\"ping\"}\n", 1024).await.as_deref(),
+            Some("{\"op\":\"ping\"}")
+        );
+    }
+
+    /// The cap is what keeps a peer that never sends a newline from growing
+    /// this daemon's memory: it gets its connection closed instead.
+    #[tokio::test]
+    async fn a_line_over_the_cap_is_refused_not_buffered() {
+        let too_long = vec![b'x'; 65];
+        assert_eq!(read_all(&too_long, 64).await, None);
+        // The same bytes with a newline inside the cap are a request.
+        let mut fits = vec![b'x'; 63];
+        fits.push(b'\n');
+        assert_eq!(read_all(&fits, 64).await.map(|l| l.len()), Some(63));
     }
 }

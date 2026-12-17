@@ -2113,6 +2113,7 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
     let Ok(uid) = den_protocol::socket::current_uid() else {
         return;
     };
+    let serving = Arc::new(tokio::sync::Semaphore::new(socket::MAX_CONNECTIONS));
     loop {
         let stream = match listener.accept().await {
             Ok((stream, _)) => stream,
@@ -2125,11 +2126,19 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
         if !matches!(stream.peer_cred(), Ok(cred) if cred.uid() == uid) {
             continue;
         }
+        let Ok(permit) = Arc::clone(&serving).try_acquire_owned() else {
+            tracing::warn!(
+                "refused a connection on {host}: {} are being served",
+                socket::MAX_CONNECTIONS
+            );
+            continue;
+        };
         let (daemon, host) = (daemon.clone(), host.clone());
         tokio::spawn(async move {
+            let _serving = permit;
             let (rd, mut wr) = stream.into_split();
-            let mut lines = BufReader::new(rd).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut lines = BufReader::new(rd);
+            while let Some(line) = socket::next_line(&mut lines).await {
                 let reply = match serde_json::from_str::<ClientRequest>(&line) {
                     Ok(request) => match daemon.handle_client(&host, request).await {
                         Ok(reply) => reply,
