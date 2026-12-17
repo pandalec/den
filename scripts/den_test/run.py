@@ -163,6 +163,7 @@ def main() -> int:
         run = common.Run(case_id, TITLES.get(case_id, ""), cfg, results)
         try:
             run.reset()
+            run.baseline()
             function(run)
         except common.CaseFailed:
             pass

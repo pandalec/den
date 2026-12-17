@@ -785,14 +785,25 @@ are the Software Test Report for the run. Record: date, machines, versions, per-
 status, and for a failure the command, the observed output and the severity from
 DEN-STP-001 section 6.
 
-Every case that ran is photographed when it ends: `shots/<CASE>.png`, taken with
-`grim` on the machine that runs the pass, and named in the `screen` column of the
-report and in the `shot` field of the case line in `results.ndjson`. The screen is
-part of the result, not a decoration: a case whose screenshot is missing, unreadable
-or not a PNG is recorded as a failure, so a PASS without its screen is not a pass.
-A skipped case takes no screen, because nothing ran to photograph. Keep the
-`shots/` directory with the report; it is the visual proof that a person who was not
-in front of the machine can check a case against.
+Every step is photographed on the machine that runs the pass, with `grim`, into
+`shots/<CASE>/<step>-<status>.png`, and `tesseract` reads the text back into the
+`.txt` beside it. `00-before.png` is the screen the case started from. The `screen`
+column of the report and the `shot` field of the case line in `results.ndjson` name
+the last step's screen.
+
+The screen is part of the result, not a decoration:
+
+- the text of each screen is compared with the one before it, and a step whose new
+  text carries an error (`panic`, `error:`, `command not found`, `No such file or
+  directory`, a traceback) fails the case;
+- a case that is about failures says so once with `run.expect_errors()`, and a step
+  that asserted a non-zero exit code expects its own error line;
+- a case whose screen is missing, unreadable or not a PNG fails as well;
+- a skipped case takes no screen, because nothing ran to photograph.
+
+Keep the `shots/` directory with the report; it is the visual proof a person who was
+not in front of the machine can check a case against. It is not part of the product
+and never goes into git.
 
 ### 5.4 What a run still leaves to a person
 

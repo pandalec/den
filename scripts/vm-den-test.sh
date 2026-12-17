@@ -213,6 +213,7 @@ provision_script() {
 set -euo pipefail
 pacman -Syu --noconfirm --needed \
     niri ghostty fzf jq wl-clipboard neovim openssh sshfs mesa curl fish grim \
+    tesseract tesseract-data-eng \
     cloud-guest-utils systemd inetutils socat iproute2 procps-ng util-linux
 growpart /dev/vda 3 || true
 resize2fs /dev/vda3 || true

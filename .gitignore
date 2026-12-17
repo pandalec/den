@@ -4,3 +4,6 @@
 # python bytecode from scripts/den_test
 __pycache__/
 *.pyc
+
+# screenshots the test harness takes: evidence, never source
+shots/

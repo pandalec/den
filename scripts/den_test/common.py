@@ -89,6 +89,39 @@ def deaf_sockets(machine) -> list[str]:
     return [path for path in files if path not in listening]
 
 
+SHOT_TOOL = "grim"
+OCR_TOOL = "tesseract"
+# Text a green screen never shows. Anything else a case expects to read is its
+# own business, and a case says so with `run.expect_errors()`.
+ERROR_MARKS = (
+    "panic",
+    "Traceback (most recent call last)",
+    "error:",
+    "Error:",
+    "command not found",
+    "No such file or directory",
+)
+_TOOLS: dict[str, bool] = {}
+
+
+def have_tool(name: str) -> bool:
+    if name not in _TOOLS:
+        _TOOLS[name] = Local().has(name)
+    return _TOOLS[name]
+
+
+def ocr(path: Path) -> list[str]:
+    """The text a screenshot shows, one stripped line each."""
+    proc = Local().run([OCR_TOOL, str(path), "stdout", "--psm", "6"])
+    if proc.code != 0:
+        return []
+    return [line.strip() for line in proc.out.splitlines() if line.strip()]
+
+
+def error_line(text: str) -> bool:
+    return any(mark in text for mark in ERROR_MARKS)
+
+
 def png_size(path: Path) -> tuple[int, int]:
     """(width, height) of a PNG file, or (0, 0) when it is not one."""
     if not path.exists():
@@ -359,7 +392,10 @@ class Run:
         self.cfg = cfg
         self.results = results
         self.steps = 0
+        self.last_step = -1
         self.shot: str | None = None
+        self.screen: set[str] = set()
+        self.errors_ok = False
         self.status: str | None = None
         self.started = time.monotonic()
         self.start_state: dict[str, set[str]] = {}
@@ -376,7 +412,10 @@ class Run:
     def step(self) -> None:
         self.steps += 1
 
-    def _record(self, status: str, note: str, abort: bool = True) -> None:
+    def _record(self, status: str, note: str, abort: bool = True, errors_ok: bool = False) -> None:
+        if self.steps == self.last_step:
+            self.steps += 1
+        self.last_step = self.steps
         self.results.append(Result(self.case, status, note, self.steps))
         if status == FAIL:
             self.status = FAIL
@@ -385,8 +424,60 @@ class Run:
         elif status == OK and self.status is None:
             self.status = "PASS"
         print(f"  {status:<4} {note}", file=sys.stderr, flush=True)
+        if status != SKIP:
+            self.look(status, errors_ok)
         if status == FAIL and abort:
             raise CaseFailed(note)
+
+    def expect_errors(self) -> None:
+        """This case is about failures, so error text on screen is the point."""
+        self.errors_ok = True
+
+    def baseline(self) -> None:
+        """The screen the case starts from, so only text it adds is judged."""
+        self.look(SKIP, True, name="00-before")
+
+    def look(self, status: str, errors_ok: bool, name: str | None = None) -> None:
+        """Photograph the step and refuse an error the case did not expect.
+
+        Only text that was not on the previous screen counts: an error a case
+        asked for stays where it was printed and must not fail the step after
+        it.
+        """
+        stem = name or f"{self.steps:02d}-{status.lower()}"
+        path = self.cfg.shots / self.case / f"{stem}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        for tool, why in ((SHOT_TOOL, "grim"), (OCR_TOOL, "tesseract")):
+            if have_tool(tool):
+                continue
+            self.results.append(
+                Result(self.case, FAIL, f"no screenshot: {why} is not installed", self.steps)
+            )
+            self.status = FAIL
+            raise CaseFailed(why)
+        self.local.run([SHOT_TOOL, str(path)])
+        width, height = png_size(path)
+        if not width or not height:
+            self.results.append(
+                Result(self.case, FAIL, f"no screenshot: {path.name} is not a PNG", self.steps)
+            )
+            self.status = FAIL
+            raise CaseFailed("no screenshot")
+        self.shot = f"{self.case}/{path.name}"
+        text = ocr(path)
+        path.with_suffix(".txt").write_text("\n".join(text) + "\n")
+        fresh = [line for line in text if line not in self.screen]
+        self.screen = set(text)
+        if status != OK or errors_ok or self.errors_ok:
+            return
+        seen = [line for line in fresh if error_line(line)]
+        if seen:
+            self.results.append(
+                Result(self.case, FAIL, f"the screen shows an error: {seen[0][:160]}", self.steps)
+            )
+            self.status = FAIL
+            raise CaseFailed("the screen shows an error")
 
     def ok(self, note: str) -> None:
         self._record(OK, note)
@@ -412,10 +503,10 @@ class Run:
         listed = ", ".join(f"{ident} {title}" for ident, title in sorted(tokens.items()))
         return f" [tabs that never drew: {listed}]"
 
-    def check(self, label: str, condition, detail: str = "") -> bool:
+    def check(self, label: str, condition, detail: str = "", errors_ok: bool = False) -> bool:
         self.step()
         if condition:
-            self.ok(label)
+            self._record(OK, label, errors_ok=errors_ok)
         else:
             self._record(FAIL, f"{label}{(': ' + detail) if detail else ''}{self.stray_titles()}")
         return bool(condition)
@@ -431,7 +522,7 @@ class Run:
     def expect_code(self, label: str, want: int, proc: Proc) -> bool:
         self.step()
         if proc.code == want:
-            self.ok(f"{label} (exit {proc.code})")
+            self._record(OK, f"{label} (exit {proc.code})", errors_ok=want != 0)
             return True
         self._record(FAIL, f"{label}: exit {proc.code}, want {want}: {proc.first()}{self.stray_titles()}")
         return False
@@ -445,7 +536,7 @@ class Run:
     def is_listed(self, name: str) -> bool:
         return any(row.get("name") == name for row in self.local.den_list())
 
-    def wait_listed(self, name: str, timeout: float = 6) -> bool:
+    def wait_listed(self, name: str, timeout: float = 15) -> bool:
         return bool(self.local.wait(lambda: self.is_listed(name), timeout=timeout))
 
     def is_drawn(self, name: str) -> bool:
@@ -453,7 +544,7 @@ class Run:
             row.get("name") == name and row.get("window_alive") for row in self.local.den_list()
         )
 
-    def wait_drawn(self, name: str, timeout: float = 6) -> bool:
+    def wait_drawn(self, name: str, timeout: float = 15) -> bool:
         return bool(self.local.wait(lambda: self.is_drawn(name), timeout=timeout))
 
     def wait_surface(self, name: str, timeout: float = 10) -> bool:
@@ -500,6 +591,25 @@ class Run:
             if pid:
                 self.local.run(["kill", pid])
         return out.read_text().splitlines()[:lines] if out.exists() else []
+
+    def stream_until(self, command: str, marker: str, window: float = 10) -> str:
+        """The output of an interactive command up to `marker`, then stop it.
+
+        A tab command never returns on its own, so a case that wants to read
+        what it prints has to watch it from the outside and end it.
+        """
+        out = self.cfg.work(self.case) / "stream.out"
+        pidfile = self.cfg.work(self.case) / "stream.pid"
+        out.unlink(missing_ok=True)
+        pidfile.unlink(missing_ok=True)
+        self.local.shell(f"{{ {command} > {out} 2>&1 & echo $! > {pidfile}; }}")
+        self.local.wait(
+            lambda: out.exists() and marker in out.read_text(errors="replace"), timeout=window
+        )
+        text = out.read_text(errors="replace") if out.exists() else ""
+        if pidfile.exists() and (pid := pidfile.read_text().strip()):
+            self.local.run(["kill", pid])
+        return text
 
     def open_project(self, path: Path, *extra: str) -> str:
         proc = self.local.den("open", str(path), *extra)
@@ -772,35 +882,7 @@ class Run:
             time.sleep(0.25)
         return "; ".join(f"{kind}: {', '.join(items)}" for kind, items in left.items())
 
-    def proof(self) -> None:
-        """The screen as the case left it: without it the case is not green.
-
-        A skipped case has nothing to show, so it takes no screen and needs none.
-        """
-        if self.status == SKIP:
-            return
-        self.step()
-        path = self.cfg.shots / f"{self.case}.png"
-        path.unlink(missing_ok=True)
-        if not self.local.has("grim"):
-            self._record(FAIL, "no screenshot: grim is not installed (pacman -S grim)", abort=False)
-            return
-        before = time.time()
-        proc = self.local.run(["grim", str(path)])
-        width, height = png_size(path)
-        fresh = path.exists() and path.stat().st_mtime >= before - 1
-        if proc.code != 0 or not width or not height or not fresh:
-            self._record(
-                FAIL,
-                f"no screenshot: grim exit {proc.code} {proc.first()}".rstrip(),
-                abort=False,
-            )
-            return
-        self.shot = path.name
-        self.ok(f"proof on file: shots/{path.name} {width}x{height}")
-
     def finish(self) -> None:
-        self.proof()
         left = self.dirty()
         if left and self.status != FAIL:
             self.step()

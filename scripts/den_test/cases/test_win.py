@@ -50,8 +50,9 @@ def test_win_02_attach_and_restore(run):
     restored = run.local.den("restore", session)
     run.check("restore reports what it restored", restored.out.startswith("restored "), restored.first())
     run.check("attach answers", run.local.den("attach", session).code == 0)
-    run.kill_project(session)
     run.close_tabs()
+    run.kill_project(session)
+    run.kill_project(session)
 
 
 def test_win_03_titles_and_launcher(run):

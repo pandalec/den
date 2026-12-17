@@ -329,7 +329,7 @@ It writes, with `--out DIR` to change the place:
 ```
 target/test-reports/pytest/software-test-report.md   draft STR, read this
 target/test-reports/pytest/results.ndjson            one line per case
-target/test-reports/pytest/shots/<CASE>.png          the screen that proves it
+target/test-reports/pytest/shots/<CASE>/<step>.png   the screen of each step
 ```
 
 It is deliberately conservative:
@@ -344,9 +344,10 @@ It is deliberately conservative:
   instead of being noted;
 - a case stops at its first wrong answer, so a broken machine fails in seconds
   instead of after a timeout;
-- every case that ran is photographed with `grim` when it ends, and a case whose
-  screen is missing or unreadable fails: a pass has to be provable from the run
-  alone, not from the memory of whoever watched it;
+- every step is photographed with `grim`, and `tesseract` reads the screen back; a
+  step whose new screen text carries an error fails the case, unless the case said
+  `run.expect_errors()` or the step asserted a non-zero exit code: a pass has to be
+  provable from the run alone, not from the memory of whoever watched it;
 - modes that disturb something are opt-in: `--restart` stops and starts the daemon,
   `--remote` needs the other machine.
 
@@ -354,17 +355,17 @@ Flags: `--local` (default), `--remote USER@HOST`, `--restart`, `--only ENV,SES-0
 for a subset, `--out DIR`, `--list` for the plan.
 
 Exit code is 2 when a pass cannot start at all: no `den` on `PATH`, ghostty asking
-before it closes a surface, or no case matching `--only`. `grim` is not in that
-list: the pass starts without it and every case fails with
+before it closes a surface, or no case matching `--only`. `grim` and `tesseract` are not in that
+list: the pass starts without them and every case fails with
 `no screenshot: grim is not installed`, because a case that cannot be photographed
-cannot be green. A pass that ran and had
+and read back cannot be green. A pass that ran and had
 failures still exits 0, so the summary line and `results.ndjson` carry the verdict.
 
 ### 5.4 Reading a result
 
 | in the report | meaning                                                                                      |
 | ------------- | -------------------------------------------------------------------------------------------- |
-| PASS          | every step of the case held, and `shots/<CASE>.png` shows the screen it left                    |
+| PASS          | every step held, no screen showed an error, and `shots/<CASE>/` shows the screens of the steps  |
 | FAIL          | a step did not; the step line names the command and the first lines of output                 |
 | SKIP          | not run here; the note says whether the pass (`mode`) or a precondition (`gap`) was missing    |
 

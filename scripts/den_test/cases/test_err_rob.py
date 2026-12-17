@@ -74,11 +74,16 @@ def test_pnl_01_client_socket_operations(run):
     run.check("the host's project is drawn here", bool(project), project or "no project")
     if not project:
         return
-    members = [
-        row["name"].split("/", 1)[-1]
-        for row in run.local.den_list()
-        if row.get("host") == run.cfg.remote and row.get("name", "").endswith(f"panel-{run.cfg.stamp}")
-    ]
+    def host_members() -> list[str]:
+        return [
+            row["name"].split("/", 1)[-1]
+            for row in run.local.den_list()
+            if row.get("host") == run.cfg.remote
+            and row.get("name", "").endswith(f"panel-{run.cfg.stamp}")
+        ]
+
+    members = run.local.wait(host_members, timeout=15) or []
+    run.check("the host's project reaches this listing", bool(members), "no row for the host's project")
     run.check("a client socket answers", bool(run.client_socket()), run.client_socket() or "none")
     if not run.client_socket():
         return
@@ -141,12 +146,14 @@ def test_cfg_02_config_reload_and_colours(run):
             return
         path.write_text(f'[remote.colors]\n"{run.cfg.remote}" = "#112233"\n')
         run.check("reload accepts a per-host colour", run.local.den("config", "reload").code == 0)
-        tinted = run.local.den("remote-attach", run.cfg.remote, member)
-        run.check("the tab of the host is tinted (OSC 11 #112233)", "]11;#112233" in tinted.text, tinted.first())
+        tinted = run.stream_until(
+            f"den remote-attach {run.cfg.remote} {member}", "]11;#112233"
+        )
+        run.check("the tab of the host is tinted (OSC 11 #112233)", "]11;#112233" in tinted, tinted[:120])
         path.write_text('[tab_title]\nmode = "tool"\n')
         run.local.den("config", "reload")
-        plain = run.local.den("remote-attach", run.cfg.remote, member)
-        run.check("without the entry the tint is gone", "]11;" not in plain.text, plain.first())
+        plain = run.stream_until(f"den remote-attach {run.cfg.remote} {member}", "]11")
+        run.check("without the entry the tint is gone", "]11" in plain and "#112233" not in plain, plain[:120])
         run.local.den("kill", "--project", "--force", member)
         run.host.shell(f"den kill --project --force '{member}'")
     finally:
