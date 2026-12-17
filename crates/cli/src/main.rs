@@ -46,6 +46,9 @@ enum Command {
     /// ssh inside a zmx session that survives window close
     Ssh {
         host: String,
+        /// Take the plain ssh session, even on a host that runs den
+        #[arg(long)]
+        plain: bool,
         #[arg(last = true)]
         args: Vec<String>,
     },
@@ -266,7 +269,7 @@ impl Command {
             Command::Config {
                 command: ConfigCommand::Reload,
             } => Plan::Run(Request::ConfigReload),
-            Command::Ssh { host, args } => {
+            Command::Ssh { host, args, plain } => {
                 if let Some(message) =
                     nested_ssh_error(std::env::var("DEN_SESSION").ok().as_deref())
                 {
@@ -277,7 +280,7 @@ impl Command {
                 Plan::Run(Request::Ssh {
                     host: host.clone(),
                     args: args.clone(),
-                    plain: !terminal,
+                    plain: *plain || !terminal,
                     attach: terminal,
                 })
             }
