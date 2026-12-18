@@ -180,6 +180,10 @@ def main() -> int:
         print("no case matched: is it ported yet?", file=sys.stderr)
         return 2
     common.write_report(cfg, results, PLAN)
+    failed = sorted({r.case for r in results if r.status == common.FAIL})
+    if failed:
+        print(f"{len(failed)} case(s) failed: {', '.join(failed)}", file=sys.stderr)
+        return 1
     return 0
 
 
