@@ -32,6 +32,8 @@ mod mounts;
 mod ops;
 mod reconcile;
 mod remote_driven;
+mod remote_driven_client;
+mod remote_driven_procfs;
 mod resolve;
 mod route_book;
 mod session_table;
@@ -292,7 +294,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     tokio::spawn(async move {
                         // A dead acceptor must not leave a socket that only
                         // refuses connections behind it.
-                        let served = tokio::spawn(remote_driven::serve_client_socket(
+                        let served = tokio::spawn(remote_driven_client::serve_client_socket(
                             Arc::clone(&daemon),
                             host.clone(),
                             listener,

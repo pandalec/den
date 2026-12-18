@@ -2,20 +2,21 @@
 //! environment (absent, or a stale id of another screen): the wrapper registers its own.
 
 use super::ops::Ownership;
+pub(super) use super::remote_driven_client::{CLIENT_BUDGET, CLIENT_OP_BUDGET};
+use super::remote_driven_client::{SocketState, socket_state};
+pub(crate) use super::remote_driven_procfs::{env_value, ppid_in};
+use super::remote_driven_procfs::{
+    is_zmx_attach, live_viewers_in, live_wrappers, proc_start, terminal_shell_of, wrapper_session,
+};
 use super::support::{check_host, local_dir};
 use super::*;
 use crate::ssh::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;
-use std::os::unix::fs::FileTypeExt;
 
 const PROBE_TTL: Duration = Duration::from_secs(30);
 const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
 pub(super) const PENDING_TTL: Duration = Duration::from_secs(60);
 const MAX_MEMBERS: usize = 32;
-pub(super) const CLIENT_BUDGET: usize = 60;
-pub(super) const CLIENT_OP_BUDGET: usize = 600;
-const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-const ANCESTOR_DEPTH: usize = 4;
 
 fn attach_miss_timeout() -> Duration {
     if cfg!(test) {
@@ -45,22 +46,6 @@ impl ClientAttach {
             _ => false,
         }
     }
-}
-
-fn proc_start(pid: u32) -> Option<u64> {
-    proc_start_in(std::path::Path::new("/proc"), pid)
-}
-
-fn proc_start_in(root: &std::path::Path, pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
-    // The command name may hold spaces and parentheses: fields start after
-    // the last ')'. Field 22 is the 20th after the state (field 3).
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(19)?
-        .parse()
-        .ok()
 }
 
 pub(super) fn clean_client(client: Option<String>) -> Option<String> {
@@ -217,46 +202,6 @@ impl From<ApiError> for RouteFail {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SocketState {
-    Live,
-    Free,
-    /// The probe did not finish. Treated as live: never take a socket from a
-    /// daemon that may be serving it.
-    Unknown,
-}
-
-impl SocketState {
-    fn is_free(self) -> bool {
-        self == SocketState::Free
-    }
-}
-
-/// Probes `path` without blocking the daemon: a connect to a socket whose
-/// backlog is full waits forever, and an upgrade must not look like a hang.
-async fn socket_state(path: &Path) -> SocketState {
-    let path = path.to_path_buf();
-    let probe = tokio::task::spawn_blocking(move || match std::os::unix::net::UnixStream::connect(
-        &path,
-    ) {
-        Ok(_) => SocketState::Live,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SocketState::Free,
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
-            // A regular file refuses connects too; only a stale socket may be
-            // taken over, anything else stays unknown and is never unlinked.
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.file_type().is_socket() => SocketState::Free,
-                _ => SocketState::Unknown,
-            }
-        }
-        Err(_) => SocketState::Unknown,
-    });
-    match tokio::time::timeout(Duration::from_millis(500), probe).await {
-        Ok(Ok(state)) => state,
-        _ => SocketState::Unknown,
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RouteImportError {
     #[error("the journal cannot be read for the den-routes import: {0}")]
@@ -338,71 +283,6 @@ pub(super) async fn import_legacy_routes(
         ),
     }
     Ok(true)
-}
-
-/// The file in the way is probed right before it is replaced: a socket another
-/// daemon serves is an error, since taking it would send routes to the wrong dend.
-async fn bind_private_socket(path: &Path) -> std::io::Result<UnixListener> {
-    match bind_one_private_socket(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
-        other => return other,
-    }
-    if !socket_state(path).await.is_free() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AddrInUse,
-            "another daemon serves this socket",
-        ));
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    bind_one_private_socket(path)
-}
-
-fn bind_one_private_socket(path: &Path) -> std::io::Result<UnixListener> {
-    let listener = UnixListener::bind(path)?;
-    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-        let _ = std::fs::remove_file(path);
-        return Err(e);
-    }
-    Ok(listener)
-}
-
-async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let Ok(uid) = den_protocol::socket::current_uid() else {
-        return Vec::new();
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut removed = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let for_a_tab = name.starts_with("client-")
-            || name.starts_with("den-client-")
-            || name.starts_with("clip-");
-        if !for_a_tab || !name.ends_with(".sock") {
-            continue;
-        }
-        if keep.contains(&path) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !meta.file_type().is_socket() || meta.uid() != uid {
-            continue;
-        }
-        if socket_state(&path).await.is_free() && std::fs::remove_file(&path).is_ok() {
-            removed.push(path);
-        }
-    }
-    removed
 }
 
 pub(super) fn member_name(session: &str, project: &str) -> bool {
@@ -1129,80 +1009,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             remote_sock: format!("{runtime}/den-client-{nonce}.sock"),
             local_sock: local.display().to_string(),
         })
-    }
-
-    /// One socket per host: which host a request comes from is which socket it
-    /// came in on, never what the request says.
-    pub(super) async fn client_socket(&self, host: &str) -> Option<PathBuf> {
-        if let Some(path) = self.session_routes.client_socket(host) {
-            return Some(path);
-        }
-        let _one_at_a_time = self.session_routes.binding().await;
-        let path = self.client_socket_path(host)?;
-        if let Some(path) = self.session_routes.client_socket(host) {
-            return Some(path);
-        }
-        let listener = match bind_private_socket(&path).await {
-            Ok(listener) => listener,
-            Err(e) => {
-                tracing::warn!("client socket {}: {e}", path.display());
-                return self.session_routes.client_socket(host);
-            }
-        };
-        self.client_tx.send((host.to_string(), listener)).ok()?;
-        self.session_routes
-            .remember_client_socket(host, path.clone());
-        Some(path)
-    }
-
-    fn client_socket_path(&self, host: &str) -> Option<PathBuf> {
-        let dir = self.socket_dir.get()?;
-        let key = naming::argv_hash(&[host.to_string()]);
-        Some(dir.join(format!("client-{key}.sock")))
-    }
-
-    pub(super) async fn bind_client_sockets(&self) {
-        let hosts = self.host_state.hosts.read().await.hosts.clone();
-        for host in &hosts {
-            self.client_socket(host).await;
-        }
-        self.drop_stale_client_sockets().await;
-    }
-
-    pub(super) async fn rebind_client_socket(&self, host: &str) -> bool {
-        self.session_routes.forget_client_socket(host);
-        self.client_socket(host).await.is_some()
-    }
-
-    pub(super) async fn unbind_client_socket(&self, host: &str) {
-        let path = self
-            .session_routes
-            .client_socket(host)
-            .or_else(|| self.client_socket_path(host));
-        self.session_routes.forget_client_socket(host);
-        if let Some(path) = path {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-
-    pub(super) async fn client_socket_state(&self, host: &str) -> (Option<PathBuf>, bool) {
-        let path = match self.client_socket_path(host) {
-            Some(path) => path,
-            None => return (None, false),
-        };
-        let listening = self.session_routes.has_client_socket(host)
-            && socket_state(&path).await == SocketState::Live;
-        (Some(path), listening)
-    }
-
-    async fn drop_stale_client_sockets(&self) {
-        let Some(dir) = self.socket_dir.get().cloned() else {
-            return;
-        };
-        let bound: Vec<PathBuf> = self.session_routes.bound_client_sockets();
-        for path in sweep_stale_client_sockets(&dir, &bound).await {
-            tracing::info!("removed stale client socket {}", path.display());
-        }
     }
 
     pub(super) async fn remote_owned(&self, host: Option<&str>, project: &str) -> bool {
@@ -2116,31 +1922,6 @@ pub(super) const MAX_VIEWERS: usize = 256;
 const CLAIM_BACK_REPLY: Duration = Duration::from_secs(2);
 const GONE_POLLS: usize = 20;
 
-/// Whether `pid` is a `zmx attach` of `session` (pids are reused).
-fn is_zmx_attach(pid: u32, session: &str) -> bool {
-    is_zmx_attach_in(std::path::Path::new("/proc"), pid, session)
-}
-
-fn is_zmx_attach_in(root: &std::path::Path, pid: u32, session: &str) -> bool {
-    let Ok(raw) = std::fs::read(root.join(pid.to_string()).join("cmdline")) else {
-        return false;
-    };
-    use std::os::unix::ffi::OsStrExt;
-    let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
-    let zmx_at = args.iter().position(|a| {
-        std::path::Path::new(std::ffi::OsStr::from_bytes(a))
-            .file_name()
-            .is_some_and(|n| n == "zmx")
-    });
-    match zmx_at {
-        Some(i) => {
-            args.get(i + 1).copied() == Some(b"attach".as_slice())
-                && args.iter().skip(i + 2).any(|a| *a == session.as_bytes())
-        }
-        None => false,
-    }
-}
-
 async fn hangup(pid: u32) -> bool {
     tokio::process::Command::new("kill")
         .args(["-HUP", &pid.to_string()])
@@ -2163,134 +1944,6 @@ async fn wait_pids_reaped(pids: &[u32]) {
     tracing::warn!("claim back: a client attach did not end; going on");
 }
 
-fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
-    if args.len() < 4 {
-        return None;
-    }
-    let tail = &args[args.len() - 4..args.len() - 1];
-    if tail[0] != b"remote-attach" || tail[1] != host.as_bytes() {
-        return None;
-    }
-    std::str::from_utf8(tail[2]).ok()
-}
-
-fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
-    let mut wrappers = Vec::new();
-    let Ok(dir) = std::fs::read_dir("/proc") else {
-        return wrappers;
-    };
-    let screen_var = crate::terminal::current().screen_env_var();
-    for entry in dir.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(raw) = std::fs::read(entry.path().join("cmdline")) else {
-            continue;
-        };
-        let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
-        let Some(session) = wrapper_session(&args, host) else {
-            continue;
-        };
-        let screen = std::fs::read(entry.path().join("environ"))
-            .ok()
-            .and_then(|raw| env_value(&raw, screen_var))
-            .filter(|value| crate::terminal::is_screen_id(value));
-        wrappers.push((session.to_string(), pid, screen));
-    }
-    wrappers
-}
-
-pub(crate) fn env_value(raw: &[u8], key: &str) -> Option<String> {
-    let prefix = format!("{key}=");
-    raw.split(|b| *b == 0)
-        .filter_map(|entry| std::str::from_utf8(entry).ok())
-        .find_map(|entry| entry.strip_prefix(prefix.as_str()).map(str::to_string))
-}
-
-fn live_viewers_in(root: &std::path::Path) -> Vec<(String, ClientAttach)> {
-    let mut viewers = Vec::new();
-    let Ok(dir) = std::fs::read_dir(root) else {
-        return viewers;
-    };
-    for entry in dir.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
-            continue;
-        };
-        let Some(session) = env_value(&environ, "DEN_SESSION") else {
-            continue;
-        };
-        let Some(route) = route_of(root, pid) else {
-            continue;
-        };
-        if !is_zmx_attach_in(root, pid, &session) {
-            continue;
-        }
-        viewers.push((
-            session,
-            ClientAttach {
-                route,
-                client: clean_client(env_value(&environ, "DEN_CLIENT")),
-                pid: Some(pid),
-                since: std::time::Instant::now(),
-                start: proc_start_in(root, pid),
-            },
-        ));
-    }
-    viewers
-}
-
-fn route_of(root: &std::path::Path, pid: u32) -> Option<String> {
-    let mut current = Some(pid);
-    for _ in 0..ANCESTOR_DEPTH {
-        let pid = current?;
-        let dir = root.join(pid.to_string());
-        if let Ok(environ) = std::fs::read(dir.join("environ"))
-            && let Some(route) = env_value(&environ, "DEN_ROUTE")
-        {
-            return Some(route);
-        }
-        if let Ok(raw) = std::fs::read(dir.join("cmdline"))
-            && let Some(route) = route_in_args(&raw)
-        {
-            return Some(route);
-        }
-        current = ppid_in(root, pid);
-    }
-    None
-}
-
-fn route_in_args(raw: &[u8]) -> Option<String> {
-    raw.split(|b| *b == 0).find_map(|arg| {
-        let text = std::str::from_utf8(arg).ok()?;
-        text.split_whitespace().find_map(|word| {
-            word.strip_prefix("DEN_ROUTE=")
-                .filter(|route| !route.is_empty())
-                .map(str::to_string)
-        })
-    })
-}
-
-pub(crate) fn ppid_in(root: &std::path::Path, pid: u32) -> Option<u32> {
-    let stat = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
-}
-
 async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
         return;
@@ -2308,278 +1961,9 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     }
 }
 
-fn terminal_shell_of(pid: u32) -> Option<u32> {
-    let (_, ppid, _) = proc_stat(pid)?;
-    let (comm, _, session) = proc_stat(ppid)?;
-    (session == ppid && matches!(comm.as_str(), "fish" | "bash" | "zsh" | "sh" | "nu"))
-        .then_some(ppid)
-}
-
-fn proc_stat(pid: u32) -> Option<(String, u32, u32)> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let (head, tail) = stat.rsplit_once(')')?;
-    let comm = head.split_once('(')?.1.to_string();
-    let mut fields = tail.split_whitespace();
-    let ppid = fields.nth(1)?.parse().ok()?;
-    let session = fields.nth(1)?.parse().ok()?;
-    Some((comm, ppid, session))
-}
-
-pub(super) async fn serve_client_socket<S: Sessions + 'static>(
-    daemon: Arc<Daemon<S>>,
-    host: String,
-    listener: UnixListener,
-) {
-    let Ok(uid) = den_protocol::socket::current_uid() else {
-        return;
-    };
-    let serving = Arc::new(tokio::sync::Semaphore::new(socket::MAX_CONNECTIONS));
-    let mut stopping = daemon.shutdown.stopping();
-    loop {
-        let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
-            _ = stopping.wait() => return,
-        };
-        let stream = match accepted {
-            Ok((stream, _)) => stream,
-            Err(e) => {
-                tracing::warn!("client accept failed: {e}");
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
-        };
-        if !matches!(stream.peer_cred(), Ok(cred) if cred.uid() == uid) {
-            continue;
-        }
-        let Ok(permit) = Arc::clone(&serving).try_acquire_owned() else {
-            tracing::warn!(
-                "refused a connection on {host}: {} are being served",
-                socket::MAX_CONNECTIONS
-            );
-            continue;
-        };
-        let (daemon, host) = (daemon.clone(), host.clone());
-        tokio::spawn(async move {
-            let _serving = permit;
-            let (rd, mut wr) = stream.into_split();
-            let mut lines = BufReader::new(rd);
-            loop {
-                let line =
-                    tokio::time::timeout(CLIENT_IDLE_TIMEOUT, socket::next_line(&mut lines)).await;
-                let Ok(Some(line)) = line else {
-                    break;
-                };
-                let reply = match serde_json::from_str::<ClientRequest>(&line) {
-                    Ok(request) => match daemon.handle_client(&host, request).await {
-                        Ok(reply) => reply,
-                        Err(error) => Reply::Err(error),
-                    },
-                    Err(e) => Reply::Err(ApiError::new(
-                        ErrorCode::InvalidArgument,
-                        format!("not a client request: {e}"),
-                    )),
-                };
-                let mut out = serde_json::to_string(&reply).expect("reply serializes");
-                out.push('\n');
-                if wr.write_all(out.as_bytes()).await.is_err() {
-                    break;
-                }
-            }
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_client_screen_is_found_from_the_shell_that_started_its_attach() {
-        let root = crate::testutil::unique_dir("fake-proc");
-        crate::testutil::proc_tree_entry(
-            &root,
-            4242,
-            4241,
-            &["zmx", "attach", "abcd1234-den:neovim"],
-            &[
-                "DEN_SESSION=abcd1234-den:neovim",
-                "DEN_CLIENT=pndwrk",
-                "PATH=/usr/bin",
-            ],
-        );
-        crate::testutil::proc_tree_entry(
-            &root,
-            4241,
-            4200,
-            &[
-                "fish",
-                "-c",
-                "DEN_ROUTE=/run/user/1000/den/client-ab12.sock                  DEN_CLIENT=pndwrk den attach-session abcd1234-den:neovim",
-            ],
-            &["SHELL=/usr/bin/fish"],
-        );
-        crate::testutil::proc_tree_entry(
-            &root,
-            4343,
-            4200,
-            &["zmx", "attach", "abcd1234-den:shell"],
-            &["DEN_SESSION=abcd1234-den:shell", "PATH=/usr/bin"],
-        );
-        let found = live_viewers_in(&root);
-        assert_eq!(found.len(), 1, "{found:?}");
-        let (session, viewer) = &found[0];
-        assert_eq!(session, "abcd1234-den:neovim");
-        assert_eq!(viewer.route, "/run/user/1000/den/client-ab12.sock");
-        assert_eq!(viewer.client.as_deref(), Some("pndwrk"));
-        assert_eq!(viewer.pid, Some(4242));
-        assert_eq!(viewer.start, Some(987654));
-    }
-
-    #[test]
-    fn a_route_in_a_command_line_is_read_out_of_its_word() {
-        let raw = b"fish\0-c\0DEN_ROUTE=/run/x.sock DEN_CLIENT=box den attach-session s\0";
-        assert_eq!(route_in_args(raw).as_deref(), Some("/run/x.sock"));
-        assert_eq!(route_in_args(b"zmx\0attach\0s\0"), None);
-        assert_eq!(route_in_args(b"sh\0-c\0DEN_ROUTE= env\0"), None);
-    }
-
-    #[test]
-    fn a_wrapper_is_recognised_by_the_tail_of_its_argv() {
-        let argv: [&[u8]; 5] = [
-            b"den",
-            b"remote-attach",
-            b"panda@box",
-            b"abcd1234-den:neovim",
-            b"",
-        ];
-        assert_eq!(
-            wrapper_session(&argv, "panda@box"),
-            Some("abcd1234-den:neovim")
-        );
-        assert_eq!(wrapper_session(&argv, "other"), None);
-        assert_eq!(wrapper_session(&argv[..2], "panda@box"), None);
-        let shell: [&[u8]; 5] = [b"den", b"ssh", b"panda@box", b"x", b""];
-        assert_eq!(wrapper_session(&shell, "panda@box"), None);
-    }
-
-    #[test]
-    fn the_screen_comes_out_of_the_wrapper_environment() {
-        let environ = b"PATH=/usr/bin\0GHOSTTY_SURFACE_ID=0x5581a3f0\0SHELL=/bin/fish\0";
-        assert_eq!(
-            env_value(environ, "GHOSTTY_SURFACE_ID").as_deref(),
-            Some("0x5581a3f0")
-        );
-        assert_eq!(env_value(environ, "GHOSTTY_SURFACE"), None);
-    }
-
-    fn socket_in_dir(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
-        let dir = crate::testutil::unique_dir(name);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("client-1234.sock");
-        (dir, path)
-    }
-
-    #[tokio::test]
-    async fn a_client_socket_is_bound_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let (_dir, path) = socket_in_dir("bind-private");
-        let listener = bind_private_socket(&path).await.expect("bound");
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "not private");
-        assert_eq!(socket_state(&path).await, SocketState::Live);
-        drop(listener);
-    }
-
-    #[tokio::test]
-    async fn a_socket_another_daemon_serves_is_left_alone() {
-        let (_dir, path) = socket_in_dir("bind-live");
-        let _live = bind_private_socket(&path).await.expect("bound");
-        assert_eq!(socket_state(&path).await, SocketState::Live);
-        let err = bind_private_socket(&path)
-            .await
-            .expect_err("took a live socket");
-        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
-        assert_eq!(socket_state(&path).await, SocketState::Live, "removed it");
-    }
-
-    #[tokio::test]
-    async fn a_socket_that_appeared_while_deciding_is_not_unlinked() {
-        let (_dir, path) = socket_in_dir("bind-race");
-        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
-        assert_eq!(socket_state(&path).await, SocketState::Free);
-        let served = bind_private_socket(&path).await.expect("bound");
-        let err = bind_private_socket(&path)
-            .await
-            .expect_err("unlinked a socket another dend bound");
-        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
-        assert_eq!(
-            socket_state(&path).await,
-            SocketState::Live,
-            "the socket of the other dend is gone"
-        );
-        drop(served);
-    }
-
-    #[tokio::test]
-    async fn a_stale_socket_file_is_replaced() {
-        let (_dir, path) = socket_in_dir("bind-stale");
-        let listener = bind_private_socket(&path).await.expect("bound");
-        drop(listener);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while socket_state(&path).await != SocketState::Free {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the stale socket never stopped looking live"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        let _fresh = bind_private_socket(&path).await.expect("rebound");
-        assert_eq!(socket_state(&path).await, SocketState::Live);
-    }
-
-    #[tokio::test]
-    async fn sweeping_keeps_bound_live_and_foreign_entries() {
-        use std::os::unix::fs::PermissionsExt;
-        let (dir, bound) = socket_in_dir("sweep");
-        let stale = dir.join("client-stale.sock");
-        let other = dir.join("den.sock");
-        let plain = dir.join("client-plain.sock");
-        let _bound = bind_private_socket(&bound).await.expect("bound");
-        let gone = bind_private_socket(&stale).await.expect("bound");
-        drop(gone);
-        std::os::unix::net::UnixListener::bind(&other).unwrap();
-        std::fs::write(&plain, "not a socket").unwrap();
-        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        let removed = loop {
-            let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
-            if !removed.is_empty() || tokio::time::Instant::now() >= deadline {
-                break removed;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        };
-        assert_eq!(removed, vec![stale.clone()], "removed the wrong files");
-        assert!(
-            bound.exists() && other.exists() && plain.exists(),
-            "removed something that is not a stale socket"
-        );
-        assert!(!stale.exists());
-    }
-
-    #[tokio::test]
-    async fn sweeping_takes_the_sockets_a_tabs_ssh_left_behind() {
-        let (dir, bound) = socket_in_dir("sweep-tabs");
-        let host_side = dir.join("den-client-0123abcd.sock");
-        let client_side = dir.join("clip-0123abcd-00000000000000ff.sock");
-        let live = dir.join("clip-0123abcd-00000000000000aa.sock");
-        for path in [&host_side, &client_side] {
-            drop(bind_private_socket(path).await.expect("bound"));
-        }
-        let _kept = bind_private_socket(&live).await.expect("bound");
-        let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;
-        assert_eq!(removed.len(), 2, "{removed:?}");
-        assert!(live.exists(), "removed the socket of a live tab");
-    }
 
     #[test]
     fn session_names_are_one_plain_token() {
@@ -2751,24 +2135,5 @@ mod tests {
                 "viewed={viewed} can_draw={can_draw} reason={reason}"
             );
         }
-    }
-
-    #[test]
-    fn proc_stat_reads_parent_and_session() {
-        let (comm, ppid, session) = proc_stat(std::process::id()).expect("own stat");
-        assert!(!comm.is_empty());
-        assert_eq!(ppid, std::os::unix::process::parent_id());
-        assert!(session > 0);
-    }
-
-    #[tokio::test]
-    async fn a_regular_file_at_a_socket_path_is_never_free() {
-        let dir = crate::testutil::unique_dir("socket-state-file");
-        let path = dir.join("route.sock");
-        std::fs::write(&path, b"not a socket").unwrap();
-        assert_eq!(socket_state(&path).await, SocketState::Unknown);
-        assert!(path.exists(), "the probe must not remove a regular file");
-        let missing = dir.join("missing.sock");
-        assert_eq!(socket_state(&missing).await, SocketState::Free);
     }
 }
