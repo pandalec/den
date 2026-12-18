@@ -1146,27 +1146,24 @@ pub(crate) fn fake_client_tab(session: &str, client: &str, route: &str) -> std::
     let dir = crate::testutil::unique_dir("fake-client");
     let script = dir.join("zmx");
     std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
-    let mut child = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "DEN_ROUTE={route} sh {} attach {session} den gate -- x",
-            script.display()
-        ))
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Spawn the script directly: a `sh -c` wrapper forks on some shells, and
+    // the outer process then carries DEN_ROUTE only in its command text, so a
+    // /proc scan can miss the tab between the two execs.
+    let mut child = std::process::Command::new(&script)
+        .args(["attach", session, "den", "gate", "--", "x"])
+        .env("DEN_ROUTE", route)
         .env("DEN_SESSION", session)
         .env("DEN_CLIENT", client)
         .spawn()
         .unwrap();
     let cmdline = format!("/proc/{}/cmdline", child.id());
-    let environ = format!("/proc/{}/environ", child.id());
     for _ in 0..200 {
-        // DEN_ROUTE only reaches the environment once the inner `zmx attach`
-        // has exec'd; the outer `sh -c` merely carries it in its command text.
-        let routed = std::fs::read(&environ)
-            .map(|e| e.windows(b"DEN_ROUTE=".len()).any(|w| w == b"DEN_ROUTE="))
-            .unwrap_or(false);
         let raw = std::fs::read(&cmdline).unwrap_or_default();
-        let named = raw.windows(session.len()).any(|w| w == session.as_bytes());
-        if routed && named {
+        if raw.windows(session.len()).any(|w| w == session.as_bytes()) {
             return child;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
