@@ -34,6 +34,16 @@ pub enum JournalEntry {
         #[serde(skip_serializing_if = "Option::is_none", default)]
         screen: Option<u64>,
     },
+    RouteDropped {
+        session: String,
+        route: String,
+    },
+    ViewerDetached {
+        session: String,
+        client: Option<String>,
+        route: String,
+        pid: Option<u32>,
+    },
 }
 
 impl JournalEntry {
@@ -140,6 +150,38 @@ mod tests {
     }
 
     #[test]
+    fn route_and_viewer_entries_match_the_handwritten_payloads() {
+        let dropped = JournalEntry::RouteDropped {
+            session: "abcd1234-den".to_string(),
+            route: "r1".to_string(),
+        };
+        let (kind, payload) = dropped.parts();
+        assert_eq!(kind, "route_dropped");
+        assert_eq!(
+            payload,
+            serde_json::json!({"session": "abcd1234-den", "route": "r1"})
+        );
+
+        let viewer = JournalEntry::ViewerDetached {
+            session: "abcd1234-den".to_string(),
+            client: None,
+            route: "r1".to_string(),
+            pid: None,
+        };
+        let (kind, payload) = viewer.parts();
+        assert_eq!(kind, "viewer_detached");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "session": "abcd1234-den",
+                "client": null,
+                "route": "r1",
+                "pid": null,
+            })
+        );
+    }
+
+    #[test]
     fn round_trip_preserves_every_variant() {
         let token = Token::from_hex("0b944c9c81f47971c489d3af86820d9c").unwrap();
         let entries = vec![
@@ -166,6 +208,16 @@ mod tests {
             JournalEntry::ScreenUnbound {
                 session: "s".to_string(),
                 screen: Some(3),
+            },
+            JournalEntry::RouteDropped {
+                session: "s".to_string(),
+                route: "r".to_string(),
+            },
+            JournalEntry::ViewerDetached {
+                session: "s".to_string(),
+                client: Some("c".to_string()),
+                route: "r".to_string(),
+                pid: Some(42),
             },
         ];
         for entry in entries {

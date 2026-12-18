@@ -146,34 +146,31 @@ impl<S: Sessions + 'static> Daemon<S> {
             session: address.to_string(),
         });
         if let Some(journal) = &self.journal {
-            let mut batch: Vec<(&str, serde_json::Value)> = vec![(
-                "session_ended",
-                serde_json::json!({ "session": address, "origin": origin }),
-            )];
+            let mut batch = vec![crate::journal_entry::JournalEntry::SessionEnded {
+                session: address.to_string(),
+                origin: origin.to_string(),
+            }];
             if let Some(id) = screen {
-                batch.push((
-                    "screen_unbound",
-                    serde_json::json!({ "session": address, "screen": id }),
-                ));
+                batch.push(crate::journal_entry::JournalEntry::ScreenUnbound {
+                    session: address.to_string(),
+                    screen: Some(id.0),
+                });
             }
             if let Some(route) = &route {
-                batch.push((
-                    "route_dropped",
-                    serde_json::json!({ "session": address, "route": route }),
-                ));
+                batch.push(crate::journal_entry::JournalEntry::RouteDropped {
+                    session: address.to_string(),
+                    route: route.clone(),
+                });
             }
             if let Some(viewer) = &viewer {
-                batch.push((
-                    "viewer_detached",
-                    serde_json::json!({
-                        "session": address,
-                        "client": viewer.client,
-                        "route": viewer.route,
-                        "pid": viewer.pid,
-                    }),
-                ));
+                batch.push(crate::journal_entry::JournalEntry::ViewerDetached {
+                    session: address.to_string(),
+                    client: viewer.client.clone(),
+                    route: viewer.route.clone(),
+                    pid: viewer.pid,
+                });
             }
-            journal.append_batch(batch);
+            journal.append_entry_batch(&batch);
         }
         self.registry.drop_session(address).await;
         if let Some(journal) = &self.journal
