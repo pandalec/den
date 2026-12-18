@@ -1642,15 +1642,11 @@ impl SshTransport {
                 ))
             })?;
 
-        let files: Vec<String> = entries
-            .iter()
-            .filter(|e| e.kind == "file")
-            .map(|e| e.name.clone())
-            .collect();
-        let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+        let files: Vec<&ManifestEntry> = entries.iter().filter(|e| e.kind == "file").collect();
+        let refs: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
         let still_there = self.path_exists(host, &refs).await;
         let mut info = UndoInfo::default();
-        for (entry, there) in entries.iter().zip(still_there.iter()) {
+        for (entry, there) in files.iter().zip(still_there.iter()) {
             match (entry.existed, *there) {
                 (true, _) => info.kept.push(entry.name.clone()),
                 (false, true) => info
@@ -2851,6 +2847,36 @@ mod tests {
         let calls = calls.lock().unwrap().join("\n");
         assert!(calls.contains("cat ~/.local/state/den/host-add"), "{calls}");
         assert_eq!(calls.matches("sh -s").count(), 2, "{calls}");
+    }
+
+    #[tokio::test]
+    async fn undo_matches_files_by_name_when_linger_leads_the_manifest() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((
+                        0,
+                        "linger\tuser\t0\nfile\t~/.local/bin/den\t0\n\
+                         file\t~/.local/bin/dend\t1\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("sh -s") {
+                    return Some((0, "0\n1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-linger-first"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert_eq!(
+            info.removed,
+            vec!["~/.local/bin/den"],
+            "the linger entry must not shift the file results: {info:?}"
+        );
+        assert_eq!(info.kept, vec!["~/.local/bin/dend"], "{info:?}");
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
     }
 
     #[test]
