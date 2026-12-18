@@ -654,8 +654,9 @@ NOSUCHVAR`.
 - Procedure:
   1. `den open --mode mount <user>@<host>:$HOME/<dir>` (the RMT-05 shape)
   2. `den open <scratch dir>` and wait for the workspace to be drawn
-  3. `den tab "my tool@x" <scratch dir>` - a tab whose name carries a space
-     and an `@`
+  3. `den tab "my tool@x" <scratch dir> -- sh -c "sleep 60"` - a tab whose
+     name carries a space and an `@`; without `-- argv` the tab name is the
+     command, so the hostile name only stays a label when argv is given
   4. `zmx get <session>` for every session the case created
 - Expected: the mount opens and lists; the scratch workspace is drawn; the
   hostile tab still opens into it (the #18 class cannot recur); every label
@@ -665,8 +666,10 @@ NOSUCHVAR`.
 - Automated: `RMT-15` in `scripts/den_test/cases/test_rmt.py`, run with
   `--remote USER@HOST`. The Rust-level proofs are the charset assertions in
   `crates/daemon/src/server/tests/open.rs` (`assert_labels_clean` and the
-  hostile `my tool@x` attach) and the fake-zmx charset validation in
-  `crates/daemon/src/testutil.rs`.
+  hostile `my tool@x` attach) and
+  `crates/daemon/src/server/tests/tab.rs`
+  (`every_label_den_writes_survives_zmx_validation`), plus the fake-zmx
+  charset validation in `crates/daemon/src/testutil.rs`.
 
 ### 4.10 CLP
 

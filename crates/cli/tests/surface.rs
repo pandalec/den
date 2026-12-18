@@ -365,7 +365,7 @@ Usage: den <COMMAND>
 Commands:
   open            Open a workspace session (focus or create) in a directory
   env             Print a tracked session environment variable
-  tab             Open a session as a tab on the workspace screen (alias: den tool, deprecated)
+  tab             Open a session as a tab on the workspace screen (alias: den tool, deprecated). With no `-- argv` the tab name is the command (a program on PATH, or `shell` for $SHELL); with `-- argv` the name is only the tab's label
   restore         Reattach a workspace's screen and all its tabs
   ssh             ssh inside a zmx session that survives screen close
   focus           Focus a session's screen, or reopen it on a new screen

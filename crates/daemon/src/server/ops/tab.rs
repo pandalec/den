@@ -10,6 +10,52 @@ struct TabSpec {
     path: PathBuf,
     command: Vec<String>,
     args_label: Option<String>,
+    derived: bool,
+}
+
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+fn program_runs_in(program: &str, path: &std::ffi::OsStr, cwd: &Path) -> bool {
+    let resolve = |candidate: PathBuf| {
+        if candidate.is_absolute() {
+            candidate
+        } else {
+            cwd.join(candidate)
+        }
+    };
+    if program.contains('/') {
+        return is_executable(&resolve(PathBuf::from(program)));
+    }
+    std::env::split_paths(path).any(|dir| is_executable(&resolve(dir.join(program))))
+}
+
+fn program_runs(program: &str, cwd: &Path) -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    program_runs_in(program, &path, cwd)
+}
+
+fn ensure_runs(tab: &TabSpec) -> Result<(), ApiError> {
+    if !tab.derived {
+        return Ok(());
+    }
+    let Some(program) = tab.command.first() else {
+        return Ok(());
+    };
+    if program_runs(program, &tab.path) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        ErrorCode::InvalidArgument,
+        format!(
+            "{:?} is not an executable program - with no -- argv the tab name is the command; pass -- <argv> to choose one",
+            tab.name
+        ),
+    ))
 }
 
 pub(super) async fn run<S: Sessions + 'static>(
@@ -32,14 +78,16 @@ pub(super) async fn run<S: Sessions + 'static>(
         Some(workspace) => daemon.known_project(&workspace).await?,
         None => naming::project_name(&path),
     };
+    let derived = argv.is_empty();
     let tab = TabSpec {
         session: naming::tool_name(&workspace, &name),
-        command: if argv.is_empty() {
+        command: if derived {
             Daemon::<S>::tool_argv(&name)
         } else {
             argv.clone()
         },
-        args_label: (!argv.is_empty()).then(|| naming::argv_hash(&argv)),
+        args_label: (!derived).then(|| naming::argv_hash(&argv)),
+        derived,
         workspace,
         name,
         path,
@@ -80,6 +128,7 @@ async fn present_or_refresh<S: Sessions + 'static>(
             .focus_or_reopen(&Target::local(tab.session.clone()))
             .await?;
     } else {
+        ensure_runs(tab)?;
         daemon
             .create_tab(
                 &Target::local(tab.workspace.clone()),
@@ -102,6 +151,7 @@ async fn open_tab<S: Sessions + 'static>(
     let Some(_creating) = daemon.tab_launcher.tabs_in_flight(&tab.session) else {
         return Ok(Reply::ok(SessionOpened::new(&tab.session, true)));
     };
+    ensure_runs(tab)?;
     let mut extra_labels = Vec::new();
     if let Some(hash) = &tab.args_label {
         extra_labels.push(("args".to_string(), hash.clone()));
@@ -180,4 +230,57 @@ pub(super) async fn remote_tab_gone<S: Sessions + 'static>(
     check_host(&host)?;
     daemon.forget_remote_tab(&host, &session);
     Ok(Reply::ok(RemoteTabGoneReply { forgot: true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn tool_dir() -> std::path::PathBuf {
+        let dir = crate::testutil::unique_dir("tab-program");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_program_on_path_runs() {
+        let dir = tool_dir();
+        let tool = dir.join("tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(program_runs_in("tool", dir.as_os_str(), &dir));
+        assert!(!program_runs_in("missing", dir.as_os_str(), &dir));
+    }
+
+    #[test]
+    fn a_non_executable_file_does_not_run() {
+        let dir = tool_dir();
+        let tool = dir.join("tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!program_runs_in("tool", dir.as_os_str(), &dir));
+        assert!(!program_runs_in(
+            tool.to_str().unwrap(),
+            dir.as_os_str(),
+            &dir
+        ));
+    }
+
+    #[test]
+    fn a_path_program_resolves_against_the_tab_directory() {
+        let dir = tool_dir();
+        let tool = dir.join("tool");
+        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(program_runs_in("./tool", dir.as_os_str(), &dir));
+        assert!(program_runs_in("tool", dir.as_os_str(), &dir));
+        let other = tool_dir();
+        assert!(!program_runs_in("./tool", other.as_os_str(), &other));
+        assert!(program_runs_in(
+            tool.to_str().unwrap(),
+            other.as_os_str(),
+            &other
+        ));
+    }
 }

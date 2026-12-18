@@ -303,7 +303,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         command.extend(attach);
         let env = env_for(session, Some(project), SessionKind::Tab);
         self.launch_window(ScreenSpawn {
-            address: project,
+            // The launch belongs to the session the window attaches to, never
+            // the workspace name: the reconciler's pending-launch guard and the
+            // DEN_LAUNCH correlator both key on it.
+            address: session,
             display: &display,
             icon,
             dir,

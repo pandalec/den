@@ -307,7 +307,7 @@ async fn tab_retries_through_transient_screen_env_not_found() {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
             workspace: None,
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )
@@ -530,7 +530,7 @@ async fn tab_tab_title_respects_the_keep_mode() {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
             workspace: None,
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )
@@ -560,7 +560,7 @@ async fn tab_tab_title_uses_the_icon_map() {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
             workspace: None,
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )
@@ -650,7 +650,7 @@ async fn tab_creates_tab_in_workspace_screen() {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
             workspace: None,
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )
@@ -679,7 +679,7 @@ async fn tab_without_screen_is_a_typed_error() {
             name: "lazygit".to_string(),
             dir: Some("/home/p/x".to_string()),
             workspace: None,
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )
@@ -702,7 +702,7 @@ async fn tab_with_explicit_workspace_uses_it_not_dir() {
             name: "yazi".to_string(),
             dir: Some("/home/p/x/docs".to_string()),
             workspace: Some(project.clone()),
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )
@@ -754,7 +754,7 @@ async fn every_label_den_writes_survives_zmx_validation() {
                 name: name.to_string(),
                 dir: Some("/home/p/x".to_string()),
                 workspace: None,
-                argv: vec![],
+                argv: vec!["sh".to_string()],
                 env: vec![],
             },
         )
@@ -778,4 +778,72 @@ async fn every_label_den_writes_survives_zmx_validation() {
             argv[at + 1]
         );
     }
+}
+
+#[tokio::test]
+async fn a_tab_whose_derived_command_is_not_a_program_is_refused() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    for name in ["rmt15-nosuch-program", "no/such/program"] {
+        let reply = ask(
+            &daemon,
+            Request::Tab {
+                name: name.to_string(),
+                dir: Some(dir.to_string()),
+                workspace: None,
+                argv: vec![],
+                env: vec![],
+            },
+        )
+        .await;
+        let Reply::Err(error) = reply else {
+            panic!("expected a refusal for {name:?}, got {reply:?}");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{name:?}");
+        assert!(
+            error.message.contains("is not an executable program"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("pass -- <argv>"),
+            "{}",
+            error.message
+        );
+    }
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "a tab whose command cannot run must not spawn"
+    );
+}
+
+#[tokio::test]
+async fn a_tab_with_explicit_argv_keeps_a_hostile_name_as_a_label() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "my tool@x".to_string(),
+            dir: Some(dir.to_string()),
+            workspace: None,
+            argv: vec!["sh".to_string(), "-c".to_string(), "sleep 60".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    let name_idx = argv
+        .iter()
+        .position(|a| *a == format!("{project}:my_tool_x"))
+        .unwrap();
+    assert_eq!(argv[name_idx + 1], "den", "gate wraps exec argv");
+    assert_eq!(argv[name_idx + 4], "sh", "exec argv[0]");
+    assert_eq!(argv[name_idx + 5], "-c", "exec argv[1]");
+    assert_eq!(argv[name_idx + 6], "sleep 60", "exec argv[2]");
 }

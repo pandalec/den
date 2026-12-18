@@ -655,7 +655,7 @@ def test_rmt_15_label_charset_hostility(run):
     run.wait_screen_id(project, timeout=30)
     if not project:
         return
-    hostile = run.open_tab("my tool@x", root)
+    hostile = run.open_tab("my tool@x", root, "sh", "-c", "sleep 60")
     run.check(
         "a tab whose name carries a space and an @ still opens",
         bool(hostile) and run.wait_listed(hostile, timeout=15),

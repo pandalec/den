@@ -47,7 +47,7 @@ async fn a_headless_daemon_opens_no_screen_and_no_tab() {
                 name: "lazygit".to_string(),
                 dir: Some("/home/p/x".to_string()),
                 workspace: None,
-                argv: vec![],
+                argv: vec!["sh".to_string()],
                 env: vec![],
             },
         )

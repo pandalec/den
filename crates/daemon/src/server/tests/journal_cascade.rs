@@ -61,6 +61,16 @@ async fn build(
     screen: Arc<CloseLog>,
     table: Vec<ZmxSession>,
 ) -> Arc<Daemon<FakeSessions>> {
+    build_with_config(dir, journal, screen, table, Config::default()).await
+}
+
+async fn build_with_config(
+    dir: &std::path::Path,
+    journal: crate::journal::Journal,
+    screen: Arc<CloseLog>,
+    table: Vec<ZmxSession>,
+    config: Config,
+) -> Arc<Daemon<FakeSessions>> {
     let registry = RegistryActor::start(journal.clone(), EventBus::default()).await;
     let spawner = Arc::new(HeldSpawner {
         calls: Mutex::new(vec![]),
@@ -83,7 +93,7 @@ async fn build(
         }),
         registry,
         ConfigSource {
-            config: Config::default(),
+            config,
             path: dir.join("den.toml"),
         },
         table,
@@ -621,5 +631,204 @@ async fn a_session_whose_launch_expired_without_binding_is_ended() {
         }),
         "once the launch grace passed without a binding, the next poll ends the session: {:?}",
         kinds(&journal)
+    );
+}
+
+const AUTOSTART_DIR: &str = "/home/p/x";
+
+fn autostart_config() -> Config {
+    let mut config = Config::default();
+    config.workspace.autostart = vec![crate::config::AutostartTab {
+        name: "editor".to_string(),
+        cmd: "sh -c 'sleep 300'".into(),
+    }];
+    config
+}
+
+async fn autostart_rig() -> (Rig, String, String) {
+    let dir = crate::testutil::unique_dir("cascade-autostart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build_with_config(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![],
+        autostart_config(),
+    )
+    .await;
+    let project = naming::project_name(std::path::Path::new(AUTOSTART_DIR));
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some(AUTOSTART_DIR.to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: None,
+            reopen: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let tab = format!("{project}:editor");
+    (
+        Rig {
+            daemon,
+            journal,
+            screen,
+        },
+        project,
+        tab,
+    )
+}
+
+fn launched_token(journal: &crate::journal::Journal, session: &str) -> crate::token::Token {
+    entries(journal)
+        .iter()
+        .find(|e| {
+            e["type"].as_str() == Some("launch_registered")
+                && e["session"].as_str() == Some(session)
+        })
+        .and_then(|e| e["token"].as_str())
+        .and_then(crate::token::Token::from_hex)
+        .unwrap_or_else(|| panic!("no launch_registered for {session}: {:?}", kinds(journal)))
+}
+
+#[tokio::test]
+async fn an_autostart_open_registers_the_launch_under_the_tab_session() {
+    let (rig, project, tab) = autostart_rig().await;
+    rig.journal.flush().await.unwrap();
+    let all = entries(&rig.journal);
+    let named = |kind: &str, name: &str| {
+        all.iter()
+            .any(|e| e["type"].as_str() == Some(kind) && e["session"].as_str() == Some(name))
+    };
+    assert!(
+        named("launch_registered", &tab),
+        "the launch is registered under the tab session: {:?}",
+        kinds(&rig.journal)
+    );
+    assert!(
+        named("session_opened", &tab),
+        "the tab session is journaled opened: {:?}",
+        kinds(&rig.journal)
+    );
+    assert!(
+        !named("launch_registered", &project),
+        "no launch is registered under the workspace name: {:?}",
+        kinds(&rig.journal)
+    );
+    assert!(
+        !named("session_opened", &project),
+        "no phantom workspace session is journaled: {:?}",
+        kinds(&rig.journal)
+    );
+    assert_eq!(
+        rig.daemon
+            .journal
+            .as_ref()
+            .unwrap()
+            .query_sessions()
+            .await
+            .unwrap(),
+        std::collections::BTreeSet::from([tab.clone()]),
+        "only the tab session is journal-expected"
+    );
+    assert!(
+        rig.daemon.registry.launch_pending(&tab).await,
+        "the tab launch is still inside its grace"
+    );
+    assert!(!rig.daemon.registry.launch_pending(&project).await);
+}
+
+#[tokio::test]
+async fn an_autostart_tab_survives_the_poll_before_zmx_lists_it() {
+    let (rig, _project, tab) = autostart_rig().await;
+    rig.daemon.set_table(vec![]).await;
+    rig.journal.flush().await.unwrap();
+    assert!(
+        !entries(&rig.journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended")
+                && e["session"].as_str() == Some(tab.as_str())
+        }),
+        "the poll before zmx lists the tab must not end it while its launch is in flight: {:?}",
+        kinds(&rig.journal)
+    );
+    rig.daemon.set_table(vec![tab_session(&tab)]).await;
+    rig.journal.flush().await.unwrap();
+    assert!(
+        !entries(&rig.journal)
+            .iter()
+            .any(|e| e["type"].as_str() == Some("session_ended")),
+        "once zmx lists the tab nothing ends it: {:?}",
+        kinds(&rig.journal)
+    );
+}
+
+#[tokio::test]
+async fn a_bound_autostart_tab_keeps_its_screen_and_is_not_ended() {
+    let (rig, project, tab) = autostart_rig().await;
+    rig.journal.flush().await.unwrap();
+    let token = launched_token(&rig.journal, &tab);
+    let wanted = rig.daemon.registry.unbound_launches().await;
+    assert!(
+        wanted.iter().any(|(t, s)| *t == token && *s == tab),
+        "the correlator offers the tab session for the marker: {wanted:?}"
+    );
+    rig.daemon
+        .registry
+        .bind_launch(token, &tab, ScreenId(7))
+        .await;
+    assert_eq!(
+        rig.daemon.registry.focus_query(&tab).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(7)),
+        "the correlator binds the window to the tab session"
+    );
+    rig.daemon.set_table(vec![tab_session(&tab)]).await;
+    rig.journal.flush().await.unwrap();
+    assert!(
+        !entries(&rig.journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended")
+                && (e["session"].as_str() == Some(tab.as_str())
+                    || e["session"].as_str() == Some(project.as_str()))
+        }),
+        "neither the tab nor a phantom workspace session is ended after the binding: {:?}",
+        kinds(&rig.journal)
+    );
+    assert!(
+        rig.screen.closes.lock().unwrap().is_empty(),
+        "the cascade never closes the drawn window: {:?}",
+        rig.screen.closes.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_hand_killed_autostart_tab_is_ended_and_its_screen_closed() {
+    let (rig, _project, tab) = autostart_rig().await;
+    rig.journal.flush().await.unwrap();
+    let token = launched_token(&rig.journal, &tab);
+    rig.daemon
+        .registry
+        .bind_launch(token, &tab, ScreenId(7))
+        .await;
+    rig.daemon.set_table(vec![tab_session(&tab)]).await;
+    *rig.daemon.sessions.gone_after_kill.lock().unwrap() = true;
+    rig.daemon.refresh_local().await.unwrap();
+    rig.journal.flush().await.unwrap();
+    assert!(
+        entries(&rig.journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended")
+                && e["session"].as_str() == Some(tab.as_str())
+        }),
+        "the hand-killed tab is ended on the next poll: {:?}",
+        kinds(&rig.journal)
+    );
+    assert_eq!(
+        rig.screen.closes.lock().unwrap().as_slice(),
+        &[ScreenId(7)],
+        "the cascade still closes the orphaned screen"
     );
 }

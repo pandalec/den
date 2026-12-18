@@ -495,7 +495,20 @@ async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
     .await;
     daemon.bind_route(&project, route).await;
 
-    let reply = routed_tab_request(&daemon, &project, &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Routed {
+            from: project.clone(),
+            request: Box::new(Request::Tab {
+                name: "lazygit".to_string(),
+                dir: Some("/home/p/x".to_string()),
+                workspace: Some(project.clone()),
+                argv: vec!["sh".to_string()],
+                env: vec![],
+            }),
+        },
+    )
+    .await;
     assert_eq!(seen.lock().unwrap().len(), 1, "the screen was asked first");
     match reply {
         Reply::Err(error) => {

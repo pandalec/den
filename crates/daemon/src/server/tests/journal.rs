@@ -275,7 +275,7 @@ async fn a_tab_spawn_emits_session_opened_before_settle() {
             name: "lazygit".to_string(),
             dir: Some(dir.to_string()),
             workspace: None,
-            argv: vec![],
+            argv: vec!["sh".to_string()],
             env: vec![],
         },
     )

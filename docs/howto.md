@@ -59,6 +59,10 @@ den tab shell         # your $SHELL
 den tab build ~/Git/foo -- cargo build     # custom argv, tab named "build"
 ```
 
+The name without `-- argv` must be a program on PATH (`shell` is your
+$SHELL); den refuses a name it cannot run instead of opening a tab that
+never appears - pass `-- argv` to choose the command under a label name.
+
 With `-- argv`, the tab runs that command under the given name. Say you call
 `den tab build ... -- <different argv>` again. Then den kills the running
 `build` session and starts the new command. Whatever ran in the old one is

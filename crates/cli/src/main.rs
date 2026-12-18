@@ -34,7 +34,9 @@ enum Command {
     },
     /// Print a tracked session environment variable
     Env { session: String, key: String },
-    /// Open a session as a tab on the workspace screen (alias: den tool, deprecated)
+    /// Open a session as a tab on the workspace screen (alias: den tool, deprecated).
+    /// With no `-- argv` the tab name is the command (a program on PATH, or
+    /// `shell` for $SHELL); with `-- argv` the name is only the tab's label.
     #[command(alias = "tool")]
     Tab {
         name: String,
