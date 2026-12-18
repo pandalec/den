@@ -146,7 +146,20 @@ def test_rmt_05_open_modes(run):
         marker,
     )
     reopened = run.local.den("open", "--reopen", "--mode", "ssh", f"{run.cfg.remote}:{directory}")
-    time.sleep(2)
+    run.local.wait(
+        lambda: not any(
+            row.get("mode")
+            for row in run.local.den_list()
+            if row.get("name", "").endswith(marker)
+        ),
+        timeout=15,
+    )
+    host_back = run.host.wait(
+        lambda: any(
+            row.get("name", "").endswith(marker) for row in run.host.den_list()
+        ),
+        timeout=15,
+    )
     modes = {
         row.get("mode")
         for row in run.local.den_list()
@@ -154,11 +167,25 @@ def test_rmt_05_open_modes(run):
     }
     run.check(
         "--reopen leaves one mode in effect",
-        reopened.code == 0 and not modes,
-        f"modes {modes}; reopen said: {reopened.text[:300]}",
+        reopened.code == 0 and not modes and host_back,
+        f"modes {modes}; host row back: {host_back}; reopen said: {reopened.text[:300]}",
     )
-    run.kill_started()
-    run.host.shell(f"den kill --workspace --force '{marker}'")
+    for _ in range(3):
+        run.kill_started()
+        local_gone = run.local.wait(
+            lambda: not any(
+                row.get("name", "").endswith(marker) for row in run.local.den_list()
+            ),
+            timeout=10,
+        )
+        host_gone = run.host.wait(
+            lambda: not any(
+                row.get("name", "").endswith(marker) for row in run.host.den_list()
+            ),
+            timeout=10,
+        )
+        if local_gone and host_gone:
+            break
     run.close_screens()
 
 
