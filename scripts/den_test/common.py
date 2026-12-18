@@ -1,7 +1,7 @@
 """Shared machinery for the DEN-STD-001 cases: machines, den, results, report.
 
 One case is one pytest test in `cases/`. A failing case stops at its first
-failure, so a wedged surface cannot be waited out: the first FAIL raises and
+failure, so a wedged screen cannot be waited out: the first FAIL raises and
 `run.py` moves on to the next case.
 """
 
@@ -36,7 +36,7 @@ def runtime_dir() -> str:
 
 
 def session_name(line: str) -> str:
-    """The session named by an `open`/`tool` reply, either form of it."""
+    """The session named by an `open`/`tab` reply, either form of it."""
     if line.startswith("opened "):
         return line.split()[1]
     if line.endswith(" already open"):
@@ -44,17 +44,17 @@ def session_name(line: str) -> str:
     return ""
 
 
-def token_windows(machine) -> dict[int, str]:
-    """Windows still wearing den's correlation token: their tab never drew."""
+def token_screens(machine) -> dict[int, str]:
+    """Screens still wearing den's correlation token: their tab never drew."""
     return {
         window["id"]: (window.get("title") or "")
-        for window in machine.windows()
+        for window in machine.screens()
         if (window.get("title") or "").startswith("den:")
     }
 
 
 def close_confirmation(machine) -> bool:
-    """Whether ghostty asks before closing a surface with a running process."""
+    """Whether ghostty asks before closing a screen with a running process."""
     proc = machine.shell("ghostty +show-config 2>/dev/null | grep -m1 '^confirm-close-surface'")
     return proc.out.strip().endswith("true")
 
@@ -89,10 +89,9 @@ def deaf_sockets(machine) -> list[str]:
     return [path for path in files if path not in listening]
 
 
-SHOT_TOOL = "grim"
-OCR_TOOL = "tesseract"
-# Text a green screen never shows. Anything else a case expects to read is its
-# own business, and a case says so with `run.expect_errors()`.
+SHOT_PROGRAM = "grim"
+OCR_PROGRAM = "tesseract"
+# OCR text carrying one of these marks fails a step unless the case expected errors.
 ERROR_MARKS = (
     "panic",
     "Traceback (most recent call last)",
@@ -104,7 +103,7 @@ ERROR_MARKS = (
 _TOOLS: dict[str, bool] = {}
 
 
-def have_tool(name: str) -> bool:
+def have_program(name: str) -> bool:
     if name not in _TOOLS:
         _TOOLS[name] = Local().has(name)
     return _TOOLS[name]
@@ -112,7 +111,7 @@ def have_tool(name: str) -> bool:
 
 def ocr(path: Path) -> list[str]:
     """The text a screenshot shows, one stripped line each."""
-    proc = Local().run([OCR_TOOL, str(path), "stdout", "--psm", "6"])
+    proc = Local().run([OCR_PROGRAM, str(path), "stdout", "--psm", "6"])
     if proc.code != 0:
         return []
     return [line.strip() for line in proc.out.splitlines() if line.strip()]
@@ -140,7 +139,7 @@ def wrapper_pids(machine) -> list[int]:
 
 
 def ensure_anchor(machine) -> set[int] | None:
-    """ghostty quits with its last window, so the pass keeps one window of its own.
+    """ghostty quits with its last screen, so the pass keeps one screen of its own.
 
     Returns the ids it put up, an empty set when ghostty would not start, and
     None when ghostty was already running.
@@ -150,8 +149,8 @@ def ensure_anchor(machine) -> set[int] | None:
     machine.run(["niri", "msg", "action", "spawn", "--", "ghostty"])
     if not machine.wait(lambda: bool(machine.shell("pgrep -x ghostty").out.strip()), timeout=20):
         return set()
-    machine.wait(lambda: bool(machine.windows()), timeout=20)
-    return {window["id"] for window in machine.windows()}
+    machine.wait(lambda: bool(machine.screens()), timeout=20)
+    return {window["id"] for window in machine.screens()}
 
 
 def config_file(name: str) -> Path:
@@ -241,18 +240,18 @@ class Machine:
     def has(self, program: str) -> bool:
         return self.run(["bash", "-c", f"command -v {program}"]).code == 0
 
-    def windows(self) -> list[dict]:
+    def screens(self) -> list[dict]:
         proc = self.run(["niri", "msg", "--json", "windows"])
         try:
             return json.loads(proc.out)
         except json.JSONDecodeError:
             return []
 
-    def window_count(self) -> int:
-        return len(self.windows())
+    def screen_count(self) -> int:
+        return len(self.screens())
 
     def focused_title(self) -> str:
-        for window in self.windows():
+        for window in self.screens():
             if window.get("is_focused"):
                 return window.get("title") or ""
         return ""
@@ -325,7 +324,6 @@ class Ssh(Machine):
         command = shlex.join(argv)
         if remote_env:
             command = f"{remote_env} {command}"
-        # The env a graphical command needs there is the same shape as here.
         command = (
             f"export XDG_RUNTIME_DIR=\"{runtime_dir()}\" "
             f"WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-1}}\"; "
@@ -349,7 +347,7 @@ class Config:
     band: str = "pytest"
     baseline_sessions: set[str] = field(default_factory=set)
     baseline_host_sessions: set[str] = field(default_factory=set)
-    baseline_windows: set[int] = field(default_factory=set)
+    baseline_screens: set[int] = field(default_factory=set)
     pristine: dict[str, str | None] = field(default_factory=dict)
 
     def capture(self) -> None:
@@ -358,7 +356,7 @@ class Config:
         self.baseline_sessions = {row.get("name", "") for row in Local().den_list()}
         if self.remote:
             self.baseline_host_sessions = {row.get("name", "") for row in self.host.den_list()}
-        self.baseline_windows = {window["id"] for window in Local().windows()}
+        self.baseline_screens = {window["id"] for window in Local().screens()}
         self.pristine = {
             str(path): (path.read_text() if path.exists() else None)
             for path in (config_file("den.toml"), config_file("hosts.toml"))
@@ -454,15 +452,15 @@ class Run:
         path = self.cfg.shots / self.case / f"{stem}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.unlink(missing_ok=True)
-        for tool, why in ((SHOT_TOOL, "grim"), (OCR_TOOL, "tesseract")):
-            if have_tool(tool):
+        for program, why in ((SHOT_PROGRAM, "grim"), (OCR_PROGRAM, "tesseract")):
+            if have_program(program):
                 continue
             self.results.append(
                 Result(self.case, FAIL, f"no screenshot: {why} is not installed", self.steps)
             )
             self.status = FAIL
             raise CaseFailed(why)
-        self.local.run([SHOT_TOOL, str(path)])
+        self.local.run([SHOT_PROGRAM, str(path)])
         width, height = png_size(path)
         if not width or not height:
             self.results.append(
@@ -503,11 +501,11 @@ class Run:
         self._record(SKIP, f"mode: {note}")
 
     def stray_titles(self) -> str:
-        tokens = token_windows(self.local)
+        tokens = token_screens(self.local)
         if not tokens:
             return ""
         listed = ", ".join(f"{ident} {title}" for ident, title in sorted(tokens.items()))
-        return f" [tabs that never drew: {listed}]"
+        return f" [screens that never drew: {listed}]"
 
     def check(self, label: str, condition, detail: str = "", errors_ok: bool = False) -> bool:
         self.step()
@@ -533,9 +531,8 @@ class Run:
         self._record(FAIL, f"{label}: exit {proc.code}, want {want}: {proc.first()}{self.stray_titles()}")
         return False
 
-    # -- sessions -------------------------------------------------------
-    def project_dir(self, name: str) -> Path:
-        path = self.cfg.work(self.case) / "proj" / name
+    def workspace_dir(self, name: str) -> Path:
+        path = self.cfg.work(self.case) / "ws" / name
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -545,20 +542,20 @@ class Run:
     def wait_listed(self, name: str, timeout: float = 15) -> bool:
         return bool(self.local.wait(lambda: self.is_listed(name), timeout=timeout))
 
-    def is_drawn(self, name: str) -> bool:
+    def is_shown(self, name: str) -> bool:
         return any(
             row.get("name") == name and row.get("window_alive") for row in self.local.den_list()
         )
 
-    def wait_drawn(self, name: str, timeout: float = 15) -> bool:
-        return bool(self.local.wait(lambda: self.is_drawn(name), timeout=timeout))
+    def wait_shown(self, name: str, timeout: float = 15) -> bool:
+        return bool(self.local.wait(lambda: self.is_shown(name), timeout=timeout))
 
-    def wait_surface(self, name: str, timeout: float = 10) -> bool:
-        def has_surface() -> bool:
+    def wait_screen_id(self, name: str, timeout: float = 10) -> bool:
+        def has_screen_id() -> bool:
             proc = self.local.run(["zmx", "print-env", name, "GHOSTTY_SURFACE_ID"])
             return bool(proc.out.strip())
 
-        return bool(self.local.wait(has_surface, timeout=timeout))
+        return bool(self.local.wait(has_screen_id, timeout=timeout))
 
     def spawn_detached(self, command: str) -> str:
         """Start a command that may not return on its own; returns its pid."""
@@ -598,7 +595,7 @@ class Run:
                 self.local.run(["kill", pid])
         return out.read_text().splitlines()[:lines] if out.exists() else []
 
-    def stream_until(self, command: str, marker: str, window: float = 10) -> str:
+    def stream_until(self, command: str, marker: str, span: float = 10) -> str:
         """The output of an interactive command up to `marker`, then stop it.
 
         A tab command never returns on its own, so a case that wants to read
@@ -610,14 +607,14 @@ class Run:
         pidfile.unlink(missing_ok=True)
         self.local.shell(f"{{ {command} > {out} 2>&1 & echo $! > {pidfile}; }}")
         self.local.wait(
-            lambda: out.exists() and marker in out.read_text(errors="replace"), timeout=window
+            lambda: out.exists() and marker in out.read_text(errors="replace"), timeout=span
         )
         text = out.read_text(errors="replace") if out.exists() else ""
         if pidfile.exists() and (pid := pidfile.read_text().strip()):
             self.local.run(["kill", pid])
         return text
 
-    def open_project(self, path: Path, *extra: str) -> str:
+    def open_workspace(self, path: Path, *extra: str) -> str:
         proc = self.local.den("open", str(path), *extra)
         name = ""
         for line in proc.text.splitlines():
@@ -631,8 +628,8 @@ class Run:
                     name = row["name"]
         return name
 
-    def open_remote_project(self, path: str, *extra: str) -> str:
-        """`den open <host>:<path>` here; returns the host's project name."""
+    def open_remote_workspace(self, path: str, *extra: str) -> str:
+        """`den open <host>:<path>` here; returns the host's workspace name."""
         remote = self.cfg.remote or ""
         proc = self.local.den("open", f"{remote}:{path}", *extra)
         for line in proc.text.splitlines():
@@ -657,7 +654,7 @@ class Run:
             self.local.den("config", "reload")
 
     def close_focused(self) -> bool:
-        for window in self.local.windows():
+        for window in self.local.screens():
             if window.get("is_focused"):
                 self.local.run(["niri", "msg", "action", "close-window", "--id", str(window["id"])])
                 return True
@@ -720,8 +717,8 @@ class Run:
             time.sleep(0.5)
         return host.den("daemon", "status").code == 0
 
-    def open_tool(self, tool: str, path: Path, *argv: str) -> str:
-        proc = self.local.den("tool", tool, str(path), *(["--", *argv] if argv else []))
+    def open_tab(self, tab: str, path: Path, *argv: str) -> str:
+        proc = self.local.den("tab", tab, str(path), *(["--", *argv] if argv else []))
         for line in proc.text.splitlines():
             if session_name(line):
                 return session_name(line)
@@ -732,58 +729,57 @@ class Run:
         for row in self.local.den_list():
             name = row.get("name") or ""
             if name and name not in self.start_state.get("sessions", set()):
-                self.local.den("kill", "--project", "--force", name)
+                self.local.den("kill", "--workspace", "--force", name)
         if self.cfg.remote:
             for row in self.host.den_list():
                 name = row.get("name") or ""
                 if name and name not in self.cfg.baseline_host_sessions:
-                    self.host.den("kill", "--project", "--force", name)
+                    self.host.den("kill", "--workspace", "--force", name)
 
-    def kill_project(self, name: str) -> None:
+    def kill_workspace(self, name: str) -> None:
         if not name:
             return
         for _ in range(3):
-            self.local.den("kill", "--project", "--force", name)
+            self.local.den("kill", "--workspace", "--force", name)
             if self.local.wait(lambda: not self.session_names(name), timeout=5):
                 return
 
-    def close_tabs(self) -> int:
-        """Close every window this case put on screen."""
-        mine = {int(ident) for ident in self.start_state.get("windows", set())}
+    def close_screens(self) -> int:
+        """Close every screen this case put up."""
+        mine = {int(ident) for ident in self.start_state.get("screens", set())}
         closed = 0
-        for window in self.local.windows():
+        for window in self.local.screens():
             if window["id"] not in mine:
                 self.local.run(
                     ["niri", "msg", "action", "close-window", "--id", str(window["id"])])
                 closed += 1
-        if closed and not self.local.wait(lambda: not self.extra_windows(mine), timeout=15):
+        if closed and not self.local.wait(lambda: not self.extra_screens(mine), timeout=15):
             self.restart_terminal()
         return closed
 
-    def extra_windows(self, mine: set[int] | None = None) -> list[str]:
+    def extra_screens(self, mine: set[int] | None = None) -> list[str]:
         mine = mine if mine is not None else {
-            int(ident) for ident in self.start_state.get("windows", set())
+            int(ident) for ident in self.start_state.get("screens", set())
         }
-        return [str(window["id"]) for window in self.local.windows() if window["id"] not in mine]
+        return [str(window["id"]) for window in self.local.screens() if window["id"] not in mine]
 
     def restart_terminal(self) -> None:
-        """Start ghostty again: a burst of surfaces wedges it, closes stop taking effect."""
+        """Start ghostty again: a burst of screens wedges it, closes stop taking effect."""
         self.local.run(["pkill", "-x", "ghostty"])
         self.local.wait(lambda: not self.local.shell("pgrep -x ghostty").out.strip(), timeout=10)
         started = ensure_anchor(self.local)
         if not started:
             return
-        self.cfg.baseline_windows |= started
-        self.start_state["windows"] = {str(ident) for ident in started}
+        self.cfg.baseline_screens |= started
+        self.start_state["screens"] = {str(ident) for ident in started}
 
-    def session_names(self, project: str) -> list[str]:
+    def session_names(self, workspace: str) -> list[str]:
         return [
             row["name"]
             for row in self.local.den_list()
-            if row.get("name") == project or row.get("name", "").startswith(project + ":")
+            if row.get("name") == workspace or row.get("name", "").startswith(workspace + ":")
         ]
 
-    # -- daemon ---------------------------------------------------------
     def dend_stop(self) -> bool:
         self.local.run(["systemctl", "--user", "stop", "den"])
         for _ in range(20):
@@ -813,14 +809,14 @@ class Run:
     def state(self) -> dict[str, set[str]]:
         """What this case would have to clean up: leftovers the pass started without."""
         local = self.local
-        windows = {str(window["id"]) for window in local.windows()}
+        screens = {str(window["id"]) for window in local.screens()}
         sessions = {row.get("name") or "" for row in local.den_list()}
         return {
             "sessions": sessions - self.cfg.baseline_sessions,
-            "windows": windows - {str(w) for w in self.cfg.baseline_windows},
+            "screens": screens - {str(w) for w in self.cfg.baseline_screens},
             "orphan watchers": {str(pid) for pid in orphan_watchers(local)},
-            "tabs that never drew": {
-                f"{ident} {title}" for ident, title in token_windows(local).items()
+            "screens that never drew": {
+                f"{ident} {title}" for ident, title in token_screens(local).items()
             },
             "attach wrappers": {str(pid) for pid in wrapper_pids(local)},
             "sockets without a listener": set(deaf_sockets(local)),
@@ -847,8 +843,8 @@ class Run:
                     if name and name not in self.cfg.baseline_host_sessions:
                         self.host.den("kill", name)
             time.sleep(0.5)
-        for window in self.local.windows():
-            if window["id"] not in self.cfg.baseline_windows:
+        for window in self.local.screens():
+            if window["id"] not in self.cfg.baseline_screens:
                 self.local.run(
                     ["niri", "msg", "action", "close-window", "--id", str(window["id"])])
         for pid in orphan_watchers(self.local) + wrapper_pids(self.local):
@@ -862,7 +858,7 @@ class Run:
             return
         if not started:
             self.fail(f"{self.local.name}: ghostty is not running and did not start")
-        self.cfg.baseline_windows |= started
+        self.cfg.baseline_screens |= started
 
     def reset(self) -> None:
         """Start the case from a machine the pass would recognise."""

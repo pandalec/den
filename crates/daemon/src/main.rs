@@ -1,8 +1,8 @@
 use den_daemon::actor::RegistryActor;
 use den_daemon::bus::EventBus;
 use den_daemon::config::Config;
-use den_daemon::coupler::Coupler;
 use den_daemon::hosts::{Hosts, hosts_path};
+use den_daemon::screen::Screen;
 use den_daemon::server::{Daemon, serve};
 use den_daemon::sessions::{Sessions, ZmxCli};
 use den_daemon::ssh::SshTransport;
@@ -43,14 +43,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     if socket.exists() && UnixStream::connect(&socket).is_ok() {
         return Err(format!(
-            "socket {} answers - another dend is running; refusing takeover",
+            "socket {} answers - another dend is running; refusing to claim it",
             socket.display()
         )
         .into());
     }
 
-    let coupler: Arc<dyn Coupler> =
-        den_daemon::coupler::for_backend(config.wm.backend).map_err(|e| format!("coupler: {e}"))?;
+    let screen: Arc<dyn Screen> =
+        den_daemon::screen::for_backend(config.wm.backend).map_err(|e| format!("screen: {e}"))?;
 
     let bus = EventBus::default();
     let registry = RegistryActor::start(state_path(), bus.clone()).await;
@@ -62,7 +62,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let (host_tx, host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
 
-    match coupler.snapshot().await {
+    match screen.snapshot().await {
         Ok(windows) => registry.reconcile(windows).await,
         Err(e) => {
             tracing::warn!("no compositor snapshot: {e}; reconnect loop will reconcile");
@@ -72,7 +72,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sessions: Arc<ZmxCli> = Arc::new(ZmxCli);
     let initial = sessions.list().await.unwrap_or_default();
     let daemon: Arc<Daemon<ZmxCli>> = Arc::new(Daemon::new(
-        coupler.clone(),
+        screen.clone(),
         sessions.clone(),
         registry.clone(),
         den_daemon::server::ConfigSource {
@@ -90,14 +90,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     ));
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
-    let coupler_for_loop = coupler.clone();
+    let screen_for_loop = screen.clone();
     tokio::spawn(async move {
-        let _ = coupler_for_loop.event_loop(event_tx).await;
+        let _ = screen_for_loop.event_loop(event_tx).await;
     });
     let registry_for_events = registry.clone();
     tokio::spawn(async move {
         while let Some(event) = event_rx.recv().await {
-            registry_for_events.wm_event(event).await;
+            registry_for_events.screen_event(event).await;
         }
     });
 
@@ -185,7 +185,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(
         "dend serving {} (backend {})",
         socket.display(),
-        coupler.backend()
+        screen.backend()
     );
     serve(socket, daemon).await?;
     Ok(())

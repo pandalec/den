@@ -1,11 +1,11 @@
 use crate::actor::RegistryActor;
 use crate::bus::EventBus;
 use crate::config::Config;
-use crate::coupler::Coupler;
 use crate::env::{env_args, env_for};
 use crate::hosts::Hosts;
 use crate::naming;
-use crate::registry::{FocusDecision, WindowId};
+use crate::registry::{FocusDecision, ScreenId};
+use crate::screen::Screen;
 use crate::sessions::{Sessions, ZmxSession, ensure_socket_parents, zmx_attach_argv};
 use crate::ssh::{RemoteError, SshTransport, ssh_attach_argv};
 use crate::status::{StatusTracker, ZmxIpcTailSpawner};
@@ -128,7 +128,7 @@ impl Tables {
 }
 
 pub struct Daemon<S: Sessions> {
-    coupler: Arc<dyn Coupler>,
+    screen: Arc<dyn Screen>,
     sessions: Arc<S>,
     registry: RegistryActor,
     /// Swapped whole on `config-reload`; readers keep the snapshot they took.
@@ -142,11 +142,11 @@ pub struct Daemon<S: Sessions> {
     pub status: StatusTracker,
     /// This machine's clipboard and the tabs' forwards (see `clipboard`).
     pub clipboard: clipboard::ClipboardBridge,
-    /// Mounts kept alive for `den path` without a session.
+    /// Mounts kept alive for `den mount` without a session.
     mount_leases: mount_leases::MountLeases,
     /// The terminal's tab slot, and the names whose tab is being created.
     tab_launcher: tab_launcher::TabLauncher,
-    /// Automatic restores: one worker, one restore per project.
+    /// Automatic restores: one worker, one restore per workspace.
     restores: restore_queue::RestoreQueue,
     /// The screens at both ends of every route (see `route_book`).
     session_routes: route_book::RouteBook,
@@ -190,21 +190,21 @@ struct ProjectSpawn<'a> {
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
-    /// Whether this machine has a screen to put windows and tabs on.
+    /// Whether this machine has a screen to draw on.
     pub(super) fn can_draw(&self) -> bool {
-        self.coupler.backend() != "none"
+        self.screen.backend() != "none"
     }
 
-    /// Whether `session`'s window is open. A host without a screen never
+    /// Whether `session`'s screen is open. A host without a screen never
     /// knows: `None`, never `false`, which reads as "closed, re-attach it".
-    pub(super) async fn window_alive(&self, session: &str) -> Option<bool> {
+    pub(super) async fn screen_alive(&self, session: &str) -> Option<bool> {
         if !self.can_draw() {
             return None;
         }
         self.registry.alive_query(session).await
     }
 
-    /// Liveness of every registered session's window; empty when this machine
+    /// Liveness of every registered session's screen; empty when this machine
     /// cannot tell, so every listing reports it as unknown instead of closed.
     pub(super) async fn alive_all(&self) -> std::collections::HashMap<String, bool> {
         if !self.can_draw() {
@@ -214,7 +214,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub fn new(
-        coupler: Arc<dyn Coupler>,
+        screen: Arc<dyn Screen>,
         sessions: Arc<S>,
         registry: RegistryActor,
         config: ConfigSource,
@@ -228,7 +228,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             path: config_path,
         } = config;
         Self {
-            coupler,
+            screen,
             sessions,
             registry,
             config: std::sync::RwLock::new(Arc::new(config)),
@@ -474,7 +474,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let tools: Vec<String> = table
             .iter()
-            .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool)
+            .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab)
             .map(|s| s.name.clone())
             .collect();
         self.status.update_table(tools).await;

@@ -3,7 +3,7 @@ use crate::server::*;
 use crate::testutil::*;
 
 #[tokio::test]
-async fn ssh_to_a_registered_host_that_runs_den_offers_its_projects() {
+async fn ssh_to_a_registered_host_that_runs_den_offers_its_workspaces() {
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     let reply = ask(
         &daemon,
@@ -83,7 +83,7 @@ async fn a_peer_ahead_of_us_says_which_protocols_and_what_it_can_still_do() {
 async fn ssh_to_a_registered_host_without_den_stays_a_plain_shell() {
     // No answer to `ping --json`: the host has no den (or none this machine
     // can drive), so nothing may run `den` there - that is the raw
-    // `env: ...: No such file or directory` in a window.
+    // `env: ...: No such file or directory` in a screen.
     let daemon = remote_daemon(vec![]).await;
     let reply = ask(
         &daemon,
@@ -157,7 +157,7 @@ async fn ssh_creates_session_with_labels_and_env() {
 }
 
 #[tokio::test]
-async fn ssh_to_a_den_host_offers_its_projects_and_nothing_else() {
+async fn ssh_to_a_den_host_offers_its_workspaces_and_nothing_else() {
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     put_host_table(
         &daemon,
@@ -191,9 +191,9 @@ async fn ssh_to_a_den_host_offers_its_projects_and_nothing_else() {
 }
 
 #[tokio::test]
-async fn ssh_to_a_host_never_polled_still_offers_its_projects() {
+async fn ssh_to_a_host_never_polled_still_offers_its_workspaces() {
     // `den ssh` right after `den host add` beats the poller's first pass; a
-    // table with no entry for the host is "not known yet", not "no projects".
+    // table with no entry for the host is "not known yet", not "no workspaces".
     let daemon = remote_daemon(vec![
         ("ping --json", ok_output(&ping_json(true))),
         (
@@ -254,7 +254,7 @@ async fn ssh_to_an_unregistered_host_attaches_in_the_callers_terminal() {
     assert!(hint.contains("den open otherhost:<path>"), "{hint}");
     assert!(
         daemon.sessions.launches.lock().unwrap().is_empty(),
-        "the terminal takes it, no window"
+        "the terminal takes it, no screen"
     );
 }
 
@@ -281,7 +281,7 @@ async fn ssh_to_an_unregistered_host_attaches_an_existing_shell_without_a_comman
 }
 
 #[tokio::test]
-async fn ssh_to_an_unregistered_host_opens_a_window_without_a_terminal() {
+async fn ssh_to_an_unregistered_host_opens_a_screen_without_a_terminal() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     let Reply::Ok(value) = ask(
         &daemon,
@@ -301,7 +301,7 @@ async fn ssh_to_an_unregistered_host_opens_a_window_without_a_terminal() {
 }
 
 #[tokio::test]
-async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_asked() {
+async fn ssh_falls_back_to_the_plain_session_without_den_or_workspaces_or_when_asked() {
     // No den on the host (the probe command fails).
     let daemon = remote_daemon(vec![("ping --json", fail_output("den: not found"))]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
@@ -316,7 +316,7 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_ask
         !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
         "{reply:?}"
     );
-    // den, but no projects to pick from: a shell that keeps its route.
+    // den, but no workspaces to pick from: a shell that keeps its route.
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     let Reply::Ok(value) = ask(&daemon, req(false)).await else {
         panic!("ssh failed");
@@ -335,7 +335,7 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_projects_or_when_ask
 }
 
 #[tokio::test]
-async fn ssh_to_a_host_without_a_compositor_offers_its_projects() {
+async fn ssh_to_a_host_without_a_compositor_offers_its_workspaces() {
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(false)))]).await;
     put_host_table(
         &daemon,

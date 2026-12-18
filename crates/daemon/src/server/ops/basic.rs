@@ -31,7 +31,7 @@ pub(super) async fn send<S: Sessions + 'static>(
 pub(super) async fn capture<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     session: String,
-    screen: bool,
+    visible: bool,
     format: CaptureFormat,
 ) -> Result<Reply, ApiError> {
     let target = daemon.resolve(&session).await?;
@@ -39,14 +39,14 @@ pub(super) async fn capture<S: Sessions + 'static>(
         None => {
             daemon
                 .sessions
-                .capture(&target.session, screen, format)
+                .capture(&target.session, visible, format)
                 .await?
         }
         Some(host) => {
             daemon
                 .host_state
                 .remotes
-                .capture(host, &target.session, screen, format)
+                .capture(host, &target.session, visible, format)
                 .await?
         }
     };

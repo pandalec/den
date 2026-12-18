@@ -1,4 +1,4 @@
-//! `den kill`: end sessions here or on their host, and forget their windows.
+//! `den kill`: end sessions here or on their host, and forget their screens.
 
 use super::super::*;
 use den_protocol::reply::KillReply;
@@ -6,24 +6,24 @@ use den_protocol::reply::KillReply;
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     sessions: Vec<String>,
-    project: bool,
+    workspace: bool,
 ) -> Result<Reply, ApiError> {
     let mut targets = Vec::new();
     for session in &sessions {
         match daemon.resolve(session).await {
             Ok(target) => targets.push(target),
-            Err(e) if project => match daemon.tools_only_project(session).await {
+            Err(e) if workspace => match daemon.tools_only_project(session).await {
                 Some(target) => targets.push(target),
                 None => return Err(e),
             },
             Err(e) => return Err(e),
         }
     }
-    // The window registry is keyed by project; a project whose
-    // tabs are all tools has no zmx session of its own, so it is
+    // The screen registry is keyed by workspace; a workspace whose
+    // members are all tabs has no zmx session of its own, so it is
     // not among the expanded targets. Its entry goes too.
     let roots = targets.clone();
-    if project {
+    if workspace {
         targets = daemon.expand_projects(&targets).await;
     }
     let mut local: Vec<String> = Vec::new();
@@ -50,7 +50,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     for target in &targets {
         daemon.registry.drop_session(&target.address()).await;
     }
-    if project {
+    if workspace {
         for root in &roots {
             daemon.registry.drop_session(&root.address()).await;
         }

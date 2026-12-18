@@ -19,13 +19,13 @@ pub struct Capabilities(pub u32);
 impl Capabilities {
     pub const DRAW: Self = Self(1 << 0);
     pub const ZMX: Self = Self(1 << 1);
-    pub const TOOLS: Self = Self(1 << 2);
+    pub const TABS: Self = Self(1 << 2);
     pub const USER_SESSION: Self = Self(1 << 3);
 
     const NAMED: [(Self, &'static str); 4] = [
         (Self::DRAW, "draw"),
         (Self::ZMX, "zmx"),
-        (Self::TOOLS, "tools"),
+        (Self::TABS, "tabs"),
         (Self::USER_SESSION, "user-session"),
     ];
 
@@ -73,30 +73,32 @@ pub enum Request {
         /// How to reach a remote directory when the config leaves it open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::config::HostMode>,
-        /// End the project's sessions and open it again in the requested
-        /// mode. Without it den refuses to switch a running project.
+        /// End the workspace's sessions and open it again in the requested
+        /// mode. Without it den refuses to switch a running workspace.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reopen: bool,
     },
     /// Mount a remote directory here and print the mountpoint (for
-    /// `cd $(den path server:~/Git/x)`). Keeps the mount for a while.
-    MountPath {
+    /// `cd $(den mount server:~/Git/x)`). Keeps the mount for a while.
+    #[serde(rename = "mount", alias = "mount-path")]
+    Mount {
         target: String,
     },
     Env {
         session: String,
         key: String,
     },
-    Tool {
+    #[serde(rename = "tool")]
+    Tab {
         name: String,
-        /// Start directory of the tool. Also names the project unless
-        /// `project` is given.
+        /// Start directory of the tab. Also names the workspace unless
+        /// `workspace` is given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
-        /// The project this tool is a tab of, when the caller already knows
+        /// The workspace this tab belongs to, when the caller already knows
         /// it (its `DEN_PROJECT`). Routing hint: the daemon re-validates it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
+        workspace: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         argv: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -110,7 +112,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         plain: bool,
         /// Attach the shell in the caller's own terminal instead of opening a
-        /// window. The caller decides: only it knows whether it has one.
+        /// screen. The caller decides: only it knows whether it has one.
         #[serde(default)]
         attach: bool,
     },
@@ -123,7 +125,7 @@ pub enum Request {
     AttachSession {
         session: String,
         /// Display route (a unix socket path) of the client this attach
-        /// comes from; bound to the session so window actions go there.
+        /// comes from; bound to the session so screen actions go there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         route: Option<String>,
         /// Name of the client machine (its hostname), shown as where the
@@ -131,53 +133,56 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
     },
-    /// The ssh argv one tab of a remote project runs (`den remote-attach`
-    /// asks for it on every (re)connect). Registers the tab's local surface.
+    /// The ssh argv one tab of a remote workspace runs (`den remote-attach`
+    /// asks for it on every (re)connect). Registers the tab's local screen.
     RemoteArgv {
         host: String,
         session: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        surface: Option<String>,
-        /// The wrapper's own pid, so a take-over can close its tab.
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "surface")]
+        screen: Option<String>,
+        /// The wrapper's own pid, so a claim can close its tab.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pid: Option<u32>,
     },
-    /// The tab of a remote session ended; forget its surface.
+    /// The tab of a remote session ended; forget its screen.
     RemoteTabGone {
         host: String,
         session: String,
     },
     /// A request made from inside session `from` (its `DEN_SESSION`). When
-    /// that session was attached from a client screen, window actions
-    /// (open, tool, focus) are drawn there; otherwise it is `request`.
+    /// that session was attached from a client screen, screen actions
+    /// (open, tab, focus) are drawn there; otherwise it is `request`.
     Routed {
         from: String,
         request: Box<Request>,
     },
-    /// Close this machine's own window of a project: another screen takes
-    /// it over (`den claim`, run on the host over ssh).
+    /// Close this machine's own screen of a workspace: another screen
+    /// claimed it (`den claim`, run on the host over ssh).
     Claim {
-        project: String,
+        #[serde(rename = "project")]
+        workspace: String,
     },
-    /// Open a project of a registered den host: the calling terminal (when
-    /// it has a surface) becomes the master tab, the rest open as tabs.
-    OpenRemoteProject {
+    /// Open a workspace of a registered den host: the calling terminal (when
+    /// it has a screen) becomes the master tab, the rest open as tabs.
+    #[serde(rename = "open-remote-project")]
+    OpenRemoteWorkspace {
         host: String,
-        project: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        surface: Option<String>,
+        #[serde(rename = "project")]
+        workspace: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "surface")]
+        screen: Option<String>,
     },
     Attach {
         session: String,
     },
     Restore {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        project: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
+        workspace: Option<String>,
     },
     Kill {
         sessions: Vec<String>,
-        #[serde(default)]
-        project: bool,
+        #[serde(default, rename = "project")]
+        workspace: bool,
         #[serde(default)]
         force: bool,
     },
@@ -212,8 +217,8 @@ pub enum Request {
     },
     Capture {
         session: String,
-        #[serde(default)]
-        screen: bool,
+        #[serde(default, rename = "visible", alias = "screen")]
+        visible: bool,
         #[serde(default)]
         format: CaptureFormat,
     },
@@ -222,7 +227,7 @@ pub enum Request {
         since: Option<u64>,
     },
     /// An image from the clipboard of the machine that views a session
-    /// here, base64: written to this machine's clipboard so a tool that runs
+    /// here, base64: written to this machine's clipboard so a tab that runs
     /// here finds it when it pastes. Sent over the tab's own forward.
     Clipboard {
         mime: String,
@@ -235,7 +240,7 @@ pub enum Request {
 /// What a host may ask of the machine whose screen it is drawn on, through
 /// the reverse route socket. A type of its own, not a subset check on
 /// [`Request`]: whatever is not listed here cannot be said. Names only -
-/// never a command line, a surface id or a host (the local dend knows the
+/// never a command line, a screen id or a host (the local dend knows the
 /// host from which socket the request came in on). Two payloads are not
 /// names, and both are bounded before use: a status (display text, cleaned
 /// and cut the way `den status` shows it) and a clipboard image (an
@@ -243,28 +248,37 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
-    /// Open a project of the host: its first member as a window, the rest
+    /// Open a workspace of the host: its first member on a screen, the rest
     /// as tabs of it. `from`, when the ask came from a terminal, is the
-    /// session whose window gets the first member instead.
-    OpenProject {
-        project: String,
+    /// session whose screen gets the first member instead.
+    #[serde(rename = "open-project")]
+    OpenWorkspace {
+        #[serde(rename = "project")]
+        workspace: String,
         members: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
-    /// A tab for `session` (a member of an opened project).
-    EnsureTab { project: String, session: String },
+    /// A tab for `session` (a member of an opened workspace).
+    EnsureTab {
+        #[serde(rename = "project")]
+        workspace: String,
+        session: String,
+    },
     /// Bring the tab of `session` forward.
     FocusTab { session: String },
-    /// Close the tabs of `project` here: it is open on another screen now.
-    Close { project: String },
-    /// `session` on the host has this status now (a tool that waits for the
+    /// Close the tabs of `workspace` here: it is open on another screen now.
+    Close {
+        #[serde(rename = "project")]
+        workspace: String,
+    },
+    /// `session` on the host has this status now (a tab that waits for the
     /// user reports `blocked`); the screen records it as its own.
     Status { session: String, status: String },
     /// An image from the host's clipboard, base64: put it on this screen's
     /// clipboard, so a copy made there can be pasted here.
     Clipboard { mime: String, data: String },
-    /// A notification a tool on the host raised for `session` (an OSC 9 or
+    /// A notification a tab on the host raised for `session` (an OSC 9 or
     /// 777 it printed): show it on this screen, where the user is looking.
     Notify { session: String, body: String },
 }
@@ -293,9 +307,11 @@ pub enum ErrorCode {
     /// `matches` lists their fingerprints.
     Unconfirmed,
     Io,
-    /// The project was taken over on this host: a client screen that still
-    /// shows it must not attach again until it is opened afresh.
-    TakenOver,
+    /// The workspace was claimed by another screen on this host: a client
+    /// screen that still shows it must not attach again until it is opened
+    /// afresh.
+    #[serde(rename = "taken-over")]
+    ClaimedByOther,
     /// A code this version does not know (a newer dend). Treated like `Io`.
     #[serde(other)]
     Unknown,
@@ -339,7 +355,7 @@ impl ApiError {
             | ErrorCode::InvalidArgument
             | ErrorCode::Unconfirmed
             | ErrorCode::Io
-            | ErrorCode::TakenOver
+            | ErrorCode::ClaimedByOther
             | ErrorCode::Unknown => 1,
         }
     }
@@ -420,8 +436,10 @@ impl HostKey {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
-    Project,
-    Tool,
+    #[serde(rename = "project")]
+    Workspace,
+    #[serde(rename = "tool")]
+    Tab,
     Ssh,
     Other,
 }
@@ -429,8 +447,8 @@ pub enum SessionKind {
 impl SessionKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Project => "project",
-            Self::Tool => "tool",
+            Self::Workspace => "project",
+            Self::Tab => "tool",
             Self::Ssh => "ssh",
             Self::Other => "other",
         }
@@ -440,8 +458,8 @@ impl SessionKind {
     /// crossing the wire. The names are the ones serde writes.
     pub fn from_wire(word: &str) -> Option<Self> {
         match word {
-            "project" => Some(Self::Project),
-            "tool" => Some(Self::Tool),
+            "project" => Some(Self::Workspace),
+            "tool" => Some(Self::Tab),
             "ssh" => Some(Self::Ssh),
             "other" => Some(Self::Other),
             _ => None,
@@ -466,14 +484,18 @@ pub struct SessionInfo {
     pub host: Option<String>,
     #[serde(rename = "display")]
     pub display_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    /// How the project is reached: `mount` for a local session that works on
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
+    pub workspace: Option<String>,
+    /// How the workspace is reached: `mount` for a local session that works on
     /// a mounted remote directory. Absent means local files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<crate::config::HostMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window_alive: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "window_alive"
+    )]
+    pub screen_alive: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
 }
@@ -539,11 +561,13 @@ pub enum Event {
         seq: u64,
         session: String,
     },
-    WindowOpened {
+    #[serde(rename = "window-opened")]
+    ScreenOpened {
         seq: u64,
         session: String,
     },
-    WindowClosed {
+    #[serde(rename = "window-closed")]
+    ScreenClosed {
         seq: u64,
         session: String,
     },
@@ -557,7 +581,7 @@ pub enum Event {
         session: String,
         status: String,
     },
-    /// A tool in `session` asked for attention with a notification escape.
+    /// A tab in `session` asked for attention with a notification escape.
     Notification {
         seq: u64,
         session: String,
@@ -581,8 +605,8 @@ impl Event {
             Event::DaemonStarted { seq }
             | Event::SessionUpdated { seq, .. }
             | Event::SessionEnded { seq, .. }
-            | Event::WindowOpened { seq, .. }
-            | Event::WindowClosed { seq, .. }
+            | Event::ScreenOpened { seq, .. }
+            | Event::ScreenClosed { seq, .. }
             | Event::FocusChanged { seq, .. }
             | Event::StatusChanged { seq, .. }
             | Event::Notification { seq, .. }
@@ -611,7 +635,7 @@ pub fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Splits a remote project address `host:path` (as in `den open
+/// Splits a remote workspace address `host:path` (as in `den open
 /// pandale.de:~/Git/den`) into host and path. Local paths never match: a
 /// host part containing `/` is a local path with a colon in it.
 pub fn split_remote_dir(dir: &str) -> Option<(&str, &str)> {
@@ -622,8 +646,8 @@ pub fn split_remote_dir(dir: &str) -> Option<(&str, &str)> {
 
 /// Lexically normalizes an absolute directory: drops `.` components,
 /// duplicate and trailing slashes, and resolves `..` against the path
-/// itself. Project identity hashes this form, so `/a/den`, `/a/den/` and
-/// `/a/./den` are the same project. Returns `None` for relative paths,
+/// itself. Workspace identity hashes this form, so `/a/den`, `/a/den/` and
+/// `/a/./den` are the same workspace. Returns `None` for relative paths,
 /// which have no meaning to the daemon (its cwd is not the client's).
 pub fn normalize_dir(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
@@ -650,7 +674,7 @@ mod tests {
     fn capabilities_name_what_they_hold() {
         let caps = Capabilities::DRAW.union(Capabilities::ZMX);
         assert!(caps.contains(Capabilities::DRAW));
-        assert!(!caps.contains(Capabilities::TOOLS));
+        assert!(!caps.contains(Capabilities::TABS));
         assert_eq!(caps.names(), vec!["draw", "zmx"]);
         assert_eq!(Capabilities::default().names(), Vec::<&str>::new());
     }
@@ -756,14 +780,14 @@ mod tests {
         .unwrap();
         assert_eq!(
             older,
-            ClientRequest::OpenProject {
-                project: "abcd1234-den".to_string(),
+            ClientRequest::OpenWorkspace {
+                workspace: "abcd1234-den".to_string(),
                 members: vec!["abcd1234-den:nvim".to_string()],
                 from: None,
             }
         );
-        let newer = ClientRequest::OpenProject {
-            project: "abcd1234-den".to_string(),
+        let newer = ClientRequest::OpenWorkspace {
+            workspace: "abcd1234-den".to_string(),
             members: vec!["abcd1234-den:nvim".to_string()],
             from: Some("ssh-desktop".to_string()),
         };

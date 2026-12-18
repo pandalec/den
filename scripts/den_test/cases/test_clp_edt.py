@@ -57,16 +57,16 @@ def test_clp_02_images_both_ways(run):
     if not run.cfg.remote or not run.local.has("wl-paste"):
         run.skip_mode("needs --remote USER@HOST and wl-clipboard")
         return
-    directory = f"/home/{run.cfg.remote.split('@')[0]}/proj/clip-{run.cfg.stamp}"
+    directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/clip-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
-    project = run.open_remote_project(directory)
+    project = run.open_remote_workspace(directory)
     drawn = bool(project) and bool(
         run.host.wait(
             lambda: any(row.get("viewed_from") for row in (run.host.den_json("list", "-j") or [])),
             timeout=10,
         )
     )
-    run.check("a tab of the host draws a session here", drawn, project or "no project")
+    run.check("a tab of the host draws a session here", drawn, project or "no workspace")
     if not drawn:
         return
     image = run.cfg.work("clip") / "pixel.png"
@@ -97,17 +97,17 @@ def test_clp_02_images_both_ways(run):
         detail += "; the host's client sockets: " + ("; ".join(sockets) or "none")
     run.check("an image copied on the host reached this clipboard", arrived, detail)
     if project:
-        run.local.den("kill", "--project", "--force", project)
-        run.host.shell(f"den kill --project --force '{project}'")
+        run.local.den("kill", "--workspace", "--force", project)
+        run.host.shell(f"den kill --workspace --force '{project}'")
 
 
 def test_clp_03_images_after_a_restart(run):
     if not run.cfg.remote or not run.cfg.restart or not run.local.has("wl-paste"):
         run.skip_mode("needs --remote USER@HOST --restart and wl-clipboard")
         return
-    directory = f"/home/{run.cfg.remote.split('@')[0]}/proj/clipr-{run.cfg.stamp}"
+    directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/clipr-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
-    project = run.open_remote_project(directory)
+    project = run.open_remote_workspace(directory)
     drawn = bool(project) and bool(
         run.host.wait(
             lambda: any(row.get("viewed_from") for row in (run.host.den_json("list", "-j") or [])),
@@ -140,19 +140,19 @@ def test_clp_03_images_after_a_restart(run):
         ),
     )
     if project:
-        run.local.den("kill", "--project", "--force", project)
-        run.host.shell(f"den kill --project --force '{project}'")
+        run.local.den("kill", "--workspace", "--force", project)
+        run.host.shell(f"den kill --workspace --force '{project}'")
 
 
 def test_edt_01_editor_integration(run):
     if not run.local.has("nvim"):
         run.skip_mode("needs nvim")
         return
-    directory = run.project_dir("edt")
+    directory = run.workspace_dir("edt")
     target = directory / "file.txt"
     target.write_text("one\ntwo\n")
-    project = run.open_project(directory)
-    run.check("the project is open", bool(project) and run.wait_listed(project), project)
+    project = run.open_workspace(directory)
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
     if not project:
         return
     runtime = run.local.prep()["XDG_RUNTIME_DIR"]
@@ -174,14 +174,14 @@ def test_edt_01_editor_integration(run):
         ">/dev/null 2>&1 &",
         
     )
-    run.check("the project's neovim listens on its socket", bool(run.local.wait(lambda: run.local.shell(f"test -S '{socket}'").code == 0, timeout=10)), socket)
+    run.check("the workspace's neovim listens on its socket", bool(run.local.wait(lambda: run.local.shell(f"test -S '{socket}'").code == 0, timeout=10)), socket)
     opened = run.local.shell(
         f"DEN_PROJECT='{project}' '{nvim_open()}' '{target}'",
         
     )
     shown = run.local.shell(f"nvim --server '{socket}' --remote-expr 'expand(\"%:p\")'").out.strip()
     run.check(
-        "nvim-open put the file into the project's neovim",
+        "nvim-open put the file into the workspace's neovim",
         opened.code == 0 and shown == str(target),
         f"exit {opened.code}, opened '{shown}'",
     )
@@ -196,4 +196,4 @@ def test_edt_01_editor_integration(run):
         
     )
     run.check("with no neovim answering nvim-open fails loudly", failed.code != 0, f"exit {failed.code}")
-    run.kill_project(project)
+    run.kill_workspace(project)

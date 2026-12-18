@@ -1,4 +1,4 @@
-//! `den restore`: open the tabs of a project again.
+//! `den restore`: open the tabs of a workspace again.
 
 use super::super::*;
 use super::{Ownership, Route};
@@ -10,7 +10,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     ownership: Ownership,
 ) -> Result<Reply, ApiError> {
     let Some(project) = project else {
-        return Err(ApiError::new(ErrorCode::Io, "restore requires a project"));
+        return Err(ApiError::new(ErrorCode::Io, "restore requires a workspace"));
     };
     let target = daemon.resolve(&project).await?;
     let root = target
@@ -28,11 +28,11 @@ pub(super) async fn run<S: Sessions + 'static>(
             Route::RemotePanel { host, session } => {
                 return daemon.open_remote_from_panel(&host, &session).await;
             }
-            Route::TakeBack { root } => daemon.take_back(&root).await,
+            Route::ClaimBack { root } => daemon.claim_back(&root).await,
             Route::Local => {}
         }
     }
-    let alive = daemon.window_alive(&root).await;
+    let alive = daemon.screen_alive(&root).await;
     let (restored, errors) = match (&target.host, alive) {
         (None, Some(true)) => {
             daemon.focus_or_reopen(&root_target).await?;

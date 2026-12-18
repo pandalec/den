@@ -80,7 +80,7 @@ async fn a_mount_session_is_addressed_by_its_host() {
 }
 
 #[tokio::test]
-async fn an_unknown_mount_project_names_the_unregistered_host() {
+async fn an_unknown_mount_workspace_names_the_unregistered_host() {
     let daemon = test_daemon(
         vec![mount_session("abcd1234-proj", "fremd.example")],
         Box::new(|_| {}),
@@ -136,7 +136,7 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
     let registry = RegistryActor::start(state, EventBus::default()).await;
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon = Arc::new(Daemon::new(
-        Arc::new(FakeCoupler {
+        Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),
@@ -146,7 +146,7 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
-            surface: Mutex::new(std::collections::HashMap::new()),
+            screen: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
@@ -186,7 +186,7 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
     let hosts = Hosts::default();
     let (host_tx, _host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
     let daemon = Arc::new(Daemon::new(
-        Arc::new(FakeCoupler {
+        Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),

@@ -1,6 +1,6 @@
 //! Bridging this machine's clipboard with the machines its tabs connect to.
 //!
-//! Both sides of a remote tab read and write their own clipboard: the tool
+//! Both sides of a remote tab read and write their own clipboard: the tab
 //! asks the host's clipboard, the screen's terminal has the client's. den
 //! carries an image across when one appears, in both directions, so a
 //! screenshot copied on either side can be pasted on the other.

@@ -6,6 +6,15 @@ document is the reference for writing a client. The types are in
 [`crates/protocol/src/lib.rs`](../crates/protocol/src/lib.rs). If this text
 and the code disagree, the code is right - please open an issue.
 
+Wire names are frozen for compat with peers older than this release: op tags,
+field names, kind values, error codes and event tags keep their older
+spellings on the wire (for example the `tool` op, the `project` field, the
+kind values `project`/`tool`, the error code `taken-over`). The user-facing
+words are the frozen five - workspace, session, tab, screen, host - see
+[vocabulary.md](vocabulary.md). The prose in this document uses the frozen
+words; the literal names in backticks in the tables are the wire and stay
+byte-identical.
+
 ## Transport
 
 - Socket: `$XDG_RUNTIME_DIR/den.sock`. Without `XDG_RUNTIME_DIR`, dend uses a
@@ -27,34 +36,34 @@ marked optional.
 | op              | fields                                                                    | does                                                                  |
 | --------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `list`          | `kind`?, `host`?                                                          | merged local + remote session table                                   |
-| `focus`         | `session`                                                                 | focus the session's window, or reattach it                            |
-| `open`          | `dir`?, `cmd`? (array), `attach`? (bool)                                  | project session for `dir` (absolute, or `host:path`): focus or create |
-| `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tool session as a tab of the project window                           |
-| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: project picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a window |
-| `attach`        | `session`                                                                 | force a new window or tab for the session                             |
-| `restore`       | `project`?                                                                | reattach all sessions of a project                                    |
+| `focus`         | `session`                                                                 | focus the session's screen, or reattach it                            |
+| `open`          | `dir`?, `cmd`? (array), `attach`? (bool)                                  | workspace session for `dir` (absolute, or `host:path`): focus or create |
+| `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tab session as a tab of the workspace screen                           |
+| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: workspace picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a screen |
+| `attach`        | `session`                                                                 | force a new screen or tab for the session                             |
+| `restore`       | `project`?                                                                | reattach all sessions of a workspace                                    |
 | `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |
-| `status`        | `session`?                                                                | idle / working / blocked state of tool sessions                       |
+| `status`        | `session`?                                                                | idle / working / blocked state of tab sessions                       |
 | `host-add`      | `user_at_host`, `fingerprint`?                                            | register and provision a remote host                                  |
 | `host-status`   | `user_at_host`                                                            | what a host has against what `host-add` would put there: one row per item, one ssh round trip |
 | `dirs`          | -                                                                         | folder scan for pickers                                               |
 | `send`          | `session`, `text`?                                                        | type text into a session                                              |
-| `capture`       | `session`, `screen`? (bool), `format`? (`vt` or `html`)                   | scrollback or screen dump                                             |
+| `capture`       | `session`, `screen`? (bool), `format`? (`vt` or `html`)                   | scrollback or what is currently visible                               |
 | `events`        | `since`? (seq)                                                            | switch the connection to the event stream                             |
 | `config-reload` | -                                                                         | re-read `den.toml`                                                    |
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
 | `ping`          | -                                                                         | the protocol range, den version, backend, architecture and what the host can do as a capability bitfield (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
-| `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote project; registers the tab's surface |
+| `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen |
 | `remote-tab-gone` | `host`, `session`                                                       | a remote tab ended                                                    |
-| `open-remote-project` | `host`, `project`, `surface`?                                       | open a project of a den host: the caller is the first tab             |
+| `open-remote-project` | `host`, `project`, `surface`?                                       | open a workspace of a den host: the caller is the first tab             |
 | `routed`        | `from`, `request`                                                         | `request`, made inside session `from` (draws on the screen it was attached from) |
-| `claim`         | `project`                                                                 | close this machine's own window of a project                          |
+| `claim`         | `project`                                                                 | close this machine's own screen of a workspace                          |
 | `clipboard`     | `mime`, `data` (base64)                                                   | write an image onto this machine's clipboard (see Copied images)      |
 
 Directories must be absolute. dend normalizes them lexically (`.`, `..`,
-duplicate and trailing slashes) before it hashes the project name. No op runs
+duplicate and trailing slashes) before it hashes the workspace name. No op runs
 anything outside the session model. Every launch becomes a tracked session.
 
 A session address is the full name, `host/name` for a remote session, or a
@@ -70,7 +79,7 @@ A reply is an object with exactly one of two keys:
 {"err": {"code": "ambiguous", "message": "...", "matches": ["a", "b"]}}
 ```
 
-A host that cannot be used is an `err`, not a window: `unreachable-host` when
+A host that cannot be used is an `err`, not a screen: `unreachable-host` when
 ssh does not answer, and an `ok` with a `hint` when the host answers but runs no
 den (or one that speaks another protocol) - the shell that opens instead is a
 plain ssh, and the hint names `den host add`. The daemon states the cause before
@@ -102,12 +111,12 @@ The payload of `ok` depends on the op:
 | `ssh` on a den host   | `{"mode": "den", "host", "projects": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-project` |
 
 The `attach` object: `open` with `"attach": true` means "the client is a
-terminal and hosts the session itself". When the project has no live window,
-dend does not start one. It returns
+terminal and hosts the session itself". When the workspace has no live
+screen, dend does not start one. It returns
 `{"session", "existing", "attach": {"session", "dir", "labels", "argv", "title"}}`
 and the client runs `zmx attach [--labels <labels>] <session> den gate -- <argv>`
 in `dir`, in its own terminal (the CLI does exactly that). A client that wants
-dend to open a window sends `"attach": false`. `attach` may also carry `env`
+dend to open a screen sends `"attach": false`. `attach` may also carry `env`
 (an array of `KEY=VALUE` the client sets for `zmx attach`, so the session
 learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
@@ -115,14 +124,15 @@ Session object (`list`): `name`, `kind` (`project`, `tool`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
 `project`, `window_alive`, `labels`, `viewed_from`. `viewed_from` is the name
 of the client machine that shows the session over `den ssh`, set on the host
-while the session has clients and that connection lives (a project shows it
-when one of its tools does). A session with `viewed_from` is attached, but
+while the session has clients and that connection lives (a workspace shows it
+when one of its tabs does). A session with `viewed_from` is attached, but
 not on this machine's screen; `den list` prints `on <client>`.
 
-A `project` entry does not need a session named after it: a project that has
-only tool sessions is reported as a project too, with `created` of its oldest
-member and, on a host, with `host` set. `host/<project>` addresses it like any
-other project, so `kill` with `project` ends it and its tools.
+An entry of wire kind `project` does not need a session named after it: a
+workspace that has only tab sessions is reported under that kind too, with
+`created` of its oldest member and, on a host, with `host` set. `host/<name>`
+addresses it like any other workspace, so `kill` with the `project` flag ends
+it and its tabs.
 
 Payloads can get new fields. Ignore the keys you do not know.
 
@@ -143,7 +153,7 @@ also decode as `unknown`).
 | `unsupported`      | the op does not apply (for example a remote `env` read)                                              | 1        |
 | `focus-unverified` | the compositor accepted the focus but no focus event followed                                        | 1        |
 | `invalid-argument` | bad directory, host name or config                                                                   | 1        |
-| `taken-over`       | `attach-session` with a route for a project that was opened on this host since (see Remote-driven mode) | 1        |
+| `taken-over`       | `attach-session` with a route for a workspace that was opened on this host since (see Remote-driven mode) | 1        |
 | `unconfirmed`      | `host-add` scanned host keys nobody confirmed (`matches` = fingerprints)                             | 1        |
 | `io`               | everything else, including malformed requests                                                        | 1        |
 
@@ -176,7 +186,7 @@ answers with one JSON event per line until one side closes the connection.
   never report focus.
 - `status-changed` of a session on another machine carries its address
   (`host/name`), the same form `den status` and `den focus` take.
-- `notification` is the text of an OSC 9 or OSC 777 a tool in `session`
+- `notification` is the text of an OSC 9 or OSC 777 a tab in `session`
   printed, cleaned and cut to 256 characters. It is what `den events` shows as
   `notification`; the screen that draws the session gets the same text over its
   route, as the client request `notify`.
@@ -210,12 +220,12 @@ a backend name or ask a second question:
 |-----|----------------|-------------------------------------------------------------|
 | 1   | `draw`         | the host has a compositor it can draw on                     |
 | 2   | `zmx`          | `zmx` is installed on the host                               |
-| 4   | `tools`        | the host can run a tool tab (zmx, so a session survives)      |
+| 4   | `tabs`         | the host can run a tab (zmx, so a session survives)          |
 | 8   | `user-session` | the host has a logged-in user session (`XDG_RUNTIME_DIR`)     |
 
 A den older than 0.8.1 sends no `capabilities`; a caller then knows only what
 `compositor` said, and `den ssh` reads that as "unknown" rather than as "no":
-it will not claim a host cannot run tools just because the host did not say
+it will not claim a host cannot run tabs just because the host did not say
 so. The bits are the only way a caller decides; `backend` is never compared.
 
 ## Examples
@@ -244,25 +254,25 @@ $ socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/den.sock <<< '{"op":"events"}'
 
 ## Remote-driven mode
 
-A registered host that runs den can be used from this machine; its windows
+A registered host that runs den can be used from this machine; its screens
 and tabs are drawn here. The host dend decides, this dend draws. The user
 view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 
 - `den ssh <host>` asks the host `ping`. A den whose protocol range overlaps
   this one answers; `ssh` then returns `"mode": "den"` and the
-  client picks a project (or, with none, goes on with `shell`) and sends
+  client picks a workspace (or, with none, goes on with `shell`) and sends
   `open-remote-project`. `ping` also says whether the host has a compositor
   (`"compositor"`, and `"backend": "none"` when it has none): that is what
-  the host can do with its own windows, not a condition for driving it. A
+  the host can do with its own screens, not a condition for driving it. A
   session host without a compositor is driven exactly like a desktop, and it
   is the only party of the two that must never draw: `open`, `tool` and
   `focus` addressed to it, and any routed request whose screen does not
   answer, fail with `unreachable-host` and change nothing. A host that says it
   has no `zmx` capability is given a plain shell with the reason, because a tab
-  there would die with its window.
+  there would die with its screen.
 - The CLI then runs `den remote-attach <host> <session>` in the terminal: it
   asks `remote-argv` for the ssh argv on every (re)connect, registers its own
-  surface (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped link
+  screen (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped link
   (ssh exit 255; never for a link that did not connect once).
 - The tab's ssh runs `den attach-session <name>` on the host. Only the name
   crosses: the host's own dend builds the command from its own config.
@@ -271,24 +281,24 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
   `attach-session`, which binds it to the session. `DEN_CLIENT` (the
   client's hostname) names the screen in listings (`client`).
-- The picker of `den ssh` starts with `+ new project`. It opens a tab whose
+- The picker of `den ssh` starts with `+ new workspace`. It opens a tab whose
   session is `ssh-newproject-<pid>`; the host runs the fixed built-in
-  `den pick-dir` in it (fzf over `den dirs`, then `den open`, routed to the
-  client's screen). The first project opens in the picker tab's own window
-  (the terminal that ran `den ssh`); folders picked with `--multi` after the
-  first each open a window. The tab ends with the picker.
-- Taking a project back (opened on the host again): the host ends the
+  `den pick-workspace` in it (fzf over `den dirs`, then `den open`, routed to
+  the client's screen). The first workspace opens in the picker tab's own
+  screen (the terminal that ran `den ssh`); folders picked with `--multi`
+  after the first each open a screen. The tab ends with the picker.
+- Taking a workspace back (opened on the host again): the host ends the
   `zmx attach` processes the client screens hold (it records the pid of each
   `attach-session` connection and checks `/proc/<pid>/cmdline` first), asks
-  the client to close with a 2 s limit, and remembers the take-over. A tab
+  the client to close with a 2 s limit, and remembers the claim. A tab
   that reconnects later gets error code `taken-over` (exit 1, so its wrapper
-  ends instead of retrying) until the client opens the project afresh
+  ends instead of retrying) until the client opens the workspace afresh
   (`claim`). Nothing depends on the client answering: a sleeping notebook
   cannot block the host. A plain `focus` of a session a client screen views
-  counts as opening it here and takes the project back the same way.
+  counts as opening it here and takes the workspace back the same way.
 - A request made from inside a session that a client screen shows (`routed`
   `focus`, `open` and `tool`; `restore` runs where it was asked) never takes
-  its own project away from that screen. If the screen does not answer, the
+  its own workspace away from that screen. If the screen does not answer, the
   request fails with `unreachable-host` and nothing changes: the route and the
   viewer stay. A screen that refuses the connection or closes it without
   answering gets one retry after 250 ms first, for a dend that is restarting.
@@ -298,9 +308,9 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   level or two above, still carries the `DEN_ROUTE=` den itself strips from
   the attach. Listings keep saying which screen draws a session, and images
   keep their way back, across an upgrade.
-- Known limits: the take-over mark lives in the host dend's memory, so a dend
+- Known limits: the claim mark lives in the host dend's memory, so a dend
   restart (an upgrade included) forgets it, and a client whose link returns
-  after that can attach again. A take-over waits
+  after that can attach again. Taking a workspace back waits
   up to about 6 s in the worst case (2 s of close requests, then the ended
   attaches, then the session table); a client request timeout shorter than
   that sees the open fail while the host still finishes it. A viewer is
@@ -319,7 +329,7 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 The client socket speaks only `ClientRequest` (`crates/protocol`), a type of
 its own, not a subset of the ops above. Which host a request comes from is
 which socket it arrived on; the request never names a host. Names only -
-never a command line or a surface id. Two payloads are not names, and both
+never a command line or a screen id. Two payloads are not names, and both
 are bounded before the client uses them: a `status` (display text, cleaned
 and cut to 64 characters the way `den status` shows it) and a `clipboard`
 image (an `image/*` type, at most 16 MiB, written to the clipboard and
@@ -327,24 +337,24 @@ nowhere else).
 
 | op             | fields                | does                                                              |
 | -------------- | --------------------- | ----------------------------------------------------------------- |
-| `open-project` | `project`, `members`, `from` (the asking session, when its ask came from a terminal) | first member in the asking tab's window, else a window; the others as tabs |
-| `ensure-tab`   | `project`, `session`  | a tab for a member of a project opened from that host             |
+| `open-project` | `project`, `members`, `from` (the asking session, when its ask came from a terminal) | first member in the asking tab's screen, else a screen; the others as tabs |
+| `ensure-tab`   | `project`, `session`  | a tab for a member of a workspace opened from that host             |
 | `focus-tab`    | `session`             | bring the tab of a session forward                                |
-| `close`        | `project`             | close the tabs of a project here (it is open elsewhere now)       |
-
-The client accepts `ensure-tab`, `focus-tab` and `close` only for projects it
-opened: sockets are per host and the host is no more trusted than that. What
-it opened is rebuilt after a restart from the tab wrappers that are still
-running (`den remote-attach <host> <session>`), so an upgrade of dend does not
-cut a running project off from its host.
+| `close`        | `project`             | close the tabs of a workspace here (it is open elsewhere now)       |
 | `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
-| `notify`       | `session`, `body`     | a notification a tool on the host raised: show it here (`notify-send`); the body is cleaned and cut to 256 characters |
+| `notify`       | `session`, `body`     | a notification a tab on the host raised: show it here (`notify-send`); the body is cleaned and cut to 256 characters |
 | `clipboard`    | `mime`, `data`        | base64 image from the host's clipboard: put it on this screen's clipboard |
+
+The client accepts `ensure-tab`, `focus-tab` and `close` only for workspaces
+it opened: sockets are per host and the host is no more trusted than that.
+What it opened is rebuilt after a restart from the tab wrappers that are
+still running (`den remote-attach <host> <session>`), so an upgrade of dend
+does not cut a running workspace off from its host.
 
 ## Copied images
 
 ssh has no clipboard channel. Both sides read and write their own clipboard:
-the tool on the host calls `wl-paste`/`wl-copy` there, the terminal in front of
+the tab on the host calls `wl-paste`/`wl-copy` there, the terminal in front of
 the user has the client's. dend carries an image between them when one
 appears, in the direction its transport allows:
 
@@ -358,30 +368,31 @@ appears, in the direction its transport allows:
 Both sides then write what they received to their own clipboard. Rules:
 
 - Only `image/*` types, only payloads up to 16 MiB, base64 in one line.
-- The same image is not sent back where it came from (each side remembers
-  the fingerprint of what it wrote or just sent), so nothing loops.
+- The same image is not sent back where it came from (each side remembers the
+  fingerprint of what it wrote or just sent), so nothing loops.
 - `[remote] clipboard = false` turns both directions off; `clipboard` is then
   answered with `unsupported` and nothing is read from either clipboard.
 - Both machines need wl-clipboard and a Wayland session. Without one the
   bridge logs why it is not running and does nothing else.
 
-## Environment for tools
+## Environment for tabs
 
-dend exports `DEN_SESSION`, `DEN_PROJECT` and `DEN_KIND` for local tool
-sessions. With them, a program inside a session can say "my project" to
-`den tool`. They are routing hints, not authority. dend checks them again.
-dend does not forward them over ssh.
+dend exports `DEN_SESSION`, `DEN_WORKSPACE` and `DEN_KIND` for local tab
+sessions; `DEN_PROJECT` is still set too this release (the older spelling,
+read by older scripts). With them, a program inside a session can say "my
+workspace" to `den tab`. They are routing hints, not authority. dend checks
+them again. dend does not forward them over ssh.
 
-## Reporting status from a tool
+## Reporting status from a tab
 
-dend reads the terminal output of tool sessions. It turns these sequences into
+dend reads the terminal output of tab sessions. It turns these sequences into
 `status-changed` events:
 
 | sequence                                         | meaning                                              |
 | ------------------------------------------------ | ---------------------------------------------------- |
 | `ESC ] 7501 ; <text> BEL`                        | den's own: the status is `<text>`, empty clears it   |
 | `ESC ] 9 ; 4 ; <state> [; <pct>]`                | progress: 0 idle, 1 and 3 working, 2 error, 4 paused |
-| `ESC ] 9 ; <text>` or `ESC ] 777 ; notify ; ...` | notification: blocked (the tool wants attention)     |
+| `ESC ] 9 ; <text>` or `ESC ] 777 ; notify ; ...` | notification: blocked (the tab wants attention)     |
 
 dend cuts status text at 64 characters and removes control characters.
 Example from a shell script: `printf '\e]7501;building\a'`.
@@ -391,6 +402,6 @@ output is there). The host relays every change over the route as `status`,
 and the client dend records it under `host/session`: `den status` and
 `den events` show `blocked` for it, like for a local session. A screen that
 attaches to a session gets the status the host holds at that moment, so a tab
-opened on a tool that already waits for you shows `blocked` without waiting
+opened on a session that already waits for you shows `blocked` without waiting
 for the next change. The status goes when the session leaves the host's
 table.

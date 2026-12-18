@@ -29,23 +29,23 @@ import common  # noqa: E402
 
 PLAN: list[tuple[str, str]] = [
     ("ENV-01", "daemon health and socket privacy"),
-    ("ENV-02", "CLI surface, version and help"),
+    ("ENV-02", "CLI commands, version and help"),
     ("ENV-03", "daemon down"),
     ("SES-01", "listings"),
     ("SES-02", "kill semantics"),
     ("SES-03", "session input and capture"),
     ("SES-04", "session kinds and gate"),
-    ("PRJ-01", "open and focus a project"),
+    ("PRJ-01", "open and focus a workspace"),
     ("PRJ-02", "dirs and picker"),
     ("PRJ-03", "autostart"),
-    ("TOOL-01", "tool basics"),
-    ("TOOL-02", "tool environment"),
-    ("WIN-01", "focus a live window"),
+    ("TOOL-01", "tab basics"),
+    ("TOOL-02", "tab environment"),
+    ("WIN-01", "focus a live screen"),
     ("WIN-02", "attach and restore"),
     ("WIN-03", "titles and launcher"),
-    ("WIN-04", "takeover and claim"),
+    ("WIN-04", "claim and hand-back"),
     ("WIN-05", "focus with no active output"),
-    ("WIN-06", "a reopened window drops the token"),
+    ("WIN-06", "a reopened screen drops the token"),
     ("STA-01", "status recording"),
     ("STA-02", "status relay"),
     ("EVT-01", "event stream"),
@@ -54,11 +54,11 @@ PLAN: list[tuple[str, str]] = [
     ("RMT-01", "host registration"),
     ("RMT-02", "ssh sessions"),
     ("RMT-03", "attach-session"),
-    ("RMT-04", "mount path"),
+    ("RMT-04", "mount a remote directory"),
     ("RMT-05", "open modes"),
     ("RMT-06", "reconnect after a drop"),
-    ("RMT-07", "takeover refusal"),
-    ("RMT-08", "routed open and tool"),
+    ("RMT-07", "a lost workspace is not taken back"),
+    ("RMT-08", "routed open and tab"),
     ("RMT-09", "ssh picker"),
     ("RMT-10", "no route on the host"),
     ("RMT-11", "session host without a compositor"),
@@ -163,7 +163,7 @@ def main() -> int:
 
     if common.close_confirmation(cfg.local):
         print(
-            "ghostty asks before closing a window (confirm-close-surface = true): every close in a "
+            "ghostty asks before closing a screen (confirm-close-surface = true): every close in a "
             "case would hang, so the pass stops here. Put 'confirm-close-surface = false' into "
             "~/.config/ghostty/config and restart ghostty.",
             file=sys.stderr,

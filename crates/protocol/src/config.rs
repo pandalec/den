@@ -49,8 +49,8 @@ pub struct Config {
     pub launcher: LauncherConfig,
     #[serde(default)]
     pub tab_title: TabTitleConfig,
-    #[serde(default)]
-    pub project: ProjectConfig,
+    #[serde(default, alias = "project")]
+    pub workspace: WorkspaceConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
     /// Per-host policy, keyed by `user@host` or `host`.
@@ -58,7 +58,7 @@ pub struct Config {
     pub host: BTreeMap<String, HostConfig>,
 }
 
-/// How a project on a remote host is reached. `auto` follows registration:
+/// How a workspace on a remote host is reached. `auto` follows registration:
 /// a registered host opens over ssh (its own zmx), an unregistered one can
 /// only be mounted, because nothing may be written there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -215,7 +215,7 @@ impl TabTitleConfig {
     pub fn title_with_icon(&self, icon_key: &str, text: &str) -> Option<String> {
         match self.mode {
             TabTitleMode::Keep => None,
-            TabTitleMode::Tool => Some(text.to_string()),
+            TabTitleMode::Tab => Some(text.to_string()),
             TabTitleMode::Icon => self
                 .icons
                 .get(icon_key)
@@ -230,26 +230,27 @@ impl TabTitleConfig {
 pub enum TabTitleMode {
     Keep,
     #[default]
-    Tool,
+    #[serde(alias = "tool")]
+    Tab,
     Icon,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectConfig {
+pub struct WorkspaceConfig {
     #[serde(default)]
-    pub autostart: Vec<AutostartTool>,
+    pub autostart: Vec<AutostartTab>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AutostartTool {
+pub struct AutostartTab {
     pub name: String,
     pub cmd: CommandLine,
 }
 
-impl AutostartTool {
-    /// The command line for project `dir`. The template is split into words
+impl AutostartTab {
+    /// The command line for workspace `dir`. The template is split into words
     /// first (a string is split on whitespace, an array is taken as is) and
     /// placeholders are filled in per word, so a directory with spaces stays
     /// one argument.
@@ -326,10 +327,10 @@ impl Config {
                 )));
             }
         }
-        for tool in &self.project.autostart {
+        for tool in &self.workspace.autostart {
             if tool.cmd.is_empty() {
                 return Err(ConfigError::Invalid(format!(
-                    "[[project.autostart]] {:?}: cmd must name a program",
+                    "[[workspace.autostart]] {:?}: cmd must name a program",
                     tool.name
                 )));
             }
@@ -362,7 +363,7 @@ mod tests {
 
     #[test]
     fn autostart_placeholders_never_split_arguments() {
-        let tool = AutostartTool {
+        let tool = AutostartTab {
             name: "nvim".to_string(),
             cmd: "nvim --listen {runtime}/nvim-{hash}.sock {dir}".into(),
         };
@@ -485,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_title_defaults_to_plain_tool_name() {
+    fn tab_title_default_mode_names_the_tab() {
         let config = Config::default();
         assert_eq!(
             config.tab_title.title_for("lazygit").as_deref(),
@@ -521,10 +522,10 @@ mod tests {
     #[test]
     fn autostart_cmd_array_keeps_spaces_and_fills_placeholders() {
         let config = Config::parse(
-            "[[project.autostart]]\nname = \"e\"\ncmd = [\"my editor\", \"--root\", \"{dir}/src\"]\n",
+            "[[workspace.autostart]]\nname = \"e\"\ncmd = [\"my editor\", \"--root\", \"{dir}/src\"]\n",
         )
         .unwrap();
-        let argv = config.project.autostart[0].argv_for(
+        let argv = config.workspace.autostart[0].argv_for(
             Path::new("/p/My Proj"),
             "abcd1234",
             Path::new("/run"),
@@ -533,12 +534,23 @@ mod tests {
     }
 
     #[test]
+    fn older_spellings_still_parse() {
+        let config = Config::parse(
+            "[project]\n\n[[project.autostart]]\nname = \"e\"\ncmd = \"nvim {dir}\"\n\n[tab_title]\nmode = \"tool\"\n",
+        )
+        .unwrap();
+        assert_eq!(config.workspace.autostart.len(), 1);
+        assert_eq!(config.workspace.autostart[0].name, "e");
+        assert_eq!(config.tab_title.mode, TabTitleMode::Tab);
+    }
+
+    #[test]
     fn empty_commands_are_config_errors() {
         for bad in [
             "[launcher]\ncommand = \"\"\n",
             "[launcher]\ncommand = \"   \"\n",
             "[launcher]\ncommand = []\n",
-            "[[project.autostart]]\nname = \"x\"\ncmd = \"\"\n",
+            "[[workspace.autostart]]\nname = \"x\"\ncmd = \"\"\n",
         ] {
             let err = Config::parse(bad).unwrap_err();
             assert!(matches!(err, ConfigError::Invalid(_)), "{bad}: {err:?}");

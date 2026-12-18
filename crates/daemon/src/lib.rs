@@ -4,7 +4,6 @@ pub mod caps;
 pub mod clipboard;
 /// den.toml lives in the protocol crate so the CLI can check it locally.
 pub use den_protocol::config;
-pub mod coupler;
 mod env;
 pub mod fsutil;
 pub mod hosts;
@@ -13,6 +12,7 @@ mod naming;
 pub mod notify;
 mod process;
 mod registry;
+pub mod screen;
 pub mod server;
 pub mod sessions;
 pub mod ssh;

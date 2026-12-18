@@ -14,7 +14,7 @@ pub fn hostname() -> &'static str {
 
 /// zmx only records the variables named here, and only for sessions started
 /// from a process that carries this list: the terminal den spawns has to set
-/// it, or the tab den just opened has no surface id to add further tabs to.
+/// it, or the tab den just opened has no screen id to add further tabs to.
 const TRACKED: [&str; 4] = [
     "GHOSTTY_SURFACE_ID",
     "WAYLAND_DISPLAY",
@@ -39,21 +39,13 @@ fn track_env(inherited: Option<&str>) -> String {
     vars.join(",")
 }
 
-pub fn env_for(session: &str, project: Option<&str>, kind: SessionKind) -> Vec<(String, String)> {
+pub fn env_for(session: &str, workspace: Option<&str>, kind: SessionKind) -> Vec<(String, String)> {
     let mut vars = vec![("DEN_SESSION".to_string(), session.to_string())];
-    if let Some(project) = project {
-        vars.push(("DEN_PROJECT".to_string(), project.to_string()));
+    if let Some(workspace) = workspace {
+        vars.push(("DEN_WORKSPACE".to_string(), workspace.to_string()));
+        vars.push(("DEN_PROJECT".to_string(), workspace.to_string()));
     }
-    vars.push((
-        "DEN_KIND".to_string(),
-        match kind {
-            SessionKind::Project => "project",
-            SessionKind::Tool => "tool",
-            SessionKind::Ssh => "ssh",
-            SessionKind::Other => "other",
-        }
-        .to_string(),
-    ));
+    vars.push(("DEN_KIND".to_string(), kind.as_str().to_string()));
     let inherited = std::env::var("ZMX_TRACK_ENV").ok();
     vars.push(("ZMX_TRACK_ENV".to_string(), track_env(inherited.as_deref())));
     vars
@@ -70,8 +62,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn project_env() {
-        let vars = env_for("abcd1234-den", Some("abcd1234-den"), SessionKind::Project);
+    fn workspace_env() {
+        let vars = env_for("abcd1234-den", Some("abcd1234-den"), SessionKind::Workspace);
         let get = |k: &str| {
             vars.iter()
                 .find(|(key, _)| key == k)
@@ -79,20 +71,22 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(get("DEN_SESSION"), "abcd1234-den");
+        assert_eq!(get("DEN_WORKSPACE"), "abcd1234-den");
         assert_eq!(get("DEN_PROJECT"), "abcd1234-den");
         assert_eq!(get("DEN_KIND"), "project");
     }
 
     #[test]
-    fn ssh_env_has_no_project() {
+    fn ssh_env_has_no_workspace() {
         let vars = env_for("ssh-pandale.de", None, SessionKind::Ssh);
         assert!(vars.iter().all(|(k, _)| k != "DEN_PROJECT"));
+        assert!(vars.iter().all(|(k, _)| k != "DEN_WORKSPACE"));
         assert_eq!(vars.iter().find(|(k, _)| k == "DEN_KIND").unwrap().1, "ssh");
     }
 
     #[test]
-    fn the_terminal_gets_a_tracked_surface_var() {
-        let vars = env_for("abcd1234-den", Some("abcd1234-den"), SessionKind::Project);
+    fn the_terminal_gets_a_tracked_screen_var() {
+        let vars = env_for("abcd1234-den", Some("abcd1234-den"), SessionKind::Workspace);
         let track = vars
             .iter()
             .find(|(k, _)| k == "ZMX_TRACK_ENV")

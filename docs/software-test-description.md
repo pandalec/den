@@ -26,12 +26,12 @@ means.
 
 | group | area                                                                    | cases |
 | ----- | ----------------------------------------------------------------------- | ----- |
-| ENV   | daemon, protocol, CLI surface, socket privacy, daemon down              | 3     |
+| ENV   | daemon, protocol, CLI commands, socket privacy, daemon down              | 3     |
 | SES   | sessions: listing, kill, input and capture, kinds and gate              | 4     |
-| PRJ   | projects: open, dirs and picker, autostart                              | 3     |
-| TOOL  | tool sessions and their environment                                     | 2     |
-| WIN   | windows, tabs, titles, focus, attach, restore, takeover, no-output case | 6     |
-| STA   | tool status and its relay                                               | 2     |
+| PRJ   | workspaces: open, dirs and picker, autostart                            | 3     |
+| TOOL  | tab sessions and their environment                                      | 2     |
+| WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
+| STA   | tab status and its relay                                                | 2     |
 | EVT   | event stream                                                            | 1     |
 | CFG   | `den.toml`: validation, reload, colours                                 | 2     |
 | RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host          | 11    |
@@ -42,6 +42,10 @@ means.
 | PNL   | client socket operations                                                | 1     |
 | ROB   | load, churn, limits                                                     | 2     |
 | PKG   | release artefacts and packaging                                         | 3     |
+
+The group IDs (ENV, SES, PRJ, TOOL, WIN, ...) and the case IDs below are stable
+identifiers referenced by the test report; they are not renamed. The words in
+the titles and procedures are the frozen vocabulary (see vocabulary.md).
 
 ## 2. Referenced documents
 
@@ -75,20 +79,20 @@ Work through this list before a pass; each line is one command to check it.
    ```
 
 2. Exactly one daemon runs, and the compositor session started it: `pgrep -x dend`
-   gives one pid. Starting `den.service` next to it is refused with
-   `another dend is running; refusing takeover`, and the unit then retries every
+   gives one pid. Starting `den.service` next to it is refused with a message
+   that another dend is running, and the unit then retries every
    two seconds - `systemctl --user is-active den` says `activating` and no pass is
    stable. On the VM pair the unit is disabled for that reason.
 
 3. A live compositor output exists: `niri msg outputs` lists at least one, and
-   `niri msg --json workspaces` is not empty. Without it the window cases skip
+   `niri msg --json workspaces` is not empty. Without it the screen cases skip
    themselves (KI-01).
 
 4. `~/.config/ghostty/config` carries `confirm-close-surface = false`. Without it
-   every window the runner closes waits for an answer, so the run stops with a
+   every screen the runner closes waits for an answer, so the run stops with a
    message instead of hanging.
 
-5. The tools of the cases are on `PATH`: `ghostty`, `zmx`, `ssh` (client and
+5. The programs the cases need are on `PATH`: `ghostty`, `zmx`, `ssh` (client and
    server), `jq`, `curl`, `wl-clipboard`, `fzf`, `nvim`, `socat`, `script`.
 
 6. The machine starts clean: `den list` shows nothing from an earlier run. The
@@ -103,10 +107,10 @@ Work through this list before a pass; each line is one command to check it.
    SHA256:...` on each side, or `scripts/vm-den-test.sh pair` on the VM pair where
    `den-vm-pair` already does it at boot. RMT-01 asserts it, and every other
    `--remote` case needs it.
-3. The second machine has the same tools as 3.1, plus the editor with `den.nvim`
+3. The second machine has the same programs as 3.1, plus the editor with `den.nvim`
    installed.
 4. The pair is reset first (DEN-STP-001 3.5), so a run never inherits the previous
-   one's sessions, windows or `hosts.toml`.
+   one's sessions, screens or `hosts.toml`.
 5. The cases need the compositor session, so they run inside the guest, never over a
    bare ssh; `exec` exports the session environment:
 
@@ -151,7 +155,7 @@ and 5.3.
 | notation       | meaning                                               |
 | -------------- | ----------------------------------------------------- |
 | `<session>`    | a session name as `den list` prints it                |
-| `<project>`    | the project session name, `<session>` of kind project |
+| `<workspace>`  | the workspace session name, `<session>` of the workspace kind |
 | `<client>`     | the other machine, `den-b` in the VM pair             |
 | `niri windows` | `niri msg --json windows`                             |
 | `dom`          | the machine in front of the user                      |
@@ -175,7 +179,7 @@ yes`; socket mode 600; the second daemon refuses with the socket named; the
   foreign user gets no reply.
 - Pass: all five as stated; a refusal never takes the running daemon down.
 
-#### ENV-02 CLI surface, version and help - `auto`
+#### ENV-02 CLI commands, version and help - `auto`
 
 - Objective: every command is documented and the installed binary is the tree
   under test.
@@ -200,30 +204,30 @@ yes`; socket mode 600; the second daemon refuses with the socket named; the
 
 - Objective: listings are complete, filterable and machine readable.
 - Procedure:
-  1. open a scratch project, note the name the command reports
-  2. `den list`, `den list --kind project|tool|ssh|other`, `den list -j`,
+  1. open a scratch workspace, note the name the command reports
+  2. `den list`, `den list --kind workspace|tab|ssh|other`, `den list -j`,
      `den list --host nosuchhost`
   3. compare the address column with `zmx list`
 - Expected: one row per session with kind, state (`attached`, `detached` or
-  `on <client>`), a window flag, display name and address; filters show only their
-  kind, `project` including one whose live sessions are tools only; `-j` is an
+  `on <client>`), a screen flag, display name and address; filters show only their
+  kind, `workspace` including one whose live sessions are tabs only; `-j` is an
   array; an unknown host gives no rows and exit 0.
 - Pass: sets agree with `zmx list`; no invented or missing row.
 
 #### SES-02 kill semantics - `auto`
 
 - Objective: a kill ends exactly what was asked, and asks first at a terminal.
-- Procedure: `den kill <tool>` declined at a pty (`n`); `den kill --force <tool>`;
-  `den kill --project --force <project>`.
+- Procedure: `den kill <tab>` declined at a pty (`n`); `den kill --force <tab>`;
+  `den kill --workspace --force <workspace>`.
 - Expected: the declined kill prints `den: aborted`, exits non-zero and leaves the
-  session; `--force` ends it without a prompt; `--project` ends the project session
-  and every tool session of it, nothing else.
+  session; `--force` ends it without a prompt; `--workspace` ends the workspace
+  session and every tab session of it, nothing else.
 - Pass: after each step `den list` shows exactly the expected survivors.
 
 #### SES-03 session input and capture - `auto`
 
 - Objective: scripts can type into a session and read it back.
-- Procedure: `den send <session> 'echo MARK'`; `den capture --screen <session>`;
+- Procedure: `den send <session> 'echo MARK'`; `den capture --visible <session>`;
   `den capture --html <session>`; `den capture nosuchsession`; `den env <session>
 NOSUCHVAR`.
 - Expected: the text arrives (visible in the capture); `--html` starts with a tag;
@@ -234,26 +238,26 @@ NOSUCHVAR`.
 
 - Objective: classification, and a command that waits for a client.
 - Procedure:
-  1. open a project and a tool; read `kind` for both in `den list -j`
+  1. open a workspace and a tab; read `kind` for both in `den list -j`
   2. `zmx attach <free name>` for a plain shell and check it is `other`
   3. `zmx run <name> -d den gate -- <cmd>`, check the command has not run,
      then attach a client and check it runs
-- Expected: project and tool are classified, the plain attach is `other`; the gated
-  command does not run before a client appears.
+- Expected: the workspace and the tab are classified, the plain attach is `other`;
+  the gated command does not run before a client appears.
 - Pass: no session under two kinds; gated command runs after the attach only.
 
 ### 4.3 PRJ
 
-#### PRJ-01 open and focus a project - `auto`
+#### PRJ-01 open and focus a workspace - `auto`
 
-- Objective: first open creates, later opens reuse, `-- CMD` and `--window` work.
+- Objective: first open creates, later opens reuse, `-- CMD` and `--screen` work.
 - Procedure: `den open <dir>`; repeat twice; `den open <dir> -- <cmd>` that writes a
-  marker; `den open <dir> --window`.
+  marker; `den open <dir> --screen`.
 - Expected: the first open reports a session and it is listed; a repeat reports
-  `already open` and adds nothing; the given command runs (marker file); `--window`
-  adds exactly one window.
-- Pass: session count unchanged by repeats, marker present, window count +1 for
-  `--window`.
+  `already open` and adds nothing; the given command runs (marker file); `--screen`
+  adds exactly one screen.
+- Pass: session count unchanged by repeats, marker present, screen count +1 for
+  `--screen`.
 
 #### PRJ-02 dirs and picker - `auto`
 
@@ -262,109 +266,110 @@ NOSUCHVAR`.
   `den pick` with `FZF_DEFAULT_OPTS=--filter=<name>` so the picker chooses
   without a person.
 - Expected: absolute paths, no duplicates; the JSON form carries the same set;
-  the picker focuses the chosen project.
-- Pass: sets agree; picked project focused.
+  the picker focuses the chosen workspace.
+- Pass: sets agree; picked workspace focused.
 
 #### PRJ-03 autostart - `auto`
 
-- Objective: tools listed under `[[project.autostart]]` start with the project.
-- Procedure: write the config, `den config reload`, kill the project, open it,
-  `den list --kind tool`; remove the entry, reload, repeat.
-- Expected: the autostart tool exists right after the open, and does not after the
+- Objective: tabs listed under `[[workspace.autostart]]` start with the workspace.
+- Procedure: write the config, `den config reload`, kill the workspace, open it,
+  `den list --kind tab`; remove the entry, reload, repeat.
+- Expected: the autostart tab exists right after the open, and does not after the
   entry is removed.
 - Pass: presence follows the config.
 
 ### 4.4 TOOL
 
-#### TOOL-01 tool basics - `auto`
+#### TOOL-01 tab basics - `auto`
 
-- Objective: tools open as tabs, twice is idempotent, argv and names behave.
-- Procedure: `den tool shell <dir>`; repeat; `den tool viewer <dir> -- <argv>`;
-  `den tool 'a; rm -rf /' <dir>`; `den tool '' <dir>`; `den tool shell /nonexistent`.
-- Expected: the first reports `opened <project>:shell`, the repeat `already open`
+- Objective: tabs open on the screen, twice is idempotent, argv and names behave.
+- Procedure: `den tab shell <dir>`; repeat; `den tab viewer <dir> -- <argv>`;
+  `den tab 'a; rm -rf /' <dir>`; `den tab '' <dir>`; `den tab shell /nonexistent`.
+- Expected: the first reports `opened <workspace>:shell`, the repeat `already open`
   with one session; the custom argv runs; a hostile name is slugified into a safe
   session name; an empty name is refused with `invalid-argument`; a missing
   directory exits 1.
-- Pass: one session per tool name, no shell characters in a generated name, no
-  window opened by a tool.
+- Pass: one session per tab name, no shell characters in a generated name, no
+  screen opened by a tab.
 
-#### TOOL-02 tool environment - `auto`
+#### TOOL-02 tab environment - `auto`
 
-- Objective: `--env` reaches the tool process.
-- Procedure: `den tool envtool <dir> --env FOO=MARK -- sh -c 'echo $FOO > file'`,
+- Objective: `--env` reaches the tab process.
+- Procedure: `den tab envtool <dir> --env FOO=MARK -- sh -c 'echo $FOO > file'`,
   then read the file.
 - Expected: the file contains `MARK`.
 - Pass: variable present.
 
 ### 4.5 WIN
 
-#### WIN-01 focus a live window - `auto`
+#### WIN-01 focus a live screen - `auto`
 
 - Objective: focus moves, does not recreate.
-- Procedure: open a project, focus another window, `den focus <project>`; then close
-  the project window and `den focus <project>` again.
-- Expected: `focused <project>` and the project window is focused with no new
-  window; after the close exactly one window comes back with the live tabs.
-- Pass: window count unchanged in the first step, exactly one window in the second.
+- Procedure: open a workspace, focus another screen, `den focus <workspace>`; then
+  close the workspace screen and `den focus <workspace>` again.
+- Expected: `focused <workspace>` and the workspace screen is focused with no new
+  screen; after the close exactly one screen comes back with the live tabs.
+- Pass: screen count unchanged in the first step, exactly one screen in the second.
 
 #### WIN-02 attach and restore - `auto`
 
-- Objective: reattach one session, restore a whole project.
-- Procedure: `den attach <session>`; `den restore <project>`.
+- Objective: reattach one session, restore a whole workspace.
+- Procedure: `den attach <session>`; `den restore <workspace>`.
 - Expected: attach answers and shows the session; restore prints `restored` per live
-  session and gives one window with one tab per session.
+  session and gives one screen with one tab per session.
 - Pass: tab count equals live session count.
 
 #### WIN-03 titles and launcher - `auto`
 
 - Objective: `[tab_title] mode` and `[launcher] command` in both forms.
-- Procedure: set each of `keep`, `tool`, `icon`, reload, open a tool, read the tab
+- Procedure: set each of `keep`, `tab`, `icon`, reload, open a tab, read the tab
   title; set the launcher as a string, then as an array with an argument that
   holds a space, and read what the launcher received.
 - Expected: the three modes differ as documented; both launcher forms run with the
   right argv.
 - Pass: title follows the mode, argv matches the config.
 
-#### WIN-04 takeover and claim - `auto+remote`
+#### WIN-04 claim and hand-back - `auto+remote`
 
-- Objective: exactly one screen draws a project; `claim` gives it up.
-- Procedure: with the project drawn on `<client>`, `den open <project>` on the dom
-  machine; then `den claim <project>` on the machine that has it.
-- Expected: the new opener takes it, the other screen's tabs close (`taken-over`),
-  `claim` closes the local window without touching the sessions.
+- Objective: exactly one screen draws a workspace; `claim` gives it up.
+- Procedure: with the workspace drawn on `<client>`, `den open <workspace>` on the
+  dom machine; then `den claim <workspace>` on the machine that has it.
+- Expected: the new opener claims it, the other screen's tabs close (`taken-over`),
+  `claim` closes the local screen without touching the sessions.
 - Pass: one screen draws it, sessions survive.
 
-#### WIN-06 a reopened window drops the token - `auto`
+#### WIN-06 a reopened screen drops the token - `auto`
 
-- Objective: the hash den uses to find a window is not left in the title a user
-  reads, also not after the window was closed and reopened.
+- Objective: the hash den uses to find a screen is not left in the title a user
+  reads, also not after the screen was closed and reopened.
 - Procedure: `[tab_title] mode = "icon"` with an icon for `editor` and one
-  `[[project.autostart]]` entry named `editor` (array `cmd`); `den open <dir>`;
-  `den focus <project>:editor`, read the focused window title; close that
-  window with the compositor, `den restore <project>`, `den focus` again, read
-  the title again; then `den focus` once more and count windows.
-- Expected: both titles are the plain tab title (`N  editor`, or the project
+  `[[workspace.autostart]]` entry named `editor` (array `cmd`); `den open <dir>`;
+  `den focus <workspace>:editor`, read the focused screen title; close that
+  screen with the compositor, `den restore <workspace>`, `den focus` again, read
+  the title again; then `den focus` once more and count screens.
+- Expected: both titles are the plain tab title (`N  editor`, or the workspace
   display), never `den:<token> ...`; the session survives the close; the last
-  focus presents the window instead of opening a second one.
-- Pass: no `den:` prefix in either title, session kept, window count unchanged.
+  focus presents the screen instead of opening a second one.
+- Pass: no `den:` prefix in either title, session kept, screen count unchanged.
 
 #### WIN-05 focus with no active output - `auto` (deviation KI-01)
 
-- Objective: an honest failure when the target window cannot be shown.
+- Objective: an honest failure when the target screen cannot be shown.
 - Procedure: `niri msg output DP-2 off`; from a shell outside a session,
-  `den focus <project>`; `niri msg output DP-2 on`; repeat.
-- Expected today: exit 1 with `compositor accepted the focus action for window <id>
-but no focus event followed`; with the output on the same command succeeds.
-- Expected after the KI-01 fix: a message naming workspace and output, or the window
-  moved to the focused workspace.
+  `den focus <workspace>`; `niri msg output DP-2 on`; repeat.
+- Expected today: exit 1 with the `focus-unverified` message (the compositor
+  accepted the focus action but no focus event followed); with the output on the
+  same command succeeds.
+- Expected after the KI-01 fix: a message naming the niri workspace and output, or
+  the screen moved to the focused niri workspace.
 - Pass: with an output, focus works; without one, no hang.
 
 ### 4.6 STA
 
 #### STA-01 status recording - `auto`
 
-- Objective: tool status reaches `den status` in both output forms.
-- Procedure: send an OSC 7501 to a tool session; `den status <session>`;
+- Objective: tab status reaches `den status` in both output forms.
+- Procedure: send an OSC 7501 to a tab session; `den status <session>`;
   `den status`; `den status -j`; then OSC 9;4 progress and OSC 9 notification.
 - Expected: `state=working:app=demo:msg=<base64>`; the all-sessions form prints one
   line per reporting session, the hint on stderr when none did; `-j` is an object.
@@ -373,7 +378,7 @@ but no focus event followed`; with the output on the same command succeeds.
 #### STA-02 status relay - `auto+remote`
 
 - Objective: the screen that draws a session sees its status.
-- Procedure: with a remote project on `<client>`, send a status on the host; read
+- Procedure: with a remote workspace on `<client>`, send a status on the host; read
   `den status` and the panel view on the client.
 - Expected: the status appears for `<host>/<session>` within a few seconds.
 - Pass: visible on the screen that draws it.
@@ -383,7 +388,7 @@ but no focus event followed`; with the output on the same command succeeds.
 #### EVT-01 event stream - `auto`
 
 - Objective: events are streamed and can be replayed.
-- Procedure: `timeout 8 den events -j` while a project opens; `den events --since N`;
+- Procedure: `timeout 8 den events -j` while a workspace opens; `den events --since N`;
   `den events` (human form).
 - Expected: NDJSON with `seq` per line, the open visible as an event; `--since`
   replays only later events; the human form prints `1 daemon-started` style lines.
@@ -405,9 +410,9 @@ but no focus event followed`; with the output on the same command succeeds.
 
 - Objective: changes apply without a restart, and the one exception says so.
 - Procedure: change `[tab_title] mode`, reload, open a tab; set `[wm] backend`,
-  reload; set `[remote.colors]` for `<client>`, open a remote project,
-  `den remote-attach <client> <project>` and read the escape it writes; remove the
-  entry, read again.
+  reload; set `[remote.colors]` for `<client>`, open a remote workspace,
+  `den remote-attach <client> <workspace>` and read the escape it writes; remove
+  the entry, read again.
 - Expected: `reloaded <path>` and the new mode in effect; a note that
   `wm.backend` needs a restart; `OSC 11` carries the tint with the entry and carries
   none without it.
@@ -427,7 +432,7 @@ but no focus event followed`; with the output on the same command succeeds.
 
 #### RMT-02 ssh sessions - `auto+remote`
 
-- Objective: `den ssh` gives a session that survives the window, and reuses it.
+- Objective: `den ssh` gives a session that survives the screen, and reuses it.
 - Procedure: `den ssh <host>` from the client; `den list --kind ssh` on the host;
   run it again; `den ssh <host> -- uptime`.
 - Expected: one `ssh` session per host, reused on the second run; arguments reach
@@ -437,15 +442,15 @@ but no focus event followed`; with the output on the same command succeeds.
 #### RMT-03 attach-session - `auto`
 
 - Objective: the primitive a remote tab runs.
-- Procedure: `den attach-session <project>:<tool>` in a pty twice, for a project
+- Procedure: `den attach-session <workspace>:<tab>` in a pty twice, for a workspace
   that already has sessions (that is what a remote tab asks its host for).
 - Expected: one session, the second call attaches to it (same content).
 - Pass: one session, two clients.
 
-#### RMT-04 mount path - `auto+remote`
+#### RMT-04 mount a remote directory - `auto+remote`
 
-- Objective: `den path` mounts a remote directory and is idempotent.
-- Procedure: `den path <host>:$HOME` (a path below the mount root, which is the
+- Objective: `den mount` mounts a remote directory and is idempotent.
+- Procedure: `den mount <host>:$HOME` (a path below the mount root, which is the
   user's home directory on the host); list it; run it again; check `findmnt`.
 - Expected: an absolute local path with the remote content, the same path on the
   second call.
@@ -456,10 +461,10 @@ but no focus event followed`; with the output on the same command succeeds.
 - Objective: `auto`, `ssh` and `mount`, and `--reopen` switching between them.
 - Procedure: `den open --mode mount <target>`; `den open --mode ssh <target>`;
   `den open --reopen --mode ssh <target>`; `den list -j` on both machines.
-- Expected: mount mode gives a local project over the mount, ssh mode gives
-  `<host>/<project>` rows with the host owning the sessions; `--reopen` leaves one
+- Expected: mount mode gives a local workspace over the mount, ssh mode gives
+  `<host>/<workspace>` rows with the host owning the sessions; `--reopen` leaves one
   mode in effect and no leftovers.
-- Pass: exactly one mode per project afterwards.
+- Pass: exactly one mode per workspace afterwards.
 
 #### RMT-06 reconnect after a drop - `auto+remote`
 
@@ -469,54 +474,54 @@ but no focus event followed`; with the output on the same command succeeds.
 - Expected: the wrapper reconnects, the same session is attached, no second session.
 - Pass: same session, one tab.
 
-#### RMT-07 takeover refusal - `auto+remote`
+#### RMT-07 a lost workspace is not taken back - `auto+remote`
 
-- Objective: a tab of a screen that lost the project does not take it back.
-- Procedure: with the project on the client, `den open <project>` on the dom
+- Objective: a tab of a screen that lost the workspace does not take it back.
+- Procedure: with the workspace on the client, `den open <workspace>` on the dom
   machine; watch the client tab.
 - Expected: the tab ends with `taken-over` and a hint to `den ssh <host>`; no
   re-attach loop.
 - Pass: exit path `taken-over`, one screen owns it.
 - Automated: the open here registers the screen, `den open` on the other machine
-  takes it back, and the wrapper of the tab that lost it prints the taken-over
-  hint and does not retry.
+  takes it back, and the wrapper of the tab that lost it prints the hint and does
+  not retry.
 
-#### RMT-08 routed open, tool and focus - `auto+remote` (tool step open, KI-07)
+#### RMT-08 routed open and tab - `auto+remote` (tab step open, KI-07)
 
 - Objective: requests from inside a session are drawn where that session is.
 - Procedure: in a remote tab (host shell, client screen): `den open <dir>`,
-  `den tool <name> <dir>`, `den focus <project>`; watch both screens.
+  `den tab <name> <dir>`, `den focus <workspace>`; watch both screens.
 - Expected: all three act on the client screen, nothing appears on the host's own
   screen.
-- Pass: no window on the host.
-- Automated: a shell is the project's master session, the second request is
-  typed into it, and the window count on both machines is compared.
+- Pass: no screen on the host.
+- Automated: a shell is the workspace's master session, the second request is
+  typed into it, and the screen count on both machines is compared.
 
 #### RMT-09 ssh picker - `auto+remote`
 
-- Objective: the project picker inside `den ssh`.
-- Procedure: `den ssh <host>` on the client and choose a project.
+- Objective: the workspace picker inside `den ssh`.
+- Procedure: `den ssh <host>` on the client and choose a workspace.
 - Expected: the list is populated on the first try (also right after
-  `den host add`), including projects with only tool tabs; the chosen project opens
+  `den host add`), including workspaces with only tabs; the chosen workspace opens
   as tabs on the client.
-- Pass: non-empty list, chosen project opens.
+- Pass: non-empty list, chosen workspace opens.
 - Automated: the list and the pick run through `FZF_DEFAULT_OPTS=--filter=<name>`
   in a pty, so the pick is the first match of the real list. A second pick of the
-  same project has to end on its own (a wedged picker is a failure).
+  same workspace has to end on its own (a wedged picker is a failure).
 
 #### RMT-10 drawn elsewhere without a route - `auto+remote` (deviation KI-01)
 
 - Objective: a viewer whose route is gone is not drawn on the host.
-- Procedure: with the project on the client, `pkill -f 'den remote-attach'` (the
+- Procedure: with the workspace on the client, `pkill -f 'den remote-attach'` (the
   route socket goes with it, the attach process stays); from a host session
-  `den focus <project>`; `niri windows` count before and after.
+  `den focus <workspace>`; `niri windows` count before and after.
 - Expected today: handled locally, i.e. focused or reopened on the host, ending in
   `focus-unverified` when the host has no output.
 - Expected after the KI-01 fix: `unreachable-host`, exit 2, naming `<client>` and the
   two ways out; nothing drawn.
-- Pass: the host's window count does not change.
+- Pass: the host's screen count does not change.
 - Automated: the wrapper is killed, `den focus` runs on the other machine, and
-  its window count is compared before and after; the exit code is recorded.
+  its screen count is compared before and after; the exit code is recorded.
 
 #### RMT-11 session host without a compositor - `auto+remote`
 
@@ -526,23 +531,23 @@ but no focus event followed`; with the output on the same command succeeds.
   `den ping --json` there reports `"backend": "none"` and
   `"compositor": false`, and `den-a` still has its compositor session.
 - Procedure: on `den-a`, `den ssh panda@den-b` and pick one of the host's
-  projects; then, inside one of the tabs, `den tool lazygit <dir>` (or another
-  tool of the host's config); then on `den-b` itself `den open <dir>` and
-  `den tool <name> <dir>`; then `den list` and `den list --json` on `den-b`; then
+  workspaces; then, inside one of the tabs, `den tab lazygit <dir>` (or another
+  tab of the host's config); then on `den-b` itself `den open <dir>` and
+  `den tab <name> <dir>`; then `den list` and `den list --json` on `den-b`; then
   suspend or stop `dena` on `den-a` (`pkill -STOP -x dend`) and run
-  `den tool <name> <dir>` in a host session again.
-- Expected: the picker lists the host's projects, and the chosen project opens as
-  tabs and windows on `den-a`, drawn from the host's sessions. The routed
-  `den tool` from a host session also opens on `den-a`. `den open` and `den tool`
+  `den tab <name> <dir>` in a host session again.
+- Expected: the picker lists the host's workspaces, and the chosen workspace opens as
+  tabs and screens on `den-a`, drawn from the host's sessions. The routed
+  `den tab` from a host session also opens on `den-a`. `den open` and `den tab`
   on `den-b` itself fail with
   `the screen that shows this session did not answer; nothing was changed` and
-  exit 2, with no window and no error from a terminal that is not there. `den list`
-  on `den-b` shows `?` in the window column for every session, also in
+  exit 2, with no screen and no error from a terminal that is not there. `den list`
+  on `den-b` shows `?` in the screen column for every session, also in
   `--json`, where `window_alive` is absent rather than `false`. With `den-a`'s
-  daemon stopped, the routed `den tool` ends in the same `unreachable-host`
+  daemon stopped, the routed `den tab` ends in the same `unreachable-host`
   message and exit 2, and nothing is drawn on `den-b`.
-- Pass: `den-a` shows the host's project as its window with the tool tabs; `den-b`
-  drew no window at any step; the two refusals carry `unreachable-host` and exit 2;
+- Pass: `den-a` shows the host's workspace as its screen with the tabs; `den-b`
+  drew no screen at any step; the two refusals carry `unreachable-host` and exit 2;
   every row of `den-b`'s listing shows `?`.
 - Recorded by hand (5.4): the runner does not arrange a dend outside the compositor
   session, so the commands, their exit codes and what both screens showed are
@@ -582,7 +587,7 @@ but no focus event followed`; with the output on the same command succeeds.
 #### RMT-13 a registered host without den - `auto+headless`
 
 - Objective: a host that answers ssh but runs no den is a plain shell with a
-  reason, not a window that dies with `env: ...: No such file or directory`.
+  reason, not a screen that dies with `env: ...: No such file or directory`.
 - Preparation: `den-c` as RMT-12 leaves it, registered on `den-a`, with
   `~/.local/bin/den` deleted by hand.
 - Procedure: `den ssh panda@den-c`; then `den ssh panda@den-c --plain`.
@@ -643,12 +648,12 @@ but no focus event followed`; with the output on the same command succeeds.
 
 #### REC-01 tabs after a restart - `auto --restart`
 
-- Objective: a restarted daemon does not cut a running project off.
-- Procedure: open a project with a tool; `systemctl --user restart den`; `den list`;
-  from the remote neovim open a tool through `den.nvim`.
-- Expected: project and tool survive; the tool opens without
-  `project ... is not open from ... here`.
-- Pass: sessions survive, `den tool` works inside the session.
+- Objective: a restarted daemon does not cut a running workspace off.
+- Procedure: open a workspace with a tab; `systemctl --user restart den`; `den list`;
+  from the remote neovim open a tab through `den.nvim`.
+- Expected: workspace and tab survive; the tab opens without
+  `workspace ... is not open from ... here`.
+- Pass: sessions survive, `den tab` works inside the session.
 
 #### REC-02 listings name the screen - `auto+remote --restart`
 
@@ -662,12 +667,12 @@ but no focus event followed`; with the output on the same command succeeds.
 
 #### REC-03 restore and no auto-restore - `auto --restart`
 
-- Objective: restore brings windows back, and a client-owned project is left alone.
-- Procedure: close the project window, restart dend, `den restore <project>`; check
-  that no window appeared without a command for a project the client draws.
-- Expected: restore prints one line per session and opens one window; no spontaneous
-  window on the host for a client-drawn project.
-- Pass: tab count matches, window count unchanged without a command.
+- Objective: restore brings screens back, and a client-owned workspace is left alone.
+- Procedure: close the workspace screen, restart dend, `den restore <workspace>`;
+  check that no screen appeared without a command for a workspace the client draws.
+- Expected: restore prints one line per session and opens one screen; no spontaneous
+  screen on the host for a client-drawn workspace.
+- Pass: tab count matches, screen count unchanged without a command.
 
 #### REC-04 stale client sockets - `auto --restart`
 
@@ -684,7 +689,7 @@ but no focus event followed`; with the output on the same command succeeds.
 
 - Objective: one exit code per error code.
 - Procedure: `den focus nosuchsession`; `den capture nosuchsession`; `den open
-/etc/hostname`; `den focus proj` with two projects named `proj`; `den host add
+/etc/hostname`; `den focus ws` with two workspaces named `ws`; `den host add
 'bad host name'`.
 - Expected: `not-found` 1, `not-found` 1, `invalid-argument` 1, `ambiguous` 3 with
   both addresses listed, `invalid-argument` 1.
@@ -694,7 +699,7 @@ but no focus event followed`; with the output on the same command succeeds.
 
 - Objective: `unreachable-host` and `taken-over` behave as documented.
 - Procedure: stop sshd (or cut the link) on `<client>` and `den focus
-<client>/<project>` from the host; then produce a `taken-over` (see RMT-07).
+<client>/<workspace>` from the host; then produce a `taken-over` (see RMT-07).
 - Expected: exit 2 with a message that the host did not answer and nothing changed
   locally; `taken-over` exits 1, never 255, and is not retried.
 - Pass: exit codes and no local side effect.
@@ -726,24 +731,24 @@ but no focus event followed`; with the output on the same command succeeds.
 
 #### EDT-01 editor integration - `auto`
 
-- Objective: `den.nvim` opens tools inside a session and copies through the screen.
-- Procedure: in a project's neovim tab use the plugin's tool mapping; `yy` a unique
+- Objective: `den.nvim` opens tabs inside a session and copies through the screen.
+- Procedure: in a workspace's neovim tab use the plugin's tab mapping; `yy` a unique
   line and `wl-paste` on the client; set an explicit `vim.g.clipboard` and start
   nvim again.
-- Expected: the tool session and tab appear without an error notification; the line
+- Expected: the tab session and tab appear without an error notification; the line
   arrives on the client; the explicit clipboard is not overridden.
-- Automated: `nvim-open` finds the project's Neovim through
+- Automated: `nvim-open` finds the workspace's Neovim through
   `$XDG_RUNTIME_DIR/nvim/<hash>.sock` and edits the file there, and fails loudly
   when nothing answers. The clipboard half is den.nvim's own test.
-- Pass: tool opens, string arrives, user setting wins.
+- Pass: tab opens, string arrives, user setting wins.
 
 ### 4.14 PNL
 
 #### PNL-01 client socket operations - `auto+remote`
 
 - Objective: `open-project`, `ensure-tab`, `close` behave as documented.
-- Procedure: send each `ClientRequest` (panel or `socat`) for a project the client
-  draws; send `ensure-tab` twice for one session; `close` a project.
+- Procedure: send each `ClientRequest` (panel or `socat`) for a workspace the client
+  draws; send `ensure-tab` twice for one session; `close` a workspace.
 - Expected: members open as tabs, `ensure-tab` never duplicates and focuses, `close`
   closes the tabs and leaves the sessions running.
 - Pass: counts as stated, sessions survive.
@@ -753,7 +758,7 @@ but no focus event followed`; with the output on the same command succeeds.
 #### ROB-01 many sessions and churn - `auto`
 
 - Objective: no leak or wedge under churn.
-- Procedure: 10 tools in one project; list; kill them; `den restore`; repeat a
+- Procedure: 10 tabs in one workspace; list; kill them; `den restore`; repeat a
   create-and-kill loop; compare `ps -o rss= -p $(pgrep -x dend)` and the runtime dir
   entry count before and after.
 - Expected: every session appears and disappears; RSS and entry count do not grow
@@ -823,7 +828,7 @@ A `mode` skip means the pass cannot run the case by nature: 17 need the other
 machine and 7 more need the restart pass, so the three passes together cover all 53
 automated cases. The table was measured before RMT-11 was added.
 A `gap` skip means the case could have run and a precondition was missing (`socat`,
-`nvim`, a second project name).
+`nvim`, a second workspace name).
 
 ### 5.2 Known deviations
 
@@ -832,10 +837,10 @@ Recorded so a run reports them once instead of as a new defect each time.
 | ID    | deviation                                                                                                                                                                                                                                     | case           | status         |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | -------------- |
 | KI-01 | A session a client screen draws, but whose route is gone, is handled locally instead of refused; on a host whose output is disabled that ends as `focus-unverified` with a message that guesses the cause                                     | WIN-05, RMT-10 | open           |
-| KI-02 | The window flag of `den list` reads `-` for a project whose window is on screen (identity rides on a title token that shells overwrite) and always `?` for tools                                                                              | SES-01         | open           |
-| KI-03 | An empty tool name is accepted and yields a session named `<project>:` instead of `invalid-argument`                                                                                                                                          | TOOL-01        | fixed in 0.7.7 |
+| KI-02 | The screen flag of `den list` reads `-` for a workspace whose screen is drawn (identity rides on a title token that shells overwrite) and always `?` for tabs                                                                                  | SES-01         | open           |
+| KI-03 | An empty tab name is accepted and yields a session named `<workspace>:` instead of `invalid-argument`                                                                                                                                          | TOOL-01        | fixed in 0.7.7 |
 | KI-06 | `den open --mode ssh <host>:<path>` onto a host that does not answer attaches a tab, prints ssh's own error and exits 1 instead of `unreachable-host` with exit 2; a live ssh ControlMaster hides the dead link from the request that decides | ERR-02         | open           |
-| KI-07 | A routed `den tool` for the project a routed `den open` just opened is refused with "project ... is not open from <host> here", although the open drew it on this screen                                                                      | RMT-08         | open           |
+| KI-07 | A routed `den tab` for the workspace a routed `den open` just opened is refused with "workspace ... is not open from <host> here", although the open drew it on this screen                                                                      | RMT-08         | open           |
 | KI-08 | After a daemon restart the `/run/user/<uid>/den-client-*.sock` files of the previous run stay behind with no listener (`ss -x` lists none of them), one file per client screen the daemon ever served                                         | REC-04         | open           |
 | KI-09 | In a full pass an image copied on the host reaches the host clipboard but never this screen's, although the same case is green alone; the viewer and route bookkeeping of the earlier remote opens is the candidate | CLP-02         | not seen in 0.7.11 |
 

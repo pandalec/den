@@ -20,7 +20,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         Route::RemotePanel { host, session } => {
             return daemon.open_remote_from_panel(&host, &session).await;
         }
-        Route::TakeBack { root } => daemon.take_back(&root).await,
+        Route::ClaimBack { root } => daemon.claim_back(&root).await,
         Route::Local => {}
     }
     daemon.focus_or_reopen(&target).await?;

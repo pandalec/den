@@ -11,7 +11,7 @@ pub(super) async fn daemon_status<S: Sessions + 'static>(
     let info = DaemonStatusInfo {
         protocol_version: PROTOCOL_VERSION,
         uptime_secs: daemon.started.elapsed().as_secs(),
-        backend: daemon.coupler.backend().to_string(),
+        backend: daemon.screen.backend().to_string(),
         registry_size: stats.entries,
         sessions,
         last_reconcile_unix: stats.last_reconcile_unix,

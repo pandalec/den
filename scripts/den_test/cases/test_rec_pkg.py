@@ -12,27 +12,27 @@ def test_rec_01_tabs_after_a_restart(run):
     if not run.cfg.restart:
         run.skip_mode("needs --restart")
         return
-    root = run.project_dir("a")
-    project = run.open_project(root)
-    run.check("the project is open", bool(project) and run.wait_listed(project), project)
+    root = run.workspace_dir("a")
+    project = run.open_workspace(root)
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
     if not project:
         return
-    run.local.den("tool", "shell", str(root))
+    run.local.den("tab", "shell", str(root))
     before = sorted(run.session_names(project))
     run.check("there is something to restart", bool(before), " ".join(before))
     run.check("dend stopped and came back", run.dend_restart())
     after = sorted(run.session_names(project))
-    run.check("the project and its tools survived the restart", before == after, f"{before} -> {after}")
-    run.kill_project(project)
+    run.check("the workspace and its tabs survived the restart", before == after, f"{before} -> {after}")
+    run.kill_workspace(project)
 
 
 def test_rec_02_listings_name_the_screen(run):
     if not run.cfg.remote or not run.cfg.restart:
         run.skip_mode("needs --remote USER@HOST --restart")
         return
-    directory = f"/home/{run.cfg.remote.split('@')[0]}/proj/screen-{run.cfg.stamp}"
+    directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/screen-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
-    project = run.open_remote_project(directory)
+    project = run.open_remote_workspace(directory)
     named = run.host.wait(
         lambda: sum(
             1 for row in (run.host.den_json("list", "-j") or []) if row.get("viewed_from")
@@ -56,15 +56,15 @@ def test_rec_02_listings_name_the_screen(run):
     )
     run.check("the naming survives a restart of this daemon", bool(after), f"{after or 0} named")
     if project:
-        run.kill_project(project)
+        run.kill_workspace(project)
 
 
 def test_rec_03_restore_and_no_auto_restore(run):
     if not run.cfg.restart:
         run.skip_mode("needs --restart")
         return
-    project = run.open_project(run.project_dir("a"))
-    run.check("the project is open", bool(project) and run.wait_listed(project), project)
+    project = run.open_workspace(run.workspace_dir("a"))
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
     if not project:
         return
     run.check("restore after the restart answers", run.local.den("restore", project).code == 0)
@@ -72,7 +72,7 @@ def test_rec_03_restore_and_no_auto_restore(run):
         "no local session claims a remote viewer",
         not any(row.get("viewed_from") for row in run.local.den_list()),
     )
-    run.kill_project(project)
+    run.kill_workspace(project)
 
 
 def test_rec_04_stale_client_sockets(run):

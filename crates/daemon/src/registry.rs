@@ -3,14 +3,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 
-pub const GRACE_WINDOW_MS: u64 = 5_000;
+pub const GRACE_SCREEN_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct WindowId(pub u64);
+pub struct ScreenId(pub u64);
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Window {
-    pub id: WindowId,
+pub struct ScreenInfo {
+    pub id: ScreenId,
     pub title: String,
     pub app_id: Option<String>,
     pub workspace: Option<String>,
@@ -18,23 +18,24 @@ pub struct Window {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum WmEvent {
-    /// A window opened or changed (niri reports title changes this way).
-    Opened(Window),
-    Closed(WindowId),
+pub enum ScreenEvent {
+    /// A screen opened or changed (niri reports title changes this way).
+    Opened(ScreenInfo),
+    Closed(ScreenId),
     FocusChanged {
-        id: Option<WindowId>,
+        id: Option<ScreenId>,
     },
-    /// The full window list, as the compositor sends it when an event
+    /// The full screen list, as the compositor sends it when an event
     /// stream (re)connects: reconcile against it.
-    Snapshot(Vec<Window>),
+    Snapshot(Vec<ScreenInfo>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Entry {
     pub session: String,
     pub token: Token,
-    pub window: Option<WindowId>,
+    #[serde(alias = "window")]
+    pub screen: Option<ScreenId>,
 }
 
 #[derive(Debug, Clone)]
@@ -45,14 +46,14 @@ struct Pending {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum CoreEvent {
-    WindowOpened { session: String, id: WindowId },
-    WindowClosed { session: String },
-    FocusChanged { id: Option<WindowId> },
+    ScreenOpened { session: String, id: ScreenId },
+    ScreenClosed { session: String },
+    FocusChanged { id: Option<ScreenId> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusDecision {
-    FocusWindow(WindowId),
+    FocusScreen(ScreenId),
     Reattach,
     Unknown,
 }
@@ -72,7 +73,7 @@ pub struct Registry {
     #[serde(skip)]
     expired: HashMap<Token, Pending>,
     #[serde(skip)]
-    focused: Option<WindowId>,
+    focused: Option<ScreenId>,
 }
 
 impl Registry {
@@ -122,22 +123,22 @@ impl Registry {
         self.entries.get(session)
     }
 
-    pub fn session_by_window(&self, id: WindowId) -> Option<&str> {
+    pub fn session_by_screen(&self, id: ScreenId) -> Option<&str> {
         self.entries
             .values()
-            .find(|e| e.window == Some(id))
+            .find(|e| e.screen == Some(id))
             .map(|e| e.session.as_str())
     }
 
-    pub fn focused(&self) -> Option<WindowId> {
+    pub fn focused(&self) -> Option<ScreenId> {
         self.focused
     }
 
-    /// Records a launch: the window carrying `token` in its title belongs to
+    /// Records a launch: the screen carrying `token` in its title belongs to
     /// `session`. `now` is wall-clock unix milliseconds; the launch stays
-    /// pending for [`GRACE_WINDOW_MS`]. A relaunch supersedes earlier tokens
-    /// of the same session, so a late window from an abandoned launch can
-    /// never take the session over.
+    /// pending for [`GRACE_SCREEN_MS`]. A relaunch supersedes earlier tokens
+    /// of the same session, so a late screen from an abandoned launch can
+    /// never claim the session.
     pub fn register_launch(&mut self, session: &str, token: Token, now: u64) {
         self.pending.retain(|_, p| p.session != session);
         self.expired.retain(|_, p| p.session != session);
@@ -145,32 +146,32 @@ impl Registry {
             token,
             Pending {
                 session: session.to_string(),
-                expires_at_ms: now + GRACE_WINDOW_MS,
+                expires_at_ms: now + GRACE_SCREEN_MS,
             },
         );
-        let window = self.entries.get(session).and_then(|e| e.window);
+        let screen = self.entries.get(session).and_then(|e| e.screen);
         self.entries.insert(
             session.to_string(),
             Entry {
                 session: session.to_string(),
                 token,
-                window,
+                screen,
             },
         );
     }
 
-    pub fn on_event(&mut self, event: &WmEvent) -> Vec<CoreEvent> {
+    pub fn on_event(&mut self, event: &ScreenEvent) -> Vec<CoreEvent> {
         match event {
-            WmEvent::Opened(w) => match self.correlate(w.id, &w.title) {
-                Some(session) => vec![CoreEvent::WindowOpened { session, id: w.id }],
+            ScreenEvent::Opened(w) => match self.correlate(w.id, &w.title) {
+                Some(session) => vec![CoreEvent::ScreenOpened { session, id: w.id }],
                 None => Vec::new(),
             },
-            WmEvent::Closed(id) => {
+            ScreenEvent::Closed(id) => {
                 let mut out = Vec::new();
                 for e in self.entries.values_mut() {
-                    if e.window == Some(*id) {
-                        e.window = None;
-                        out.push(CoreEvent::WindowClosed {
+                    if e.screen == Some(*id) {
+                        e.screen = None;
+                        out.push(CoreEvent::ScreenClosed {
                             session: e.session.clone(),
                         });
                     }
@@ -180,14 +181,14 @@ impl Registry {
                 }
                 out
             }
-            WmEvent::FocusChanged { id } => {
+            ScreenEvent::FocusChanged { id } => {
                 self.focused = *id;
                 vec![CoreEvent::FocusChanged { id: *id }]
             }
-            WmEvent::Snapshot(windows) => {
+            ScreenEvent::Snapshot(windows) => {
                 let summary = self.reconcile(windows);
                 tracing::info!(
-                    "reconciled against {} windows: {} correlated, {} late, {} lost",
+                    "reconciled against {} screens: {} correlated, {} late, {} lost",
                     windows.len(),
                     summary.correlated,
                     summary.late_matched,
@@ -199,21 +200,21 @@ impl Registry {
         }
     }
 
-    fn correlate(&mut self, id: WindowId, title: &str) -> Option<String> {
+    fn correlate(&mut self, id: ScreenId, title: &str) -> Option<String> {
         let token = token_from_title(title)?;
         if let Some(p) = self.pending.remove(&token)
             && let Some(e) = self.entries.get_mut(&p.session)
             && e.token == token
         {
-            e.window = Some(id);
+            e.screen = Some(id);
             return Some(p.session);
         }
         if let Some(e) = self
             .entries
             .values_mut()
-            .find(|e| e.token == token && e.window.is_none())
+            .find(|e| e.token == token && e.screen.is_none())
         {
-            e.window = Some(id);
+            e.screen = Some(id);
             return Some(e.session.clone());
         }
         None
@@ -234,9 +235,9 @@ impl Registry {
         }
     }
 
-    pub fn reconcile(&mut self, windows: &[Window]) -> ReconcileSummary {
+    pub fn reconcile(&mut self, windows: &[ScreenInfo]) -> ReconcileSummary {
         let mut summary = ReconcileSummary::default();
-        let mut by_token: HashMap<Token, WindowId> = HashMap::new();
+        let mut by_token: HashMap<Token, ScreenId> = HashMap::new();
         for w in windows {
             if let Some(t) = token_from_title(&w.title) {
                 by_token.insert(t, w.id);
@@ -246,23 +247,23 @@ impl Registry {
         for (token, p) in expired {
             if let Some(&id) = by_token.get(&token)
                 && let Some(e) = self.entries.get_mut(&p.session)
-                && e.window.is_none()
+                && e.screen.is_none()
             {
-                e.window = Some(id);
+                e.screen = Some(id);
                 summary.late_matched += 1;
             }
         }
         for e in self.entries.values_mut() {
-            if let Some(id) = e.window
+            if let Some(id) = e.screen
                 && !windows.iter().any(|w| w.id == id)
             {
-                e.window = None;
+                e.screen = None;
                 summary.lost += 1;
             }
-            if e.window.is_none()
+            if e.screen.is_none()
                 && let Some(&id) = by_token.get(&e.token)
             {
-                e.window = Some(id);
+                e.screen = Some(id);
                 summary.correlated += 1;
             }
         }
@@ -280,8 +281,8 @@ impl Registry {
 
     pub fn focus_decision_for(&self, session: &str) -> FocusDecision {
         match self.entries.get(session) {
-            Some(e) => match e.window {
-                Some(id) => FocusDecision::FocusWindow(id),
+            Some(e) => match e.screen {
+                Some(id) => FocusDecision::FocusScreen(id),
                 None => FocusDecision::Reattach,
             },
             None => FocusDecision::Unknown,
@@ -303,9 +304,9 @@ mod tests {
         (token, title_for(&token, display))
     }
 
-    fn window(id: u64, title: &str) -> Window {
-        Window {
-            id: WindowId(id),
+    fn screen(id: u64, title: &str) -> ScreenInfo {
+        ScreenInfo {
+            id: ScreenId(id),
             title: title.to_string(),
             app_id: None,
             workspace: None,
@@ -317,30 +318,30 @@ mod tests {
     fn correlation_via_opened_with_title() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&WmEvent::Opened(window(7, &title)));
+        let events = r.on_event(&ScreenEvent::Opened(screen(7, &title)));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(7))
+            FocusDecision::FocusScreen(ScreenId(7))
         );
         assert_eq!(events.len(), 1);
     }
 
     #[test]
-    fn a_relaunch_keeps_the_window_it_already_has() {
+    fn a_relaunch_keeps_the_screen_it_already_has() {
         let mut r = Registry::default();
         let (_, first) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&WmEvent::Opened(window(5, &first)));
+        r.on_event(&ScreenEvent::Opened(screen(5, &first)));
         let (_, second) = launched(&mut r, "abcd1234-proj");
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(5)),
-            "a second launch must not forget the window that is still open"
+            FocusDecision::FocusScreen(ScreenId(5)),
+            "a second launch must not forget the screen that is still open"
         );
-        let events = r.on_event(&WmEvent::Opened(window(6, &second)));
+        let events = r.on_event(&ScreenEvent::Opened(screen(6, &second)));
         assert_eq!(events.len(), 1);
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(6))
+            FocusDecision::FocusScreen(ScreenId(6))
         );
     }
 
@@ -348,10 +349,10 @@ mod tests {
     fn correlation_via_title_changed_inside_grace() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&WmEvent::Opened(window(9, &title)));
+        let events = r.on_event(&ScreenEvent::Opened(screen(9, &title)));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(9))
+            FocusDecision::FocusScreen(ScreenId(9))
         );
         assert_eq!(events.len(), 1);
     }
@@ -360,34 +361,34 @@ mod tests {
     fn correlation_after_grace_via_identity_not_deadline() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
         assert_eq!(r.expired.len(), 1);
-        let events = r.on_event(&WmEvent::Opened(window(3, &title)));
+        let events = r.on_event(&ScreenEvent::Opened(screen(3, &title)));
         assert_eq!(events.len(), 1);
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(3))
+            FocusDecision::FocusScreen(ScreenId(3))
         );
     }
 
     #[test]
-    fn window_after_grace_without_events_caught_by_snapshot_sweep() {
+    fn screen_after_grace_without_events_caught_by_snapshot_sweep() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
-        let summary = r.reconcile(&[window(3, &title)]);
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
+        let summary = r.reconcile(&[screen(3, &title)]);
         assert_eq!(summary.late_matched, 1);
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(3))
+            FocusDecision::FocusScreen(ScreenId(3))
         );
     }
 
     #[test]
-    fn window_never_appears_expires_quietly() {
+    fn screen_never_appears_expires_quietly() {
         let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
-        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
         assert_eq!(r.expired.len(), 1);
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
@@ -400,40 +401,40 @@ mod tests {
         let mut r = Registry::default();
         let (_, stale_title) = launched(&mut r, "abcd1234-proj");
         let (_, fresh_title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&WmEvent::Opened(window(4, &stale_title)));
+        let events = r.on_event(&ScreenEvent::Opened(screen(4, &stale_title)));
         assert!(events.is_empty(), "abandoned launch must not correlate");
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::Reattach
         );
-        r.on_event(&WmEvent::Opened(window(5, &fresh_title)));
+        r.on_event(&ScreenEvent::Opened(screen(5, &fresh_title)));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(5))
+            FocusDecision::FocusScreen(ScreenId(5))
         );
-        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
         assert_eq!(r.expired.len(), 0, "a correlated launch cannot expire");
     }
 
     #[test]
-    fn pending_expires_after_the_grace_window_not_before() {
+    fn pending_expires_after_the_grace_screen_not_before() {
         let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
-        r.sweep_expired(NOW + GRACE_WINDOW_MS);
+        r.sweep_expired(NOW + GRACE_SCREEN_MS);
         assert_eq!(r.expired.len(), 0);
-        r.sweep_expired(NOW + GRACE_WINDOW_MS + 1);
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
         assert_eq!(r.expired.len(), 1);
     }
 
     #[test]
-    fn closed_window_means_reattach_not_loss() {
+    fn closed_screen_means_reattach_not_loss() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&WmEvent::Opened(window(5, &title)));
-        let events = r.on_event(&WmEvent::Closed(WindowId(5)));
+        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        let events = r.on_event(&ScreenEvent::Closed(ScreenId(5)));
         assert_eq!(
             events,
-            vec![CoreEvent::WindowClosed {
+            vec![CoreEvent::ScreenClosed {
                 session: "abcd1234-proj".to_string()
             }]
         );
@@ -447,11 +448,11 @@ mod tests {
     fn title_change_after_correlation_updates_display_only() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&WmEvent::Opened(window(5, &title)));
-        r.on_event(&WmEvent::Opened(window(5, "fish")));
+        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        r.on_event(&ScreenEvent::Opened(screen(5, "fish")));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(5))
+            FocusDecision::FocusScreen(ScreenId(5))
         );
     }
 
@@ -460,9 +461,9 @@ mod tests {
         let mut r = Registry::default();
         let (_, t1) = launched(&mut r, "aaaa1111-one");
         let (_, t2) = launched(&mut r, "bbbb2222-two");
-        r.on_event(&WmEvent::Opened(window(1, &t1)));
-        r.on_event(&WmEvent::Opened(window(2, &t2)));
-        let summary = r.reconcile(&[window(1, &t1), window(2, &t2)]);
+        r.on_event(&ScreenEvent::Opened(screen(1, &t1)));
+        r.on_event(&ScreenEvent::Opened(screen(2, &t2)));
+        let summary = r.reconcile(&[screen(1, &t1), screen(2, &t2)]);
         assert_eq!(
             summary,
             ReconcileSummary {
@@ -473,9 +474,9 @@ mod tests {
         );
         assert_eq!(
             r.focus_decision_for("aaaa1111-one"),
-            FocusDecision::FocusWindow(WindowId(1))
+            FocusDecision::FocusScreen(ScreenId(1))
         );
-        let summary = r.reconcile(&[window(2, &t2)]);
+        let summary = r.reconcile(&[screen(2, &t2)]);
         assert_eq!(summary.lost, 1);
         assert_eq!(
             r.focus_decision_for("aaaa1111-one"),
@@ -483,15 +484,15 @@ mod tests {
         );
         assert_eq!(
             r.focus_decision_for("bbbb2222-two"),
-            FocusDecision::FocusWindow(WindowId(2))
+            FocusDecision::FocusScreen(ScreenId(2))
         );
     }
 
     #[test]
-    fn unguessable_title_from_other_window_is_ignored() {
+    fn unguessable_title_from_other_screen_is_ignored() {
         let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&WmEvent::Opened(window(
+        let events = r.on_event(&ScreenEvent::Opened(screen(
             1,
             "den:00000000000000000000000000000000 fake",
         )));
@@ -506,20 +507,20 @@ mod tests {
     fn snapshot_event_reconciles_and_seeds_focus() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        let mut focused = window(8, &title);
+        let mut focused = screen(8, &title);
         focused.focused = true;
-        let events = r.on_event(&WmEvent::Snapshot(vec![window(2, "other"), focused]));
+        let events = r.on_event(&ScreenEvent::Snapshot(vec![screen(2, "other"), focused]));
         assert_eq!(
             events,
             vec![CoreEvent::FocusChanged {
-                id: Some(WindowId(8))
+                id: Some(ScreenId(8))
             }]
         );
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(8))
+            FocusDecision::FocusScreen(ScreenId(8))
         );
-        r.on_event(&WmEvent::Snapshot(vec![]));
+        r.on_event(&ScreenEvent::Snapshot(vec![]));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::Reattach
@@ -531,12 +532,12 @@ mod tests {
     fn focus_event_tracks_focus() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&WmEvent::Opened(window(5, &title)));
-        r.on_event(&WmEvent::FocusChanged {
-            id: Some(WindowId(5)),
+        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        r.on_event(&ScreenEvent::FocusChanged {
+            id: Some(ScreenId(5)),
         });
-        assert_eq!(r.focused(), Some(WindowId(5)));
-        r.on_event(&WmEvent::Closed(WindowId(5)));
+        assert_eq!(r.focused(), Some(ScreenId(5)));
+        r.on_event(&ScreenEvent::Closed(ScreenId(5)));
         assert_eq!(r.focused(), None);
     }
 
@@ -544,12 +545,12 @@ mod tests {
     fn opened_again_after_correlation_keeps_the_mapping() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&WmEvent::Opened(window(5, &title)));
+        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
         let new_title = format!("{title} [build]");
-        r.on_event(&WmEvent::Opened(window(5, &new_title)));
+        r.on_event(&ScreenEvent::Opened(screen(5, &new_title)));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(5))
+            FocusDecision::FocusScreen(ScreenId(5))
         );
     }
 
@@ -573,12 +574,12 @@ mod tests {
     fn persistence_round_trip_keeps_entries_not_pending() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&WmEvent::Opened(window(5, &title)));
+        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
         let json = serde_json::to_string(&r).unwrap();
         let back: Registry = serde_json::from_str(&json).unwrap();
         assert_eq!(
             back.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusWindow(WindowId(5))
+            FocusDecision::FocusScreen(ScreenId(5))
         );
     }
 }

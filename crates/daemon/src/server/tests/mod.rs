@@ -17,6 +17,5 @@ mod ssh;
 mod status;
 mod support;
 mod tab;
-mod tool;
 
 pub(crate) use support::*;

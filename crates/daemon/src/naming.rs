@@ -49,7 +49,7 @@ pub fn label_text(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// What tells two machines apart in a project name: `/etc/machine-id`, else
+/// What tells two machines apart in a workspace name: `/etc/machine-id`, else
 /// the hostname. Read once, so a rename takes a dend restart. The same order
 /// is in `ssh::remote_path_command`, which asks a host for its own key.
 pub fn machine_key() -> Option<String> {
@@ -69,7 +69,7 @@ fn read_key(path: &str) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= 128)
 }
 
-/// The identity of a project directory, the input of its hash: `~/<rest>`
+/// The identity of a workspace directory, the input of its hash: `~/<rest>`
 /// for a directory below `home`, the absolute path for anything else, plus
 /// the machine the directory lives on. Two machines never agree on a name,
 /// so the same path on both cannot be confused.
@@ -114,8 +114,8 @@ pub fn argv_hash(argv: &[String]) -> String {
     hex[..8].to_string()
 }
 
-/// The project name of `dir`, with `home` and `machine` belonging to the
-/// machine the directory lives on (the remote's for a remote project).
+/// The workspace name of `dir`, with `home` and `machine` belonging to the
+/// machine the directory lives on (the remote's for a remote workspace).
 pub fn project_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
     let base = Path::new(dir)
         .file_name()
@@ -132,6 +132,59 @@ pub fn tool_name(project: &str, tool: &str) -> String {
     format!("{project}:{}", slug(tool))
 }
 
+/// The workspace a session's labels name, new `workspace` key first.
+pub fn label_workspace(labels: &BTreeMap<String, String>) -> Option<&str> {
+    labels
+        .get("workspace")
+        .or_else(|| labels.get("project"))
+        .map(String::as_str)
+}
+
+/// The tab name a session's labels carry, new `tab` key first.
+pub fn label_tab(labels: &BTreeMap<String, String>) -> Option<&str> {
+    labels
+        .get("tab")
+        .or_else(|| labels.get("tool"))
+        .map(String::as_str)
+}
+
+/// Every label with its older spelling beside it, so old and new readers
+/// both see what they look for. The new spelling comes last: zmx keeps the
+/// last value of a repeated key.
+pub fn both_label_spellings(labels: &[(String, String)]) -> Vec<(String, String)> {
+    let mut out = Vec::with_capacity(labels.len() * 2);
+    for (key, value) in labels {
+        out.push((key.clone(), value.clone()));
+        match (key.as_str(), value.as_str()) {
+            ("kind", "project") => out.push(("kind".to_string(), "workspace".to_string())),
+            ("kind", "tool") => out.push(("kind".to_string(), "tab".to_string())),
+            ("project", _) => out.push(("workspace".to_string(), value.clone())),
+            ("tool", _) => out.push(("tab".to_string(), value.clone())),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The string form of [`both_label_spellings`], for replies that carry
+/// labels as `key=value` words.
+pub fn both_label_spellings_str(labels: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(labels.len() * 2);
+    for label in labels {
+        out.push(label.clone());
+        if let Some((key, value)) = label.split_once('=') {
+            match (key, value) {
+                ("kind", "project") => out.push("kind=workspace".to_string()),
+                ("kind", "tool") => out.push("kind=tab".to_string()),
+                ("project", _) => out.push(format!("workspace={value}")),
+                ("tool", _) => out.push(format!("tab={value}")),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 pub fn ssh_name(host: &str) -> String {
     format!("ssh-{}", slug(host))
 }
@@ -144,8 +197,8 @@ pub fn project_of_tool(name: &str) -> Option<&str> {
 pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> SessionKind {
     if let Some(kind) = labels.get("kind") {
         match kind.as_str() {
-            "project" => return SessionKind::Project,
-            "tool" => return SessionKind::Tool,
+            "project" | "workspace" => return SessionKind::Workspace,
+            "tool" | "tab" => return SessionKind::Tab,
             "ssh" => return SessionKind::Ssh,
             _ => {}
         }
@@ -154,13 +207,13 @@ pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> Ses
         return SessionKind::Ssh;
     }
     if name.rsplit_once(':').is_some() {
-        return SessionKind::Tool;
+        return SessionKind::Tab;
     }
     let bytes = name.as_bytes();
     let looks_hashed =
         bytes.len() > 9 && bytes[..8].iter().all(|b| b.is_ascii_hexdigit()) && bytes[8] == b'-';
     if looks_hashed {
-        SessionKind::Project
+        SessionKind::Workspace
     } else {
         SessionKind::Other
     }
@@ -177,35 +230,34 @@ pub fn program_of(cmd: &str) -> Option<String> {
     )
 }
 
-/// The human part of a project session name (`abcd1234-den` -> `den`).
+/// The human part of a workspace session name (`abcd1234-den` -> `den`).
 pub fn project_display(name: &str) -> &str {
     name.split_once('-').map_or(name, |(_, display)| display)
 }
 
-/// Whether `session` belongs to project `project`: the project session
-/// itself, a `project:tool` session, or one labeled `project=<project>`.
+/// Whether `session` belongs to workspace `project`: the workspace session
+/// itself, a `workspace:tab` session, or one labeled with the workspace.
 pub fn is_member(session: &crate::sessions::ZmxSession, project: &str) -> bool {
     session.name == project
         || session
             .name
             .strip_prefix(project)
             .is_some_and(|rest| rest.starts_with(':'))
-        || session.labels.get("project").map(String::as_str) == Some(project)
+        || label_workspace(&session.labels) == Some(project)
 }
 
 pub fn session_info(
     session: &crate::sessions::ZmxSession,
-    window_alive: Option<bool>,
+    screen_alive: Option<bool>,
     host: Option<String>,
 ) -> SessionInfo {
     let name = session.name.as_str();
     let labels = &session.labels;
     let kind = classify(name, labels, &session.cmd);
     let display = match &kind {
-        SessionKind::Project => project_display(name).to_string(),
-        SessionKind::Tool => labels
-            .get("tool")
-            .cloned()
+        SessionKind::Workspace => project_display(name).to_string(),
+        SessionKind::Tab => label_tab(labels)
+            .map(str::to_string)
             .or_else(|| name.rsplit_once(':').map(|(_, t)| t.to_string()))
             .unwrap_or_else(|| {
                 project_of_tool(name)
@@ -227,15 +279,15 @@ pub fn session_info(
         created: session.created,
         cwd: session.cwd.clone(),
         display_name: display,
-        project: labels.get("project").cloned().or_else(|| {
+        workspace: label_workspace(labels).map(str::to_string).or_else(|| {
             project_of_tool(name)
                 .filter(|p| p.contains('-'))
                 .map(|p| p.to_string())
         }),
-        window_alive,
+        screen_alive,
         labels: labels.clone(),
         // A local session that works on a mounted remote directory names the
-        // host it mirrors, so it is addressed like the host's own project.
+        // host it mirrors, so it is addressed like the host's own workspace.
         mode: labels.get("mode").and_then(|m| m.parse().ok()),
         host: host.or_else(|| {
             (labels.get("mode").map(String::as_str) == Some("mount"))
@@ -257,7 +309,7 @@ mod tests {
             "a_b.c-d",
             "",
             "u:/x y",
-            "ünïcode",
+            "\u{fc}n\u{ef}code",
         ] {
             let value = label_value(text);
             assert!(
@@ -288,7 +340,7 @@ mod tests {
         assert!(is_member(&tool, "abcd1234-den"));
         assert!(
             !is_member(&tool, "abcd1234-de"),
-            "prefix of another project"
+            "prefix of another workspace"
         );
         tool.name = "scratch".to_string();
         assert!(!is_member(&tool, "abcd1234-den"));
@@ -300,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn project_name_is_stable_and_slugified() {
+    fn workspace_name_is_stable_and_slugified() {
         let a = project_name(Path::new("/home/panda/Git/github.com/den"));
         let b = project_name(Path::new("/home/panda/Git/github.com/den"));
         assert_eq!(a, b);
@@ -310,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn a_project_name_is_the_same_on_one_machine_whatever_its_home_is() {
+    fn a_workspace_name_is_the_same_on_one_machine_whatever_its_home_is() {
         let a = project_name_in(
             Path::new("/home/alice/Git/den"),
             Some(Path::new("/home/alice")),
@@ -331,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn two_machines_never_share_a_project_name() {
+    fn two_machines_never_share_a_workspace_name() {
         let home = Some(Path::new("/home/panda"));
         let dir = Path::new("/home/panda/.dotfiles");
         let laptop = project_name_in(dir, home, Some("machine-a"));
@@ -344,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn projects_outside_home_hash_their_absolute_path() {
+    fn workspaces_outside_home_hash_their_absolute_path() {
         let home = Some(Path::new("/home/alice"));
         let machine = Some("machine-a");
         assert_ne!(
@@ -386,7 +438,7 @@ mod tests {
     }
 
     #[test]
-    fn tool_and_ssh_names() {
+    fn tab_and_ssh_names() {
         assert_eq!(
             tool_name("abcd1234-proj", "lazygit"),
             "abcd1234-proj:lazygit"
@@ -405,11 +457,11 @@ mod tests {
     fn classify_falls_back_to_name_shape() {
         assert_eq!(
             classify("abcd1234-proj", &BTreeMap::new(), ""),
-            SessionKind::Project
+            SessionKind::Workspace
         );
         assert_eq!(
             classify("abcd1234-proj:lazygit", &BTreeMap::new(), ""),
-            SessionKind::Tool
+            SessionKind::Tab
         );
         assert_eq!(
             classify("ssh-pandale.de", &BTreeMap::new(), ""),
@@ -426,7 +478,7 @@ mod tests {
     }
 
     #[test]
-    fn info_groups_tools_by_project_label() {
+    fn info_groups_tabs_by_workspace_label() {
         let mut labels = BTreeMap::new();
         labels.insert("project".to_string(), "abcd1234-proj".to_string());
         labels.insert("kind".to_string(), "tool".to_string());
@@ -440,7 +492,7 @@ mod tests {
             labels,
         };
         let info = session_info(&session, Some(false), None);
-        assert_eq!(info.project.as_deref(), Some("abcd1234-proj"));
+        assert_eq!(info.workspace.as_deref(), Some("abcd1234-proj"));
         assert_eq!(info.display_name, "vibe");
         assert!(!info.attached);
     }

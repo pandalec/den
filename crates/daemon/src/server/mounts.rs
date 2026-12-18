@@ -1,4 +1,4 @@
-//! Mount mode: the daemon decides how a remote project is reached, keeps the
+//! Mount mode: the daemon decides how a remote workspace is reached, keeps the
 //! sshfs mirror alive exactly as long as something works there, and reports
 //! the state of each mount.
 
@@ -9,7 +9,7 @@ use den_protocol::config::{HostMode, MountRoot};
 use std::path::PathBuf;
 
 impl<S: Sessions + 'static> Daemon<S> {
-    /// The mode a project of `host` opens in: the flag beats the config,
+    /// The mode a workspace of `host` opens in: the flag beats the config,
     /// `auto` follows registration (a registered host is mine, an
     /// unregistered one may only be mounted).
     pub(super) async fn mode_for(&self, host: &str, requested: Option<HostMode>) -> HostMode {
@@ -47,8 +47,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         .map_err(|e| ApiError::new(ErrorCode::UnreachableHost, e))
     }
 
-    /// `den path` keeps a mount alive without a session for a while, so
-    /// `cd $(den path host:~/x)` has something to cd into.
+    /// `den mount` keeps a mount alive without a session for a while, so
+    /// `cd $(den mount host:~/x)` has something to cd into.
     pub(super) fn keep_mount(&self, host: &str) {
         self.mount_leases.keep(host);
     }
@@ -125,7 +125,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// Fills the mount state of every host `daemon status` knows about, and
     /// adds the hosts that exist only as a mount (an unregistered one that
-    /// `den path` or mount mode reached).
+    /// `den mount` or mount mode reached).
     pub(super) async fn fill_mount_states(&self, hosts: &mut Vec<den_protocol::HostHealth>) {
         let root = mount::mount_root();
         let Some(listed) = blocking(mount::mounts).await else {
@@ -218,7 +218,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         // A kill fails when the session ended between the listing and the
         // kill, and a table can list a session that is already gone. Ending a
-        // project is idempotent, so what matters is that nothing is left:
+        // workspace is idempotent, so what matters is that nothing is left:
         // look again before refusing.
         let _ = self.refresh_local().await;
         if let Ok(sessions) = self.host_state.remotes.list(host).await {
@@ -242,8 +242,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         ))
     }
 
-    /// Opens a remote project in mount mode: the mirror is mounted here and
-    /// the project runs as a local session in it, under the name the host's
+    /// Opens a remote workspace in mount mode: the mirror is mounted here and
+    /// the workspace runs as a local session in it, under the name the host's
     /// own dend would give it.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_mounted_project(
@@ -256,7 +256,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         reopen: bool,
     ) -> Result<Reply, ApiError> {
         let point = self.ensure_mount(host, resolved).await?;
-        let alive = self.window_alive(name).await;
+        let alive = self.screen_alive(name).await;
         let (local, remote) = self.project_sessions(host, name).await;
         let running_locally = alive == Some(true) || !local.is_empty();
         if running_locally && !reopen {
@@ -313,7 +313,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// Brings a mount project's mirror back before it is restored: after a
+    /// Brings a mount workspace's mirror back before it is restored: after a
     /// daemon restart the reconcile dropped it, and its sessions point into
     /// a directory that has to exist again.
     pub(super) async fn remount_project(&self, project: &str) {
@@ -354,7 +354,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.keep_mount(&host);
     }
 
-    /// A project's sessions, wherever they are.
+    /// A workspace's sessions, wherever they are.
     pub(super) async fn project_sessions(
         &self,
         host: &str,

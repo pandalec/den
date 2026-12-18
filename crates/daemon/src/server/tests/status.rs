@@ -4,7 +4,7 @@ use crate::testutil::*;
 #[tokio::test]
 async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
     let daemon =
-        Arc::try_unwrap(tool_daemon(vec![session("abcd1234-den", 1)], "abcd1234-den").await)
+        Arc::try_unwrap(tab_daemon(vec![session("abcd1234-den", 1)], "abcd1234-den").await)
             .ok()
             .expect("sole owner")
             .with_status_tracker(StatusTracker::new(
@@ -12,8 +12,8 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
                 Arc::new(crate::testutil::SilentSpawner),
             ));
     let listed_before_tail = std::time::Instant::now();
-    // The tool's viewer is attached; den's tail joins it now.
-    let mut tool = tool_session("abcd1234-den:vibe");
+    // The tab's viewer is attached; den's tail joins it now.
+    let mut tool = tab_session("abcd1234-den:vibe");
     tool.clients = 1;
     daemon.set_table(vec![tool.clone()]).await;
     assert_eq!(daemon.status.tail_count(), 1);
@@ -52,14 +52,14 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
 }
 
 #[tokio::test]
-async fn set_table_tails_tool_sessions_and_status_op_reports() {
+async fn set_table_tails_tab_sessions_and_status_op_reports() {
     let spawner = Arc::new(ScriptedSpawner {
         calls: Mutex::new(vec![]),
         script: b"\x1b]7501;working\x07".to_vec(),
     });
     let tracker = StatusTracker::new(EventBus::default(), spawner.clone());
     let daemon = Daemon::new(
-        Arc::new(FakeCoupler {
+        Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),
@@ -69,7 +69,7 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
-            surface: Mutex::new(std::collections::HashMap::new()),
+            screen: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
@@ -105,13 +105,13 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
     daemon
         .set_table(vec![
             session("abcd1234-den", 1),
-            tool_session("abcd1234-den:vibe"),
+            tab_session("abcd1234-den:vibe"),
         ])
         .await;
     assert_eq!(
         spawner.calls.lock().unwrap().clone(),
         vec!["abcd1234-den:vibe".to_string()],
-        "only tool sessions get tails"
+        "only tab sessions get tails"
     );
     crate::testutil::eventually("tail reports working", || {
         daemon.status.get("abcd1234-den:vibe").as_deref() == Some("working")
@@ -143,13 +143,13 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
     daemon.set_table(vec![session("abcd1234-den", 1)]).await;
     assert!(
         daemon.status.get("abcd1234-den:vibe").is_none(),
-        "status cleared when the tool session leaves the table"
+        "status cleared when the tab session leaves the table"
     );
 
     daemon
         .set_table(vec![
             session("abcd1234-den", 1),
-            tool_session("abcd1234-den:vibe"),
+            tab_session("abcd1234-den:vibe"),
         ])
         .await;
     assert!(!spawner.calls.lock().unwrap().is_empty());
@@ -164,7 +164,7 @@ async fn set_table_tails_tool_sessions_and_status_op_reports() {
 async fn a_route_that_never_answers_does_not_hold_the_status_relay() {
     let hung_session = "abcd1234-den:slow";
     let live_session = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![
             session("abcd1234-den", 1),
             session(hung_session, 1),
@@ -203,7 +203,7 @@ async fn a_route_that_never_answers_does_not_hold_the_status_relay() {
 #[tokio::test]
 async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
     let tool = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
         "abcd1234-den",
     )
@@ -249,7 +249,7 @@ async fn the_relay_survives_a_status_nobody_views() {
     // A session no client screen shows has no route: there is nothing to
     // send it to, and a failed send must not end the relay task.
     let tool = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
         "abcd1234-den",
     )
@@ -329,7 +329,7 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
         .await;
     daemon.status.relay(address, "blocked");
     daemon
-        .set_table(vec![tool_session("abcd1234-den:vibe")])
+        .set_table(vec![tab_session("abcd1234-den:vibe")])
         .await;
     assert_eq!(
         daemon.status.get(address).as_deref(),
@@ -360,11 +360,11 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
 
 #[tokio::test]
 async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
-    // The tool spoke before the tab attached; the relay loop was not
+    // The session spoke before the screen attached; the relay loop was not
     // listening for it. Attaching sends the status the table holds now, or
-    // `den status` here would show nothing until the tool speaks again.
+    // `den status` here would show nothing until the session speaks again.
     let tool = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
         "abcd1234-den",
     )
@@ -394,7 +394,7 @@ async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
 #[tokio::test]
 async fn a_screen_that_attaches_to_a_silent_session_gets_nothing() {
     let tool = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
         "abcd1234-den",
     )

@@ -1,6 +1,6 @@
 use den_protocol::reply::{
-    AttachSpec, DenModeReply, MountPathReply, OpenRemoteProjectReply, OpenReply, RemotePanelReply,
-    RemoteProject, SessionAttach,
+    AttachSpec, DenModeReply, MountReply, OpenRemoteWorkspaceReply, OpenReply, RemotePanelReply,
+    RemoteWorkspace, SessionAttach,
 };
 use serde_json::Value;
 
@@ -9,8 +9,8 @@ fn pretty(value: &impl serde::Serialize) -> String {
 }
 
 #[test]
-fn a_mount_path_reply_names_the_point_the_host_and_the_mode() {
-    let reply = MountPathReply {
+fn a_mount_reply_names_the_point_the_host_and_the_mode() {
+    let reply = MountReply {
         path: "/home/p/.den/mnt/x".to_string(),
         host: "desk".to_string(),
         mode: "mount".to_string(),
@@ -126,11 +126,11 @@ fn a_session_attach_reply_is_the_opened_shape_with_the_tab_description() {
 }
 
 #[test]
-fn a_den_mode_reply_lists_the_projects_to_pick_from() {
+fn a_den_mode_reply_lists_the_workspaces_to_pick_from() {
     let reply = DenModeReply {
         host: "desk".to_string(),
         mode: "den".to_string(),
-        projects: vec![RemoteProject {
+        workspaces: vec![RemoteWorkspace {
             name: "abcd1234-den".to_string(),
             display: "den".to_string(),
             attached: true,
@@ -157,8 +157,8 @@ fn a_den_mode_reply_lists_the_projects_to_pick_from() {
 }
 
 #[test]
-fn an_opened_remote_project_names_its_master_and_its_tabs() {
-    let reply = OpenRemoteProjectReply {
+fn an_opened_remote_workspace_names_its_master_and_its_tabs() {
+    let reply = OpenRemoteWorkspaceReply {
         session: "desk/abcd1234-den".to_string(),
         attach: den_protocol::reply::AttachArgv {
             argv: vec![

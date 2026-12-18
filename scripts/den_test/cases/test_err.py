@@ -20,16 +20,16 @@ def test_err_01_local_error_codes(run):
     run.expect_code("not-found (focus)", 1, run.local.den("focus", "nosuchsession"))
     run.expect_code("not-found (capture)", 1, run.local.den("capture", "nosuchsession"))
     run.expect_code("invalid-argument (open a file)", 1, run.local.den("open", "/etc/hostname"))
-    run.open_project(run.project_dir("x") / "proj")
-    run.open_project(run.project_dir("y") / "proj")
-    ambiguous = run.local.den("focus", "proj")
+    run.open_workspace(run.workspace_dir("x") / "ws")
+    run.open_workspace(run.workspace_dir("y") / "ws")
+    ambiguous = run.local.den("focus", "ws")
     if ambiguous.code == 3:
         run.step()
-        run.ok("ambiguous (two projects named proj) (exit 3)")
+        run.ok("ambiguous (two workspaces named ws) (exit 3)")
     elif ambiguous.code == 1 and "no session matches" in ambiguous.text:
-        run.skip("the two projects named proj could not be created here")
+        run.skip("the two workspaces named ws could not be created here")
     else:
-        run.expect_code("ambiguous (two projects named proj)", 3, ambiguous)
+        run.expect_code("ambiguous (two workspaces named ws)", 3, ambiguous)
     run.expect_code("invalid-argument (host name)", 1, run.local.den("host", "add", "bad host name"))
 
 
@@ -72,4 +72,4 @@ def test_err_02_remote_error_codes(run):
         run.ok("an open onto a host that does not answer is exit 2 unreachable-host")
     else:
         run.skip(f"an open onto a host that does not answer gives exit {opened.code}, not 2 (KI-06)")
-    run.skip("the taken-over half needs the takeover of RMT-07, which needs the viewer of REC-02")
+    run.skip("the claim-refusal half needs the move of RMT-07, which needs the viewer of REC-02")

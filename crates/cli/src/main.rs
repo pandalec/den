@@ -17,16 +17,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Open a project session (focus or create) in a directory
+    /// Open a workspace session (focus or create) in a directory
     Open {
         dir: Option<String>,
-        /// Open in a new window even when run from a terminal
-        #[arg(long)]
-        window: bool,
+        /// Open on a new screen even when run from a terminal
+        #[arg(long, alias = "window")]
+        screen: bool,
         /// How to reach a remote directory: auto (default), ssh or mount
         #[arg(long, value_name = "MODE")]
         mode: Option<String>,
-        /// End the project's sessions and open it again in the requested mode
+        /// End the workspace's sessions and open it again in the requested mode
         #[arg(long)]
         reopen: bool,
         #[arg(last = true)]
@@ -34,8 +34,9 @@ enum Command {
     },
     /// Print a tracked session environment variable
     Env { session: String, key: String },
-    /// Open a tool session as a tab in the project window
-    Tool {
+    /// Open a session as a tab on the workspace screen (alias: den tool, deprecated)
+    #[command(alias = "tool")]
+    Tab {
         name: String,
         dir: Option<String>,
         #[arg(long = "env")]
@@ -43,9 +44,9 @@ enum Command {
         #[arg(last = true)]
         argv: Vec<String>,
     },
-    /// Reattach a project's window and all its tool tabs
-    Restore { project: Option<String> },
-    /// ssh inside a zmx session that survives window close
+    /// Reattach a workspace's screen and all its tabs
+    Restore { workspace: Option<String> },
+    /// ssh inside a zmx session that survives screen close
     Ssh {
         host: String,
         /// Take the plain ssh session, even on a host that runs den
@@ -54,16 +55,16 @@ enum Command {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Focus a session's window, or reopen it in a new window
+    /// Focus a session's screen, or reopen it on a new screen
     Focus { session: String },
-    /// Reattach a session in a new window
+    /// Reattach a session on a new screen
     Attach { session: String },
     /// List sessions
     List {
         #[arg(short, long)]
         json: bool,
-        /// Only this kind: project, tool, ssh or other (project: projects only,
-        /// including projects that have tool tabs only)
+        /// Only this kind: workspace, tab, ssh or other (workspace: workspaces
+        /// only, including workspaces that have tab sessions only)
         #[arg(long, value_name = "KIND")]
         kind: Option<String>,
         /// Only this host's sessions
@@ -72,26 +73,26 @@ enum Command {
     },
     /// Kill sessions
     Kill {
-        /// Session names, or <host>/<name> (also <host>/<project> with --project)
+        /// Session names, or <host>/<name> (also <host>/<workspace> with --workspace)
         sessions: Vec<String>,
-        /// Take every tool session of the named projects too
-        #[arg(long)]
-        project: bool,
+        /// Take every tab session of the named workspaces too (alias: --project, deprecated)
+        #[arg(long, alias = "project")]
+        workspace: bool,
         /// Do not ask for confirmation at a terminal
         #[arg(long)]
         force: bool,
     },
     /// Send text to a session (argv or stdin)
     Send { session: String, text: Vec<String> },
-    /// Dump a session's screen or scrollback
+    /// Dump a session's visible output or scrollback
     Capture {
         session: String,
-        #[arg(long)]
-        screen: bool,
+        #[arg(long, alias = "screen")]
+        visible: bool,
         #[arg(long)]
         html: bool,
     },
-    /// List project directories for pickers
+    /// List workspace directories for pickers
     Dirs {
         #[arg(short, long)]
         json: bool,
@@ -101,7 +102,7 @@ enum Command {
         #[command(subcommand)]
         command: HostCommand,
     },
-    /// Show tool session status (OSC 7501, OSC 9;4 progress, notifications)
+    /// Show tab session status (OSC 7501, OSC 9;4 progress, notifications)
     Status {
         session: Option<String>,
         #[arg(short, long)]
@@ -114,8 +115,9 @@ enum Command {
         #[arg(short, long)]
         json: bool,
     },
-    /// Mount a remote directory here and print where it is
-    Path {
+    /// Mount a remote directory here and print where it is (alias: den path, deprecated)
+    #[command(alias = "path")]
+    Mount {
         /// host:path
         target: String,
     },
@@ -128,14 +130,14 @@ enum Command {
     },
     /// Create or attach a session by name (what remote tabs run on the host)
     AttachSession { session: String },
-    /// Pick folders with fzf and open them as projects (the "new project"
+    /// Pick folders with fzf and open them as workspaces (the "new workspace"
     /// tab of `den ssh`, runs on the host)
-    #[command(hide = true)]
-    PickDir,
-    /// Keep one tab of a remote project attached; reconnects when ssh drops
+    #[command(hide = true, alias = "pick-dir")]
+    PickWorkspace,
+    /// Keep one tab of a remote workspace attached; reconnects when ssh drops
     RemoteAttach { host: String, session: String },
-    /// Close this machine's own window of a project (another screen took it)
-    Claim { project: String },
+    /// Close this machine's own screen of a workspace (another screen claimed it)
+    Claim { workspace: String },
     /// Hold until this zmx session has a client, then exec the command
     Gate {
         #[arg(last = true)]
@@ -310,7 +312,7 @@ impl Command {
             Command::Gate { cmd } => done(run_gate(cmd)),
             Command::RemoteAttach { host, session } => done(run_remote_attach(host, session)),
             Command::AttachSession { session } => done(run_attach_session(session)),
-            Command::PickDir => done(run_pick_dir()),
+            Command::PickWorkspace => done(run_pick_workspace()),
             Command::Config {
                 command: ConfigCommand::Check { path },
             } => done(run_config_check(path.as_deref())),
@@ -342,13 +344,13 @@ impl Command {
             },
             Command::Open {
                 dir,
-                window,
+                screen,
                 mode,
                 reopen,
                 cmd,
             } => planned(open_request(
                 dir.as_deref(),
-                *window,
+                *screen,
                 mode.as_deref(),
                 *reopen,
                 cmd,
@@ -357,14 +359,14 @@ impl Command {
                 session: session.clone(),
                 key: key.clone(),
             }),
-            Command::Tool {
+            Command::Tab {
                 name,
                 dir,
                 env,
                 argv,
-            } => planned(tool_request(name, dir.as_deref(), env, argv)),
-            Command::Restore { project } => Plan::Run(Request::Restore {
-                project: project.clone(),
+            } => planned(tab_request(name, dir.as_deref(), env, argv)),
+            Command::Restore { workspace } => Plan::Run(Request::Restore {
+                workspace: workspace.clone(),
             }),
             Command::Focus { session } => Plan::Run(Request::Focus {
                 session: session.clone(),
@@ -373,22 +375,22 @@ impl Command {
                 session: session.clone(),
             }),
             Command::List { kind, host, .. } => Plan::Run(Request::List {
-                kind: kind.clone(),
+                kind: kind.clone().map(|kind| list_kind_wire(&kind)),
                 host: host.clone(),
             }),
             Command::Kill {
                 sessions,
-                project,
+                workspace,
                 force,
-            } => planned(kill_request(sessions, *project, *force)),
+            } => planned(kill_request(sessions, *workspace, *force)),
             Command::Send { session, text } => planned(send_request(session, text)),
             Command::Capture {
                 session,
-                screen,
+                visible,
                 html,
             } => Plan::Run(Request::Capture {
                 session: session.clone(),
-                screen: *screen,
+                visible: *visible,
                 format: if *html {
                     CaptureFormat::Html
                 } else {
@@ -399,12 +401,12 @@ impl Command {
             Command::Status { session, .. } => Plan::Run(Request::Status {
                 session: session.clone(),
             }),
-            Command::Path { target } => Plan::Run(Request::MountPath {
+            Command::Mount { target } => Plan::Run(Request::Mount {
                 target: target.clone(),
             }),
             Command::Ping { .. } => Plan::Run(Request::Ping),
-            Command::Claim { project } => Plan::Run(Request::Claim {
-                project: project.clone(),
+            Command::Claim { workspace } => Plan::Run(Request::Claim {
+                workspace: workspace.clone(),
             }),
         }
     }
@@ -447,7 +449,7 @@ impl Command {
 
 fn open_request(
     dir: Option<&str>,
-    window: bool,
+    screen: bool,
     mode: Option<&str>,
     reopen: bool,
     cmd: &[String],
@@ -460,43 +462,63 @@ fn open_request(
     Ok(Request::Open {
         dir: Some(dir),
         cmd: cmd.to_vec(),
-        attach: !window && std::io::stdout().is_terminal(),
+        attach: !screen && std::io::stdout().is_terminal(),
         mode,
         reopen,
     })
 }
 
-fn tool_request(
+fn tab_request(
     name: &str,
     dir: Option<&str>,
     env: &[String],
     argv: &[String],
 ) -> Result<Request, String> {
-    Ok(Request::Tool {
+    Ok(Request::Tab {
         name: name.to_string(),
         dir: Some(resolve_dir(dir)?),
-        project: std::env::var("DEN_PROJECT").ok().filter(|p| !p.is_empty()),
+        workspace: std::env::var("DEN_WORKSPACE")
+            .ok()
+            .filter(|w| !w.is_empty())
+            .or_else(|| std::env::var("DEN_PROJECT").ok().filter(|w| !w.is_empty())),
         argv: argv.to_vec(),
         env: env.to_vec(),
     })
 }
 
-fn kill_request(sessions: &[String], project: bool, force: bool) -> Result<Request, String> {
-    confirm_kill(sessions, project, force)?;
+fn list_kind_wire(kind: &str) -> String {
+    match kind {
+        "workspace" => "project".to_string(),
+        "tab" => "tool".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn kind_display(kind: den_protocol::SessionKind) -> &'static str {
+    match kind {
+        den_protocol::SessionKind::Workspace => "workspace",
+        den_protocol::SessionKind::Tab => "tab",
+        den_protocol::SessionKind::Ssh => "ssh",
+        den_protocol::SessionKind::Other => "other",
+    }
+}
+
+fn kill_request(sessions: &[String], workspace: bool, force: bool) -> Result<Request, String> {
+    confirm_kill(sessions, workspace, force)?;
     Ok(Request::Kill {
         sessions: sessions.to_vec(),
-        project,
+        workspace,
         force,
     })
 }
 
-fn confirm_kill(sessions: &[String], project: bool, force: bool) -> Result<(), String> {
+fn confirm_kill(sessions: &[String], workspace: bool, force: bool) -> Result<(), String> {
     if force || !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Ok(());
     }
     let what = sessions.join(", ");
-    let scope = if project {
-        " and every tool session of those projects"
+    let scope = if workspace {
+        " and every tab session of those workspaces"
     } else {
         ""
     };
@@ -560,7 +582,7 @@ fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
     if let Some(dir) = dir {
         cmd.current_dir(dir);
         // Over ssh the shell that ran us left PWD at the login directory.
-        // Tools that trust $PWD (yazi among them) would start there instead
+        // Programs that trust $PWD (yazi among them) would start there instead
         // of in `dir`.
         cmd.env("PWD", dir);
     }
@@ -581,7 +603,7 @@ fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
 /// Sends `request`, wrapped as `routed` when it is made inside a den
 /// session. A dend that still runs the previous build does not know that
 /// wrapper (it answers "malformed request"): then the plain request goes,
-/// so `n`, `den tool` and the editor keys keep working until dend restarts.
+/// so `n`, `den tab` and the editor keys keep working until dend restarts.
 fn request_with_skew_fallback(plain: Request) -> Result<Reply, client::DaemonDown> {
     let wrapped = routed(plain.clone(), std::env::var("DEN_SESSION").ok().as_deref());
     if wrapped == plain {
@@ -598,13 +620,13 @@ fn is_unknown_request(error: &den_protocol::ApiError) -> bool {
     error.code == den_protocol::ErrorCode::Io && error.message.starts_with("malformed request")
 }
 
-/// Window actions made inside a den session say which session asked, so a
+/// Screen actions made inside a den session say which session asked, so a
 /// session attached from another screen draws on that screen.
 fn routed(request: Request, from: Option<&str>) -> Request {
     match (request, from.filter(|f| !f.is_empty())) {
         (
             request @ (Request::Open { .. }
-            | Request::Tool { .. }
+            | Request::Tab { .. }
             | Request::Focus { .. }
             | Request::Restore { .. }),
             Some(from),
@@ -619,7 +641,7 @@ fn routed(request: Request, from: Option<&str>) -> Request {
 /// `den attach-session <name>`: what a remote tab runs on the host. The
 /// host's own dend turns the name into the session (and its command).
 /// `attached`, `detached`, or `on laptop` when another screen shows the
-/// session over `den ssh` (it has no window on this machine).
+/// session over `den ssh` (it has no screen on this machine).
 fn view_state(info: &den_protocol::SessionInfo) -> String {
     match &info.viewed_from {
         Some(client) => format!("on {client}"),
@@ -704,7 +726,7 @@ impl Reconnect {
 }
 
 /// `den remote-attach <host> <session>`: the process of every tab of a
-/// remote project. It registers this tab's own surface with the local dend,
+/// remote workspace. It registers this tab's own screen with the local dend,
 /// then runs the ssh the dend hands out, again after a dropped connection.
 fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     let surface = std::env::var("GHOSTTY_SURFACE_ID")
@@ -728,7 +750,7 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
         let reply = match request(Request::RemoteArgv {
             host: host.to_string(),
             session: session.to_string(),
-            surface: surface.clone(),
+            screen: surface.clone(),
             pid: Some(std::process::id()),
         }) {
             Ok(reply) => reply,
@@ -795,21 +817,21 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     code
 }
 
-/// The picker row that starts a new project on the host (project names
-/// start with a hash, so no project can be called this).
-const NEW_PROJECT: &str = "+new";
+/// The picker row that starts a new workspace on the host (workspace names
+/// start with a hash, so no workspace can be called this).
+const NEW_WORKSPACE: &str = "+new";
 
-/// The session of the "new project" tab: the host runs `den pick-dir` in it.
+/// The session of the "new workspace" tab: the host runs `den pick-workspace` in it.
 /// The pid keeps two clients (or two tries) apart.
-fn new_project_tab_session() -> String {
+fn new_workspace_tab_session() -> String {
     format!("ssh-newproject-{}", std::process::id())
 }
 
-/// `den pick-dir`, on the host: pick folders like `n` does and open them.
-/// The tab has a route (`DEN_SESSION`), so `den open` draws the project on
+/// `den pick-workspace`, on the host: pick folders like `n` does and open them.
+/// The tab has a route (`DEN_SESSION`), so `den open` draws the workspace on
 /// the client's screen. When the picker ends the session ends, and the tab
 /// with it.
-fn run_pick_dir() -> std::process::ExitCode {
+fn run_pick_workspace() -> std::process::ExitCode {
     let reply = match request(Request::Dirs) {
         Ok(reply) => reply,
         Err(down) => {
@@ -838,7 +860,7 @@ fn run_pick_dir() -> std::process::ExitCode {
             "--layout",
             "reverse",
             "--prompt",
-            "new project> ",
+            "new workspace> ",
             "--preview",
             &preview,
         ],
@@ -863,7 +885,7 @@ fn run_pick_dir() -> std::process::ExitCode {
         let mut command = std::process::Command::new(&program);
         command.arg("open");
         if i > 0 {
-            command.arg("--window");
+            command.arg("--screen");
         }
         let exit = command
             .arg(dir)
@@ -883,7 +905,7 @@ fn run_pick_dir() -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
-/// The project picker of `den ssh` on a host that runs den: projects only.
+/// The workspace picker of `den ssh` on a host that runs den: workspaces only.
 fn fzf_pick(args: &[&str], rows: &[String]) -> std::io::Result<Vec<String>> {
     let mut child = std::process::Command::new("fzf")
         .args(args)
@@ -913,17 +935,19 @@ fn fzf_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
-fn pick_project(projects: &[den_protocol::reply::RemoteProject]) -> Result<Option<String>, String> {
-    let mut rows = vec![format!("{NEW_PROJECT}\t+ new project")];
-    for project in projects {
-        let state = if project.attached {
+fn pick_workspace(
+    workspaces: &[den_protocol::reply::RemoteWorkspace],
+) -> Result<Option<String>, String> {
+    let mut rows = vec![format!("{NEW_WORKSPACE}\t+ new workspace")];
+    for workspace in workspaces {
+        let state = if workspace.attached {
             "attached"
         } else {
             "detached"
         };
         rows.push(format!(
             "{}\t{}\t{state}\t{} sessions",
-            project.name, project.display, project.sessions
+            workspace.name, workspace.display, workspace.sessions
         ));
     }
     let lines = fzf_pick(
@@ -939,7 +963,7 @@ fn pick_project(projects: &[den_protocol::reply::RemoteProject]) -> Result<Optio
     )
     .map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => {
-            "den ssh: fzf not installed (needed to pick a project)".to_string()
+            "den ssh: fzf not installed (needed to pick a workspace)".to_string()
         }
         _ => e.to_string(),
     })?;
@@ -960,30 +984,30 @@ enum SshAction {
 }
 
 /// The host's answer decides, and an empty list is a picker with one row
-/// (`+new`), not a shell: a freshly added host has no project yet, and that is
+/// (`+new`), not a shell: a freshly added host has no workspace yet, and that is
 /// exactly when a new one is wanted. Without fzf an empty host falls back to
 /// the shell, because the picker cannot be shown at all.
 fn ssh_action(reply: &den_protocol::reply::DenModeReply, fzf: bool) -> SshAction {
-    if !fzf && reply.projects.is_empty() {
+    if !fzf && reply.workspaces.is_empty() {
         return SshAction::Shell(reply.shell.clone());
     }
     SshAction::Pick
 }
 
-/// `den ssh <host>` on a host that runs den: pick a project, then this
-/// terminal becomes the project's first tab and the rest open beside it.
+/// `den ssh <host>` on a host that runs den: pick a workspace, then this
+/// terminal becomes the workspace's first tab and the rest open beside it.
 fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitCode {
     use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        eprintln!("den: den ssh needs a terminal to pick a project");
+        eprintln!("den: den ssh needs a terminal to pick a workspace");
         return std::process::ExitCode::FAILURE;
     }
     let host = &reply.host;
     if let SshAction::Shell(shell) = ssh_action(reply, fzf_available()) {
-        if reply.projects.is_empty() {
+        if reply.workspaces.is_empty() {
             eprintln!(
-                "den: fzf is not installed, so there is no picker here (a host without it cannot run `den pick-dir` either); opening a shell instead"
+                "den: fzf is not installed, so there is no picker here (a host without it cannot run `den pick-workspace` either); opening a shell instead"
             );
         }
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
@@ -993,26 +1017,26 @@ fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitC
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;
     }
-    let project = match pick_project(&reply.projects) {
-        Ok(Some(project)) => project,
+    let workspace = match pick_workspace(&reply.workspaces) {
+        Ok(Some(workspace)) => workspace,
         Ok(None) => return std::process::ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("den: {message}");
             return std::process::ExitCode::FAILURE;
         }
     };
-    if project == NEW_PROJECT {
+    if workspace == NEW_WORKSPACE {
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
         let err = std::process::Command::new(program)
-            .args(["remote-attach", host, &new_project_tab_session()])
+            .args(["remote-attach", host, &new_workspace_tab_session()])
             .exec();
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;
     }
-    let reply = match request(Request::OpenRemoteProject {
+    let reply = match request(Request::OpenRemoteWorkspace {
         host: host.to_string(),
-        project,
-        surface: std::env::var("GHOSTTY_SURFACE_ID")
+        workspace,
+        screen: std::env::var("GHOSTTY_SURFACE_ID")
             .ok()
             .filter(|s| !s.is_empty()),
     }) {
@@ -1027,7 +1051,7 @@ fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitC
         return std::process::ExitCode::from(exit_code(&reply));
     };
     let Ok(opened) =
-        serde_json::from_value::<den_protocol::reply::OpenRemoteProjectReply>(value.clone())
+        serde_json::from_value::<den_protocol::reply::OpenRemoteWorkspaceReply>(value.clone())
     else {
         print_reply(&reply, false);
         return std::process::ExitCode::FAILURE;
@@ -1051,7 +1075,7 @@ fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitC
 fn nested_ssh_error(den_session: Option<&str>) -> Option<String> {
     let session = den_session.filter(|s| !s.is_empty())?;
     Some(format!(
-        "already inside a den project ({session}); open a fresh terminal and run den ssh there"
+        "already inside a den workspace ({session}); open a fresh terminal and run den ssh there"
     ))
 }
 
@@ -1064,16 +1088,14 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
         return;
     };
     use den_protocol::reply::{
-        CaptureReply, ConfigReloadReply, DirsReply, MountPathReply, PingReply, RestoreReply,
+        CaptureReply, ConfigReloadReply, DirsReply, MountReply, PingReply, RestoreReply,
         SessionFocus, SessionOpened, SessionStatus,
     };
     match command {
-        Command::Path { .. } => {
-            match serde_json::from_value::<MountPathReply>(value.clone()).ok() {
-                Some(reply) => println!("{}", reply.path),
-                None => println!("{value}"),
-            }
-        }
+        Command::Mount { .. } => match serde_json::from_value::<MountReply>(value.clone()).ok() {
+            Some(reply) => println!("{}", reply.path),
+            None => println!("{value}"),
+        },
         Command::Config {
             command: ConfigCommand::Reload,
         } => match serde_json::from_value::<ConfigReloadReply>(value.clone()).ok() {
@@ -1105,7 +1127,7 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
                 print!("{}", reply.capture);
             }
         }
-        Command::Open { .. } | Command::Ssh { .. } | Command::Tool { .. } => {
+        Command::Open { .. } | Command::Ssh { .. } | Command::Tab { .. } => {
             let Some(opened) = serde_json::from_value::<SessionOpened>(value.clone()).ok() else {
                 print_reply(reply, json);
                 return;
@@ -1184,14 +1206,14 @@ fn print_command_output(command: &Command, reply: &Reply, json: bool) {
     }
 }
 
-const NO_STATUS_HINT: &str = "no status reported yet - tool sessions report one by emitting \
-     OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tool that \
+const NO_STATUS_HINT: &str = "no status reported yet - tab sessions report one by emitting \
+     OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tab that \
      is idle since dend started shows nothing)";
 
 /// One `den list` row: a remote session prints as `host/name`, the form
 /// `den focus` and `den kill` take.
 fn list_line(info: &den_protocol::SessionInfo) -> String {
-    let window = match info.window_alive {
+    let screen = match info.screen_alive {
         Some(true) => "win",
         Some(false) => "-",
         None => "?",
@@ -1206,9 +1228,9 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
     };
     format!(
         "{:<8} {:<9} {:<4} {:<24} {}{mode}",
-        info.kind.as_str(),
+        kind_display(info.kind),
         view_state(info),
-        window,
+        screen,
         info.display_name,
         address
     )
@@ -1559,11 +1581,11 @@ fn event_line(raw: &str) -> String {
         den_protocol::Event::SessionEnded { session, .. } => {
             ("session-ended", Some(session.clone()))
         }
-        den_protocol::Event::WindowOpened { session, .. } => {
-            ("window-opened", Some(session.clone()))
+        den_protocol::Event::ScreenOpened { session, .. } => {
+            ("screen-opened", Some(session.clone()))
         }
-        den_protocol::Event::WindowClosed { session, .. } => {
-            ("window-closed", Some(session.clone()))
+        den_protocol::Event::ScreenClosed { session, .. } => {
+            ("screen-closed", Some(session.clone()))
         }
         den_protocol::Event::FocusChanged { session, .. } => ("focus-changed", session.clone()),
         den_protocol::Event::StatusChanged {
@@ -1634,7 +1656,7 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
 }
 
 /// Replaces the correlation token in the visible title with the plain one:
-/// the token is how dend finds the window, and it must not stay in what the
+/// the token is how dend finds the screen, and it must not stay in what the
 /// user reads. Dend sets `DEN_TITLE_CLEAN`; absent means keep the title.
 fn print_clean_title() {
     use std::io::Write;
@@ -1690,7 +1712,7 @@ fn session_has_client(session: &str) -> bool {
 }
 
 /// Turns a user-supplied directory into the absolute form the daemon
-/// hashes project names from. Existing directories are canonicalized (like
+/// hashes workspace names from. Existing directories are canonicalized (like
 /// the cwd default, which the kernel reports symlink-free); `host:path`
 /// stays as is; anything else is made absolute lexically.
 fn resolve_dir(dir: Option<&str>) -> Result<String, String> {
@@ -1774,7 +1796,7 @@ mod tests {
         )));
         assert!(!super::is_unknown_request(&ApiError::new(
             ErrorCode::Io,
-            "tool requires a directory"
+            "tab requires a directory"
         )));
         assert!(!super::is_unknown_request(&ApiError::new(
             ErrorCode::NotFound,
@@ -1867,13 +1889,13 @@ mod tests {
         assert!(message.contains("fresh terminal"), "{message}");
     }
 
-    fn den_reply(projects: Vec<(&str, bool)>) -> den_protocol::reply::DenModeReply {
+    fn den_reply(workspaces: Vec<(&str, bool)>) -> den_protocol::reply::DenModeReply {
         den_protocol::reply::DenModeReply {
             host: "testhost".to_string(),
             mode: "den".to_string(),
-            projects: projects
+            workspaces: workspaces
                 .into_iter()
-                .map(|(name, attached)| den_protocol::reply::RemoteProject {
+                .map(|(name, attached)| den_protocol::reply::RemoteWorkspace {
                     name: name.to_string(),
                     display: name.to_string(),
                     attached,
@@ -1884,8 +1906,8 @@ mod tests {
         }
     }
 
-    /// A host with no project is a picker with its `+new` row, not a shell:
-    /// a freshly added host is exactly when a new project is wanted.
+    /// A host with no workspace is a picker with its `+new` row, not a shell:
+    /// a freshly added host is exactly when a new workspace is wanted.
     #[test]
     fn an_empty_host_still_gets_the_picker() {
         assert_eq!(
@@ -1904,7 +1926,7 @@ mod tests {
             super::ssh_action(&den_reply(vec![]), false),
             super::SshAction::Shell("ssh-testhost".to_string())
         );
-        // A host with projects still asks the picker, which reports the
+        // A host with workspaces still asks the picker, which reports the
         // missing fzf itself instead of opening a shell nobody asked for.
         assert_eq!(
             super::ssh_action(&den_reply(vec![("abcd1234-den", true)]), false),
@@ -1923,7 +1945,7 @@ mod tests {
     fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
         den_protocol::SessionInfo {
             name: name.to_string(),
-            kind: den_protocol::SessionKind::Tool,
+            kind: den_protocol::SessionKind::Tab,
             attached: false,
             viewed_from: None,
             created: 0,
@@ -1931,8 +1953,8 @@ mod tests {
             host: host.map(str::to_string),
             mode: None,
             display_name: "neovim".to_string(),
-            project: None,
-            window_alive: None,
+            workspace: None,
+            screen_alive: None,
             labels: std::collections::BTreeMap::new(),
         }
     }
@@ -1946,7 +1968,7 @@ mod tests {
             "{remote}"
         );
         assert!(
-            remote.starts_with("tool     detached  ?    neovim"),
+            remote.starts_with("tab      detached  ?    neovim"),
             "{remote}"
         );
     }
@@ -2033,7 +2055,7 @@ mod tests {
         );
         assert!(
             !Command::Claim {
-                project: "a".to_string()
+                workspace: "a".to_string()
             }
             .wants_json()
         );
@@ -2058,17 +2080,17 @@ mod tests {
             ),
             (
                 Command::Claim {
-                    project: "abcd1234-den".to_string(),
+                    workspace: "abcd1234-den".to_string(),
                 },
                 den_protocol::Request::Claim {
-                    project: "abcd1234-den".to_string(),
+                    workspace: "abcd1234-den".to_string(),
                 },
             ),
             (
-                Command::Path {
+                Command::Mount {
                     target: "desk:/p".to_string(),
                 },
-                den_protocol::Request::MountPath {
+                den_protocol::Request::Mount {
                     target: "desk:/p".to_string(),
                 },
             ),
@@ -2130,5 +2152,21 @@ mod tests {
         assert!(event_line(raw).contains("gap"));
         assert!(event_line(raw).contains("den list"));
         assert_eq!(event_line("not json"), "not json");
+    }
+
+    #[test]
+    fn window_events_display_as_screen_events() {
+        let raw = r#"{"type":"window-opened","seq":3,"session":"abcd1234-den"}"#;
+        assert_eq!(event_line(raw), "     3  screen-opened    abcd1234-den");
+        let raw = r#"{"type":"window-closed","seq":4,"session":"abcd1234-den"}"#;
+        assert_eq!(event_line(raw), "     4  screen-closed    abcd1234-den");
+    }
+
+    #[test]
+    fn list_kind_words_map_to_the_wire_values() {
+        assert_eq!(super::list_kind_wire("workspace"), "project");
+        assert_eq!(super::list_kind_wire("tab"), "tool");
+        assert_eq!(super::list_kind_wire("ssh"), "ssh");
+        assert_eq!(super::list_kind_wire("project"), "project");
     }
 }

@@ -26,7 +26,7 @@ async fn a_stop_signal_ends_the_accept_loop_and_takes_its_sockets() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_signal_ends_the_restore_task() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
-    let restore = spawn_window_open_restore(daemon.clone());
+    let restore = spawn_screen_open_restore(daemon.clone());
     daemon.shutdown.stop();
     let finished = tokio::time::timeout(Duration::from_secs(5), restore).await;
     assert!(

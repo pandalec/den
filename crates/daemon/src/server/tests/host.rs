@@ -460,7 +460,7 @@ async fn host_add_unreachable_host_is_exit_two() {
     let registry = RegistryActor::start(state, EventBus::default()).await;
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
-        Arc::new(FakeCoupler {
+        Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),
@@ -470,7 +470,7 @@ async fn host_add_unreachable_host_is_exit_two() {
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
-            surface: Mutex::new(std::collections::HashMap::new()),
+            screen: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),

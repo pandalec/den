@@ -128,7 +128,7 @@ pub struct ClipboardReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MountPathReply {
+pub struct MountReply {
     pub path: String,
     pub host: String,
     pub mode: String,
@@ -225,7 +225,7 @@ pub struct HostRemoveReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct RemoteProject {
+pub struct RemoteWorkspace {
     pub name: String,
     pub display: String,
     pub attached: bool,
@@ -236,8 +236,8 @@ pub struct RemoteProject {
 pub struct DenModeReply {
     pub host: String,
     pub mode: String,
-    #[serde(default)]
-    pub projects: Vec<RemoteProject>,
+    #[serde(default, rename = "projects")]
+    pub workspaces: Vec<RemoteWorkspace>,
     pub shell: String,
 }
 
@@ -247,7 +247,7 @@ pub struct AttachArgv {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OpenRemoteProjectReply {
+pub struct OpenRemoteWorkspaceReply {
     pub session: String,
     pub attach: AttachArgv,
     #[serde(default)]

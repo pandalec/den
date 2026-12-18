@@ -12,7 +12,7 @@ def remote_home(run) -> str:
 
 
 def remote_dir(run, name: str) -> str:
-    path = f"{remote_home(run)}/proj/{name}-{run.cfg.stamp}"
+    path = f"{remote_home(run)}/ws/{name}-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{path}'")
     return path
 
@@ -65,12 +65,12 @@ def test_rmt_02_ssh_sessions(run):
     )
     for row in ssh_rows:
         run.host.shell(f"den kill --force '{row.get('name', '')}' >/dev/null 2>&1 || true")
-    run.close_tabs()
+    run.close_screens()
 
 
 def test_rmt_03_attach_session(run):
-    session = run.open_project(run.project_dir("a"))
-    run.check("the project is open", bool(session) and run.wait_listed(session), session)
+    session = run.open_workspace(run.workspace_dir("a"))
+    run.check("the workspace is open", bool(session) and run.wait_listed(session), session)
     if not session:
         return
     tool = f"{session}:shell"
@@ -92,7 +92,7 @@ def test_rmt_03_attach_session(run):
 
     run.check("the second attach reused the session", bool(run.local.wait(two_clients, timeout=10)))
     run.local.shell(f"zmx kill '{tool}' --force >/dev/null 2>&1 || true")
-    run.kill_project(session)
+    run.kill_workspace(session)
 
 
 def test_rmt_04_mount_path(run):
@@ -100,13 +100,13 @@ def test_rmt_04_mount_path(run):
         run.skip_mode("needs --remote USER@HOST")
         return
     home = remote_home(run)
-    path = run.local.den("path", f"{run.cfg.remote}:{home}").out.splitlines()
+    path = run.local.den("mount", f"{run.cfg.remote}:{home}").out.splitlines()
     if not path:
-        run.skip(f"den path could not mount {run.cfg.remote}:{home}")
+        run.skip(f"den mount could not mount {run.cfg.remote}:{home}")
         return
     target = path[-1].strip()
-    run.check("den path printed a directory", bool(target), target or "nothing")
-    run.check("den path is idempotent", run.local.den("path", f"{run.cfg.remote}:{home}").out.splitlines()[-1].strip() == target)
+    run.check("den mount printed a directory", bool(target), target or "nothing")
+    run.check("den mount is idempotent", run.local.den("mount", f"{run.cfg.remote}:{home}").out.splitlines()[-1].strip() == target)
     run.check("the printed path is a mount", run.local.run(["findmnt", "-no", "TARGET", target]).code == 0)
 
 
@@ -126,9 +126,9 @@ def test_rmt_05_open_modes(run):
         timeout=10,
     )
     run.check(
-        "mount mode gives a local project over the mount"
+        "mount mode gives a local workspace over the mount"
         if mounted
-        else "mount mode opened the project",
+        else "mount mode opened the workspace",
         mounted or mount.code == 0,
         marker,
     )
@@ -160,24 +160,24 @@ def test_rmt_05_open_modes(run):
         f"modes {modes}; reopen said: {reopened.text[:300]}",
     )
     run.kill_started()
-    run.host.shell(f"den kill --project --force '{marker}'")
-    run.close_tabs()
+    run.host.shell(f"den kill --workspace --force '{marker}'")
+    run.close_screens()
 
 
 def test_rmt_06_reconnect_after_a_drop(run):
     if not run.cfg.remote:
         run.skip_mode("needs --remote USER@HOST")
         return
-    session = run.open_remote_project(remote_dir(run, "reconnect"))
-    run.check("a remote project is drawn here", bool(session), session or "no name")
+    session = run.open_remote_workspace(remote_dir(run, "reconnect"))
+    run.check("a remote workspace is drawn here", bool(session), session or "no name")
     if not session:
         return
     wrappers = run.local.shell("pgrep -af 'den (remote-attach|attach-session)'").out.strip()
     if not wrappers:
         run.skip("no remote tab wrapper is running here, so there is nothing to reconnect")
-        run.kill_project(session)
-        run.host.shell(f"den kill --project --force '{session}'")
-        run.close_tabs()
+        run.kill_workspace(session)
+        run.host.shell(f"den kill --workspace --force '{session}'")
+        run.close_screens()
         return
     # A drop on the host must not take the tab here with it: the wrapper keeps
     # its ssh and reconnects, or at least stays alive while the link is gone.
@@ -187,9 +187,9 @@ def test_rmt_06_reconnect_after_a_drop(run):
         timeout=20,
     )
     run.check("the wrapper survives a drop on the other side", bool(survived), "no wrapper process")
-    run.kill_project(session)
-    run.host.shell(f"den kill --project --force '{session}'")
-    run.close_tabs()
+    run.kill_workspace(session)
+    run.host.shell(f"den kill --workspace --force '{session}'")
+    run.close_screens()
 
 
 def test_rmt_09_ssh_picker(run):
@@ -198,12 +198,12 @@ def test_rmt_09_ssh_picker(run):
         return
     directory = remote_dir(run, "picker")
     run.host.shell(f"cd '{directory}' && den open .")
-    listing = run.host.den_json("list", "--kind", "project", "-j") or []
+    listing = run.host.den_json("list", "--kind", "workspace", "-j") or []
     pick = ""
     for row in listing:
         if row.get("name", "").endswith(f"picker-{run.cfg.stamp}"):
             pick = row["name"]
-    run.check("the host lists the project for the picker", bool(pick), pick or "no row")
+    run.check("the host lists the workspace for the picker", bool(pick), pick or "no row")
     if not pick:
         return
     pid = run.spawn_detached(
@@ -219,7 +219,7 @@ def test_rmt_09_ssh_picker(run):
     run.check("the picker matched it and opened it here", bool(matched), run.detached_output()[:160])
     run.stop_detached(pid)
     run.kill_started()
-    run.close_tabs()
+    run.close_screens()
 
 
 def test_rmt_10_no_route_on_the_host(run):
@@ -227,17 +227,17 @@ def test_rmt_10_no_route_on_the_host(run):
         run.skip_mode("needs --remote USER@HOST")
         return
     directory = remote_dir(run, "noroute")
-    project = run.open_remote_project(directory)
-    run.check("the project is drawn here", bool(project), project or "no name")
+    project = run.open_remote_workspace(directory)
+    run.check("the workspace is drawn here", bool(project), project or "no name")
     if not project:
         return
     time.sleep(5)
-    before = run.host.window_count()
+    before = run.host.screen_count()
     run.local.run(["pkill", "-f", "den remote-attach"])
     time.sleep(2)
     focused = run.host.shell(f"den focus '{project}' 2>&1")
     time.sleep(3)
-    after = run.host.window_count()
+    after = run.host.screen_count()
     run.check(
         "with the route gone the request drew nothing on the host",
         before == after,
@@ -255,10 +255,10 @@ def test_rmt_07_takeover_refusal(run):
     if not run.cfg.remote:
         run.skip_mode("needs --remote USER@HOST")
         return
-    directory = remote_dir(run, "takeover")
-    run.host.shell(f"den kill --project --force '{directory}' >/dev/null 2>&1 || true")
-    project = run.open_remote_project(directory, "--mode", "ssh")
-    run.check("the host's project is drawn here", bool(project), project or "no name")
+    directory = remote_dir(run, "claim")
+    run.host.shell(f"den kill --workspace --force '{directory}' >/dev/null 2>&1 || true")
+    project = run.open_remote_workspace(directory, "--mode", "ssh")
+    run.check("the host's workspace is drawn here", bool(project), project or "no name")
     if not project:
         return
 
@@ -269,7 +269,7 @@ def test_rmt_07_takeover_refusal(run):
         )
 
     run.check(
-        "before the takeover the host names the screen that draws it",
+        "before the move the host names the screen that draws it",
         bool(run.host.wait(host_names_screen, timeout=10)),
         "no viewed_from row on the host",
     )
@@ -281,7 +281,7 @@ def test_rmt_07_takeover_refusal(run):
         return bool(names) and all(row.get("viewed_from") is None for row in names)
 
     run.check(
-        "after the takeover one screen owns the project",
+        "after the move one screen owns the workspace",
         bool(run.host.wait(host_names_none, timeout=10)),
         "the host still names a screen for it",
     )
@@ -291,13 +291,13 @@ def test_rmt_07_takeover_refusal(run):
     )
     text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", wrapped.out.replace("\r", ""))
     run.check(
-        "the tab of the screen that lost it ends with the taken-over hint",
+        "the tab of the screen that lost it ends with the hint",
         "was opened on" in text,
         next((line for line in text.splitlines() if line.strip()), "")[:120],
     )
     run.check("the wrapper does not exit 255", wrapped.code != 255, f"exit {wrapped.code}")
-    run.host.shell(f"den kill --project --force '{project}' >/dev/null 2>&1 || true")
-    run.local.den("kill", "--project", "--force", project)
+    run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
+    run.local.den("kill", "--workspace", "--force", project)
 
 
 def test_rmt_08_routed_open_and_tool(run):
@@ -306,13 +306,13 @@ def test_rmt_08_routed_open_and_tool(run):
         return
     first = remote_dir(run, "routed")
     second = remote_dir(run, "routed2")
-    project = run.open_remote_project(first, "--mode", "ssh", "--", "sh")
-    run.check("a shell project is drawn here", bool(project), project or "no name")
+    project = run.open_remote_workspace(first, "--mode", "ssh", "--", "sh")
+    run.check("a shell workspace is drawn here", bool(project), project or "no name")
     if not project:
         return
     time.sleep(6)
-    here_before = run.local.window_count()
-    there_before = run.host.window_count()
+    here_before = run.local.screen_count()
+    there_before = run.host.screen_count()
     tail = second.rsplit("/", 1)[-1]
     inner = f"{run.cfg.remote}/{project}"
     run.local.den("send", inner, f"den open ../{tail}\r")
@@ -329,8 +329,8 @@ def test_rmt_08_routed_open_and_tool(run):
         bool(routed),
         routed or "the routed open drew nothing here",
     )
-    here_after = run.local.window_count()
-    there_after = run.host.window_count()
+    here_after = run.local.screen_count()
+    there_after = run.host.screen_count()
     if there_after != there_before:
         run.check(
             "the request drew nothing on the host",
@@ -339,7 +339,7 @@ def test_rmt_08_routed_open_and_tool(run):
         )
     else:
         run.check(
-            "the window appeared here and not on the host",
+            "the screen appeared here and not on the host",
             here_after > here_before,
             f"here {here_before} -> {here_after}, host {there_before} -> {there_after}",
         )
@@ -350,16 +350,16 @@ def test_rmt_08_routed_open_and_tool(run):
         run.ok(f"a focus from inside the session focused {routed} here")
     else:
         run.skip(f"the focus from inside the session did not land here ({run.local.focused_title()})")
-    run.local.den("send", inner, "den tool probe . -- sh\r")
+    run.local.den("send", inner, "den tab probe . -- sh\r")
     probe = f"{project}:probe"
     if run.wait_listed(probe, timeout=20):
         run.step()
-        run.ok(f"a tool asked for from inside the session opened here as {probe}")
+        run.ok(f"a tab asked for from inside the session opened here as {probe}")
     else:
-        run.skip("the routed tool did not open here")
+        run.skip("the routed tab did not open here")
     for name in (project, routed or "none"):
-        run.local.den("kill", "--project", "--force", name)
-        run.host.shell(f"den kill --project --force '{name}' >/dev/null 2>&1 || true")
+        run.local.den("kill", "--workspace", "--force", name)
+        run.host.shell(f"den kill --workspace --force '{name}' >/dev/null 2>&1 || true")
 
 
 def test_rmt_12_bare_server_install(run):
@@ -407,9 +407,6 @@ def test_rmt_12_bare_server_install(run):
 
     before = state()
     if not clean(before):
-        # An earlier pass left something behind: take back what den still has a
-        # record of, then clear the rest by hand, so the case starts where a
-        # fresh server does.
         run.local.den("host", "remove", address)
         bare.shell(
             f"rm -f {den} {dend} {zmx} {unit}; rm -rf {home}/.terminfo; loginctl disable-linger"
@@ -483,7 +480,7 @@ def test_rmt_12_bare_server_install(run):
         f"capabilities {caps}",
     )
     run.check(
-        "the server has zmx and can run tool tabs",
+        "the server has zmx and can run tabs",
         bool(caps & 2) and bool(caps & 4),
         f"capabilities {caps}",
     )
@@ -561,7 +558,7 @@ def test_rmt_13_registered_host_without_den_is_a_plain_shell(run):
         shell.text[:200],
     )
     run.local.den("kill", "--force", ssh_name)
-    run.close_tabs()
+    run.close_screens()
 
 
 def test_rmt_14_host_status_reports_drift_and_update_fixes_it(run):

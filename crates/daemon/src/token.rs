@@ -43,9 +43,9 @@ impl fmt::Display for Token {
 
 pub const TITLE_PREFIX: &str = "den:";
 
-/// The window title carrying `token`. The display part is sanitized: it
+/// The screen title carrying `token`. The display part is sanitized: it
 /// ends up inside an OSC 0 sequence, where a BEL or ESC from a directory
-/// or tool name would end the sequence and inject terminal escapes.
+/// or tab name would end the sequence and inject terminal escapes.
 pub fn title_for(token: &Token, display: &str) -> String {
     format!("{TITLE_PREFIX}{token} {}", sanitize(display))
 }

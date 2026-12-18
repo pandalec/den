@@ -46,12 +46,17 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
 }
 
 #[test]
-fn the_command_surface_and_its_text_output_are_unchanged() {
+fn the_command_surface_and_its_text_output_are_pinned() {
     let cases: &[(&str, &[&str], &str)] = &[
         (
             "list",
             &["list"],
             r#"[{"attached":true,"created":1700000000,"display":"den","kind":"project","name":"abcd1234-den"}]"#,
+        ),
+        (
+            "list-tab",
+            &["list"],
+            r#"[{"attached":true,"created":1700000000,"display":"nvim","kind":"tool","name":"abcd1234-den:nvim"}]"#,
         ),
         (
             "list-json",
@@ -62,6 +67,11 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
         (
             "capture",
             &["capture", "abcd1234-den"],
+            r#"{"capture":"one\ntwo\n"}"#,
+        ),
+        (
+            "capture-visible",
+            &["capture", "abcd1234-den", "--visible"],
             r#"{"capture":"one\ntwo\n"}"#,
         ),
         (
@@ -104,7 +114,12 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
             r#"{"errors":["abcd1234-den:yazi: gone"],"restored":["abcd1234-den"]}"#,
         ),
         (
-            "tool",
+            "tab",
+            &["tab", "nvim", "/p"],
+            r#"{"existing":true,"session":"e44b16a9-proj:nvim"}"#,
+        ),
+        (
+            "tab-alias",
             &["tool", "nvim", "/p"],
             r#"{"existing":true,"session":"e44b16a9-proj:nvim"}"#,
         ),
@@ -119,7 +134,12 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
             r#"{"session":"abcd1234-den:nvim","status":"working"}"#,
         ),
         (
-            "path",
+            "mount",
+            &["mount", "desk:/home/p/x"],
+            r#"{"host":"desk","mode":"mount","path":"/home/p/.den/mnt/x"}"#,
+        ),
+        (
+            "mount-alias",
             &["path", "desk:/home/p/x"],
             r#"{"host":"desk","mode":"mount","path":"/home/p/.den/mnt/x"}"#,
         ),
@@ -180,7 +200,12 @@ fn the_command_surface_and_its_text_output_are_unchanged() {
 const GOLDEN_SURFACE: &str = r#"### list
 code 0
 --stdout--
-project  attached  ?    den                      abcd1234-den
+workspace attached  ?    den                      abcd1234-den
+--stderr--
+### list-tab
+code 0
+--stdout--
+tab      attached  ?    nvim                     abcd1234-den:nvim
 --stderr--
 ### list-json
 code 0
@@ -207,6 +232,12 @@ code 0
 one
 two
 --stderr--
+### capture-visible
+code 0
+--stdout--
+one
+two
+--stderr--
 ### open
 code 0
 --stdout--
@@ -220,7 +251,7 @@ e44b16a9-proj already open
 ### ping
 code 0
 --stdout--
-protocol 1 - den VERSION - compositor yes - caps draw, zmx, tools, user-session - x86_64
+protocol 1 - den VERSION - compositor yes - caps draw, zmx, tabs, user-session - x86_64
 --stderr--
 ### focus
 code 0
@@ -248,7 +279,12 @@ code 0
 restored abcd1234-den
 --stderr--
 den: abcd1234-den:yazi: gone
-### tool
+### tab
+code 0
+--stdout--
+e44b16a9-proj:nvim already open
+--stderr--
+### tab-alias
 code 0
 --stdout--
 e44b16a9-proj:nvim already open
@@ -264,7 +300,12 @@ code 0
 --stdout--
 working
 --stderr--
-### path
+### mount
+code 0
+--stdout--
+/home/p/.den/mnt/x
+--stderr--
+### mount-alias
 code 0
 --stdout--
 /home/p/.den/mnt/x
@@ -314,27 +355,27 @@ niri-native session manager client
 Usage: den <COMMAND>
 
 Commands:
-  open            Open a project session (focus or create) in a directory
+  open            Open a workspace session (focus or create) in a directory
   env             Print a tracked session environment variable
-  tool            Open a tool session as a tab in the project window
-  restore         Reattach a project's window and all its tool tabs
-  ssh             ssh inside a zmx session that survives window close
-  focus           Focus a session's window, or reopen it in a new window
-  attach          Reattach a session in a new window
+  tab             Open a session as a tab on the workspace screen (alias: den tool, deprecated)
+  restore         Reattach a workspace's screen and all its tabs
+  ssh             ssh inside a zmx session that survives screen close
+  focus           Focus a session's screen, or reopen it on a new screen
+  attach          Reattach a session on a new screen
   list            List sessions
   kill            Kill sessions
   send            Send text to a session (argv or stdin)
-  capture         Dump a session's screen or scrollback
-  dirs            List project directories for pickers
+  capture         Dump a session's visible output or scrollback
+  dirs            List workspace directories for pickers
   host            Manage remote hosts
-  status          Show tool session status (OSC 7501, OSC 9;4 progress, notifications)
+  status          Show tab session status (OSC 7501, OSC 9;4 progress, notifications)
   events          Stream daemon events (NDJSON) until Ctrl-C
-  path            Mount a remote directory here and print where it is
+  mount           Mount a remote directory here and print where it is (alias: den path, deprecated)
   pick            Pick a session with fzf and focus it
   ping            Report protocol version and capabilities (`den ssh` asks this of a host)
   attach-session  Create or attach a session by name (what remote tabs run on the host)
-  remote-attach   Keep one tab of a remote project attached; reconnects when ssh drops
-  claim           Close this machine's own window of a project (another screen took it)
+  remote-attach   Keep one tab of a remote workspace attached; reconnects when ssh drops
+  claim           Close this machine's own screen of a workspace (another screen claimed it)
   gate            Hold until this zmx session has a client, then exec the command
   config          Work with den.toml
   completions     Print a shell completion script (bash or fish) to stdout

@@ -51,8 +51,8 @@ fn parse_line(line: &str) -> Option<ZmxSession> {
         return None;
     }
     let line = line
-        .strip_prefix("→ ")
-        .or_else(|| line.strip_prefix("→\t"))
+        .strip_prefix("\u{2192} ")
+        .or_else(|| line.strip_prefix("\u{2192}\t"))
         .unwrap_or(line);
     let line = strip_to_first_field(line)?;
     let fields: Vec<(&str, &str)> = line.split('\t').filter_map(split_field).collect();
@@ -144,7 +144,7 @@ pub trait Sessions: Send + Sync {
     async fn capture(
         &self,
         session: &str,
-        screen: bool,
+        visible: bool,
         format: CaptureFormat,
     ) -> Result<String, SessionError>;
     async fn launch(
@@ -186,7 +186,8 @@ pub fn zmx_attach_argv(
     gate: bool,
 ) -> Vec<String> {
     let mut out = vec!["zmx".to_string(), "attach".to_string()];
-    if let Some(labels) = labels_string(labels) {
+    let labels = crate::naming::both_label_spellings(labels);
+    if let Some(labels) = labels_string(&labels) {
         out.push("--labels".to_string());
         out.push(labels);
     }
@@ -264,7 +265,7 @@ impl Sessions for ZmxCli {
     async fn capture(
         &self,
         session: &str,
-        screen: bool,
+        visible: bool,
         format: CaptureFormat,
     ) -> Result<String, SessionError> {
         let mut argv = vec![
@@ -276,7 +277,7 @@ impl Sessions for ZmxCli {
             CaptureFormat::Vt => "--vt".to_string(),
             CaptureFormat::Html => "--html".to_string(),
         });
-        if screen {
+        if visible {
             argv.push("--screen".to_string());
         }
         let output = self.run(&argv).await?;
@@ -294,7 +295,7 @@ impl Sessions for ZmxCli {
         command
             .envs(env.iter().cloned())
             .env_remove("ZMX_SESSION")
-            .env_remove(crate::terminal::current().surface_env_var())
+            .env_remove(crate::terminal::current().screen_env_var())
             .current_dir(dir.unwrap_or(std::path::Path::new("/")));
         let output = crate::process::output(command, None, crate::process::LAUNCH_TIMEOUT).await?;
         if !output.status.success() {
@@ -332,7 +333,7 @@ mod tests {
     }
 
     const SAMPLE: &str = "\
-→ name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=project\tdir=/home/panda/Git/github.com/den
+\u{2192} name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=project\tdir=/home/panda/Git/github.com/den
 name=abcd1234-den:vibe\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Git/github.com/den\tcmd=zmx\targs=\towner=panda\tkind=tool\tproject=abcd1234-den
 name=ssh-pandale.de\tclients=1\tcreated=1700000100\tcwd=file:///home/panda\tcmd=ssh\targs=pandale.de
 name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp

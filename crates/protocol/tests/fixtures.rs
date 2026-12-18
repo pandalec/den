@@ -144,19 +144,19 @@ fn unknown_error_codes_decode_instead_of_failing() {
 }
 
 #[test]
-fn request_routed_tool_wire_shape_is_stable() {
+fn request_routed_tab_wire_shape_is_stable() {
     let request = Request::Routed {
         from: "abcd1234-den".to_string(),
-        request: Box::new(Request::Tool {
+        request: Box::new(Request::Tab {
             name: "lazygit".to_string(),
             dir: Some("/home/panda/Git/github.com/den".to_string()),
-            project: Some("abcd1234-den".to_string()),
+            workspace: Some("abcd1234-den".to_string()),
             argv: vec![],
             env: vec![],
         }),
     };
-    assert_eq!(wire(&request), fixture("request-routed-tool.json"));
-    let parsed: Request = serde_json::from_value(fixture("request-routed-tool.json")).unwrap();
+    assert_eq!(wire(&request), fixture("request-routed-tab.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-routed-tab.json")).unwrap();
     assert_eq!(parsed, request);
 }
 
@@ -175,7 +175,7 @@ fn request_attach_session_wire_shape_is_stable() {
 #[test]
 fn client_request_ensure_tab_wire_shape_is_stable() {
     let request = ClientRequest::EnsureTab {
-        project: "abcd1234-den".to_string(),
+        workspace: "abcd1234-den".to_string(),
         session: "abcd1234-den:lazygit".to_string(),
     };
     assert_eq!(wire(&request), fixture("client-request-ensure-tab.json"));
@@ -230,4 +230,103 @@ fn a_client_request_cannot_say_anything_but_the_client_ops() {
             "{op} must not parse as a client request"
         );
     }
+}
+
+#[test]
+fn the_mount_op_emits_mount_and_reads_mount_path() {
+    let request = Request::Mount {
+        target: "desk:/home/p/x".to_string(),
+    };
+    assert_eq!(
+        wire(&request),
+        serde_json::json!({ "op": "mount", "target": "desk:/home/p/x" })
+    );
+    let old: Request =
+        serde_json::from_value(serde_json::json!({ "op": "mount-path", "target": "desk:/x" }))
+            .unwrap();
+    assert_eq!(
+        old,
+        Request::Mount {
+            target: "desk:/x".to_string()
+        }
+    );
+}
+
+#[test]
+fn the_capture_field_emits_visible_and_reads_screen() {
+    let request = Request::Capture {
+        session: "abcd1234-den".to_string(),
+        visible: true,
+        format: den_protocol::CaptureFormat::Vt,
+    };
+    assert_eq!(
+        wire(&request),
+        serde_json::json!({ "op": "capture", "session": "abcd1234-den", "visible": true, "format": "vt" })
+    );
+    let old: Request = serde_json::from_value(
+        serde_json::json!({ "op": "capture", "session": "abcd1234-den", "screen": true }),
+    )
+    .unwrap();
+    assert_eq!(
+        old,
+        Request::Capture {
+            session: "abcd1234-den".to_string(),
+            visible: true,
+            format: den_protocol::CaptureFormat::Vt,
+        }
+    );
+}
+
+#[test]
+fn the_taken_over_error_code_keeps_its_wire_value() {
+    let error = den_protocol::ApiError::new(
+        den_protocol::ErrorCode::ClaimedByOther,
+        "claimed by another screen",
+    );
+    assert_eq!(
+        wire(&error),
+        serde_json::json!({ "code": "taken-over", "message": "claimed by another screen" })
+    );
+    let parsed: den_protocol::ApiError =
+        serde_json::from_value(serde_json::json!({ "code": "taken-over", "message": "x" }))
+            .unwrap();
+    assert_eq!(parsed.code, den_protocol::ErrorCode::ClaimedByOther);
+}
+
+#[test]
+fn the_window_events_keep_their_wire_tags() {
+    let opened = Event::ScreenOpened {
+        seq: 1,
+        session: "abcd1234-den".to_string(),
+    };
+    assert_eq!(
+        wire(&opened),
+        serde_json::json!({ "type": "window-opened", "seq": 1, "session": "abcd1234-den" })
+    );
+    let closed: Event = serde_json::from_value(
+        serde_json::json!({ "type": "window-closed", "seq": 2, "session": "s" }),
+    )
+    .unwrap();
+    assert_eq!(
+        closed,
+        Event::ScreenClosed {
+            seq: 2,
+            session: "s".to_string()
+        }
+    );
+}
+
+#[test]
+fn the_session_kind_values_keep_their_wire_words() {
+    assert_eq!(
+        wire(&den_protocol::SessionKind::Workspace),
+        serde_json::json!("project")
+    );
+    assert_eq!(
+        wire(&den_protocol::SessionKind::Tab),
+        serde_json::json!("tool")
+    );
+    let kind: den_protocol::SessionKind =
+        serde_json::from_value(serde_json::json!("project")).unwrap();
+    assert_eq!(kind, den_protocol::SessionKind::Workspace);
 }

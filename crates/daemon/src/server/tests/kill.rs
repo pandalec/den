@@ -11,7 +11,7 @@ async fn kill_remote_sends_ssh_kill_and_registry_drop() {
         &daemon,
         Request::Kill {
             sessions: vec!["testhost/abcd1234-den".to_string()],
-            project: false,
+            workspace: false,
             force: true,
         },
     )
@@ -30,7 +30,7 @@ async fn kill_resolves_and_kills() {
         &daemon,
         Request::Kill {
             sessions: vec!["abcd1234-den".to_string()],
-            project: false,
+            workspace: false,
             force: true,
         },
     )
@@ -41,7 +41,7 @@ async fn kill_resolves_and_kills() {
 }
 
 #[tokio::test]
-async fn kill_project_expands_to_tools() {
+async fn kill_workspace_expands_to_tabs() {
     let daemon = test_daemon(
         vec![
             session("abcd1234-den", 1),
@@ -55,7 +55,7 @@ async fn kill_project_expands_to_tools() {
         &daemon,
         Request::Kill {
             sessions: vec!["abcd1234-den".to_string()],
-            project: true,
+            workspace: true,
             force: true,
         },
     )
@@ -69,9 +69,9 @@ async fn kill_project_expands_to_tools() {
 }
 
 #[tokio::test]
-async fn kill_project_of_tool_only_project_drops_its_window_entry() {
-    // Autostart projects have tool tabs only: no zmx session named after
-    // the project, but a registry entry for its window.
+async fn kill_workspace_of_tab_only_workspace_drops_its_screen_entry() {
+    // Autostart workspaces have tabs only: no zmx session named after
+    // the workspace, but a registry entry for its screen.
     let daemon = test_daemon(
         vec![
             session("abcd1234-den:neovim", 1),
@@ -86,7 +86,7 @@ async fn kill_project_of_tool_only_project_drops_its_window_entry() {
         &daemon,
         Request::Kill {
             sessions: vec!["abcd1234-den".to_string()],
-            project: true,
+            workspace: true,
             force: true,
         },
     )
@@ -99,18 +99,18 @@ async fn kill_project_of_tool_only_project_drops_its_window_entry() {
             "abcd1234-den:shell".to_string()
         ]
     );
-    assert_eq!(daemon.registry.count().await, 0, "no stale window entry");
+    assert_eq!(daemon.registry.count().await, 0, "no stale screen entry");
 }
 
 #[tokio::test]
-async fn kill_project_of_a_remote_project_that_is_only_tools() {
+async fn kill_workspace_of_a_remote_workspace_that_is_only_tabs() {
     let daemon = remote_daemon(vec![]).await;
     daemon
         .set_host_table(
             "testhost",
             vec![
-                host_tool("abcd1234-den:neovim", "abcd1234-den", 10),
-                host_tool("abcd1234-den:shell", "abcd1234-den", 11),
+                host_tab("abcd1234-den:neovim", "abcd1234-den", 10),
+                host_tab("abcd1234-den:shell", "abcd1234-den", 11),
             ],
         )
         .await;
@@ -118,7 +118,7 @@ async fn kill_project_of_a_remote_project_that_is_only_tools() {
         &daemon,
         Request::Kill {
             sessions: vec!["testhost/abcd1234-den".to_string()],
-            project: true,
+            workspace: true,
             force: true,
         },
     )

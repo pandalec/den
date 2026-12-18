@@ -10,7 +10,7 @@ pub fn for_host(draws: bool, user_session: bool, zmx: bool) -> Capabilities {
         caps = caps.union(Capabilities::USER_SESSION);
     }
     if zmx {
-        caps = caps.union(Capabilities::ZMX).union(Capabilities::TOOLS);
+        caps = caps.union(Capabilities::ZMX).union(Capabilities::TABS);
     }
     caps
 }
@@ -53,7 +53,7 @@ mod tests {
             for_host(true, false, true),
             Capabilities::DRAW
                 .union(Capabilities::ZMX)
-                .union(Capabilities::TOOLS)
+                .union(Capabilities::TABS)
                 .union(Capabilities::USER_SESSION)
         );
     }

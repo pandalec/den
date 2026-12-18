@@ -1,9 +1,9 @@
-//! `den path`: mount a remote directory here and print where it landed.
+//! `den mount`: mount a remote directory here and print where it landed.
 
 use super::super::*;
-use den_protocol::reply::MountPathReply;
+use den_protocol::reply::MountReply;
 
-pub(super) async fn path<S: Sessions + 'static>(
+pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     target: String,
 ) -> Result<Reply, ApiError> {
@@ -15,7 +15,7 @@ pub(super) async fn path<S: Sessions + 'static>(
     };
     let point = daemon.ensure_mount(&remote.host, &remote.path).await?;
     daemon.keep_mount(&remote.host);
-    Ok(Reply::ok(MountPathReply {
+    Ok(Reply::ok(MountReply {
         path: point.display().to_string(),
         host: remote.host,
         mode: "mount".to_string(),

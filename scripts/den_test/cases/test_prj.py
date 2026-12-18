@@ -30,14 +30,14 @@ def restore_config(saved: str | None) -> None:
 
 
 def test_prj_01_open_and_focus(run):
-    root = run.project_dir("a")
-    first = run.open_project(root)
+    root = run.workspace_dir("a")
+    first = run.open_workspace(root)
     run.check("the first open created a session", bool(first) and run.wait_listed(first), first)
     before = len(run.session_names(first))
-    run.check("opening again reuses it", run.open_project(root) == first)
+    run.check("opening again reuses it", run.open_workspace(root) == first)
     run.check("opening again adds no row", len(run.session_names(first)) == before)
-    run.check("a third open keeps one session", run.open_project(root) == first and len(run.session_names(first)) == before)
-    other = run.project_dir("b")
+    run.check("a third open keeps one session", run.open_workspace(root) == first and len(run.session_names(first)) == before)
+    other = run.workspace_dir("b")
     marker = run.cfg.work("cmd") / "mark"
     proc = run.local.den(
         "open", str(other), "--", "sh", "-c", f"echo CMDMARK >'{marker}'; sleep 60")
@@ -50,10 +50,10 @@ def test_prj_01_open_and_focus(run):
             )
         ),
     )
-    run.kill_project(first)
+    run.kill_workspace(first)
     for row in run.local.den_list():
         if row.get("name", "").endswith("-b"):
-            run.kill_project(row["name"])
+            run.kill_workspace(row["name"])
 
 
 def test_prj_02_dirs_and_picker(run):
@@ -71,7 +71,7 @@ def test_prj_02_dirs_and_picker(run):
         isinstance(as_json, dict) and len(as_json.get("dirs", [])) == len(lines),
         f"{len(lines)} lines against {len((as_json or {}).get('dirs', []))} entries",
     )
-    session = run.open_project(run.project_dir("a"))
+    session = run.open_workspace(run.workspace_dir("a"))
     run.check("a session exists for the picker", bool(session) and run.wait_listed(session), session)
     if not session:
         return
@@ -85,16 +85,16 @@ def test_prj_02_dirs_and_picker(run):
         "focused" in picked.text.lower() or session.split("-", 1)[-1] in run.local.focused_title(),
         picked.first(),
     )
-    run.kill_project(session)
+    run.kill_workspace(session)
 
 
 def test_prj_03_autostart(run):
     saved = save_config()
     try:
-        write_config('[[project.autostart]]\nname = "shell"\ncmd = ["sh", "-c", "sleep 120"]\n')
+        write_config('[[workspace.autostart]]\nname = "shell"\ncmd = ["sh", "-c", "sleep 120"]\n')
         run.check("config reload accepts autostart", run.local.den("config", "reload").code == 0)
-        session = run.open_project(run.project_dir("a"))
-        run.check("the project is open and listed", bool(session) and run.wait_listed(session), session)
+        session = run.open_workspace(run.workspace_dir("a"))
+        run.check("the workspace is open and listed", bool(session) and run.wait_listed(session), session)
         started = run.local.wait(
             lambda: any(
                 row.get("kind") == "tool" and row.get("name", "").endswith(":shell")
@@ -102,8 +102,8 @@ def test_prj_03_autostart(run):
             ),
             timeout=15,
         )
-        run.check("the autostart tool session exists", bool(started))
-        run.kill_project(session)
+        run.check("the autostart tab session exists", bool(started))
+        run.kill_workspace(session)
     finally:
         restore_config(saved)
         run.local.den("config", "reload")

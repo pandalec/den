@@ -1,8 +1,8 @@
 //! Remote-driven mode: a host that runs den is used from this machine. The
-//! host dend decides (projects, tools, config); this dend only draws the
-//! windows and tabs (docs/protocol.md, Remote-driven mode).
+//! host dend decides (workspaces, tabs, config); this dend only draws the
+//! screens and tabs (docs/protocol.md, Remote-driven mode).
 //!
-//! Local surfaces of remote tabs are never read from a remote session's
+//! Local screens of remote tabs are never read from a remote session's
 //! environment (that value is absent, or a stale id of another screen): the
 //! tab wrapper `den remote-attach` registers its own.
 
@@ -17,9 +17,9 @@ const PROBE_TTL: Duration = Duration::from_secs(30);
 /// takes this long is stale anyway.
 const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
 pub(super) const PENDING_TTL: Duration = Duration::from_secs(60);
-/// More members than this in one request is not a project.
+/// More members than this in one request is not a workspace.
 const MAX_MEMBERS: usize = 32;
-/// Tabs and windows one host may open here per minute.
+/// Tabs and screens one host may open here per minute.
 pub(super) const CLIENT_BUDGET: usize = 60;
 /// A client's ssh is the shell, sshd-session and sshd above the attach.
 const ANCESTOR_DEPTH: usize = 4;
@@ -83,16 +83,16 @@ pub(super) fn clean_client(client: Option<String>) -> Option<String> {
 /// enough for a panel refresh, short enough that a tab that died comes back.
 const SPAWNED_STILL_DRAWN: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The local surface of one tab of a remote project.
+/// The local screen of one tab of a remote workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LocalTabSurface {
+pub(super) struct LocalTabScreen {
     pub project: String,
-    pub surface: String,
+    pub screen: String,
     pub pid: Option<u32>,
 }
 
 /// What the next `attach-session` of a name starts: the host's own answer
-/// to a routed `den tool` / `den open`, so only the name crosses the route.
+/// to a routed `den tab` / `den open`, so only the name crosses the route.
 pub(super) struct NextAttach {
     dir: Option<PathBuf>,
     argv: Vec<String>,
@@ -286,7 +286,7 @@ async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf
     removed
 }
 
-/// Whether `session` is the project session or one of its `project:tool`
+/// Whether `session` is the workspace session or one of its `workspace:tab`
 /// sessions, judged by name alone (the only thing a route carries).
 pub(super) fn member_name(session: &str, project: &str) -> bool {
     session == project
@@ -373,7 +373,7 @@ fn pending_attach_reply(session: &str, spec: NextAttach) -> Reply {
         "attach": {
             "session": session,
             "dir": spec.dir.as_ref().map(|d| d.display().to_string()),
-            "labels": spec.labels,
+            "labels": naming::both_label_spellings_str(&spec.labels),
             "argv": spec.argv,
             "env": env_args(&spec.env),
         },
@@ -394,13 +394,11 @@ pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The project a session belongs to: its `project` label, the part before
-/// the tool colon, or the session itself.
+/// The workspace a session belongs to: its workspace label, the part before
+/// the tab colon, or the session itself.
 pub(super) fn project_of(session: &ZmxSession) -> String {
-    session
-        .labels
-        .get("project")
-        .cloned()
+    naming::label_workspace(&session.labels)
+        .map(str::to_string)
         .or_else(|| naming::project_of_tool(&session.name).map(str::to_string))
         .unwrap_or_else(|| session.name.clone())
 }
@@ -411,8 +409,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             protocol_version: PROTOCOL_VERSION,
             protocol_min: den_protocol::PROTOCOL_MIN,
             version: env!("CARGO_PKG_VERSION").to_string(),
-            backend: self.coupler.backend().to_string(),
-            compositor: self.coupler.backend() != "none",
+            backend: self.screen.backend().to_string(),
+            compositor: self.screen.backend() != "none",
             runtime_dir: std::env::var("XDG_RUNTIME_DIR").ok(),
             capabilities: Some(self.capabilities()),
             arch: Some(std::env::consts::ARCH.to_string()),
@@ -420,7 +418,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) fn capabilities(&self) -> den_protocol::Capabilities {
-        crate::caps::of_this_host(self.coupler.backend() != "none")
+        crate::caps::of_this_host(self.screen.backend() != "none")
     }
 
     /// Whether `host` runs a compatible den, cached for a short while so a
@@ -454,7 +452,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// A host with no entry in the polled table has not been polled yet;
-    /// without this the picker right after `den host add` sees no projects.
+    /// without this the picker right after `den host add` sees no workspaces.
     pub(super) async fn host_table_or_fetch(&self, host: &str) {
         if self
             .table
@@ -469,8 +467,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The projects of `host` as seen in the polled table, oldest first:
-    /// `(project, attached, sessions)`.
+    /// The workspaces of `host` as seen in the polled table, oldest first:
+    /// `(workspace, attached, sessions)`.
     pub(super) async fn host_projects(&self, host: &str) -> Vec<(String, bool, usize)> {
         self.table
             .with(|table| {
@@ -480,7 +478,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let mut projects: BTreeMap<String, (u64, bool, usize)> = BTreeMap::new();
                 for session in sessions {
                     match naming::classify(&session.name, &session.labels, &session.cmd) {
-                        SessionKind::Project | SessionKind::Tool => {}
+                        SessionKind::Workspace | SessionKind::Tab => {}
                         SessionKind::Ssh | SessionKind::Other => continue,
                     }
                     let entry = projects
@@ -499,8 +497,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// The members of `project` on `host`, master first (the project
-    /// session itself, else the oldest), then the tools in creation order.
+    /// The members of `project` on `host`, master first (the workspace
+    /// session itself, else the oldest), then the tabs in creation order.
     pub(super) async fn host_members(&self, host: &str, project: &str) -> Vec<ZmxSession> {
         self.table
             .with(|table| {
@@ -517,7 +515,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// `den ssh <host>` on a registered host that runs den: the projects to
+    /// `den ssh <host>` on a registered host that runs den: the workspaces to
     /// pick from. `None` means "use the plain session".
     pub(super) async fn den_mode_reply(&self, host: &str) -> Option<Reply> {
         let probe = match self.probe_host(host).await {
@@ -537,10 +535,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         self.host_table_or_fetch(host).await;
         let projects = self.host_projects(host).await;
-        let projects: Vec<den_protocol::reply::RemoteProject> = projects
+        let projects: Vec<den_protocol::reply::RemoteWorkspace> = projects
             .into_iter()
             .map(
-                |(name, attached, sessions)| den_protocol::reply::RemoteProject {
+                |(name, attached, sessions)| den_protocol::reply::RemoteWorkspace {
                     display: naming::project_display(&name).to_string(),
                     name,
                     attached,
@@ -548,18 +546,18 @@ impl<S: Sessions + 'static> Daemon<S> {
                 },
             )
             .collect();
-        // With no project to pick, the terminal becomes a shell on the host
-        // that still has a route, so `n` there opens a project on this screen.
+        // With no workspace to pick, the terminal becomes a shell on the host
+        // that still has a route, so `n` there opens a workspace on this screen.
         Some(Reply::ok(den_protocol::reply::DenModeReply {
             host: host.to_string(),
             mode: "den".to_string(),
-            projects,
+            workspaces: projects,
             shell: naming::ssh_name(host),
         }))
     }
 
     /// Create-or-attach by name, on this (the host) side. The command of a
-    /// new tool session comes from this machine's own config; nothing but a
+    /// new tab session comes from this machine's own config; nothing but a
     /// name arrives from the client.
     pub(super) async fn attach_session(
         &self,
@@ -600,7 +598,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             SessionTarget::Project => Err(ApiError::new(
                 ErrorCode::NoSession,
-                format!("no session {session} here, and only tool sessions are created by name"),
+                format!("no session {session} here, and only tab sessions are created by name"),
             )),
         }
     }
@@ -613,12 +611,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         peer_pid: Option<u32>,
     ) -> Result<(), ApiError> {
         let root = session.split(':').next().unwrap_or(session);
-        if self.session_routes.is_taken_back(root).await {
-            // The tab of a screen that lost the project (it was opened
-            // here, or the link came back after a take-over): its
-            // wrapper ends instead of taking the session back.
+        if self.session_routes.is_claimed(root).await {
+            // The tab of a screen that lost the workspace (it was opened
+            // here, or the link came back after the workspace was claimed
+            // here): its wrapper ends instead of attaching again.
             return Err(ApiError::new(
-                ErrorCode::TakenOver,
+                ErrorCode::ClaimedByOther,
                 format!(
                     "{root} was opened on {}: open it again with den ssh",
                     self.host_label()
@@ -666,22 +664,22 @@ impl<S: Sessions + 'static> Daemon<S> {
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::NotFound,
-                    format!("project {project} has no known directory"),
+                    format!("workspace {project} has no known directory"),
                 )
             })?;
         let hash = project.split('-').next().unwrap_or_default().to_string();
         let config = self.config();
-        let argv = match config.project.autostart.iter().find(|t| t.name == tool) {
+        let argv = match config.workspace.autostart.iter().find(|t| t.name == tool) {
             Some(autostart) => autostart.argv_for(&dir, &hash, &crate::config::runtime_dir()),
             None => Self::tool_argv(tool),
         };
         ensure_socket_parents(&argv);
-        let labels = vec![
+        let labels = naming::both_label_spellings_str(&[
             "kind=tool".to_string(),
             format!("tool={}", naming::slug(tool)),
             format!("project={}", naming::slug(&project)),
-        ];
-        let env = env_for(session, Some(&project), SessionKind::Tool);
+        ]);
+        let env = env_for(session, Some(&project), SessionKind::Tab);
         Ok(Reply::ok(serde_json::json!({
             "session": session,
             "existing": false,
@@ -695,12 +693,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         })))
     }
 
-    /// Records the local surface of a remote tab (from `den remote-attach`).
+    /// Records the local screen of a remote tab (from `den remote-attach`).
     pub(super) async fn register_remote_tab(
         &self,
         host: &str,
         session: &str,
-        surface: &str,
+        screen: &str,
         pid: Option<u32>,
     ) {
         let project = self
@@ -717,15 +715,15 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .unwrap_or(session)
                     .to_string()
             });
-        // A tab that registers belongs to a project this dend shows: it
+        // A tab that registers belongs to a workspace this dend shows: it
         // stays addressable even after a dend restart lost the set.
         self.session_routes.mark_opened(host, &project);
         self.session_routes.add_tab(
             host,
             session,
-            LocalTabSurface {
+            LocalTabScreen {
                 project,
-                surface: surface.to_string(),
+                screen: screen.to_string(),
                 pid,
             },
         );
@@ -735,21 +733,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.forget_tab(host, session);
     }
 
-    /// A local surface of any tab of `project` on `host`: `+new-tab` on it
-    /// reaches the window all of them share.
-    pub(super) fn remote_project_surface(&self, host: &str, project: &str) -> Option<String> {
-        self.session_routes.project_surface(host, project)
+    /// A local screen of any tab of `project` on `host`: `+new-tab` on it
+    /// reaches the screen all of them share.
+    pub(super) fn remote_project_screen(&self, host: &str, project: &str) -> Option<String> {
+        self.session_routes.project_screen(host, project)
     }
 
-    pub(super) fn remote_session_surface(&self, host: &str, session: &str) -> Option<String> {
-        self.session_routes.session_surface(host, session)
+    pub(super) fn remote_session_screen(&self, host: &str, session: &str) -> Option<String> {
+        self.session_routes.session_screen(host, session)
     }
 
-    /// Takes the tabs of `host` back from the wrappers that run on this
+    /// Recovers the tabs of `host` from the wrappers that run on this
     /// screen. A restarted dend (an upgrade restarts it) has an empty tab
-    /// table and an empty set of opened projects while those tabs are still
+    /// table and an empty set of opened workspaces while those tabs are still
     /// on screen, and their wrappers never ask again as long as their ssh
-    /// holds: without this, the host could not add a tab to a project the
+    /// holds: without this, the host could not add a tab to a workspace the
     /// user has open right here.
     pub(super) async fn recover_remote_tabs(&self, host: &str) {
         // Walking `/proc` is a syscall storm: off the runtime, and off the
@@ -758,14 +756,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         let found = tokio::task::spawn_blocking(move || live_wrappers(&wanted))
             .await
             .unwrap_or_default();
-        for (session, pid, surface) in found {
-            let Some(surface) = surface else {
+        for (session, pid, screen) in found {
+            let Some(screen) = screen else {
                 continue;
             };
             if self.restores_remote_tab(host, &session) {
                 continue;
             }
-            self.register_remote_tab(host, &session, &surface, Some(pid))
+            self.register_remote_tab(host, &session, &screen, Some(pid))
                 .await;
         }
     }
@@ -799,24 +797,24 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await;
     }
 
-    /// The ssh argv for one tab wrapper run; registers the tab's surface.
+    /// The ssh argv for one tab wrapper run; registers the tab's screen.
     pub(super) async fn remote_argv(
         &self,
         host: &str,
         session: &str,
-        surface: Option<&str>,
+        screen: Option<&str>,
         pid: Option<u32>,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
         check_session_name(session)?;
-        if let Some(surface) = surface {
-            if !crate::terminal::is_surface_id(surface) {
+        if let Some(screen) = screen {
+            if !crate::terminal::is_screen_id(screen) {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
-                    "invalid surface id",
+                    "invalid screen id",
                 ));
             }
-            self.register_remote_tab(host, session, surface, pid).await;
+            self.register_remote_tab(host, session, screen, pid).await;
         }
         let route = self.route_forward(host).await;
         let clipboard = self.clipboard_forward(host).await;
@@ -824,41 +822,41 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(Reply::ok(den_protocol::reply::RemoteArgvReply { argv }))
     }
 
-    /// The master of the project becomes the calling terminal; the other
-    /// members open as tabs of its window (or as windows, without a
-    /// surface to add tabs to).
+    /// The master of the workspace becomes the calling terminal; the other
+    /// members open as tabs of its screen (or as screens, without a
+    /// screen to add tabs to).
     pub(super) async fn open_remote_project(
         &self,
         host: &str,
         project: &str,
-        surface: Option<&str>,
+        screen: Option<&str>,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
         let members = self.host_members(host, project).await;
         let Some(master) = members.first() else {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("project {project} has no sessions on {host}"),
+                format!("workspace {project} has no sessions on {host}"),
             ));
         };
         let master_name = master.name.clone();
-        if let Some(surface) = surface {
-            if !crate::terminal::is_surface_id(surface) {
+        if let Some(screen) = screen {
+            if !crate::terminal::is_screen_id(screen) {
                 return Err(ApiError::new(
                     ErrorCode::InvalidArgument,
-                    "invalid surface id",
+                    "invalid screen id",
                 ));
             }
-            self.register_remote_tab(host, &master_name, surface, None)
+            self.register_remote_tab(host, &master_name, screen, None)
                 .await;
         }
         self.session_routes.mark_opened(host, project);
-        // The project now lives on this screen: the host closes its own
-        // window of it (last opener owns). Best effort.
+        // The workspace now lives on this screen: the host closes its own
+        // screen of it (last opener owns). Best effort.
         let mut errors = Vec::new();
         if let Err(e) = self.host_state.remotes.claim(host, project).await {
             tracing::warn!("claim {project} on {host}: {}", e.message());
-            // Without the claim the host keeps its take-over mark: tabs
+            // Without the claim the host keeps its claim mark: tabs
             // here would be refused when they attach. Say so.
             errors.push(format!(
                 "claim of {project} on {host} failed ({}): its tabs may be refused; run den claim {project} there",
@@ -870,7 +868,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 errors.push(format!("{}: {}", member.name, e.message));
             }
         }
-        Ok(Reply::ok(den_protocol::reply::OpenRemoteProjectReply {
+        Ok(Reply::ok(den_protocol::reply::OpenRemoteWorkspaceReply {
             session: format!("{host}/{master_name}"),
             attach: den_protocol::reply::AttachArgv {
                 argv: vec![
@@ -890,7 +888,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// True when `host` runs a den that speaks this protocol. Whether that
-    /// host has a compositor says nothing about where windows are drawn.
+    /// host has a compositor says nothing about where screens are drawn.
     pub(super) async fn is_remote_driven(&self, host: &str) -> bool {
         matches!(
             self.probe_host(host).await,
@@ -898,9 +896,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         )
     }
 
-    /// A project of a remote-driven host, asked for without a terminal (a
-    /// panel click, `den focus host/name`): shown here as a window with all
-    /// its tabs, and taken from the host (last opener owns). Already shown
+    /// A workspace of a remote-driven host, asked for without a terminal (a
+    /// panel click, `den focus host/name`): shown here as a screen with all
+    /// its tabs, and claimed from the host (last opener owns). Already shown
     /// here, it is brought forward.
     pub(super) async fn open_remote_from_panel(
         &self,
@@ -910,8 +908,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.registered_host(host).await?;
         let shown = self.session_routes.is_opened(host, project);
         if shown
-            && let Some(surface) = self.remote_project_surface(host, project)
-            && let Some(argv) = crate::terminal::current().present_argv(&surface)
+            && let Some(screen) = self.remote_project_screen(host, project)
+            && let Some(argv) = crate::terminal::current().present_argv(&screen)
         {
             if let Err(e) = self.host_state.remotes.claim(host, project).await {
                 tracing::warn!("claim {project} on {host}: {}", e.message());
@@ -931,7 +929,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if members.is_empty() {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("project {project} has no sessions on {host}"),
+                format!("workspace {project} has no sessions on {host}"),
             ));
         }
         self.session_routes.mark_opened(host, project);
@@ -954,15 +952,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// One more tab (or window) running the wrapper for `member`.
+    /// One more tab (or screen) running the wrapper for `member`.
     pub(super) async fn open_remote_tab(
         &self,
         host: &str,
         project: &str,
         member: &str,
     ) -> Result<(), ApiError> {
-        let surface = self.remote_project_surface(host, project);
-        self.open_remote_tab_on(host, member, surface.as_deref())
+        let screen = self.remote_project_screen(host, project);
+        self.open_remote_tab_on(host, member, screen.as_deref())
             .await
     }
 
@@ -970,7 +968,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         &self,
         host: &str,
         member: &str,
-        surface: Option<&str>,
+        screen: Option<&str>,
     ) -> Result<(), ApiError> {
         let display = match member.rsplit_once(':') {
             Some((_, tool)) if !tool.is_empty() => tool.to_string(),
@@ -990,9 +988,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .title_for(&display)
             .map(|t| crate::token::sanitize(&t));
-        match surface {
-            Some(surface) => {
-                let argv = terminal.new_tab_argv(surface, title.as_deref(), &wrapper);
+        match screen {
+            Some(screen) => {
+                let argv = terminal.new_tab_argv(screen, title.as_deref(), &wrapper);
                 // Two concurrent `+new-tab` calls race and one tab is lost.
                 let _serialized = self.tab_launcher.slot().await;
                 self.sessions
@@ -1011,7 +1009,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
                 );
                 wrapper.insert(0, "env".to_string());
-                let argv = terminal.new_window_argv(Some(&window_title), None, &wrapper);
+                let argv = terminal.new_screen_argv(Some(&window_title), None, &wrapper);
                 self.sessions
                     .launch(&window_title, None, &[], &argv)
                     .await
@@ -1279,8 +1277,8 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
         match request {
-            ClientRequest::OpenProject {
-                project,
+            ClientRequest::OpenWorkspace {
+                workspace: project,
                 members,
                 from,
             } => {
@@ -1292,35 +1290,38 @@ impl<S: Sessions + 'static> Daemon<S> {
                 {
                     return Err(ApiError::new(
                         ErrorCode::InvalidArgument,
-                        "a project and its members, by name",
+                        "a workspace and its members, by name",
                     ));
                 }
                 for member in &members {
                     check_session_name(member)?;
                 }
-                let mut first_surface = None;
+                let mut first_screen = None;
                 if let Some(from) = &from {
                     check_session_name(from)?;
-                    first_surface = self.remote_session_surface(host, from);
+                    first_screen = self.remote_session_screen(host, from);
                 }
                 self.session_routes
-                    .charge_host_window_budget(host, members.len())?;
+                    .charge_host_screen_budget(host, members.len())?;
                 self.session_routes.mark_opened(host, &project);
                 self.session_routes.drop_project_tabs(host, &project);
-                self.open_remote_project_window(host, &project, &members, first_surface)
+                self.open_remote_project_window(host, &project, &members, first_screen)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
-            ClientRequest::EnsureTab { project, session } => {
+            ClientRequest::EnsureTab {
+                workspace: project,
+                session,
+            } => {
                 self.require_opened(host, &project, &session).await?;
-                self.session_routes.charge_host_window_budget(host, 1)?;
+                self.session_routes.charge_host_screen_budget(host, 1)?;
                 // A tab that already draws this session is brought forward, not
                 // spawned again: a panel that re-ensures on every refresh would
                 // otherwise add one tab per refresh.
                 let address = format!("{host}/{session}");
                 let mut known = self.session_routes.has_tab(host, &session);
                 if !known {
-                    // A wrapper this dend spawned never registers a surface
+                    // A wrapper this dend spawned never registers a screen
                     // (only the CLI asks for its argv), so the launch itself is
                     // the record that a tab draws the session.
                     known = self
@@ -1333,8 +1334,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     known = self.session_routes.has_tab(host, &session);
                 }
                 if known {
-                    if let Some(surface) = self.remote_session_surface(host, &session)
-                        && let Some(argv) = crate::terminal::current().present_argv(&surface)
+                    if let Some(screen) = self.remote_session_screen(host, &session)
+                        && let Some(argv) = crate::terminal::current().present_argv(&screen)
                     {
                         let _ = self.sessions.launch("", None, &[], &argv).await;
                     }
@@ -1347,13 +1348,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             ClientRequest::FocusTab { session } => {
                 check_session_name(&session)?;
-                let Some(surface) = self.surface_after_recovery(host, &session).await else {
+                let Some(screen) = self.screen_after_recovery(host, &session).await else {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
                         format!("no tab of {session} here"),
                     ));
                 };
-                let Some(argv) = crate::terminal::current().present_argv(&surface) else {
+                let Some(argv) = crate::terminal::current().present_argv(&screen) else {
                     return Err(ApiError::new(
                         ErrorCode::Unsupported,
                         "this terminal cannot bring a tab forward",
@@ -1365,12 +1366,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
                 Ok(Reply::ok(serde_json::json!({ "focused": session })))
             }
-            ClientRequest::Close { project } => {
+            ClientRequest::Close { workspace: project } => {
                 check_session_name(&project)?;
                 if !self.opened_after_recovery(host, &project).await {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
-                        format!("project {project} is not open here"),
+                        format!("workspace {project} is not open here"),
                     ));
                 }
                 let tabs = self.session_routes.take_project_tabs(host, &project);
@@ -1407,12 +1408,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    async fn surface_after_recovery(&self, host: &str, session: &str) -> Option<String> {
-        if let Some(surface) = self.remote_session_surface(host, session) {
-            return Some(surface);
+    async fn screen_after_recovery(&self, host: &str, session: &str) -> Option<String> {
+        if let Some(screen) = self.remote_session_screen(host, session) {
+            return Some(screen);
         }
         self.recover_remote_tabs(host).await;
-        self.remote_session_surface(host, session)
+        self.remote_session_screen(host, session)
     }
 
     async fn opened_after_recovery(&self, host: &str, project: &str) -> bool {
@@ -1423,8 +1424,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.is_opened(host, project)
     }
 
-    /// A request may add a tab only to a project this dend opened from that
-    /// host, and only for one of that project's own sessions.
+    /// A request may add a tab only to a workspace this dend opened from that
+    /// host, and only for one of that workspace's own sessions.
     async fn require_opened(
         &self,
         host: &str,
@@ -1436,7 +1437,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !member_name(session, project) {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("{session} is not a session of {project}"),
+                format!("{session} is not a session of workspace {project}"),
             ));
         }
         if self.is_opened(host, project) {
@@ -1449,7 +1450,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Err(ApiError::new(
             ErrorCode::NotFound,
             format!(
-                "project {project} is not open from {host} here (no tab of it on this screen; \
+                "workspace {project} is not open from {host} here (no tab of it on this screen; \
                  `den ssh {host}` opens it again)"
             ),
         ))
@@ -1464,22 +1465,22 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: &str,
         project: &str,
         members: &[String],
-        first_surface: Option<String>,
+        first_screen: Option<String>,
     ) -> Result<(), ApiError> {
         let Some((first, rest)) = members.split_first() else {
             return Ok(());
         };
-        self.open_remote_tab_on(host, first, first_surface.as_deref())
+        self.open_remote_tab_on(host, first, first_screen.as_deref())
             .await?;
         if rest.is_empty() {
             return Ok(());
         }
-        // The wrapper of the first tab registers its surface once it runs;
+        // The wrapper of the first tab registers its screen once it runs;
         // a second from the same screen follows it. A second is plenty, and
         // the rest open either way.
         let mut wait = Duration::from_millis(100);
         for _ in 0..10 {
-            if self.remote_project_surface(host, project).is_some() {
+            if self.remote_project_screen(host, project).is_some() {
                 break;
             }
             tokio::time::sleep(wait).await;
@@ -1498,7 +1499,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// Forwards status changes of viewed sessions to the screen that shows
     /// them. That screen gets the session's output (and its OSC 9) through
     /// its own ssh, but not this host's status table: without the relay a
-    /// tool that waits for the user shows there as nothing at all.
+    /// tab that waits for the user shows there as nothing at all.
     pub(super) fn spawn_status_relay(daemon: Arc<Daemon<S>>) {
         let mut live = daemon.bus.live();
         let mut stopping = daemon.shutdown.stopping();
@@ -1550,8 +1551,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                             relaying.lock_or_recover().remove(&session);
                         });
                     }
-                    // A tool asking for attention: the screen that draws the
-                    // session shows it, wherever the tool runs.
+                    // A tab asking for attention: the screen that draws the
+                    // session shows it, wherever the tab runs.
                     Event::Notification { session, body, .. } => {
                         let Some(route) = daemon.display_route(&session).await else {
                             continue;
@@ -1589,7 +1590,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         });
     }
 
-    /// What a screen missed by attaching after the tool spoke: the status
+    /// What a screen missed by attaching after the tab spoke: the status
     /// this table holds now. Best effort, off the request that attached it.
     pub(super) fn spawn_status_snapshot(daemon: Arc<Daemon<S>>, route: String, session: String) {
         tokio::spawn(async move {
@@ -1632,22 +1633,26 @@ impl<S: Sessions + 'static> Daemon<S> {
         request: &ClientRequest,
         reply_within: Duration,
     ) -> Result<Reply, RouteFail> {
-        // The host itself draws this project on a client screen (a new
-        // project, a tool, a restored tab): that screen owns it again, so
+        // The host itself draws this workspace on a client screen (a new
+        // workspace, a tab, a restored tab): that screen owns it again, so
         // its tabs may attach. Cleared before the send (the tabs it opens
         // attach while it runs), put back when it did not reach the client.
         let lifted = match request {
-            ClientRequest::OpenProject { project, .. }
-            | ClientRequest::EnsureTab { project, .. } => self
+            ClientRequest::OpenWorkspace {
+                workspace: project, ..
+            }
+            | ClientRequest::EnsureTab {
+                workspace: project, ..
+            } => self
                 .session_routes
-                .lift_taken_back(project)
+                .lift_claim(project)
                 .await
                 .then(|| project.clone()),
             _ => None,
         };
         let sent = self.send_route_raw(route, request, reply_within).await;
         if let (Some(project), Err(_)) = (lifted, &sent) {
-            self.session_routes.mark_taken_back(&project).await;
+            self.session_routes.mark_claimed(&project).await;
         }
         sent
     }
@@ -1700,8 +1705,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         request: Request,
     ) -> Result<Reply, ApiError> {
         // A session that a client screen shows right now is not a way to
-        // take its project away from that screen: when the screen cannot be
-        // reached, nothing is drawn here and nothing is taken back.
+        // take its workspace away from that screen: when the screen cannot be
+        // reached, nothing is drawn here and nothing is claimed back.
         let viewed = self.is_viewed(from).await;
         let Some(route) = self.display_route(from).await else {
             return Box::pin(self.dispatch(request, ownership_for(viewed))).await;
@@ -1709,10 +1714,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut attempt = 0;
         let routed = loop {
             let outcome = match request.clone() {
-                Request::Tool {
+                Request::Tab {
                     name,
                     dir,
-                    project,
+                    workspace: project,
                     argv,
                     env,
                 } => {
@@ -1746,16 +1751,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     Disposition::AsLocal => {
                         Box::pin(self.dispatch(request, ownership_for(viewed))).await
                     }
-                    // The screen has nothing of this project (its tabs are
-                    // gone, or its dend restarted before it took them back):
+                    // The screen has nothing of this workspace (its tabs are
+                    // gone, or its dend restarted before it claimed them back):
                     // while this session is not viewed from there, draw on
-                    // this screen instead of failing the tool a user asked
+                    // this screen instead of failing the tab a user asked
                     // for.
                     Disposition::DrawHere => {
                         tracing::info!("route {route}: {reason} - drawing on this screen");
                         Box::pin(self.dispatch(request, Ownership::Own)).await
                     }
-                    // The screen still shows this session, so the project
+                    // The screen still shows this session, so the workspace
                     // stays with it: a notebook that wakes up must not find
                     // its tabs duplicated here. Only a retry can help, and
                     // that is done.
@@ -1805,7 +1810,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         argv: Vec<String>,
         env: Vec<String>,
     ) -> Result<Reply, RouteFail> {
-        let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tool requires a directory"))?;
+        let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tab requires a directory"))?;
         let path = local_dir(&dir)?;
         let project = match project {
             Some(project) => self.known_project(&project).await?,
@@ -1830,7 +1835,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     argv
                 };
                 ensure_socket_parents(&command);
-                let mut vars = env_for(&session, Some(&project), SessionKind::Tool);
+                let mut vars = env_for(&session, Some(&project), SessionKind::Tab);
                 vars.extend(
                     env.iter()
                         .filter_map(|e| e.split_once('='))
@@ -1854,7 +1859,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.send_route(
                 route,
                 &ClientRequest::EnsureTab {
-                    project: project.clone(),
+                    workspace: project.clone(),
                     session: session.clone(),
                 },
             )
@@ -1886,7 +1891,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.send_route(
                 route,
                 &ClientRequest::EnsureTab {
-                    project,
+                    workspace: project,
                     session: found.name.clone(),
                 },
             )
@@ -1924,12 +1929,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         } else {
             existing.clone()
         };
-        // The project moves to the client's screen: this one lets go.
-        self.claim_local_window(&name).await;
+        // The workspace moves to the client's screen: this one lets go.
+        self.claim_local_screen(&name).await;
         self.send_route(
             route,
-            &ClientRequest::OpenProject {
-                project: name.clone(),
+            &ClientRequest::OpenWorkspace {
+                workspace: name.clone(),
                 members,
                 from: attach.then(|| from.to_string()),
             },
@@ -1940,18 +1945,18 @@ impl<S: Sessions + 'static> Daemon<S> {
         ))
     }
 
-    /// The sessions a new project starts with and the specs `attach-session`
-    /// will create them from: the autostart tools, or the launcher.
+    /// The sessions a new workspace starts with and the specs `attach-session`
+    /// will create them from: the autostart tabs, or the launcher.
     fn plan_new_project(&self, project: &str, path: &Path, cmd: &[String]) -> Vec<String> {
         let config = self.config();
         let hash = naming::dir_hash(path);
         let mut plan: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
         if !cmd.is_empty() {
             plan.push((project.to_string(), None, cmd.to_vec()));
-        } else if config.project.autostart.is_empty() {
+        } else if config.workspace.autostart.is_empty() {
             plan.push((project.to_string(), None, config.launcher.command.argv()));
         } else {
-            for tool in &config.project.autostart {
+            for tool in &config.workspace.autostart {
                 plan.push((
                     naming::tool_name(project, &tool.name),
                     Some(tool.name.clone()),
@@ -1964,14 +1969,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             ensure_socket_parents(&argv);
             let (kind, labels) = match &tool {
                 Some(tool) => (
-                    SessionKind::Tool,
+                    SessionKind::Tab,
                     vec![
                         "kind=tool".to_string(),
                         format!("tool={tool}"),
                         format!("project={project}"),
                     ],
                 ),
-                None => (SessionKind::Project, vec!["kind=project".to_string()]),
+                None => (SessionKind::Workspace, vec!["kind=project".to_string()]),
             };
             self.add_pending(
                 &session,
@@ -1988,26 +1993,26 @@ impl<S: Sessions + 'static> Daemon<S> {
         names
     }
 
-    /// Closes this machine's own window of `project` (a client screen
-    /// takes it over). Best effort: no window is fine.
-    pub(super) async fn claim_local_window(&self, project: &str) {
-        if let Ok(FocusDecision::FocusWindow(id)) = self.registry.focus_query(project).await {
-            match self.coupler.close(id).await {
-                Ok(()) => tracing::info!("closed own window of {project} for a client screen"),
-                Err(e) => tracing::warn!("cannot close own window of {project}: {e}"),
+    /// Closes this machine's own screen of `project` (a client screen
+    /// claimed it). Best effort: no screen is fine.
+    pub(super) async fn claim_local_screen(&self, project: &str) {
+        if let Ok(FocusDecision::FocusScreen(id)) = self.registry.focus_query(project).await {
+            match self.screen.close(id).await {
+                Ok(()) => tracing::info!("closed own screen of {project} for a client screen"),
+                Err(e) => tracing::warn!("cannot close own screen of {project}: {e}"),
             }
         }
     }
 
-    /// The project is being used on this machine again: the client screens
+    /// The workspace is being used on this machine again: the client screens
     /// that had it lose their tabs, and their routes go. Last opener owns.
     ///
     /// The client may be asleep or unreachable, so nothing here depends on
     /// it answering: this host ends the `zmx attach` processes that client
     /// screens hold (so the sessions really are free to draw here), and
-    /// remembers the take-over so a tab that reconnects later is refused.
+    /// remembers the claim so a tab that reconnects later is refused.
     /// The close request to the client is a courtesy, with a short limit.
-    pub(super) async fn take_back(&self, project: &str) {
+    pub(super) async fn claim_back(&self, project: &str) {
         let collect = || async {
             (
                 self.session_routes.viewers_of(project).await,
@@ -2020,7 +2025,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         // Mark first, collect again: a tab that attaches in between is
         // either refused or caught by the second look.
-        self.session_routes.mark_taken_back(project).await;
+        self.session_routes.mark_claimed(project).await;
         let (sessions, routes) = collect().await;
         let mut ending = Vec::new();
         for (session, viewer) in &sessions {
@@ -2036,18 +2041,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         let closes = async {
             for route in &routes {
                 let request = ClientRequest::Close {
-                    project: project.to_string(),
+                    workspace: project.to_string(),
                 };
                 if let Err(fail) = self
-                    .send_route_within(route, &request, TAKE_BACK_REPLY)
+                    .send_route_within(route, &request, CLAIM_BACK_REPLY)
                     .await
                 {
-                    tracing::debug!("take back {project}: route {route}: {}", fail.reason());
+                    tracing::debug!("claim back {project}: route {route}: {}", fail.reason());
                 }
             }
         };
-        if tokio::time::timeout(TAKE_BACK_REPLY, closes).await.is_err() {
-            tracing::debug!("take back {project}: the client did not answer in time");
+        if tokio::time::timeout(CLAIM_BACK_REPLY, closes)
+            .await
+            .is_err()
+        {
+            tracing::debug!("claim back {project}: the client did not answer in time");
         }
         for route in &routes {
             self.drop_route(route).await;
@@ -2064,8 +2072,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.wait_zmx_clients_gone(&sessions).await;
     }
 
-    /// Restoring right after a take-over reads the session table. It must
-    /// show the sessions free, or their tools look attached and are skipped
+    /// Restoring right after a claim reads the session table. It must
+    /// show the sessions free, or their tabs look attached and are skipped
     /// (one tab, the rest missing). zmx needs a moment to see a closed
     /// client, so list again, bounded.
     async fn wait_zmx_clients_gone(&self, ended: &[(String, ClientAttach)]) {
@@ -2087,7 +2095,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tracing::warn!("take back: sessions still show clients; going on");
+        tracing::warn!("claim back: sessions still show clients; going on");
     }
 }
 
@@ -2099,7 +2107,7 @@ const VIEWER_GRACE: Duration = Duration::ZERO;
 /// Client-screen attaches a host tracks at once (a real use is a handful).
 pub(super) const MAX_VIEWERS: usize = 256;
 /// How long the courtesy close to a client may take.
-const TAKE_BACK_REPLY: Duration = Duration::from_secs(2);
+const CLAIM_BACK_REPLY: Duration = Duration::from_secs(2);
 const GONE_POLLS: usize = 20;
 
 /// Whether `pid` is a `zmx attach` of `session` (pids are reused).
@@ -2148,11 +2156,11 @@ async fn wait_pids_reaped(pids: &[u32]) {
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    tracing::warn!("take back: a client attach did not end; going on");
+    tracing::warn!("claim back: a client attach did not end; going on");
 }
 
 /// The session of a `den remote-attach <host> <session>` argv, the process
-/// every tab of a remote project runs.
+/// every tab of a remote workspace runs.
 fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
     if args.len() < 4 {
         return None;
@@ -2165,14 +2173,14 @@ fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
 }
 
 /// The tabs of `host` that are on this screen right now, read from the
-/// wrappers themselves: `(session, pid, surface)`. The tab table is memory
+/// wrappers themselves: `(session, pid, screen)`. The tab table is memory
 /// only, a wrapper is not.
 fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
     let mut wrappers = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {
         return wrappers;
     };
-    let surface_var = crate::terminal::current().surface_env_var();
+    let screen_var = crate::terminal::current().screen_env_var();
     for entry in dir.flatten() {
         let Some(pid) = entry
             .file_name()
@@ -2188,11 +2196,11 @@ fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
         let Some(session) = wrapper_session(&args, host) else {
             continue;
         };
-        let surface = std::fs::read(entry.path().join("environ"))
+        let screen = std::fs::read(entry.path().join("environ"))
             .ok()
-            .and_then(|raw| env_value(&raw, surface_var))
-            .filter(|value| crate::terminal::is_surface_id(value));
-        wrappers.push((session.to_string(), pid, surface));
+            .and_then(|raw| env_value(&raw, screen_var))
+            .filter(|value| crate::terminal::is_screen_id(value));
+        wrappers.push((session.to_string(), pid, screen));
     }
     wrappers
 }
@@ -2473,7 +2481,7 @@ mod tests {
     }
 
     #[test]
-    fn the_surface_comes_out_of_the_wrapper_environment() {
+    fn the_screen_comes_out_of_the_wrapper_environment() {
         let environ = b"PATH=/usr/bin\0GHOSTTY_SURFACE_ID=0x5581a3f0\0SHELL=/bin/fish\0";
         assert_eq!(
             env_value(environ, "GHOSTTY_SURFACE_ID").as_deref(),
@@ -2639,7 +2647,7 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_a_colon_is_a_tool_of_that_project() {
+    fn a_name_with_a_colon_is_a_tab_of_that_workspace() {
         assert_eq!(
             SessionTarget::parse("abcd1234-den:lazygit"),
             SessionTarget::Tool {
@@ -2657,7 +2665,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bare_name_is_a_project_session() {
+    fn a_bare_name_is_a_workspace_session() {
         assert_eq!(SessionTarget::parse("abcd1234-den"), SessionTarget::Project);
     }
 

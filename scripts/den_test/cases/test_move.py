@@ -8,15 +8,15 @@ def remote_home(run) -> str:
     return run.host.shell('printf %s "$HOME"').out.strip()
 
 
-def drawn_here(run, project: str) -> bool:
+def shown_here(run, workspace: str) -> bool:
     return any(
-        row.get("name") == project and row.get("window_alive") for row in run.local.den_list()
+        row.get("name") == workspace and row.get("window_alive") for row in run.local.den_list()
     )
 
 
-def host_row(run, project: str) -> dict:
+def host_row(run, workspace: str) -> dict:
     for row in run.host.den_json("list", "-j") or []:
-        if row.get("name") == project:
+        if row.get("name") == workspace:
             return row
     return {}
 
@@ -30,13 +30,13 @@ def test_rec_05_a_session_moves_between_the_screens(run):
         run.skip_mode("needs --remote USER@HOST")
         return
     marker = f"move-{run.cfg.stamp}"
-    directory = f"{remote_home(run)}/proj/{marker}"
+    directory = f"{remote_home(run)}/ws/{marker}"
     run.host.shell(
-        f"mkdir -p '{directory}'; den kill --project --force '{directory}' >/dev/null 2>&1 || true",
+        f"mkdir -p '{directory}'; den kill --workspace --force '{directory}' >/dev/null 2>&1 || true",
         
     )
-    project = run.open_remote_project(directory)
-    run.check("the session opens here", bool(project) and run.wait_drawn(project), project or "no name")
+    project = run.open_remote_workspace(directory)
+    run.check("the session opens here", bool(project) and run.wait_shown(project), project or "no name")
     if not project:
         return
 
@@ -47,14 +47,14 @@ def test_rec_05_a_session_moves_between_the_screens(run):
             and host_row(run, project).get("viewed_from") is None,
             timeout=12,
         )
-        let_go = run.local.wait(lambda: not drawn_here(run, project), timeout=10)
+        let_go = run.local.wait(lambda: not shown_here(run, project), timeout=10)
         run.check(
             f"round {round_no}: the other screen draws it and this one let go",
             bool(on_host and let_go),
-            f"host={host_row(run, project)} here drawn={drawn_here(run, project)}",
+            f"host={host_row(run, project)} here shown={shown_here(run, project)}",
         )
-        again = run.open_remote_project(directory)
-        back = run.local.wait(lambda: drawn_here(run, project), timeout=10)
+        again = run.open_remote_workspace(directory)
+        back = run.local.wait(lambda: shown_here(run, project), timeout=10)
         here_name = run.local.shell("hostname").out.strip()
         host_let_go = run.host.wait(
             lambda: host_row(run, project).get("viewed_from") == here_name, timeout=12
@@ -62,17 +62,17 @@ def test_rec_05_a_session_moves_between_the_screens(run):
         run.check(
             f"round {round_no}: this screen draws it again and the other one hands it over",
             bool(again and back and host_let_go),
-            f"host={host_row(run, project)} here drawn={drawn_here(run, project)} "
+            f"host={host_row(run, project)} here shown={shown_here(run, project)} "
             f"(this screen is {here_name})",
         )
         run.check(
             f"round {round_no}: exactly one screen draws the session",
-            drawn_here(run, project) != bool(host_row(run, project).get("window_alive")),
-            f"here={drawn_here(run, project)} host={host_row(run, project).get('window_alive')}",
+            shown_here(run, project) != bool(host_row(run, project).get("window_alive")),
+            f"here={shown_here(run, project)} host={host_row(run, project).get('window_alive')}",
         )
-    run.kill_project(project)
-    run.host.shell(f"den kill --project --force '{project}' >/dev/null 2>&1 || true")
-    run.close_tabs()
+    run.kill_workspace(project)
+    run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
+    run.close_screens()
 
 
 def test_clp_04_the_clipboard_follows_the_session(run):
@@ -82,13 +82,13 @@ def test_clp_04_the_clipboard_follows_the_session(run):
     from cases.test_clp_edt import write_png
 
     marker = f"clipmove-{run.cfg.stamp}"
-    directory = f"{remote_home(run)}/proj/{marker}"
+    directory = f"{remote_home(run)}/ws/{marker}"
     run.host.shell(
-        f"mkdir -p '{directory}'; den kill --project --force '{directory}' >/dev/null 2>&1 || true",
+        f"mkdir -p '{directory}'; den kill --workspace --force '{directory}' >/dev/null 2>&1 || true",
         
     )
-    project = run.open_remote_project(directory)
-    run.check("the session opens here", bool(project) and run.wait_drawn(project), project or "no name")
+    project = run.open_remote_workspace(directory)
+    run.check("the session opens here", bool(project) and run.wait_shown(project), project or "no name")
     if not project:
         return
     image = run.cfg.work("clipmove") / "pixel.png"
@@ -124,13 +124,13 @@ def test_clp_04_the_clipboard_follows_the_session(run):
             lambda: host_row(run, project).get("viewed_from") is None, timeout=12
         )
         run.check(f"round {round_no}: the session moved to the host", bool(handed_over), str(host_row(run, project)))
-        again = run.open_remote_project(directory)
-        back = run.local.wait(lambda: drawn_here(run, project), timeout=10)
+        again = run.open_remote_workspace(directory)
+        back = run.local.wait(lambda: shown_here(run, project), timeout=10)
         run.check(
             f"round {round_no}: the session comes back here",
             bool(again and back),
-            f"host={host_row(run, project)} here drawn={drawn_here(run, project)}",
+            f"host={host_row(run, project)} here shown={shown_here(run, project)}",
         )
-    run.kill_project(project)
-    run.host.shell(f"den kill --project --force '{project}' >/dev/null 2>&1 || true")
-    run.close_tabs()
+    run.kill_workspace(project)
+    run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
+    run.close_screens()

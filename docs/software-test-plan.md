@@ -9,7 +9,7 @@ Prepared according to the MIL-STD-498 data item "Software Test Plan" (DI-NDTI-80
 structure: Scope, Referenced documents, Test environment, Test identification and
 preparation, Test approach, Pass/fail criteria, Schedule, Traceability, Notes).
 Section titles and their content follow the DID; paragraph numbering is ours where
-the DID leaves it to the project.
+the DID leaves it open.
 
 ## 1. Scope
 
@@ -17,7 +17,7 @@ the DID leaves it to the project.
 
 This plan covers the acceptance and regression testing of den, a niri-native
 session manager that runs long-lived shell sessions (via `zmx`) on one or two
-machines and draws their windows and tabs with `ghostty`. It applies to the 0.7.6
+machines and draws their screens and tabs with `ghostty`. It applies to the 0.7.6
 release and to every later release until superseded.
 
 ### 1.2 System overview
@@ -27,14 +27,15 @@ den is four parts:
 | part                         | what it is                                                                      | how it is tested here                            |
 | ---------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------ |
 | `den` (crates/cli)           | the command line every user and every script talks to                           | command level, against a live daemon             |
-| `dend` (crates/daemon)       | one user daemon per machine: sessions, windows, tabs, hosts, clipboard, routing | command level through the CLI, plus `cargo test` |
+| `dend` (crates/daemon)       | one user daemon per machine: sessions, screens, tabs, hosts, clipboard, routing | command level through the CLI, plus `cargo test` |
 | `den-protocol`               | request/reply/event types shared by CLI and daemon                              | unit tests, plus version-skew tests              |
 | den.nvim, panel integrations | editor and panel clients of the socket                                          | two-machine manual tests                         |
 
-The feature set under test: sessions (`project`, `tool`, `ssh`, `other`), windows
-and tabs in niri, remote-driven mode (a host draws its windows on a client
+The feature set under test: sessions (kinds workspace, tab, ssh, other - the wire
+kind values keep their older spellings, pinned, see protocol.md), screens
+and tabs in niri, remote-driven mode (a host draws its screens on a client
 screen over `den ssh`), mount mode (remote directory mounted locally), the
-clipboard bridge (text and images, both directions), tool status reports, the
+clipboard bridge (text and images, both directions), tab status reports, the
 event stream, config handling, and the packaging and upgrade path.
 
 ### 1.3 Document overview
@@ -56,7 +57,7 @@ Test Report; sections 5 and 7 of this plan are the routine for a normal release.
 | MIL-STD-498, Software Test Plan (DI-NDTI-80566), Software Test Description (DI-NDTI-80567), Software Test Report (DI-NDTI-80568) | document structure                                                                                                                         |
 | `README.md`                                                                                                                      | feature set and one-line examples                                                                                                          |
 | `docs/howto.md`                                                                                                                  | user-visible behaviour: `den.toml` keys, remote hosts, mount mode, clipboard, status, upgrading, troubleshooting                           |
-| `docs/protocol.md`                                                                                                               | transport, requests, replies, error codes and their exit codes, events, remote-driven mode, client socket, copied images, tool environment |
+| `docs/protocol.md`                                                                                                               | transport, requests, replies, error codes and their exit codes, events, remote-driven mode, client socket, copied images, tab environment |
 | `packaging/aur/PKGBUILD`, `packaging/aur-bin/PKGBUILD`, `packaging/den.service`, `packaging/den-session.install`                 | install and upgrade behaviour                                                                                                              |
 | `scripts/set-version.sh`, `.github/workflows/`                                                                                   | release and package build                                                                                                                  |
 
@@ -76,7 +77,7 @@ of them and both are corrected in the same change.
 | protocol version   | reported by `den ping`; both machines must match                             |
 
 The `den.service` user unit is not used where niri starts the daemon: a second
-instance refuses with `another dend is running; refusing takeover` and then retries
+instance refuses (another dend is running) and then retries
 every two seconds. Preparation and the checks that catch this are in DEN-STD-001 3.1.
 
 Not tested in this plan: the aarch64 build (built by CI, not run), any compositor
@@ -104,9 +105,9 @@ both carry the same ssh key, so `ssh den-b` inside `den-a` works without a promp
 what `den host add` and `--remote` need. Single-machine tests run on `den-a`; one
 machine is enough for everything that does not say "two-machine".
 
-The screen of a guest is a qemu window in the tester's niri session, titled
+Each guest's screen is one qemu display on the tester's desktop, titled
 `QEMU (den-a)` and `QEMU (den-b)`; `Mod+Return` inside it opens a ghostty in the
-guest. A pass that writes windows runs there, one window per machine.
+guest. A pass that opens screens runs there, one screen per machine.
 
 All state lives in `images/vm/`, which is gitignored:
 
@@ -128,9 +129,9 @@ What this environment does not cover:
 
 - PKG-02 wants a real package upgrade; the guests get binaries copied in. Install
   `den-session` from a repository inside a guest to make that case mean something.
-- two screens on one monitor: the guest screens are windows on the tester's desktop,
-  so "watch the other machine" means two windows side by side. The window cases
-  still correlate and focus normally.
+- two screens on one monitor: the guest screens sit side by side on the tester's
+  desktop, so "watch the other machine" means two displays side by side. The screen
+  cases still correlate and focus normally.
 - GPU specific behaviour: the guests run virgl on the host GPU, or llvmpipe with
   `GL=none scripts/vm-den-test.sh start all`. No case depends on the renderer, but a
   rendering defect on real hardware may not reproduce here.
@@ -147,13 +148,13 @@ clipboard tests, `fzf` for `den pick`, `nvim` for the editor tests, `curl`, and
 `cargo` for the unit levels. `den.nn` tests additionally need `nvim` with the
 `den.nvim` plugin installed.
 
-### 3.4 Test tooling and instrumentation
+### 3.4 Test instruments
 
-| tool                                                                | use                                                                 |
+| instrument                                                            | use                                                                 |
 | ------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | `cargo test --workspace`                                            | unit and integration levels (levels 1-2)                            |
 | `cargo clippy --workspace --all-targets`, `cargo fmt --all --check` | static checks                                                       |
-| `zmx list`, `niri msg --json windows`, `ss -xp`                     | independent observation of sessions, windows and socket connections |
+| `zmx list`, `niri msg --json windows`, `ss -xp`                     | independent observation of sessions, screens and socket connections |
 | `journalctl --user -u den`, `den daemon status`, `den events`       | daemon observation                                                  |
 | `den list -j`, `den status -j`, `den dirs -j`, `den capture`        | machine readable state for assertions                               |
 | `script -qec` with a pty                                            | interactive cases (confirmation prompts) without a human            |
@@ -161,7 +162,7 @@ clipboard tests, `fzf` for `den pick`, `nvim` for the editor tests, `curl`, and
 | `makepkg --printsrcinfo`, `namcap`                                  | packaging                                                           |
 
 Every assertion is made on observable output (stdout, stderr, exit code, socket
-state, window list), never on internal state of the daemon.
+state, screen list), never on internal state of the daemon.
 
 The VM pair is driven by `scripts/vm-den-test.sh`:
 
@@ -169,7 +170,7 @@ The VM pair is driven by `scripts/vm-den-test.sh`:
 | -------------------------------------- | ------------------------------------------------------------------------------- |
 | `base`                                 | provision `images/vm/base.qcow2` once; needs the cloud image and internet        |
 | `clones`                               | recreate both guests as thin overlays, machines stopped                          |
-| `start all` / `stop all`               | qemu, one window per guest; `start all` registers the trust as well              |
+| `start all` / `stop all`               | qemu, one screen per guest; `start all` registers the trust as well              |
 | `pair`                                 | each guest registers the other with the scanned fingerprint                      |
 | `status`                               | pid, ssh port, hostname, niri/zmx/den version per guest                          |
 | `sync [a\|b\|all]`                     | copy `scripts`, `docs`, `packaging`, `Cargo.toml` and the binaries into `~/den`  |
@@ -189,8 +190,8 @@ Each test names the data it creates. The standard fixtures:
 
 | fixture                | how created                                                    | used for               |
 | ---------------------- | -------------------------------------------------------------- | ---------------------- |
-| scratch project        | `mkdir -p /tmp/dentest/proj-a`                                 | project and tool tests |
-| second scratch project | `/tmp/dentest/proj-b`                                          | kill/ambiguity tests   |
+| scratch workspace      | `mkdir -p /tmp/dentest/ws-a`                                   | workspace and tab tests |
+| second scratch workspace | `/tmp/dentest/ws-b`                                          | kill/ambiguity tests   |
 | test config            | `~/.config/den/den.toml` edited per test, restored after       | config tests           |
 | test host list         | `~/.config/den/hosts.toml` (backed up before the remote tests) | host tests             |
 | test image             | `wl-copy < /tmp/dentest/pixel.png` (any small PNG)             | clipboard tests        |
@@ -220,28 +221,28 @@ the test cases in DEN-STD-001.
 
 | command                                          | feature ID | short description                                                |
 | ------------------------------------------------ | ---------- | ---------------------------------------------------------------- |
-| `den open [DIR] [-- CMD]`                        | F-01       | open or focus a project session in a directory                   |
-| `den open --window`                              | F-02       | force a new window even from a terminal                          |
+| `den open [DIR] [-- CMD]`                        | F-01       | open or focus a workspace session in a directory                   |
+| `den open --screen`                              | F-02       | force a new screen even from a terminal                          |
 | `den open --mode auto\|ssh\|mount`, `--reopen`   | F-03       | how a remote directory is reached; end and reopen                |
-| `den tool NAME [DIR] [-- ARGV]`, `--env`         | F-04       | open a tool session as a tab in the project window               |
-| `den restore [PROJECT]`                          | F-05       | reattach a project window and all its tool tabs                  |
-| `den list`, `--kind`, `--host`, `-j`             | F-06       | list sessions, incl. projects that have tool tabs only           |
-| `den kill`, `--project`, `--force`, `host/name`  | F-07       | kill sessions, whole projects, remote ones                       |
-| `den focus SESSION`                              | F-08       | focus a live window, else reopen                                 |
-| `den attach SESSION`                             | F-09       | reattach in a new window                                         |
+| `den tab NAME [DIR] [-- ARGV]`, `--env`         | F-04       | open a tab session as a tab on the workspace screen               |
+| `den restore [WORKSPACE]`                        | F-05       | reattach a workspace screen and all its tabs                      |
+| `den list`, `--kind`, `--host`, `-j`             | F-06       | list sessions, incl. workspaces that have tabs only               |
+| `den kill`, `--workspace`, `--force`, `host/name` | F-07       | kill sessions, whole workspaces, remote ones                       |
+| `den focus SESSION`                              | F-08       | focus a live screen, else reopen                                 |
+| `den attach SESSION`                             | F-09       | reattach in a new screen                                         |
 | `den env SESSION KEY`                            | F-10       | read a tracked environment variable of a session                 |
 | `den send SESSION TEXT...`                       | F-11       | type into a session (argv or stdin)                              |
-| `den capture SESSION [--screen] [--html]`        | F-12       | dump screen or scrollback, plain or HTML                         |
-| `den dirs [-j]`                                  | F-13       | project directories for pickers                                  |
-| `den status [-j] [SESSION]`                      | F-14       | tool status from OSC 7501, OSC 9;4 and notifications             |
+| `den capture SESSION [--visible] [--html]`       | F-12       | dump what is visible or scrollback, plain or HTML                 |
+| `den dirs [-j]`                                  | F-13       | workspace directories for pickers                                 |
+| `den status [-j] [SESSION]`                      | F-14       | tab status from OSC 7501, OSC 9;4 and notifications              |
 | `den events [--since]`                           | F-15       | stream daemon events as NDJSON                                   |
 | `den pick`                                       | F-16       | fzf picker that focuses the chosen session                       |
 | `den ping [--json]`                              | F-17       | protocol version and capabilities                                |
-| `den ssh HOST [-- ARGS]`                         | F-18       | ssh inside a session that survives the window                    |
+| `den ssh HOST [-- ARGS]`                         | F-18       | ssh inside a session that survives the screen                    |
 | `den host add USER@HOST [--fingerprint] [--zmx]` | F-19       | install den, dend, zmx, terminfo, linger and the unit there, register the host |
 | `den host remove USER@HOST [--keep]`             | F-47       | take back what `add` installed, forget the host                  |
-| `den path TARGET`                                | F-20       | mount a remote directory and print the path                      |
-| `den claim PROJECT`                              | F-21       | close this machine's window when another screen took the project |
+| `den mount TARGET`                               | F-20       | mount a remote directory and print the path                      |
+| `den claim [WORKSPACE]`                          | F-21       | close this machine's screen when another screen claimed the workspace |
 | `den gate [-- CMD]`                              | F-22       | hold until the session has a client, then exec                   |
 | `den attach-session SESSION`                     | F-23       | create or attach by name (what a remote tab runs)                |
 | `den remote-attach HOST SESSION`                 | F-24       | keep one tab attached, reconnect after a drop                    |
@@ -254,16 +255,16 @@ the test cases in DEN-STD-001.
 
 | feature                       | feature ID | short description                                                                |
 | ----------------------------- | ---------- | -------------------------------------------------------------------------------- |
-| Session kinds                 | F-30       | `project`, `tool`, `ssh`, `other` are classified and labelled                    |
-| Window and tab handling       | F-31       | one window per project, tools as tabs, titles and icons per config               |
-| Restore and takeover          | F-32       | a session only one place draws; the newest opener owns it                        |
-| Remote-driven mode            | F-33       | host decisions, client's windows, routed `open`/`tool`/`focus`                   |
-| Mount mode                    | F-34       | remote directory mounted locally, tools run locally                              |
+| Session kinds                 | F-30       | workspace, tab, ssh and other are classified and labelled (wire kind values pinned, see protocol.md) |
+| Screen and tab handling       | F-31       | one screen per workspace, tabs as tabs, titles and icons per config              |
+| Restore and claim             | F-32       | a session is drawn in one place only; the newest opener owns it                  |
+| Remote-driven mode            | F-33       | host decisions, client's screens, routed `den open`/`den tab`/`den focus`        |
+| Mount mode                    | F-34       | remote directory mounted locally, tabs run locally                               |
 | Clipboard text                | F-35       | copy and paste between client and host over the session                          |
 | Clipboard images              | F-36       | images carried both ways, including after a restart on either side               |
-| Tool status                   | F-37       | status reported by tools, relayed to the screen that shows them                  |
-| Autostart                     | F-38       | tools started with a project that has no live sessions                           |
-| Editor integration (den.nvim) | F-39       | `den tool` from nvim, OSC 52 copy inside a session                               |
+| Tab status                    | F-37       | status reported by tabs, relayed to the screen that shows them                   |
+| Autostart                     | F-38       | tabs started with a workspace that has no live sessions                          |
+| Editor integration (den.nvim) | F-39       | `den tab` from nvim, OSC 52 copy inside a session                                |
 | Panel integration             | F-40       | client socket ops `open-project`, `ensure-tab`, `focus-tab`, `close`             |
 | Restart recovery              | F-41       | after a dend restart: tabs keep working, listings name the screen, routes return |
 | Protocol compatibility        | F-42       | old CLI against new dend and the reverse, unknown codes and events               |
@@ -280,7 +281,7 @@ the test cases in DEN-STD-001.
 | ----- | -------------------------------------------------- | ------------------------------------------------------------- | ----------------- |
 | L1    | unit and crate integration                         | `cargo test --workspace`, `cargo clippy`, `cargo fmt --check` | build machine     |
 | L2    | CLI against a live daemon, one machine             | the command level procedures of DEN-STD-001                   | host              |
-| L3    | end-to-end with windows and terminals, one machine | same procedures, observing niri and ghostty                   | host              |
+| L3    | end-to-end with screens and terminals, one machine | same procedures, observing niri and ghostty                   | host              |
 | L4    | two-machine remote-driven                          | procedures marked "two-machine"                               | host + client     |
 | L5    | restart, upgrade and failure injection             | daemon restart, killed ssh, killed terminal, version skew     | host, then client |
 | L6    | static/packaging                                   | `--version`, package metadata, completions, shipped docs      | host              |
@@ -293,7 +294,7 @@ registry or the packaging.
 
 1. L1, the gate. Green before a machine is touched: `cargo test --workspace`,
    `cargo clippy --workspace --all-targets`, `cargo fmt --all --check`.
-2. L2 and L3 on the machine you sit at, which is where the windows are:
+2. L2 and L3 on the machine you sit at, which is where the screens are:
    `scripts/den_test/run.py --local`.
 3. L4 with both machines on the same version: `--remote USER@HOST`, which needs the
    pair registered in both directions first (RMT-01 asserts it).
@@ -325,7 +326,7 @@ The 29 of the local pass are what one machine can verify alone: 17 cases need th
 other machine and 7 more need the pass that stops the daemon, so without the flags
 they record a `mode` skip that names what was missing. A `gap` skip is the other
 kind: the case could have run and one of its preconditions was not there (`socat`,
-`nvim`, a second project name).
+`nvim`, a second workspace name).
 
 It writes, with `--out DIR` to change the place:
 
@@ -337,12 +338,12 @@ target/test-reports/pytest/shots/<CASE>/<step>.png   the screen of each step
 
 It is deliberately conservative:
 
-- it creates its own project in a temp dir and only kills sessions it created;
-- it clears `DEN_SESSION`, `DEN_PROJECT`, `DEN_ROUTE` and friends for its own calls,
-  so it cannot be routed into a running session;
+- it creates its own workspace in a temp dir and only kills sessions it created;
+- it clears `DEN_SESSION`, `DEN_WORKSPACE`, `DEN_PROJECT`, `DEN_ROUTE` and friends
+  for its own calls, so it cannot be routed into a running session;
 - it backs up `den.toml` and `hosts.toml` and restores them on exit, including on
   Ctrl-C;
-- it resets the machine between cases, and a case that leaves sessions, windows,
+- it resets the machine between cases, and a case that leaves sessions, screens,
   attach wrappers, orphan clipboard watchers or deaf client sockets behind fails
   instead of being noted;
 - a case stops at its first wrong answer, so a broken machine fails in seconds
@@ -358,7 +359,7 @@ Flags: `--local` (default), `--remote USER@HOST`, `--restart`, `--only ENV,SES-0
 for a subset, `--out DIR`, `--list` for the plan.
 
 Exit code is 2 when a pass cannot start at all: no `den` on `PATH`, ghostty asking
-before it closes a surface, or no case matching `--only`. `grim` and `tesseract` are not in that
+before it closes a screen, or no case matching `--only`. `grim` and `tesseract` are not in that
 list: the pass starts without them and every case fails with
 `no screenshot: grim is not installed`, because a case that cannot be photographed
 and read back cannot be green. A pass that ran and had
@@ -372,8 +373,8 @@ failures still exits 0, so the summary line and `results.ndjson` carry the verdi
 | FAIL          | a step did not; the step line names the command and the first lines of output                 |
 | SKIP          | not run here; the note says whether the pass (`mode`) or a precondition (`gap`) was missing    |
 
-A case whose whole point is drawing a window is skipped when the machine has no
-active output (`niri` reports no active workspace). That is honest: a local focus
+A case whose whole point is drawing a screen is skipped when the machine has no
+active output (`niri` reports none). That is honest: a local focus
 cannot be verified there, see KI-01 in DEN-STD-001 5.2.
 
 ### 5.5 What is left for a person
@@ -383,7 +384,7 @@ hand. RMT-11 (a session host without a compositor) is the one case recorded by h
 because the runner keeps both machines inside their compositor session (DEN-STD-001
 5.4).
 Everything that used to be manual - the tab title modes, the pickers, the panel
-operations, the takeover shapes, the clipboard pictures - is asserted from what den
+operations, the claim shapes, the clipboard pictures - is asserted from what den
 writes and from what `niri msg --json` reports.
 
 What no pass can judge stays with a person: a prompt that needs a keyboard (a host
@@ -394,7 +395,7 @@ when a case fails - whether the screen showed what the step line says it should.
 
 No test may verify a behaviour only by asking den about itself if an independent
 witness exists. Use `zmx list` for sessions, `niri msg --json windows` for
-windows, `ss -xp` for socket connections, `wl-paste --list-types` for the
+screens, `ss -xp` for socket connections, `wl-paste --list-types` for the
 clipboard, `ps` for processes. A test that has no independent witness says so.
 
 ### 5.7 Failure injection
@@ -403,8 +404,8 @@ clipboard, `ps` for processes. A test that has no independent witness says so.
 | ------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | daemon restart                        | `systemctl --user restart den` or `den kill` of dend then `den daemon` | sessions survive, tabs keep working (F-41)                                                                 |
 | client link drop                      | unplug network or `pkill -f 'den remote-attach'`                       | wrapper reconnects, tab returns (F-24)                                                                     |
-| terminal window closed                | close the ghostty window                                               | session stays alive, `den restore` brings it back (F-05)                                                   |
-| plain ssh host that is not registered | `den ssh root@jdownloader`                                             | either an attach in the caller's terminal or a refusal with the `den host add` hint, never a silent window |
+| terminal screen closed                | close the ghostty screen                                               | session stays alive, `den restore` brings it back (F-05)                                                   |
+| plain ssh host that is not registered | `den ssh root@jdownloader`                                             | either an attach in the caller's terminal or a refusal with the `den host add` hint, never a silent screen |
 | version skew                          | run the previous CLI against the new daemon                            | requests still work or fail with a clear message (F-42)                                                    |
 
 ## 6. Pass/fail criteria and defect handling
@@ -420,7 +421,7 @@ not block a release; a change in their behaviour is what a run must report.
 | severity | definition                                                                                                                                     | effect on the run                                          |
 | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | S1       | data loss, a session killed without being asked, a secret or clipboard image sent to the wrong machine                                         | stop, fix, rerun everything                                |
-| S2       | a documented behaviour missing or wrong (wrong exit code, wrong listing, a second window where focus was asked, a route that does not recover) | block the release                                          |
+| S2       | a documented behaviour missing or wrong (wrong exit code, wrong listing, a second screen where focus was asked, a route that does not recover) | block the release                                          |
 | S3       | cosmetic or message-level defect, workaround exists                                                                                            | release allowed, recorded                                  |
 | S4       | documentation mismatch                                                                                                                         | release allowed only with the doc fixed in the same change |
 
@@ -462,7 +463,7 @@ part that needs both of them. These are order-of-magnitude, not commitments.
 | change touches                                                  | add                                       |
 | --------------------------------------------------------------- | ----------------------------------------- |
 | `crates/daemon/src/server/`, routing, viewers, clipboard        | `--remote` before the release             |
-| registry, window correlation, restore                           | `--restart`                               |
+| registry, screen correlation, restore                           | `--restart`                               |
 | packaging, `den.service`, the install script                    | PKG-02 with a real package upgrade        |
 | protocol types                                                  | ERR-04 with the previous binary kept aside |
 | `den.nvim`                                                      | EDT-01                                    |
@@ -554,16 +555,16 @@ ROB-01 to ROB-02 (load, churn and limits), which apply to every feature above.
 
 | term                        | meaning                                                                            |
 | --------------------------- | ---------------------------------------------------------------------------------- |
-| session                     | a process tree held by `zmx`, addressable by name; survives windows and the daemon |
-| project session             | the session named `<8 hex>-<dirname>`; its tools are `<same>:<tool>`               |
-| tool session                | a session that belongs to a project, labelled `kind=tool`                          |
-| window                      | a ghostty window den opened or adopted for one project                             |
-| tab                         | a ghostty tab inside that window, one per session                                  |
+| session                     | a process tree held by `zmx`, addressable by name; survives screens and the daemon |
+| workspace session           | the session named `<8 hex>-<dirname>`; its tabs are `<same>:<tab>`                 |
+| tab session                 | a session that belongs to a workspace, labelled `kind=tab` (the older `kind=tool` label is still written too this release) |
+| screen                      | a ghostty screen den opened or adopted for one workspace                           |
+| tab                         | a ghostty tab inside that screen, one per session                                  |
 | host                        | the machine that runs the sessions, reached with `den ssh` from the client         |
-| client screen               | the machine in front of the user, which draws the host's windows                   |
+| client screen               | the machine in front of the user, which draws the host's screens                   |
 | route                       | the unix socket `ssh -R` forwards from the client screen to the host               |
 | viewer                      | the `zmx attach` process of a client screen, which makes a session `on <client>`   |
-| registry                    | `~/.local/state/den/registry.json`: session to window mapping                      |
+| registry                    | `~/.local/state/den/registry.json`: session to screen mapping                      |
 | OSC 52 / OSC 7501 / OSC 9;4 | terminal escapes for clipboard, den status and progress                            |
 
 Abbreviations: DID (data item description), STD (software test description),

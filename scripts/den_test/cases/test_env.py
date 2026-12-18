@@ -54,8 +54,8 @@ def test_env_02_cli_surface(run):
     version = run.local.den("--version").out.strip()
     run.check("den --version names the version", version.startswith("den "), version)
     helped = run.local.den("--help")
-    run.check("--help lists the commands", "open" in helped.out and "tool" in helped.out, helped.first())
-    for command in ("open", "tool", "list", "kill", "focus", "capture", "status", "ssh"):
+    run.check("--help lists the commands", "open" in helped.out and "tab" in helped.out, helped.first())
+    for command in ("open", "tab", "list", "kill", "focus", "capture", "status", "ssh"):
         run.check(f"help of {command} answers", run.local.den(command, "--help").code == 0)
     unknown = run.local.den("nosuchcommand")
     run.expect_code("an unknown subcommand is refused by the argument parser", 2, unknown)

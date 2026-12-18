@@ -14,10 +14,9 @@ mod restore;
 mod ssh;
 mod status;
 mod tab;
-mod tool;
 
 /// Who a request speaks for. `Deferred` is a request made from a session a
-/// client screen shows: it must not take its own project away from that
+/// client screen shows: it must not take its own workspace away from that
 /// screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ownership {
@@ -26,12 +25,12 @@ pub(super) enum Ownership {
 }
 
 /// Where a request belongs: this screen, the panel of the host that drives
-/// the session, or - when this screen claims a project a client screen shows
-/// - back here.
+/// the session, or - when this screen claims a workspace a client screen
+/// shows - back here.
 pub(super) enum Route {
     Local,
     RemotePanel { host: String, session: String },
-    TakeBack { root: String },
+    ClaimBack { root: String },
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -62,20 +61,20 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::RemoteArgv {
                 host,
                 session,
-                surface,
+                screen,
                 pid,
-            } => tab::remote_argv(self, host, session, surface, pid).await,
+            } => tab::remote_argv(self, host, session, screen, pid).await,
             Request::Routed { from, request } => self.handle_routed(&from, *request).await,
-            Request::Claim { project } => tab::claim(self, project).await,
+            Request::Claim { workspace } => tab::claim(self, workspace).await,
             Request::RemoteTabGone { host, session } => {
                 tab::remote_tab_gone(self, host, session).await
             }
-            Request::OpenRemoteProject {
+            Request::OpenRemoteWorkspace {
                 host,
-                project,
-                surface,
+                workspace,
+                screen,
             } => {
-                self.open_remote_project(&host, &project, surface.as_deref())
+                self.open_remote_project(&host, &workspace, screen.as_deref())
                     .await
             }
             Request::Ssh {
@@ -85,14 +84,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 attach,
             } => ssh::run(self, host, args, plain, attach).await,
             Request::Kill {
-                sessions, project, ..
-            } => kill::run(self, sessions, project).await,
+                sessions,
+                workspace,
+                ..
+            } => kill::run(self, sessions, workspace).await,
             Request::Send { session, text } => basic::send(self, session, text).await,
             Request::Capture {
                 session,
-                screen,
+                visible,
                 format,
-            } => basic::capture(self, session, screen, format).await,
+            } => basic::capture(self, session, visible, format).await,
             Request::DaemonStatus => status::daemon_status(self).await,
             Request::HostAdd {
                 user_at_host,
@@ -103,18 +104,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::HostRemove { user_at_host, keep } => {
                 host::remove(self, user_at_host, keep).await
             }
-            Request::MountPath { target } => mount::path(self, target).await,
+            Request::Mount { target } => mount::run(self, target).await,
             Request::Clipboard { mime, data } => clipboard::put(self, mime, data).await,
             Request::ConfigReload => basic::config_reload(self).await,
             Request::Status { session } => status::run(self, session).await,
-            Request::Tool {
+            Request::Tab {
                 name,
                 dir,
-                project,
+                workspace,
                 argv,
                 env,
-            } => tool::run(self, name, dir, project, argv, env).await,
-            Request::Restore { project } => restore::run(self, project, ownership).await,
+            } => tab::run(self, name, dir, workspace, argv, env).await,
+            Request::Restore { workspace } => restore::run(self, workspace, ownership).await,
             Request::Dirs => basic::dirs().await,
             Request::Env { session, key } => basic::env(self, session, key).await,
             Request::Events { .. } => basic::events_not_a_request(),
@@ -146,16 +147,16 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         if ownership == Ownership::Own && target.host.is_none() && self.has_viewers(root()).await {
-            return Route::TakeBack {
+            return Route::ClaimBack {
                 root: root().to_string(),
             };
         }
         Route::Local
     }
 
-    /// Whether this request takes `project` back from a client screen that
+    /// Whether this request claims `project` back from a client screen that
     /// shows it: showing it here is opening it here, last opener owns.
-    pub(super) async fn takes_back(&self, project: &str, ownership: Ownership) -> bool {
+    pub(super) async fn claims_back(&self, project: &str, ownership: Ownership) -> bool {
         ownership == Ownership::Own && self.has_viewers(project).await
     }
 }

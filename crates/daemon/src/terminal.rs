@@ -1,40 +1,40 @@
-//! The terminal behind den's windows and tabs.
+//! The terminal behind den's screens and tabs.
 //!
-//! dend needs four things from a terminal: open a window running a command,
+//! dend needs four things from a terminal: open a screen running a command,
 //! open a tab next to an existing one, bring a tab forward (best effort, it
 //! can never be verified), and know which environment variable tells a
 //! session which tab it lives in. Everything terminal-specific lives behind
 //! [`Terminal`]; [`Ghostty`] is the only implementation.
 //!
 //! The contract assumes tab support: a terminal without a way to add a tab to
-//! an existing window cannot host den's "tools as tabs" model yet.
+//! an existing screen cannot host den's tab model yet.
 
 /// A terminal emulator den can drive. All methods build argv vectors; none
 /// spawns anything, so they are cheap to test.
 pub trait Terminal: Send + Sync {
     fn name(&self) -> &'static str;
 
-    /// A new window running `command`. `title` becomes the window title (den
+    /// A new screen running `command`. `title` becomes the screen title (den
     /// puts its correlation token there); `dir` is the working directory.
-    fn new_window_argv(
+    fn new_screen_argv(
         &self,
         title: Option<&str>,
         dir: Option<&std::path::Path>,
         command: &[String],
     ) -> Vec<String>;
 
-    /// A new tab in the window that owns `surface` (an id from
-    /// [`Terminal::surface_env_var`]), running `command`.
-    fn new_tab_argv(&self, surface: &str, title: Option<&str>, command: &[String]) -> Vec<String>;
+    /// A new tab on the screen that owns `screen` (an id from
+    /// [`Terminal::screen_env_var`]), running `command`.
+    fn new_tab_argv(&self, screen: &str, title: Option<&str>, command: &[String]) -> Vec<String>;
 
     /// The environment variable a program inside the terminal inherits that
-    /// identifies its tab. Its value is validated with [`is_surface_id`]
+    /// identifies its tab. Its value is validated with [`is_screen_id`]
     /// before it reaches any command line.
-    fn surface_env_var(&self) -> &'static str;
+    fn screen_env_var(&self) -> &'static str;
 
     /// Brings the tab forward. Best effort: no terminal can confirm it, so
     /// callers never use it as a source of truth. `None` = not supported.
-    fn present_argv(&self, surface: &str) -> Option<Vec<String>>;
+    fn present_argv(&self, screen: &str) -> Option<Vec<String>>;
 
     /// The terminfo entry remote hosts need to render this terminal
     /// correctly, if it has one of its own.
@@ -53,7 +53,7 @@ impl Terminal for Ghostty {
         "ghostty"
     }
 
-    fn new_window_argv(
+    fn new_screen_argv(
         &self,
         title: Option<&str>,
         dir: Option<&std::path::Path>,
@@ -62,15 +62,15 @@ impl Terminal for Ghostty {
         ghostty_argv(title, dir, command)
     }
 
-    fn new_tab_argv(&self, surface: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
-        ghostty_tab_argv(surface, title, command)
+    fn new_tab_argv(&self, screen: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
+        ghostty_tab_argv(screen, title, command)
     }
 
-    fn surface_env_var(&self) -> &'static str {
+    fn screen_env_var(&self) -> &'static str {
         "GHOSTTY_SURFACE_ID"
     }
 
-    fn present_argv(&self, surface: &str) -> Option<Vec<String>> {
+    fn present_argv(&self, screen: &str) -> Option<Vec<String>> {
         let class = "com.mitchellh.ghostty";
         Some(vec![
             "gdbus".to_string(),
@@ -83,7 +83,7 @@ impl Terminal for Ghostty {
             "--method".to_string(),
             "org.gtk.Actions.Activate".to_string(),
             "present-surface".to_string(),
-            format!("[<uint64 {surface}>]"),
+            format!("[<uint64 {screen}>]"),
             "{}".to_string(),
         ])
     }
@@ -93,9 +93,9 @@ impl Terminal for Ghostty {
     }
 }
 
-/// A ghostty surface id as reported by a session's environment: it becomes
+/// A ghostty screen id as reported by a session's environment: it becomes
 /// an argument of a local `ghostty` command, so only plain tokens pass.
-pub fn is_surface_id(value: &str) -> bool {
+pub fn is_screen_id(value: &str) -> bool {
     !value.is_empty()
         && !value.starts_with('-')
         && value.len() <= 64
@@ -104,11 +104,11 @@ pub fn is_surface_id(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
 }
 
-fn ghostty_tab_argv(surface_id: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
+fn ghostty_tab_argv(screen_id: &str, title: Option<&str>, command: &[String]) -> Vec<String> {
     let mut out = vec![
         "ghostty".to_string(),
         "+new-tab".to_string(),
-        format!("--surface-id={surface_id}"),
+        format!("--surface-id={screen_id}"),
     ];
     if let Some(title) = title {
         out.push(format!("--title={title}"));
@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn ghostty_tab_argv_targets_surface() {
+    fn ghostty_tab_argv_targets_screen() {
         let argv = ghostty_tab_argv("0x1", Some("t"), &["x".to_string()]);
         assert_eq!(argv[0], "ghostty");
         assert!(argv.contains(&"--surface-id=0x1".to_string()));
@@ -179,21 +179,21 @@ mod tests {
     }
 
     #[test]
-    fn ghostty_presents_a_surface_over_gdbus() {
+    fn ghostty_presents_a_screen_over_gdbus() {
         let argv = Ghostty.present_argv("0x1").unwrap();
         assert_eq!(argv[0], "gdbus");
         assert!(argv.contains(&"present-surface".to_string()));
         assert!(argv.contains(&"[<uint64 0x1>]".to_string()));
-        assert_eq!(Ghostty.surface_env_var(), "GHOSTTY_SURFACE_ID");
+        assert_eq!(Ghostty.screen_env_var(), "GHOSTTY_SURFACE_ID");
         assert_eq!(Ghostty.terminfo(), Some("xterm-ghostty"));
     }
 
     #[test]
-    fn surface_ids_are_plain_tokens() {
-        assert!(is_surface_id("0x5581a3f0"));
-        assert!(is_surface_id("abc-1_2.3"));
+    fn screen_ids_are_plain_tokens() {
+        assert!(is_screen_id("0x5581a3f0"));
+        assert!(is_screen_id("abc-1_2.3"));
         for bad in ["", "a b", "x;y", "--title=x", "-x", "a\nb", &"a".repeat(65)] {
-            assert!(!is_surface_id(bad), "{bad:?}");
+            assert!(!is_screen_id(bad), "{bad:?}");
         }
     }
 }

@@ -59,14 +59,14 @@ async fn list_returns_merged_table() {
 }
 
 #[tokio::test]
-async fn list_projects_of_a_host_includes_projects_that_are_only_tools() {
+async fn list_workspaces_of_a_host_includes_workspaces_that_are_only_tabs() {
     let daemon = remote_daemon(vec![]).await;
     daemon
         .set_host_table(
             "testhost",
             vec![
-                host_tool("abcd1234-den:neovim", "abcd1234-den", 10),
-                host_tool("abcd1234-den:shell", "abcd1234-den", 12),
+                host_tab("abcd1234-den:neovim", "abcd1234-den", 10),
+                host_tab("abcd1234-den:shell", "abcd1234-den", 12),
             ],
         )
         .await;
@@ -90,16 +90,16 @@ async fn list_projects_of_a_host_includes_projects_that_are_only_tools() {
 }
 
 #[tokio::test]
-async fn list_reports_a_project_attached_when_one_of_its_tabs_is() {
-    // The project's own session has no client while only a tool tab is on
-    // screen; a client that shows the project would read that as "detached".
+async fn list_reports_a_workspace_attached_when_one_of_its_tabs_is() {
+    // The workspace's own session has no client while only a tab is on
+    // screen; a client that shows the workspace would read that as "detached".
     let daemon = remote_daemon(vec![]).await;
     daemon
         .set_host_table(
             "testhost",
             vec![
                 host_session("abcd1234-den", 10, 0),
-                tool_with_clients("abcd1234-den:neovim", "abcd1234-den", 11, 1),
+                tab_with_clients("abcd1234-den:neovim", "abcd1234-den", 11, 1),
             ],
         )
         .await;
@@ -119,12 +119,12 @@ async fn list_reports_a_project_attached_when_one_of_its_tabs_is() {
 }
 
 #[tokio::test]
-async fn list_reports_a_local_project_attached_when_one_of_its_tabs_is() {
+async fn list_reports_a_local_workspace_attached_when_one_of_its_tabs_is() {
     let project = "abcd1234-den";
     let daemon = test_daemon(
         vec![
             session(project, 0),
-            tool_with_clients("abcd1234-den:neovim", project, 11, 1),
+            tab_with_clients("abcd1234-den:neovim", project, 11, 1),
         ],
         Box::new(|_| {}),
     )
@@ -151,14 +151,14 @@ async fn list_reports_a_local_project_attached_when_one_of_its_tabs_is() {
 }
 
 #[tokio::test]
-async fn list_projects_of_a_host_does_not_repeat_one_that_has_a_session() {
+async fn list_workspaces_of_a_host_does_not_repeat_one_that_has_a_session() {
     let daemon = remote_daemon(vec![]).await;
     daemon
         .set_host_table(
             "testhost",
             vec![
                 host_session("abcd1234-den", 10, 1),
-                host_tool("abcd1234-den:yazi", "abcd1234-den", 11),
+                host_tab("abcd1234-den:yazi", "abcd1234-den", 11),
             ],
         )
         .await;
@@ -177,7 +177,7 @@ async fn list_projects_of_a_host_does_not_repeat_one_that_has_a_session() {
 }
 
 #[tokio::test]
-async fn list_marks_tail_only_tool_sessions_detached() {
+async fn list_marks_tail_only_tab_sessions_detached() {
     let dir = "/home/p/x";
     let project = naming::project_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
@@ -208,7 +208,7 @@ async fn list_marks_tail_only_tool_sessions_detached() {
 }
 
 #[tokio::test]
-async fn list_synthesizes_tool_only_projects_with_their_oldest_member() {
+async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
     let project = "abcd1234-den";
     let tool = |name: &str, created: u64, by_label_only: bool| {
         let mut s = session(name, 0);
@@ -229,7 +229,7 @@ async fn list_synthesizes_tool_only_projects_with_their_oldest_member() {
         Box::new(|_| {}),
     )
     .await;
-    // A member on a host counts for the project's oldest creation time too.
+    // A member on a host counts for the workspace's oldest creation time too.
     let mut remote = session(project, 0);
     remote.created = 50;
     daemon.set_host_table("box", vec![remote]).await;
@@ -287,7 +287,7 @@ async fn list_names_the_screen_that_views_a_session() {
     let infos: Vec<den_protocol::SessionInfo> = serde_json::from_value(list).unwrap();
     let by_name = |n: &str| infos.iter().find(|i| i.name == n).unwrap().clone();
     assert_eq!(by_name(&tool).viewed_from.as_deref(), Some("notebook"));
-    // The project has no window here, but is shown as living on the notebook.
+    // The workspace has no screen here, but is shown as living on the notebook.
     let project_info = by_name(&project);
     assert_eq!(project_info.viewed_from.as_deref(), Some("notebook"));
     attach.kill().unwrap();

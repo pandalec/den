@@ -67,7 +67,7 @@ async fn next_line_upto<R: tokio::io::AsyncBufRead + Unpin>(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
-    #[error("socket {} answers - another dend is running; refusing takeover", .0.display())]
+    #[error("socket {} answers - another dend is running; refusing to claim it", .0.display())]
     AlreadyServing(PathBuf),
     #[error("{what}: {source}")]
     Io {
@@ -112,7 +112,7 @@ pub async fn serve<S: Sessions + 'static>(
     // Listings and routes: which client screens draw this host's sessions.
     daemon.recover_viewers().await;
     daemon.recover_routes().await;
-    spawn_window_open_restore(daemon.clone());
+    spawn_screen_open_restore(daemon.clone());
     Daemon::spawn_status_relay(daemon.clone());
     Daemon::spawn_clipboard(daemon.clone());
     let serving = Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS));
@@ -147,7 +147,7 @@ pub async fn serve<S: Sessions + 'static>(
             tracing::warn!("refused a connection: {MAX_CONNECTIONS} are being served");
             continue;
         };
-        // Requests can open windows and run commands: only this user may
+        // Requests can open screens and run commands: only this user may
         // talk to the daemon, whatever the socket's file mode says.
         let peer_pid: Option<u32> = match stream.peer_cred() {
             Ok(cred) if cred.uid() == uid => cred.pid().and_then(|p| u32::try_from(p).ok()),
@@ -215,10 +215,10 @@ pub async fn serve<S: Sessions + 'static>(
     Ok(())
 }
 
-/// Restores a project's detached tool tabs whenever its window opens. A
+/// Restores a workspace's detached tabs whenever its screen opens. A
 /// lagging subscription only skips events; it must never end the task,
 /// or auto-restore would stop silently for the rest of the daemon's life.
-pub(super) fn spawn_window_open_restore<S: Sessions + 'static>(
+pub(super) fn spawn_screen_open_restore<S: Sessions + 'static>(
     daemon: Arc<Daemon<S>>,
 ) -> tokio::task::JoinHandle<()> {
     let mut live = daemon.bus.live();
@@ -237,7 +237,7 @@ pub(super) fn spawn_window_open_restore<S: Sessions + 'static>(
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             };
-            let Event::WindowOpened { session, .. } = event else {
+            let Event::ScreenOpened { session, .. } = event else {
                 continue;
             };
             if session.contains('/') || session.contains(':') {

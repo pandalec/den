@@ -2,15 +2,15 @@ use crate::server::*;
 use crate::testutil::*;
 
 #[tokio::test]
-async fn open_spawns_the_autostart_tool_as_the_windows_first_tab() {
+async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     let dir = "/home/p/x";
     let project = naming::project_name(Path::new(dir));
     let mut config = Config::default();
-    config.project.autostart = vec![crate::config::AutostartTool {
+    config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "neovim".to_string(),
         cmd: "nvim --listen {runtime}/nvim/{hash}.sock".into(),
     }];
-    let daemon = tool_daemon_with_config(vec![], &project, config).await;
+    let daemon = tab_daemon_with_config(vec![], &project, config).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -24,7 +24,7 @@ async fn open_spawns_the_autostart_tool_as_the_windows_first_tab() {
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     let launches = daemon.sessions.launches.lock().unwrap();
-    assert_eq!(launches.len(), 1, "one window spawn");
+    assert_eq!(launches.len(), 1, "one screen spawn");
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
     assert_eq!(argv[1], "+new-window");
@@ -54,7 +54,7 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
     existing
         .labels
         .insert("project".to_string(), project.clone());
-    let daemon = tool_daemon(vec![existing], &project).await;
+    let daemon = tab_daemon(vec![existing], &project).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -85,17 +85,17 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
     let launches = daemon.sessions.launches.lock().unwrap();
     assert!(
         launches.is_empty(),
-        "no window spawn for an in-terminal attach: {launches:?}"
+        "no screen spawn for an in-terminal attach: {launches:?}"
     );
 }
 
 #[tokio::test]
-async fn restoring_an_empty_project_without_a_directory_is_an_error_not_a_guess() {
+async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_guess() {
     // Without members and without a directory, the autostart placeholders
-    // {dir} and {hash} cannot be filled in correctly; the project name must
+    // {dir} and {hash} cannot be filled in correctly; the workspace name must
     // not stand in for the directory.
     let project = naming::project_name(Path::new("/home/p/x"));
-    let daemon = tool_daemon_with_config(vec![], &project, two_autostart_tools()).await;
+    let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
     let result = daemon.restore_project(&project, None).await;
     let Err(error) = result else {
         panic!("expected an error");
@@ -106,10 +106,10 @@ async fn restoring_an_empty_project_without_a_directory_is_an_error_not_a_guess(
 }
 
 #[tokio::test]
-async fn open_in_a_terminal_hands_back_only_the_first_autostart_tool() {
+async fn open_in_a_terminal_hands_back_only_the_first_autostart_tab() {
     let dir = "/home/p/x";
     let project = naming::project_name(Path::new(dir));
-    let daemon = tool_daemon_with_config(vec![], &project, two_autostart_tools()).await;
+    let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -130,12 +130,12 @@ async fn open_in_a_terminal_hands_back_only_the_first_autostart_tool() {
     );
     assert!(
         daemon.sessions.launches.lock().unwrap().is_empty(),
-        "the client hosts the first tool itself; the others are not started"
+        "the client hosts the first tab itself; the others are not started"
     );
 }
 
 #[tokio::test]
-async fn open_never_hands_a_project_to_another_machine() {
+async fn open_never_hands_a_workspace_to_another_machine() {
     let daemon = remote_daemon(vec![]).await;
     let name = naming::project_name(Path::new("/home/panda/git/den"));
     daemon
@@ -163,7 +163,7 @@ async fn open_never_hands_a_project_to_another_machine() {
     assert_eq!(value["host"], serde_json::Value::Null);
     assert_eq!(value["existing"], false);
     let launches = daemon.sessions.launches.lock().unwrap();
-    assert_eq!(launches.len(), 1, "the local window was opened");
+    assert_eq!(launches.len(), 1, "the local screen was opened");
     assert_eq!(launches[0][0], "ghostty");
 }
 
@@ -204,7 +204,7 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
 }
 
 #[tokio::test]
-async fn open_with_host_path_creates_remote_project() {
+async fn open_with_host_path_creates_remote_workspace() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
     let daemon = remote_daemon(vec![(
@@ -245,7 +245,7 @@ async fn open_with_host_path_creates_remote_project() {
     assert_ne!(
         expected,
         naming::project_name(Path::new("/home/panda/Git/den")),
-        "the local machine must never name a remote project"
+        "the local machine must never name a remote workspace"
     );
     assert_eq!(value["session"], format!("testhost/{expected}"));
     let launches = daemon.sessions.launches.lock().unwrap();
@@ -253,7 +253,7 @@ async fn open_with_host_path_creates_remote_project() {
     let command = launches[0].last().unwrap();
     assert!(
         command.starts_with("cd /home/panda/Git/den && den open . -- nvim"),
-        "the tab lets the host create the project first, got {command}"
+        "the tab lets the host create the workspace first, got {command}"
     );
     assert!(
         command.contains(&format!("attach-session {expected}")),
@@ -353,14 +353,14 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
     };
     assert_eq!(
         value["existing"], false,
-        "--reopen ends the project before it reuses it: {value}"
+        "--reopen ends the workspace before it reuses it: {value}"
     );
     let launches = daemon.sessions.launches.lock().unwrap();
-    assert_eq!(launches.len(), 1, "a fresh window is drawn: {launches:?}");
+    assert_eq!(launches.len(), 1, "a fresh screen is drawn: {launches:?}");
 }
 
 /// A kill can fail because the session ended between the listing and the
-/// kill. Ending a project is idempotent, so that is not an error; what is
+/// kill. Ending a workspace is idempotent, so that is not an error; what is
 /// still listed afterwards is.
 #[tokio::test]
 async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
@@ -371,7 +371,7 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
-    // The mount-mode project is still open here, as RMT-05 leaves it before
+    // The mount-mode workspace is still open here, as RMT-05 leaves it before
     // the reopen.
     let mut local = session(&project, 1);
     local
@@ -410,10 +410,10 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
     assert!(kills.contains(&project), "{kills:?}");
 }
 
-/// The same failed kill is an error when the project is still listed
+/// The same failed kill is an error when the workspace is still listed
 /// afterwards: something was not ended, and the caller must hear about it.
 #[tokio::test]
-async fn reopen_reports_a_kill_that_left_the_project_listed() {
+async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
     let project = naming::project_name_in(
@@ -450,7 +450,7 @@ async fn reopen_reports_a_kill_that_left_the_project_listed() {
     )
     .await;
     let Reply::Err(error) = reply else {
-        panic!("a project that is still listed must not be reported as ended: {reply:?}");
+        panic!("a workspace that is still listed must not be reported as ended: {reply:?}");
     };
     assert!(error.message.contains("could not end"), "{error:?}");
 }

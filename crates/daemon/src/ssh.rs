@@ -637,7 +637,7 @@ pub fn ssh_open_argv(
 }
 
 /// `cd <path> && pwd -P`, then the host user's home, its machine key and its
-/// hostname. `$HOME` and the machine key are both needed to name a project
+/// hostname. `$HOME` and the machine key are both needed to name a workspace
 /// the way the host's own dend would, so the path is printed resolved (the
 /// CLI canonicalizes a local one) and `$HOME` as it is (naming does that
 /// too). Needs `$(...)` like every other command den sends over ssh.
@@ -708,7 +708,7 @@ pub struct ClipboardForward {
     pub remote_sock: String,
 }
 
-/// The interactive ssh one tab of a remote project runs: a forced tty, no
+/// The interactive ssh one tab of a remote workspace runs: a forced tty, no
 /// ControlMaster (a `-R` forward registered on a shared master would
 /// outlive the tab), host keys checked as always. The host's own den builds
 /// the session command from its own config (`attach-session`), so no
@@ -781,8 +781,8 @@ pub fn remote_tab_command(command: &str) -> String {
     )
 }
 
-/// The tab of an ssh-mode open: it lets the host's own den create the project
-/// in `dir` (no window there, `den open` without a tty only restores sessions)
+/// The tab of an ssh-mode open: it lets the host's own den create the workspace
+/// in `dir` (no screen there, `den open` without a tty only restores sessions)
 /// and then attaches that session through the host's den, so the route, the
 /// clipboard forward and `DEN_CLIENT` travel with it. A plain
 /// `cd <dir> && zmx attach` would draw the session without telling the host.
@@ -852,7 +852,7 @@ impl DenProbe {
 
     pub fn can_run_tools(&self) -> Option<bool> {
         self.capabilities
-            .map(|caps| caps.contains(den_protocol::Capabilities::TOOLS))
+            .map(|caps| caps.contains(den_protocol::Capabilities::TABS))
     }
 
     pub fn has_user_session(&self) -> Option<bool> {
@@ -1046,7 +1046,7 @@ impl SshTransport {
         Ok(parse_ping(&stdout_string(&output)))
     }
 
-    /// Asks the host's den to close its own window of `project`.
+    /// Asks the host's den to close its own screen of `project`.
     pub async fn claim(&self, host: &str, project: &str) -> Result<(), RemoteError> {
         let command = den_remote_command(&["claim", project]);
         self.must_succeed(&self.remote(host, &command), None)
@@ -1079,7 +1079,7 @@ impl SshTransport {
         &self,
         host: &str,
         session: &str,
-        screen: bool,
+        visible: bool,
         format: CaptureFormat,
     ) -> Result<String, RemoteError> {
         let mut command = format!(
@@ -1090,7 +1090,7 @@ impl SshTransport {
                 CaptureFormat::Html => "--html",
             }
         );
-        if screen {
+        if visible {
             command.push_str(" --screen");
         }
         let output = self
@@ -1118,7 +1118,7 @@ impl SshTransport {
     }
 
     /// Resolves `path` on the host: its absolute form, the host user's home
-    /// directory and the host's machine key (both needed to name the project
+    /// directory and the host's machine key (both needed to name the workspace
     /// the way the host's own machine would; `None` where the host did not
     /// report one).
     /// The host user's home directory, as the host sees it.
@@ -2419,10 +2419,12 @@ mod tests {
     #[test]
     fn a_tab_command_that_ran_and_failed_keeps_its_exit_code() {
         // The tab ends: a command that printed its own reason must not leave a
-        // window nobody can close (the takeover hint path ends this way).
-        let (code, stdout, _) = run_shell(&remote_tab_command("printf 'den: taken over'; exit 2"));
+        // screen nobody can close (the claim refusal path ends this way).
+        let (code, stdout, _) = run_shell(&remote_tab_command(
+            "printf 'den: claimed by another screen'; exit 2",
+        ));
         assert_eq!(code, 2);
-        assert_eq!(stdout, "den: taken over");
+        assert_eq!(stdout, "den: claimed by another screen");
     }
 
     #[test]
@@ -3039,7 +3041,7 @@ mod tests {
 
     /// The command ssh runs must work in every login shell it can meet, and
     /// report the directory the way the CLI canonicalizes a local one (a
-    /// symlinked path would otherwise name the project differently on the
+    /// symlinked path would otherwise name the workspace differently on the
     /// host than on the machine that opened it), the home and a machine key.
     #[test]
     fn remote_path_command_works_in_every_installed_shell() {
@@ -3123,7 +3125,7 @@ mod tests {
         );
         assert_eq!(
             zmx_remote_command(&argv),
-            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels 'kind=project dir=/home/p/my projects' abcd1234-den nvim"
+            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels 'kind=project kind=workspace dir=/home/p/my projects' abcd1234-den nvim"
         );
     }
 

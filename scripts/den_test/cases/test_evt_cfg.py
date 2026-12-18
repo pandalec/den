@@ -6,7 +6,7 @@ import json
 
 
 def test_evt_01_event_stream(run):
-    root = run.project_dir("a")
+    root = run.workspace_dir("a")
     opener = run.local.shell(f"sleep 1; den open {root} >/dev/null 2>&1 &")
     del opener
     first = run.stream_head("den events -j", 3)
@@ -28,7 +28,7 @@ def test_evt_01_event_stream(run):
     run.check("events --since answers", bool(since), (since or ["no line"])[0][:160])
     for row in run.local.den_list():
         if row.get("name", "").endswith("-a"):
-            run.kill_project(row["name"])
+            run.kill_workspace(row["name"])
 
 
 def test_cfg_01_config_validation(run):

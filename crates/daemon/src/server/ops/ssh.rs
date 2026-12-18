@@ -1,4 +1,4 @@
-//! `den ssh`: a shell on a host, or the projects of a host that runs den.
+//! `den ssh`: a shell on a host, or the workspaces of a host that runs den.
 
 use super::super::support::check_host;
 use super::super::*;
@@ -30,21 +30,21 @@ pub(super) async fn run<S: Sessions + 'static>(
     let shell_only = match &probe {
         Some(Ok(Some(den))) if den.speaks_our_protocol() && den.has_zmx() != Some(false) => None,
         Some(Ok(Some(den))) if den.speaks_our_protocol() => Some(format!(
-            "den on {host} has no zmx, so a tab there would not survive its window: `den host \
+            "den on {host} has no zmx, so a tab there would not survive its screen: `den host \
              add {host}` installs it. This shell is a plain ssh, wrapped in zmx so it survives \
-             the window"
+             the screen"
         )),
         Some(Ok(Some(den))) => Some(format!(
             "{host} runs den with protocol {}, this machine {}: upgrade the older one. That \
              den can still {}; this shell is a plain ssh, wrapped in zmx so it survives the \
-             window",
+             screen",
             den.protocol_range(),
             den_protocol::PROTOCOL_VERSION,
             den.capabilities_summary()
         )),
         Some(Ok(None)) => Some(format!(
             "no den on {host}: `den host add {host}` installs it. This shell is a plain ssh, \
-             wrapped in zmx so it survives the window"
+             wrapped in zmx so it survives the screen"
         )),
         _ => None,
     };
@@ -82,7 +82,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     let hint = shell_only.clone().unwrap_or_else(|| {
         format!(
             "{host} is not registered: a plain `ssh` inside a zmx session, so it \
-             survives the window. `den host add {host}` adds projects and tabs on this \
+             survives the screen. `den host add {host}` adds workspaces and tabs on this \
              screen; `den open {host}:<path>` mounts files instead"
         )
     });

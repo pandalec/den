@@ -1,4 +1,4 @@
-//! Child processes with a deadline. A hung tool (zmx, ghostty, ssh, scp)
+//! Child processes with a deadline. A hung program (zmx, ghostty, ssh, scp)
 //! must never hang the request or poll loop that waits for it.
 
 use std::process::{Output, Stdio};

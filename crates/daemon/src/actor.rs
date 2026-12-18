@@ -1,6 +1,6 @@
 use crate::bus::EventBus;
 use crate::registry::{
-    CoreEvent, FocusDecision, GRACE_WINDOW_MS, Registry, Window, WindowId, WmEvent,
+    CoreEvent, FocusDecision, GRACE_SCREEN_MS, Registry, ScreenEvent, ScreenId, ScreenInfo,
 };
 use crate::token::Token;
 use den_protocol::Event;
@@ -8,13 +8,13 @@ use std::path::PathBuf;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub enum RegistryCmd {
-    Wm(WmEvent),
+    Wm(ScreenEvent),
     Launch {
         session: String,
         reply: oneshot::Sender<Token>,
     },
     Sweep,
-    Reconcile(Vec<Window>),
+    Reconcile(Vec<ScreenInfo>),
     FocusQuery {
         session: String,
         reply: oneshot::Sender<FocusDecision>,
@@ -132,14 +132,14 @@ async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<PersistMsg>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistryStats {
     pub entries: usize,
-    /// Unix seconds of the last reconcile against a full window list.
+    /// Unix seconds of the last reconcile against a full screen list.
     pub last_reconcile_unix: Option<u64>,
 }
 
 #[derive(Clone)]
 pub struct RegistryActor {
     cmd: mpsc::Sender<RegistryCmd>,
-    focus_watch: watch::Receiver<Option<WindowId>>,
+    focus_watch: watch::Receiver<Option<ScreenId>>,
     /// Set when the actor is gone, so the loss is reported once instead of
     /// on every event the daemon would otherwise drop in silence.
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -161,7 +161,7 @@ impl RegistryActor {
         let mut last_reconcile: Option<u64> = None;
         tokio::spawn(async move {
             let mut ticker =
-                tokio::time::interval(std::time::Duration::from_millis(GRACE_WINDOW_MS / 2));
+                tokio::time::interval(std::time::Duration::from_millis(GRACE_SCREEN_MS / 2));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let cmd = tokio::select! {
@@ -172,37 +172,40 @@ impl RegistryActor {
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
                         let cores = registry.on_event(&event);
-                        // Only a (re)correlation or a lost window changes
+                        // Only a (re)correlation or a lost screen changes
                         // persisted state; focus and title changes do not.
-                        maybe_changed = matches!(event, WmEvent::Snapshot(_))
+                        maybe_changed = matches!(event, ScreenEvent::Snapshot(_))
                             || cores.iter().any(|c| {
                                 matches!(
                                     c,
-                                    CoreEvent::WindowOpened { .. } | CoreEvent::WindowClosed { .. }
+                                    CoreEvent::ScreenOpened { .. } | CoreEvent::ScreenClosed { .. }
                                 )
                             });
-                        if matches!(event, WmEvent::Snapshot(_)) {
+                        if matches!(event, ScreenEvent::Snapshot(_)) {
                             last_reconcile = Some(now_unix_ms() / 1000);
                         }
-                        if matches!(event, WmEvent::FocusChanged { .. } | WmEvent::Snapshot(_)) {
+                        if matches!(
+                            event,
+                            ScreenEvent::FocusChanged { .. } | ScreenEvent::Snapshot(_)
+                        ) {
                             let _ = focus_tx.send(registry.focused());
                         }
                         for core in cores {
                             match core {
-                                CoreEvent::WindowOpened { session, .. } => {
-                                    bus.publish(|seq| Event::WindowOpened {
+                                CoreEvent::ScreenOpened { session, .. } => {
+                                    bus.publish(|seq| Event::ScreenOpened {
                                         seq,
                                         session: session.clone(),
                                     });
                                 }
-                                CoreEvent::WindowClosed { session } => {
-                                    bus.publish(|seq| Event::WindowClosed {
+                                CoreEvent::ScreenClosed { session } => {
+                                    bus.publish(|seq| Event::ScreenClosed {
                                         seq,
                                         session: session.clone(),
                                     });
                                 }
                                 CoreEvent::FocusChanged { id: Some(id) } => {
-                                    if let Some(session) = registry.session_by_window(id) {
+                                    if let Some(session) = registry.session_by_screen(id) {
                                         bus.publish(|seq| Event::FocusChanged {
                                             seq,
                                             session: Some(session.to_string()),
@@ -232,13 +235,13 @@ impl RegistryActor {
                         let _ = reply.send(registry.focus_decision_for(&session));
                     }
                     Some(RegistryCmd::AliveQuery { session, reply }) => {
-                        let _ = reply.send(registry.entry(&session).map(|e| e.window.is_some()));
+                        let _ = reply.send(registry.entry(&session).map(|e| e.screen.is_some()));
                     }
                     Some(RegistryCmd::AliveAll { reply }) => {
                         let _ = reply.send(
                             registry
                                 .entries()
-                                .map(|e| (e.session.clone(), e.window.is_some()))
+                                .map(|e| (e.session.clone(), e.screen.is_some()))
                                 .collect(),
                         );
                     }
@@ -276,12 +279,12 @@ impl RegistryActor {
         actor
     }
 
-    pub fn focus_watch(&self) -> watch::Receiver<Option<WindowId>> {
+    pub fn focus_watch(&self) -> watch::Receiver<Option<ScreenId>> {
         self.focus_watch.clone()
     }
 
     /// A compositor event the daemon does not wait for. A dead actor drops
-    /// it, and says so once: window state after that is stale, which the
+    /// it, and says so once: screen state after that is stale, which the
     /// user has to know about.
     fn report_stopped(&self, what: &str) {
         if !self
@@ -289,12 +292,12 @@ impl RegistryActor {
             .swap(true, std::sync::atomic::Ordering::Relaxed)
         {
             tracing::error!(
-                "the registry actor is gone: {what} is dropped from now on and window state stays as it is"
+                "the registry actor is gone: {what} is dropped from now on and screen state stays as it is"
             );
         }
     }
 
-    pub async fn wm_event(&self, event: WmEvent) {
+    pub async fn screen_event(&self, event: ScreenEvent) {
         if self.cmd.send(RegistryCmd::Wm(event)).await.is_err() {
             self.report_stopped("a compositor event");
         }
@@ -308,7 +311,7 @@ impl RegistryActor {
         .await
     }
 
-    pub async fn reconcile(&self, windows: Vec<Window>) {
+    pub async fn reconcile(&self, windows: Vec<ScreenInfo>) {
         if self
             .cmd
             .send(RegistryCmd::Reconcile(windows))
@@ -334,7 +337,7 @@ impl RegistryActor {
         .await
     }
 
-    /// Whether the session's window is open; `None` when unknown (no
+    /// Whether the session's screen is open; `None` when unknown (no
     /// registry entry, or the registry stopped).
     pub async fn alive_query(&self, session: &str) -> Option<bool> {
         query(&self.cmd, |reply| RegistryCmd::AliveQuery {
@@ -346,7 +349,7 @@ impl RegistryActor {
         .flatten()
     }
 
-    /// Window liveness of every registered session in one round-trip
+    /// ScreenInfo liveness of every registered session in one round-trip
     /// (`alive_query` per session for listings costs one each). Empty when
     /// the registry stopped.
     pub async fn alive_all(&self) -> std::collections::HashMap<String, bool> {
@@ -396,7 +399,7 @@ fn now_unix_ms() -> u64 {
 /// The registry actor task is gone (it panicked). Requests that need the
 /// registry fail with this instead of panicking their connection task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the window registry stopped; restart dend")]
+#[error("the screen registry stopped; restart dend")]
 pub struct RegistryStopped;
 
 async fn query<T>(
@@ -430,8 +433,8 @@ mod tests {
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
-            .wm_event(WmEvent::Opened(Window {
-                id: WindowId(5),
+            .screen_event(ScreenEvent::Opened(ScreenInfo {
+                id: ScreenId(5),
                 title,
                 app_id: None,
                 workspace: None,
@@ -441,7 +444,7 @@ mod tests {
 
         assert_eq!(
             actor.focus_query("abcd1234-den").await.unwrap(),
-            FocusDecision::FocusWindow(WindowId(5))
+            FocusDecision::FocusScreen(ScreenId(5))
         );
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(true));
 
@@ -452,7 +455,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wm_events_publish_window_and_focus_events() {
+    async fn screen_events_publish_screen_and_focus_events() {
         let dir = crate::testutil::unique_dir("actor-bus");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("bus.json");
@@ -463,8 +466,8 @@ mod tests {
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
-            .wm_event(WmEvent::Opened(Window {
-                id: WindowId(11),
+            .screen_event(ScreenEvent::Opened(ScreenInfo {
+                id: ScreenId(11),
                 title,
                 app_id: None,
                 workspace: None,
@@ -472,11 +475,11 @@ mod tests {
             }))
             .await;
         actor
-            .wm_event(WmEvent::FocusChanged {
-                id: Some(WindowId(11)),
+            .screen_event(ScreenEvent::FocusChanged {
+                id: Some(ScreenId(11)),
             })
             .await;
-        actor.wm_event(WmEvent::Closed(WindowId(11))).await;
+        actor.screen_event(ScreenEvent::Closed(ScreenId(11))).await;
         actor.count().await; // barrier: every command above is processed
 
         let events = bus.subscribe(None);
@@ -484,8 +487,8 @@ mod tests {
             .replay
             .iter()
             .map(|e| match e {
-                Event::WindowOpened { session, .. }
-                | Event::WindowClosed { session, .. }
+                Event::ScreenOpened { session, .. }
+                | Event::ScreenClosed { session, .. }
                 | Event::FocusChanged {
                     session: Some(session),
                     ..
@@ -502,9 +505,9 @@ mod tests {
                 "abcd1234-den".to_string()
             ]
         );
-        assert!(matches!(events.replay[0], Event::WindowOpened { .. }));
+        assert!(matches!(events.replay[0], Event::ScreenOpened { .. }));
         assert!(matches!(events.replay[1], Event::FocusChanged { .. }));
-        assert!(matches!(events.replay[2], Event::WindowClosed { .. }));
+        assert!(matches!(events.replay[2], Event::ScreenClosed { .. }));
     }
 
     #[tokio::test]
@@ -517,17 +520,19 @@ mod tests {
         let actor = actor_with(&state).await;
         let mut watch = actor.focus_watch();
         actor
-            .wm_event(WmEvent::FocusChanged {
-                id: Some(WindowId(9)),
+            .screen_event(ScreenEvent::FocusChanged {
+                id: Some(ScreenId(9)),
             })
             .await;
         loop {
             watch.changed().await.unwrap();
-            if *watch.borrow() == Some(WindowId(9)) {
+            if *watch.borrow() == Some(ScreenId(9)) {
                 break;
             }
         }
-        actor.wm_event(WmEvent::FocusChanged { id: None }).await;
+        actor
+            .screen_event(ScreenEvent::FocusChanged { id: None })
+            .await;
         loop {
             watch.changed().await.unwrap();
             if watch.borrow().is_none() {
@@ -547,8 +552,8 @@ mod tests {
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
-            .wm_event(WmEvent::Opened(Window {
-                id: WindowId(3),
+            .screen_event(ScreenEvent::Opened(ScreenInfo {
+                id: ScreenId(3),
                 title,
                 app_id: None,
                 workspace: None,
@@ -560,7 +565,7 @@ mod tests {
         let actor2 = actor_with(&state).await;
         assert_eq!(
             actor2.focus_query("abcd1234-den").await.unwrap(),
-            FocusDecision::FocusWindow(WindowId(3))
+            FocusDecision::FocusScreen(ScreenId(3))
         );
     }
 
@@ -570,7 +575,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let actor = actor_with(&dir.join("stats.json")).await;
         assert_eq!(actor.stats().await.unwrap().last_reconcile_unix, None);
-        actor.wm_event(WmEvent::Snapshot(vec![])).await;
+        actor.screen_event(ScreenEvent::Snapshot(vec![])).await;
         let stats = actor.stats().await.unwrap();
         assert_eq!(stats.entries, 0);
         assert!(stats.last_reconcile_unix.is_some_and(|t| t > 1_700_000_000));
@@ -585,8 +590,8 @@ mod tests {
         let actor = actor_with(&state).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         actor
-            .wm_event(WmEvent::Opened(Window {
-                id: WindowId(3),
+            .screen_event(ScreenEvent::Opened(ScreenInfo {
+                id: ScreenId(3),
                 title: title_for(&token, "den"),
                 app_id: None,
                 workspace: None,
@@ -598,8 +603,8 @@ mod tests {
         let inode = std::fs::metadata(&state).unwrap().ino();
         for i in 0..50 {
             actor
-                .wm_event(WmEvent::Opened(Window {
-                    id: WindowId(3),
+                .screen_event(ScreenEvent::Opened(ScreenInfo {
+                    id: ScreenId(3),
                     title: format!("spinner {i}"),
                     app_id: None,
                     workspace: None,
@@ -607,8 +612,8 @@ mod tests {
                 }))
                 .await;
             actor
-                .wm_event(WmEvent::FocusChanged {
-                    id: Some(WindowId(3)),
+                .screen_event(ScreenEvent::FocusChanged {
+                    id: Some(ScreenId(3)),
                 })
                 .await;
         }
@@ -618,7 +623,7 @@ mod tests {
             inode,
             "title and focus changes are not persisted state"
         );
-        actor.wm_event(WmEvent::Closed(WindowId(3))).await;
+        actor.screen_event(ScreenEvent::Closed(ScreenId(3))).await;
         actor.flush().await.unwrap();
         assert_ne!(std::fs::metadata(&state).unwrap().ino(), inode);
     }
@@ -670,7 +675,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn closed_window_reconciles_via_snapshot() {
+    async fn closed_screen_reconciles_via_snapshot() {
         let dir = crate::testutil::unique_dir("actor");
         std::fs::create_dir_all(&dir).unwrap();
         let state = dir.join("reconcile.json");
@@ -680,8 +685,8 @@ mod tests {
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
-            .wm_event(WmEvent::Opened(Window {
-                id: WindowId(1),
+            .screen_event(ScreenEvent::Opened(ScreenInfo {
+                id: ScreenId(1),
                 title,
                 app_id: None,
                 workspace: None,

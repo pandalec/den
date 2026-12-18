@@ -15,7 +15,7 @@ const MAX_PAYLOAD: usize = 4096;
 /// Read size for tail streams: heavy output arrives in few large reads.
 const READ_CHUNK: usize = 32 * 1024;
 
-/// Status a tool reports while it needs the user (a desktop notification).
+/// Status a tab reports while it needs the user (a desktop notification).
 pub const STATUS_BLOCKED: &str = "blocked";
 
 /// Pulls every status signal out of a PTY output buffer. Complete sequences
@@ -30,7 +30,7 @@ pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
 #[derive(Default, Debug)]
 pub struct Found {
     pub statuses: Vec<String>,
-    /// The text of the notification escapes (OSC 9, OSC 777): a tool asking
+    /// The text of the notification escapes (OSC 9, OSC 777): a tab asking
     /// for attention, which belongs on the screen the user is looking at.
     pub notifications: Vec<String>,
 }
@@ -52,7 +52,7 @@ pub fn extract_found(buf: &mut Vec<u8>) -> Found {
 /// ends up in another machine's notification daemon.
 const MAX_NOTIFICATION_CHARS: usize = 256;
 
-/// The notification a payload asks for, if any: what a tool prints when it
+/// The notification a payload asks for, if any: what a tab prints when it
 /// wants the user, minus everything that is not text.
 pub fn notification_from_osc(payload: &[u8]) -> Option<String> {
     let sep = memchr::memchr(b';', payload)?;
@@ -103,7 +103,7 @@ pub fn status_from_osc(payload: &[u8]) -> Option<String> {
 /// Longest status kept, in characters.
 const MAX_STATUS_CHARS: usize = 64;
 
-/// Any program in a tool session can print this sequence, and the status
+/// Any program in a tab session can print this sequence, and the status
 /// is later written to other terminals (`den status`, `den events`): drop
 /// control characters and bound the length.
 pub(crate) fn clean_status(status: String) -> String {
@@ -250,7 +250,7 @@ struct Tail {
 impl StatusState {
     /// Stores `status` for `session` and publishes the change, unless it is
     /// the status already stored.
-    /// A tool in `session` asked for attention.
+    /// A tab in `session` asked for attention.
     fn announce(&self, session: &str, body: String) {
         self.bus.publish(|seq| Event::Notification {
             seq,

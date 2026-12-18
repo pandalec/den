@@ -171,7 +171,7 @@ pub fn is_mounted(point: &Path) -> bool {
 }
 
 /// The mirror a remote path would appear in, for each way a host's home or
-/// whole filesystem can be mounted. One mode should leave one project, so a
+/// whole filesystem can be mounted. One mode should leave one workspace, so a
 /// switch has to know the path the other mode used.
 pub fn mirrors_of(host: &str, remote_path: &str, home: Option<&str>) -> Vec<PathBuf> {
     let mut points = Vec::new();

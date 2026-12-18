@@ -1,61 +1,61 @@
-"""TOOL: what a tool session is and what it inherits."""
+"""TOOL: what a tab session is and what it inherits."""
 
 from __future__ import annotations
 
 
 def test_tool_01_tool_basics(run):
-    root = run.project_dir("a")
-    project = run.open_project(root)
+    root = run.workspace_dir("a")
+    project = run.open_workspace(root)
     run.check(
-        "the project is open, listed and drawn",
-        bool(project) and run.wait_listed(project) and run.wait_drawn(project),
+        "the workspace is open, listed and shown",
+        bool(project) and run.wait_listed(project) and run.wait_shown(project),
         project,
     )
-    run.wait_surface(project, timeout=30)
+    run.wait_screen_id(project, timeout=30)
     if not project:
         return
-    opened = run.local.den("tool", "shell", str(root))
-    run.check("tool prints 'opened <project>:shell'", opened.out.startswith("opened "), opened.first())
+    opened = run.local.den("tab", "shell", str(root))
+    run.check("tab prints 'opened <session>'", opened.out.startswith("opened "), opened.first())
     name = opened.out.strip().removeprefix("opened ").strip()
-    run.check("the tool session is listed", bool(name) and run.wait_listed(name), name)
-    again = run.local.den("tool", "shell", str(root))
-    run.check("a second tool open reports 'already open'", "already open" in again.text, again.first())
+    run.check("the tab session is listed", bool(name) and run.wait_listed(name), name)
+    again = run.local.den("tab", "shell", str(root))
+    run.check("a second tab open reports 'already open'", "already open" in again.text, again.first())
     run.check(
-        "tool with argv answers",
-        run.local.den("tool", "viewer", str(root), "--", "sh", "-c", "sleep 60").code == 0,
+        "tab with argv answers",
+        run.local.den("tab", "viewer", str(root), "--", "sh", "-c", "sleep 60").code == 0,
     )
-    hostile = run.local.den("tool", "a; rm -rf /", str(root), "--", "sh", "-c", "sleep 30")
+    hostile = run.local.den("tab", "a; rm -rf /", str(root), "--", "sh", "-c", "sleep 30")
     run.check(
-        "a hostile tool name is slugified",
+        "a hostile tab name is slugified",
         not any(ch in hostile.text.splitlines()[0] for ch in ";") if hostile.text else True,
         hostile.first(),
     )
-    empty = run.local.den("tool", "", str(root), "--", "sh", "-c", "sleep 30")
-    run.check("an empty tool name is rejected", "needs a name" in empty.text, empty.first())
+    empty = run.local.den("tab", "", str(root), "--", "sh", "-c", "sleep 30")
+    run.check("an empty tab name is rejected", "needs a name" in empty.text, empty.first())
     run.expect_code(
-        "a tool in a missing directory is invalid",
+        "a tab in a missing directory is invalid",
         1,
-        run.local.den("tool", "shell", "/nonexistent-dir"),
+        run.local.den("tab", "shell", "/nonexistent-dir"),
     )
-    run.kill_project(project)
-    run.close_tabs()
+    run.kill_workspace(project)
+    run.close_screens()
 
 
 def test_tool_02_tool_environment(run):
-    root = run.project_dir("a")
-    project = run.open_project(root)
+    root = run.workspace_dir("a")
+    project = run.open_workspace(root)
     run.check(
-        "the project is open, listed and drawn",
-        bool(project) and run.wait_listed(project) and run.wait_drawn(project),
+        "the workspace is open, listed and shown",
+        bool(project) and run.wait_listed(project) and run.wait_shown(project),
         project,
     )
-    run.wait_surface(project, timeout=30)
+    run.wait_screen_id(project, timeout=30)
     if not project:
         return
     mark = f"MARK-{run.cfg.stamp}"
     out = run.cfg.work("env") / "foo"
     run.check(
-        "tool with --env answers",
+        "tab with --env answers",
         run.local.den(
             "tool", "envtool", str(root), "--env", f"FOO={mark}", "--",
             "sh", "-c", f"echo $FOO >'{out}'; sleep 60",
@@ -63,12 +63,12 @@ def test_tool_02_tool_environment(run):
         == 0,
     )
     run.check(
-        "--env reached the tool",
+        "--env reached the tab",
         bool(
             run.local.wait(
                 lambda: out.exists() and mark in out.read_text(), timeout=10
             )
         ),
     )
-    run.kill_project(project)
-    run.close_tabs()
+    run.kill_workspace(project)
+    run.close_screens()

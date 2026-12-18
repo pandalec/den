@@ -7,8 +7,8 @@ pub(super) fn check_host(host: &str) -> Result<(), ApiError> {
     den_protocol::validate_host(host).map_err(|e| ApiError::new(ErrorCode::InvalidArgument, e))
 }
 
-/// The local project directory of an `open`/`tool` request, in the
-/// normalized form project names are hashed from.
+/// The local workspace directory of an `open`/`tab` request, in the
+/// normalized form workspace names are hashed from.
 pub(super) fn local_dir(dir: &str) -> Result<PathBuf, ApiError> {
     den_protocol::normalize_dir(Path::new(dir)).ok_or_else(|| {
         ApiError::new(

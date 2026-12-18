@@ -1,21 +1,21 @@
 use super::remote_driven::{
-    CLIENT_BUDGET, ClientAttach, LocalTabSurface, MAX_VIEWERS, NextAttach, PENDING_TTL, member_name,
+    CLIENT_BUDGET, ClientAttach, LocalTabScreen, MAX_VIEWERS, NextAttach, PENDING_TTL, member_name,
 };
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Everything den knows about the screens on both ends of a route: which
-/// session is drawn where, who views it, which projects this dend opened,
+/// session is drawn where, who views it, which workspaces this dend opened,
 /// and the sockets the two sides talk over.
 ///
 /// Lock order: `tab_viewers` before `session_routes`, never the other way round.
 pub struct RouteBook {
     session_routes: tokio::sync::Mutex<HashMap<String, String>>,
     tab_viewers: tokio::sync::Mutex<HashMap<String, ClientAttach>>,
-    taken_back: tokio::sync::Mutex<HashSet<String>>,
+    claimed: tokio::sync::Mutex<HashSet<String>>,
     pending: std::sync::Mutex<HashMap<String, NextAttach>>,
     opened: std::sync::Mutex<HashSet<(String, String)>>,
-    host_tab_surfaces: std::sync::Mutex<HashMap<(String, String), LocalTabSurface>>,
+    host_tab_screens: std::sync::Mutex<HashMap<(String, String), LocalTabScreen>>,
     client_sockets: std::sync::Mutex<HashMap<String, PathBuf>>,
     client_bind: tokio::sync::Mutex<()>,
     client_budget: std::sync::Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
@@ -32,10 +32,10 @@ impl RouteBook {
         Self {
             session_routes: tokio::sync::Mutex::new(HashMap::new()),
             tab_viewers: tokio::sync::Mutex::new(HashMap::new()),
-            taken_back: tokio::sync::Mutex::new(HashSet::new()),
+            claimed: tokio::sync::Mutex::new(HashSet::new()),
             pending: std::sync::Mutex::new(HashMap::new()),
             opened: std::sync::Mutex::new(HashSet::new()),
-            host_tab_surfaces: std::sync::Mutex::new(HashMap::new()),
+            host_tab_screens: std::sync::Mutex::new(HashMap::new()),
             client_sockets: std::sync::Mutex::new(HashMap::new()),
             client_bind: tokio::sync::Mutex::new(()),
             client_budget: std::sync::Mutex::new(HashMap::new()),
@@ -161,7 +161,7 @@ impl RouteBook {
         drop(viewers);
     }
 
-    /// Takes back the viewers and routes of the screens a restart of this
+    /// Recovers the viewers and routes of the screens a restart of this
     /// dend forgot: their tabs are still attached and their wrappers never
     /// ask again.
     pub async fn adopt_viewers(&self, found: Vec<(String, ClientAttach)>, save: Option<&Path>) {
@@ -198,24 +198,24 @@ impl RouteBook {
         }
     }
 
-    /// The project was taken over on this machine: a tab of it that attaches
-    /// again is refused.
-    pub async fn mark_taken_back(&self, project: &str) {
-        self.taken_back.lock().await.insert(project.to_string());
+    /// The workspace is claimed on this machine: a tab of it that attaches
+    /// from a client screen is refused.
+    pub async fn mark_claimed(&self, project: &str) {
+        self.claimed.lock().await.insert(project.to_string());
     }
 
-    pub async fn is_taken_back(&self, project: &str) -> bool {
-        self.taken_back.lock().await.contains(project)
+    pub async fn is_claimed(&self, project: &str) -> bool {
+        self.claimed.lock().await.contains(project)
     }
 
-    /// Lifts the take-over mark; `false` when there was none.
-    pub async fn lift_taken_back(&self, project: &str) -> bool {
-        self.taken_back.lock().await.remove(project)
+    /// Lifts the claim mark; `false` when there was none.
+    pub async fn lift_claim(&self, project: &str) -> bool {
+        self.claimed.lock().await.remove(project)
     }
 
     #[cfg(test)]
-    pub async fn taken_back_empty(&self) -> bool {
-        self.taken_back.lock().await.is_empty()
+    pub async fn claimed_empty(&self) -> bool {
+        self.claimed.lock().await.is_empty()
     }
 
     pub fn add_pending(&self, session: &str, spec: NextAttach) {
@@ -248,33 +248,33 @@ impl RouteBook {
             .remove(&(host.to_string(), project.to_string()));
     }
 
-    pub fn add_tab(&self, host: &str, session: &str, tab: LocalTabSurface) {
-        self.host_tab_surfaces
+    pub fn add_tab(&self, host: &str, session: &str, tab: LocalTabScreen) {
+        self.host_tab_screens
             .lock_or_recover()
             .insert((host.to_string(), session.to_string()), tab);
     }
 
     pub fn forget_tab(&self, host: &str, session: &str) {
-        self.host_tab_surfaces
+        self.host_tab_screens
             .lock_or_recover()
             .remove(&(host.to_string(), session.to_string()));
     }
 
     pub fn has_tab(&self, host: &str, session: &str) -> bool {
-        self.host_tab_surfaces
+        self.host_tab_screens
             .lock_or_recover()
             .contains_key(&(host.to_string(), session.to_string()))
     }
 
     pub fn drop_project_tabs(&self, host: &str, project: &str) {
-        self.host_tab_surfaces
+        self.host_tab_screens
             .lock_or_recover()
             .retain(|(h, _), tab| !(h == host && tab.project == project));
     }
 
     /// Takes the pid of every tab of `project`, and forgets them.
     pub fn take_project_tabs(&self, host: &str, project: &str) -> Vec<(String, u32)> {
-        let mut tabs = self.host_tab_surfaces.lock_or_recover();
+        let mut tabs = self.host_tab_screens.lock_or_recover();
         let mine: Vec<(String, u32)> = tabs
             .iter()
             .filter(|((h, _), tab)| h == host && tab.project == project)
@@ -284,19 +284,19 @@ impl RouteBook {
         mine
     }
 
-    pub fn project_surface(&self, host: &str, project: &str) -> Option<String> {
-        self.host_tab_surfaces
+    pub fn project_screen(&self, host: &str, project: &str) -> Option<String> {
+        self.host_tab_screens
             .lock_or_recover()
             .iter()
             .find(|((h, _), tab)| h == host && tab.project == project)
-            .map(|(_, tab)| tab.surface.clone())
+            .map(|(_, tab)| tab.screen.clone())
     }
 
-    pub fn session_surface(&self, host: &str, session: &str) -> Option<String> {
-        self.host_tab_surfaces
+    pub fn session_screen(&self, host: &str, session: &str) -> Option<String> {
+        self.host_tab_screens
             .lock_or_recover()
             .get(&(host.to_string(), session.to_string()))
-            .map(|tab| tab.surface.clone())
+            .map(|tab| tab.screen.clone())
     }
 
     pub fn client_socket(&self, host: &str) -> Option<PathBuf> {
@@ -336,9 +336,9 @@ impl RouteBook {
         self.client_bind.lock().await
     }
 
-    /// At most `CLIENT_BUDGET` tabs or windows per host per minute: a
+    /// At most `CLIENT_BUDGET` tabs or screens per host per minute: a
     /// compromised host cannot flood this screen.
-    pub fn charge_host_window_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
+    pub fn charge_host_screen_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
         let mut budgets = self.client_budget.lock_or_recover();
         let spent = budgets.entry(host.to_string()).or_default();
         let now = std::time::Instant::now();
@@ -351,7 +351,7 @@ impl RouteBook {
         if spent.len() + cost > CLIENT_BUDGET {
             return Err(ApiError::new(
                 ErrorCode::Io,
-                format!("{host} asked for too many windows; try again in a minute"),
+                format!("{host} asked for too many screens; try again in a minute"),
             ));
         }
         spent.extend(std::iter::repeat_n(now, cost));

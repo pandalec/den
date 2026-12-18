@@ -3,9 +3,9 @@
 use crate::actor::RegistryActor;
 use crate::bus::EventBus;
 use crate::config::Config;
-use crate::coupler::Coupler;
 use crate::hosts::Hosts;
-use crate::registry::WindowId;
+use crate::registry::ScreenId;
+use crate::screen::Screen;
 use crate::server::{ConfigSource, Daemon, HostRegistry};
 use crate::sessions::{Sessions, ZmxSession};
 use crate::ssh::SshTransport;
@@ -142,7 +142,7 @@ impl crate::status::TailSpawner for SilentSpawner {
     }
 }
 
-pub(crate) use crate::registry::WmEvent;
+pub(crate) use crate::registry::ScreenEvent;
 pub(crate) use crate::ssh::CommandRunner;
 pub(crate) use async_trait::async_trait;
 pub(crate) use den_protocol::CaptureFormat;
@@ -191,31 +191,33 @@ impl CommandRunner for FakeRunner {
     }
 }
 
-pub(crate) struct FakeCoupler {
-    pub(crate) focused: Mutex<Vec<WindowId>>,
-    pub(crate) snap: Mutex<Vec<crate::registry::Window>>,
-    pub(crate) on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
+pub(crate) struct FakeScreen {
+    pub(crate) focused: Mutex<Vec<ScreenId>>,
+    pub(crate) snap: Mutex<Vec<crate::registry::ScreenInfo>>,
+    pub(crate) on_focus: Box<dyn Fn(ScreenId) + Send + Sync>,
 }
 
 #[async_trait]
-impl Coupler for FakeCoupler {
+impl Screen for FakeScreen {
     fn backend(&self) -> &'static str {
         "fake"
     }
-    async fn snapshot(&self) -> Result<Vec<crate::registry::Window>, crate::coupler::CouplerError> {
+    async fn snapshot(
+        &self,
+    ) -> Result<Vec<crate::registry::ScreenInfo>, crate::screen::ScreenError> {
         Ok(self.snap.lock().unwrap().clone())
     }
-    async fn focus(&self, id: WindowId) -> Result<(), crate::coupler::CouplerError> {
+    async fn focus(&self, id: ScreenId) -> Result<(), crate::screen::ScreenError> {
         self.focused.lock().unwrap().push(id);
         (self.on_focus)(id);
         Ok(())
     }
     async fn event_loop(
         &self,
-        _tx: tokio::sync::mpsc::Sender<WmEvent>,
-    ) -> Result<(), crate::coupler::CouplerError> {
-        Err(crate::coupler::CouplerError::Unavailable(
-            "fake coupler has no event loop".into(),
+        _tx: tokio::sync::mpsc::Sender<ScreenEvent>,
+    ) -> Result<(), crate::screen::ScreenError> {
+        Err(crate::screen::ScreenError::Unavailable(
+            "fake screen has no event loop".into(),
         ))
     }
 }
@@ -225,7 +227,7 @@ pub(crate) struct FakeSessions {
     pub(crate) launches: Mutex<Vec<Vec<String>>>,
     pub(crate) launch_envs: Mutex<Vec<Vec<(String, String)>>>,
     pub(crate) kills: Mutex<Vec<String>>,
-    pub(crate) surface: Mutex<std::collections::HashMap<String, String>>,
+    pub(crate) screen: Mutex<std::collections::HashMap<String, String>>,
     pub(crate) env_var_errors: Mutex<Vec<String>>,
     /// After this many listings every client has detached (a client screen
     /// whose tabs are closing).
@@ -268,7 +270,7 @@ impl Sessions for FakeSessions {
             return Err(crate::sessions::SessionError::Run(err.into()));
         }
         if key == "GHOSTTY_SURFACE_ID" {
-            Ok(self.surface.lock().unwrap().get(session).cloned())
+            Ok(self.screen.lock().unwrap().get(session).cloned())
         } else {
             Ok(None)
         }
@@ -292,7 +294,7 @@ impl Sessions for FakeSessions {
     async fn capture(
         &self,
         _session: &str,
-        _screen: bool,
+        _visible: bool,
         _format: CaptureFormat,
     ) -> Result<String, crate::sessions::SessionError> {
         Ok("screen dump".to_string())
@@ -324,23 +326,23 @@ pub(crate) fn session(name: &str, clients: u32) -> ZmxSession {
 
 pub(crate) async fn test_daemon(
     table: Vec<ZmxSession>,
-    on_focus: Box<dyn Fn(WindowId) + Send + Sync>,
+    on_focus: Box<dyn Fn(ScreenId) + Send + Sync>,
 ) -> Arc<Daemon<FakeSessions>> {
-    let coupler = Arc::new(FakeCoupler {
+    let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
         snap: Mutex::new(vec![]),
         on_focus,
     });
-    daemon_with_coupler(table, coupler).await
+    daemon_with_screen(table, screen).await
 }
 
 pub(crate) async fn headless_daemon(table: Vec<ZmxSession>) -> Arc<Daemon<FakeSessions>> {
-    daemon_with_coupler(table, Arc::new(crate::coupler::HeadlessCoupler)).await
+    daemon_with_screen(table, Arc::new(crate::screen::HeadlessScreen)).await
 }
 
-pub(crate) async fn daemon_with_coupler(
+pub(crate) async fn daemon_with_screen(
     table: Vec<ZmxSession>,
-    coupler: Arc<dyn Coupler>,
+    screen: Arc<dyn Screen>,
 ) -> Arc<Daemon<FakeSessions>> {
     let dir = crate::testutil::unique_dir("server");
     std::fs::create_dir_all(&dir).unwrap();
@@ -349,13 +351,13 @@ pub(crate) async fn daemon_with_coupler(
     let registry = RegistryActor::start(state, EventBus::default()).await;
     let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
     Arc::new(Daemon::new(
-        coupler,
+        screen,
         Arc::new(FakeSessions {
             table: table.clone(),
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
-            surface: Mutex::new(std::collections::HashMap::new()),
+            screen: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
@@ -429,7 +431,7 @@ pub(crate) async fn remote_daemon_with_deps(
 }
 
 /// The same daemon with local sessions already in its table, for the paths
-/// that end a project on both sides.
+/// that end a workspace on both sides.
 pub(crate) async fn remote_daemon_with_sessions(
     responses: Vec<(&'static str, std::process::Output)>,
     table: Vec<ZmxSession>,
@@ -454,7 +456,7 @@ async fn remote_daemon_inner(
     });
     let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
     let daemon = Daemon::new(
-        Arc::new(FakeCoupler {
+        Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),
@@ -464,7 +466,7 @@ async fn remote_daemon_inner(
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
-            surface: Mutex::new(std::collections::HashMap::new()),
+            screen: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
@@ -580,7 +582,7 @@ impl crate::status::TailSpawner for ScriptedSpawner {
     }
 }
 
-pub(crate) fn tool_session(name: &str) -> ZmxSession {
+pub(crate) fn tab_session(name: &str) -> ZmxSession {
     let mut labels = BTreeMap::new();
     labels.insert("kind".to_string(), "tool".to_string());
     ZmxSession {
@@ -594,11 +596,11 @@ pub(crate) fn tool_session(name: &str) -> ZmxSession {
     }
 }
 
-pub(crate) fn two_autostart_tools() -> Config {
+pub(crate) fn two_autostart_tabs() -> Config {
     let mut config = Config::default();
-    config.project.autostart = ["editor", "files"]
+    config.workspace.autostart = ["editor", "files"]
         .iter()
-        .map(|name| crate::config::AutostartTool {
+        .map(|name| crate::config::AutostartTab {
             name: (*name).to_string(),
             cmd: (*name).into(),
         })
@@ -606,28 +608,28 @@ pub(crate) fn two_autostart_tools() -> Config {
     config
 }
 
-/// A tool session with `clients` open, labeled like zmx labels it.
-pub(crate) fn tool_with_clients(
+/// A tab session with `clients` open, labeled like zmx labels it.
+pub(crate) fn tab_with_clients(
     name: &str,
     project: &str,
     created: u64,
     clients: u32,
 ) -> ZmxSession {
-    let mut s = host_tool(name, project, created);
+    let mut s = host_tab(name, project, created);
     s.clients = clients;
     s
 }
 
-pub(crate) async fn tool_daemon(
+pub(crate) async fn tab_daemon(
     table: Vec<ZmxSession>,
-    surface_of: &str,
+    screen_of: &str,
 ) -> Arc<Daemon<FakeSessions>> {
-    tool_daemon_with_config(table, surface_of, Config::default()).await
+    tab_daemon_with_config(table, screen_of, Config::default()).await
 }
 
-pub(crate) async fn tool_daemon_with_config(
+pub(crate) async fn tab_daemon_with_config(
     table: Vec<ZmxSession>,
-    surface_of: &str,
+    screen_of: &str,
     config: Config,
 ) -> Arc<Daemon<FakeSessions>> {
     let dir = crate::testutil::unique_dir("tool");
@@ -636,13 +638,14 @@ pub(crate) async fn tool_daemon_with_config(
     std::fs::remove_file(&state).ok();
     let registry = RegistryActor::start(state, EventBus::default()).await;
     let registry_cb = registry.clone();
-    let coupler = Arc::new(FakeCoupler {
+    let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
         snap: Mutex::new(vec![]),
         on_focus: Box::new(move |id| {
             let reg = registry_cb.clone();
             tokio::spawn(async move {
-                reg.wm_event(WmEvent::FocusChanged { id: Some(id) }).await;
+                reg.screen_event(ScreenEvent::FocusChanged { id: Some(id) })
+                    .await;
             });
         }),
     });
@@ -651,8 +654,8 @@ pub(crate) async fn tool_daemon_with_config(
         launches: Mutex::new(vec![]),
         launch_envs: Mutex::new(vec![]),
         kills: Mutex::new(vec![]),
-        surface: Mutex::new(
-            [(surface_of.to_string(), "0x1234".to_string())]
+        screen: Mutex::new(
+            [(screen_of.to_string(), "0x1234".to_string())]
                 .into_iter()
                 .collect(),
         ),
@@ -663,10 +666,10 @@ pub(crate) async fn tool_daemon_with_config(
         gone_after_kill: Mutex::new(false),
     });
     let (host_tx, _) = watch::channel(Vec::<String>::new());
-    let dir2 = crate::testutil::unique_dir("tool-hosts");
+    let dir2 = crate::testutil::unique_dir("tab-hosts");
     std::fs::create_dir_all(&dir2).unwrap();
     Arc::new(Daemon::new(
-        coupler,
+        screen,
         sessions,
         registry,
         ConfigSource {
@@ -708,7 +711,7 @@ impl crate::status::TailSpawner for HeldSpawner {
 
 pub(crate) async fn tailed_daemon(
     table: Vec<ZmxSession>,
-    surface_of: &str,
+    screen_of: &str,
 ) -> (Arc<Daemon<FakeSessions>>, Arc<HeldSpawner>) {
     let sdir = crate::testutil::unique_dir("tail");
     std::fs::create_dir_all(&sdir).unwrap();
@@ -722,7 +725,7 @@ pub(crate) async fn tailed_daemon(
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon = Arc::new(
         Daemon::new(
-            Arc::new(FakeCoupler {
+            Arc::new(FakeScreen {
                 focused: Mutex::new(vec![]),
                 snap: Mutex::new(vec![]),
                 on_focus: Box::new(|_| {}),
@@ -732,8 +735,8 @@ pub(crate) async fn tailed_daemon(
                 launches: Mutex::new(vec![]),
                 launch_envs: Mutex::new(vec![]),
                 kills: Mutex::new(vec![]),
-                surface: Mutex::new(
-                    [(surface_of.to_string(), "0x1234".to_string())]
+                screen: Mutex::new(
+                    [(screen_of.to_string(), "0x1234".to_string())]
                         .into_iter()
                         .collect(),
                 ),
@@ -803,7 +806,7 @@ impl Sessions for HungListSessions {
     async fn capture(
         &self,
         _session: &str,
-        _screen: bool,
+        _visible: bool,
         _format: den_protocol::CaptureFormat,
     ) -> Result<String, crate::sessions::SessionError> {
         Ok(String::new())
@@ -843,7 +846,7 @@ pub(crate) fn host_session(name: &str, created: u64, clients: u32) -> ZmxSession
     s
 }
 
-pub(crate) fn host_tool(name: &str, project: &str, created: u64) -> ZmxSession {
+pub(crate) fn host_tab(name: &str, project: &str, created: u64) -> ZmxSession {
     let mut s = host_session(name, created, 0);
     s.labels.insert("kind".to_string(), "tool".to_string());
     s.labels.insert("project".to_string(), project.to_string());
@@ -890,11 +893,11 @@ pub(crate) fn icon_config() -> Config {
 pub(crate) struct FakeWrapper(std::process::Child);
 
 impl FakeWrapper {
-    pub(crate) fn start(host: &str, session: &str, surface: &str) -> Self {
+    pub(crate) fn start(host: &str, session: &str, screen: &str) -> Self {
         Self(
             std::process::Command::new("yes")
                 .args(["remote-attach", host, session])
-                .env("GHOSTTY_SURFACE_ID", surface)
+                .env("GHOSTTY_SURFACE_ID", screen)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -947,7 +950,7 @@ pub(crate) async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) 
     fake_route_saying(name, "{\"ok\":{}}").await
 }
 
-pub(crate) async fn routed_tool_request(
+pub(crate) async fn routed_tab_request(
     daemon: &Daemon<FakeSessions>,
     from: &str,
     project: &str,
@@ -956,10 +959,10 @@ pub(crate) async fn routed_tool_request(
         daemon,
         Request::Routed {
             from: from.to_string(),
-            request: Box::new(Request::Tool {
+            request: Box::new(Request::Tab {
                 name: "lazygit".to_string(),
                 dir: Some("/home/p/x".to_string()),
-                project: Some(project.to_string()),
+                workspace: Some(project.to_string()),
                 argv: vec![],
                 env: vec![],
             }),
@@ -1105,7 +1108,7 @@ pub(crate) fn mask_value(text: &mut String, key: &str, mark: &str) {
 
 pub(crate) const SESSION_HASH_MARK: &str = "HASH";
 
-/// A project name is `<8 hex>-<slug>` and the hash takes `$HOME` and the
+/// A workspace name is `<8 hex>-<slug>` and the hash takes `$HOME` and the
 /// machine key in, so the golden can only carry the marker.
 pub(crate) fn mask_session_hash(text: &mut String, key: &str, suffix: &str) {
     let needle = format!("\"{key}\": \"");
@@ -1247,7 +1250,7 @@ open-remote-ssh
 ssh-plain-new
 {
   "existing": false,
-  "hint": "no den on testhost: `den host add testhost` installs it. This shell is a plain ssh, wrapped in zmx so it survives the window",
+  "hint": "no den on testhost: `den host add testhost` installs it. This shell is a plain ssh, wrapped in zmx so it survives the screen",
   "session": "ssh-testhost"
 }
 remote-argv
@@ -1326,6 +1329,7 @@ attach-session
     "argv": [],
     "env": [
       "DEN_SESSION=abcd1234-den:yazi",
+      "DEN_WORKSPACE=abcd1234-den",
       "DEN_PROJECT=abcd1234-den",
       "DEN_KIND=tool",
       "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
@@ -1353,7 +1357,7 @@ ssh-attach-existing
     "session": "ssh-otherhost"
   },
   "existing": true,
-  "hint": "otherhost is not registered: a plain `ssh` inside a zmx session, so it survives the window. `den host add otherhost` adds projects and tabs on this screen; `den open otherhost:<path>` mounts files instead",
+  "hint": "otherhost is not registered: a plain `ssh` inside a zmx session, so it survives the screen. `den host add otherhost` adds workspaces and tabs on this screen; `den open otherhost:<path>` mounts files instead",
   "session": "ssh-otherhost"
 }
 ssh-attach-new
@@ -1376,7 +1380,7 @@ ssh-attach-new
     "session": "ssh-freshhost"
   },
   "existing": false,
-  "hint": "freshhost is not registered: a plain `ssh` inside a zmx session, so it survives the window. `den host add freshhost` adds projects and tabs on this screen; `den open freshhost:<path>` mounts files instead",
+  "hint": "freshhost is not registered: a plain `ssh` inside a zmx session, so it survives the screen. `den host add freshhost` adds workspaces and tabs on this screen; `den open freshhost:<path>` mounts files instead",
   "session": "ssh-freshhost"
 }
 ssh-den-mode

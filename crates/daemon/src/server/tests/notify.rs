@@ -85,12 +85,12 @@ async fn an_empty_notification_is_refused() {
     assert!(reply.is_err(), "a body of control characters is no body");
 }
 
-/// A tool on the host asking for attention reaches the screen that draws its
+/// A tab on the host asking for attention reaches the screen that draws its
 /// session, in the shape the client understands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_of_a_viewed_session_reaches_the_screen_that_draws_it() {
     let tool = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
         "abcd1234-den",
     )
@@ -121,7 +121,7 @@ async fn a_notification_of_a_viewed_session_reaches_the_screen_that_draws_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_nobody_draws_is_dropped_quietly() {
     let tool = "abcd1234-den:vibe";
-    let daemon = tool_daemon(
+    let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
         "abcd1234-den",
     )

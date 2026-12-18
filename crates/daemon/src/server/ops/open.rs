@@ -1,4 +1,4 @@
-//! `den open`: put a project on screen, here or on the host that has it.
+//! `den open`: put a workspace on screen, here or on the host that has it.
 
 use super::super::resolve::RemoteDir;
 use super::super::support::local_dir;
@@ -31,8 +31,8 @@ pub(super) async fn run<S: Sessions + 'static>(
     }
 }
 
-/// A directory on a host: mount it, reuse the project that is there, or open a
-/// window that draws it.
+/// A directory on a host: mount it, reuse the workspace that is there, or open a
+/// screen that draws it.
 async fn open_on_host<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     remote: RemoteDir,
@@ -72,7 +72,7 @@ async fn open_on_host<S: Sessions + 'static>(
         session: name.clone(),
     };
     if reopen {
-        // The other mode's project is the same work by another path: end it and
+        // The other mode's workspace is the same work by another path: end it and
         // take its mirror away, or the restore pass brings that mode back. The
         // reuse below is skipped under `--reopen`: the host's table may still
         // list the session that was just ended, and answering "already open"
@@ -105,7 +105,7 @@ async fn open_on_host<S: Sessions + 'static>(
 }
 
 /// A directory here: attach it in the caller's terminal, focus what is there,
-/// or open the project (and its autostart tab).
+/// or open the workspace (and its autostart tab).
 async fn open_here<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     dir: String,
@@ -116,10 +116,10 @@ async fn open_here<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     let path = local_dir(&dir)?;
     let name = naming::project_name(&path);
-    if daemon.takes_back(&name, ownership).await {
-        daemon.take_back(&name).await;
+    if daemon.claims_back(&name, ownership).await {
+        daemon.claim_back(&name).await;
     }
-    let alive = daemon.window_alive(&name).await;
+    let alive = daemon.screen_alive(&name).await;
     if alive == Some(true) {
         daemon.focus_or_reopen(&Target::local(name.clone())).await?;
         return Ok(Reply::ok(SessionOpened::new(&name, true)));
@@ -145,7 +145,7 @@ async fn open_here<S: Sessions + 'static>(
             .file_name()
             .map(|d| d.to_string_lossy().to_string())
             .unwrap_or_else(|| name.clone());
-        let env = env_for(&name, Some(&name), SessionKind::Project);
+        let env = env_for(&name, Some(&name), SessionKind::Workspace);
         daemon
             .launch_session(
                 &name,
@@ -166,8 +166,8 @@ async fn open_here<S: Sessions + 'static>(
     Ok(Reply::ok(SessionOpened::new(&name, existing)))
 }
 
-/// The tab the caller's own terminal becomes: the project's first member, its
-/// autostart tool, or the project itself, with the title dend finds it by.
+/// The tab the caller's own terminal becomes: the workspace's first member,
+/// its autostart tab, or the workspace itself, with the title dend finds it by.
 async fn attach_first_member<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     path: &Path,
@@ -183,13 +183,11 @@ async fn attach_first_member<S: Sessions + 'static>(
     let hash = naming::dir_hash(path);
     let (session, labels, argv) = match members.first() {
         Some(first) => {
-            let argv = first
-                .labels
-                .get("tool")
+            let argv = naming::label_tab(&first.labels)
                 .map(|t| Daemon::<S>::tool_argv(t))
                 .unwrap_or_default();
             let mut labels = vec!["kind=project".to_string()];
-            if let Some(tool) = first.labels.get("tool") {
+            if let Some(tool) = naming::label_tab(&first.labels) {
                 labels = vec![
                     "kind=tool".to_string(),
                     format!("tool={}", naming::slug(tool)),
@@ -198,7 +196,7 @@ async fn attach_first_member<S: Sessions + 'static>(
             }
             (first.name.to_string(), labels, argv)
         }
-        None => match daemon.config().project.autostart.first() {
+        None => match daemon.config().workspace.autostart.first() {
             Some(tool) => (
                 naming::tool_name(name, &tool.name),
                 vec![
@@ -213,14 +211,12 @@ async fn attach_first_member<S: Sessions + 'static>(
     };
     let token = daemon.registry.launch(name).await?;
     let icon = match members.first() {
-        Some(first) => first
-            .labels
-            .get("tool")
-            .cloned()
+        Some(first) => naming::label_tab(&first.labels)
+            .map(str::to_string)
             .or_else(|| naming::program_of(&first.cmd)),
         None => daemon
             .config()
-            .project
+            .workspace
             .autostart
             .first()
             .map(|t| t.name.to_string()),
@@ -241,7 +237,7 @@ async fn attach_first_member<S: Sessions + 'static>(
         attach: AttachSpec {
             session,
             dir: Some(dir),
-            labels,
+            labels: naming::both_label_spellings_str(&labels),
             argv,
             env: None,
             title: Some(title),

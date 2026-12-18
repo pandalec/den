@@ -1,5 +1,5 @@
 //! The machine's clipboard, as far as den needs it: images, both ways.
-//! ssh has no clipboard channel, so a tool that runs on a host cannot see the
+//! ssh has no clipboard channel, so a tab that runs on a host cannot see the
 //! image the user copied on the client. den bridges the two clipboards over
 //! the tab's own connection instead: each side reads its own clipboard and
 //! writes what the other sent. Only `image/*` types cross (text already

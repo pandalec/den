@@ -2,8 +2,8 @@
 
 use super::super::*;
 
-/// Every session den knows, local and per host, plus the projects that exist
-/// only through their tool tabs.
+/// Every session den knows, local and per host, plus the workspaces that
+/// exist only through their tabs' labels.
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     kind: Option<String>,
@@ -26,8 +26,8 @@ pub(super) async fn run<S: Sessions + 'static>(
     let filtered: Vec<SessionInfo> = daemon
         .table
         .with(|table| {
-            // A project is attached when any of its tabs is, here or on a
-            // host: its own session has no client while only a tool tab is on
+            // A workspace is attached when any of its tabs is, here or on a
+            // host: its own session has no client while only a tab is on
             // screen, and a client reads that as "detached".
             let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
                 .iter()
@@ -45,7 +45,7 @@ pub(super) async fn run<S: Sessions + 'static>(
                 if host_key.is_none() {
                     info.viewed_from = viewed_from.get(&session.name).cloned();
                 }
-                if info.kind == SessionKind::Project
+                if info.kind == SessionKind::Workspace
                     && attached_projects.contains(&(host_key, info.name.clone()))
                 {
                     info.attached = true;
@@ -54,7 +54,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             }
             let mut seen_projects: std::collections::HashSet<(Option<&str>, &str)> = infos
                 .iter()
-                .filter(|i| i.kind == SessionKind::Project)
+                .filter(|i| i.kind == SessionKind::Workspace)
                 .map(|i| (i.host.as_deref(), i.name.as_str()))
                 .collect();
             let tool_projects = tool_only_projects(table);
@@ -83,22 +83,22 @@ pub(super) async fn run<S: Sessions + 'static>(
     ))
 }
 
-/// The projects that exist only as the `project` label of tool tabs.
+/// The workspaces that exist only as the workspace label of tab sessions.
 fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
     let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
-        if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tool
-            && let Some(project) = s.labels.get("project")
-            && !tool_projects.contains(&(host_key, project.as_str()))
+        if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab
+            && let Some(project) = naming::label_workspace(&s.labels)
+            && !tool_projects.contains(&(host_key, project))
         {
-            tool_projects.push((host_key, project.as_str()));
+            tool_projects.push((host_key, project));
         }
     }
     tool_projects
 }
 
-/// The age of each of those projects: the oldest member's, from any host (a
-/// project opened here and on a host shares the name).
+/// The age of each of those workspaces: the oldest member's, from any host
+/// (a workspace opened here and on a host shares the name).
 fn oldest_member<'a>(
     table: &'a Tables,
     tool_projects: &[(Option<&'a str>, &'a str)],
@@ -110,7 +110,7 @@ fn oldest_member<'a>(
         for (_, s) in table.iter() {
             let mut candidates: Vec<&str> = vec![s.name.as_str()];
             candidates.extend(s.name.match_indices(':').map(|(i, _)| &s.name[..i]));
-            candidates.extend(s.labels.get("project").map(String::as_str));
+            candidates.extend(naming::label_workspace(&s.labels));
             for candidate in candidates {
                 if wanted.contains(candidate) {
                     let created = oldest.entry(candidate).or_insert(u64::MAX);
@@ -143,7 +143,7 @@ fn synthetic_projects<'a>(
         let alive = windows.get(&address).copied();
         project_infos.push(SessionInfo {
             name: project.to_string(),
-            kind: SessionKind::Project,
+            kind: SessionKind::Workspace,
             attached: attached_projects.contains(&(host_key, project.to_string())),
             viewed_from: match host_key {
                 Some(_) => None,
@@ -158,8 +158,8 @@ fn synthetic_projects<'a>(
             host: host_key.map(str::to_string),
             mode: None,
             display_name: naming::project_display(project).to_string(),
-            project: None,
-            window_alive: alive,
+            workspace: None,
+            screen_alive: alive,
             labels: BTreeMap::new(),
         });
     }

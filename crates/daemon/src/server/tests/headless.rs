@@ -19,7 +19,7 @@ fn assert_nothing_to_answer_with(error: &ApiError) {
 }
 
 #[tokio::test]
-async fn a_headless_daemon_opens_no_window_and_no_tab() {
+async fn a_headless_daemon_opens_no_screen_and_no_tab() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
@@ -43,10 +43,10 @@ async fn a_headless_daemon_opens_no_window_and_no_tab() {
     let error = drawn_nothing(
         ask(
             &daemon,
-            Request::Tool {
+            Request::Tab {
                 name: "lazygit".to_string(),
                 dir: Some("/home/p/x".to_string()),
-                project: None,
+                workspace: None,
                 argv: vec![],
                 env: vec![],
             },
@@ -90,7 +90,7 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
         Request::RemoteArgv {
             host: "testhost".to_string(),
             session: format!("{project}:lazygit"),
-            surface: Some("0x77".to_string()),
+            screen: Some("0x77".to_string()),
             pid: None,
         },
     )
@@ -114,7 +114,7 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
 }
 
 #[tokio::test]
-async fn a_headless_daemon_reports_every_window_as_unknown() {
+async fn a_headless_daemon_reports_every_screen_as_unknown() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
@@ -134,9 +134,9 @@ async fn a_headless_daemon_reports_every_window_as_unknown() {
     let infos: Vec<SessionInfo> = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(infos.len(), 2, "{value}");
     for info in &infos {
-        assert_eq!(info.window_alive, None, "{}: {info:?}", info.name);
+        assert_eq!(info.screen_alive, None, "{}: {info:?}", info.name);
         assert!(
-            !value.to_string().contains("window_alive"),
+            !value.to_string().contains("screen_alive"),
             "unknown, so the key stays out of the wire: {value}"
         );
     }

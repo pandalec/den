@@ -21,7 +21,7 @@ async fn send_and_capture_dispatch_to_remote() {
         &daemon,
         Request::Capture {
             session: "testhost/abcd1234-den".to_string(),
-            screen: true,
+            visible: true,
             format: CaptureFormat::Vt,
         },
     )
@@ -37,7 +37,7 @@ async fn config_reload_swaps_valid_config_and_keeps_it_on_errors() {
     let dir = crate::testutil::unique_dir("config-reload");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("den.toml");
-    let daemon = Arc::try_unwrap(tool_daemon(vec![], "x").await)
+    let daemon = Arc::try_unwrap(tab_daemon(vec![], "x").await)
         .ok()
         .expect("sole owner")
         .with_config_path(path.clone());
@@ -163,7 +163,7 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             "capture",
             Request::Capture {
                 session: "abcd1234-den".to_string(),
-                screen: true,
+                visible: true,
                 format: CaptureFormat::Vt,
             },
         ),
@@ -189,21 +189,21 @@ async fn every_data_bearing_reply_keeps_its_shape() {
         (
             "claim",
             Request::Claim {
-                project: "abcd1234-den".to_string(),
+                workspace: "abcd1234-den".to_string(),
             },
         ),
         (
             "kill",
             Request::Kill {
                 sessions: vec!["abcd1234-den".to_string()],
-                project: false,
+                workspace: false,
                 force: true,
             },
         ),
         (
             "restore",
             Request::Restore {
-                project: Some("abcd1234-den".to_string()),
+                workspace: Some("abcd1234-den".to_string()),
             },
         ),
         (
@@ -271,16 +271,16 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             Request::RemoteArgv {
                 host: "testhost".to_string(),
                 session: "abcd1234-den".to_string(),
-                surface: None,
+                screen: None,
                 pid: None,
             },
         ),
         (
             "open-remote-project",
-            Request::OpenRemoteProject {
+            Request::OpenRemoteWorkspace {
                 host: "testhost".to_string(),
-                project: "abcd1234-den".to_string(),
-                surface: None,
+                workspace: "abcd1234-den".to_string(),
+                screen: None,
             },
         ),
         (
@@ -302,17 +302,17 @@ async fn every_data_bearing_reply_keeps_its_shape() {
         local.push((label, ok_shape(label, &ask(&remote, request).await)));
     }
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
-    let tool = tool_daemon(vec![session(&project, 1)], &project).await;
+    let tool = tab_daemon(vec![session(&project, 1)], &project).await;
     local.push((
         "tool",
         ok_shape(
             "tool",
             &ask(
                 &tool,
-                Request::Tool {
+                Request::Tab {
                     name: "shell".to_string(),
                     dir: Some("/home/p/x".to_string()),
-                    project: None,
+                    workspace: None,
                     argv: vec![],
                     env: vec![],
                 },

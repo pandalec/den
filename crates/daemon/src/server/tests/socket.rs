@@ -55,7 +55,7 @@ async fn events_gap_on_ring_overflow_over_socket() {
     std::fs::remove_file(&state).ok();
     let registry = RegistryActor::start(state, bus.clone()).await;
     let daemon = Arc::new(Daemon::new(
-        Arc::new(FakeCoupler {
+        Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),
@@ -65,7 +65,7 @@ async fn events_gap_on_ring_overflow_over_socket() {
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
-            surface: Mutex::new(std::collections::HashMap::new()),
+            screen: Mutex::new(std::collections::HashMap::new()),
             env_var_errors: Mutex::new(vec![]),
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
@@ -153,8 +153,8 @@ async fn socket_round_trip_and_permissions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn second_daemon_refuses_takeover() {
-    let dir = crate::testutil::unique_dir("take");
+async fn second_daemon_refuses_to_claim() {
+    let dir = crate::testutil::unique_dir("claim");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("den.sock");
     std::fs::remove_file(&path).ok();
@@ -169,7 +169,7 @@ async fn second_daemon_refuses_takeover() {
         result
             .unwrap_err()
             .to_string()
-            .contains("refusing takeover")
+            .contains("refusing to claim it")
     );
     server.abort();
 }

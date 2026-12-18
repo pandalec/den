@@ -5,7 +5,7 @@ use super::*;
 
 /// A `host:path` directory as the host sees it. Together with the host
 /// user's home directory and the host's machine key, the path names the
-/// project the way the host's own dend would, so both sides agree.
+/// workspace the way the host's own dend would, so both sides agree.
 pub(super) struct RemoteDir {
     pub host: String,
     pub path: String,
@@ -33,7 +33,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             let registered = self.host_state.hosts.read().await.contains(host);
             // A mount session runs here but belongs to the host, so it is
-            // addressed like the host's own project: same name, same prefix.
+            // addressed like the host's own workspace: same name, same prefix.
             let mounted: Vec<String> = table
                 .local
                 .iter()
@@ -120,12 +120,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Err(ApiError::ambiguous(local));
         }
         let prefix = format!("{wanted}:");
-        if table.local.iter().any(|s| {
-            s.labels
-                .get("project")
-                .map(|p| p == wanted)
-                .unwrap_or(false)
-        }) || table.local.iter().any(|s| s.name.starts_with(&prefix))
+        if table
+            .local
+            .iter()
+            .any(|s| naming::label_workspace(&s.labels) == Some(wanted))
+            || table.local.iter().any(|s| s.name.starts_with(&prefix))
         {
             return Ok(Target::local(wanted.to_string()));
         }
@@ -150,9 +149,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The root of a project that exists on `host` only through its tool
+    /// The root of a workspace that exists on `host` only through its tab
     /// sessions: there is no session named after it to resolve, but the
-    /// project is what its tools belong to.
+    /// workspace is what its tabs belong to.
     pub(super) async fn tools_only_project(&self, wanted: &str) -> Option<Target> {
         let (host, project) = wanted.split_once('/')?;
         if project.is_empty()
@@ -170,7 +169,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .host_table(host)?
                     .iter()
                     .any(|s| {
-                        s.labels.get("project").map(String::as_str) == Some(project)
+                        naming::label_workspace(&s.labels) == Some(project)
                             || s.name.starts_with(&prefix)
                     })
                     .then(|| Target {
@@ -224,9 +223,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// A caller-named project (its `DEN_PROJECT`) is a routing hint, not
-    /// authority: it must be one plain session name of a project that has
-    /// sessions here. Anything else fails closed; a project is never
+    /// A caller-named workspace (its `DEN_WORKSPACE`) is a routing hint, not
+    /// authority: it must be one plain session name of a workspace that has
+    /// sessions here. Anything else fails closed; a workspace is never
     /// created from it.
     pub(super) async fn known_project(&self, project: &str) -> Result<String, ApiError> {
         if den_protocol::zmx::session_socket(project).is_none()
@@ -235,19 +234,19 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             return Err(ApiError::new(
                 ErrorCode::InvalidArgument,
-                format!("invalid project name {project:?}"),
+                format!("invalid workspace name {project:?}"),
             ));
         }
         let has_members =
             |table: &Tables| table.local.iter().any(|s| naming::is_member(s, project));
         if !self.table.with(has_members).await {
             if let Err(err) = self.refresh_local().await {
-                tracing::warn!("project existence refresh failed: {err}");
+                tracing::warn!("workspace existence refresh failed: {err}");
             }
             if !self.table.with(has_members).await {
                 return Err(ApiError::new(
                     ErrorCode::NotFound,
-                    format!("project {project} has no sessions - den open first"),
+                    format!("workspace {project} has no sessions - den open first"),
                 ));
             }
         }

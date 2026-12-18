@@ -1,5 +1,5 @@
 //! Automatic restores: they run on one worker, never two at a time, and a
-//! project is not restored again while its restore is in flight.
+//! workspace is not restored again while its restore is in flight.
 
 use super::*;
 use crate::sync::{self, Marked};
@@ -14,9 +14,9 @@ pub struct RestoreQueue {
     /// The worker's end, taken once by `take_worker`. Inside the unit, so a
     /// half-built `Daemon` is not a state anything else can observe.
     worker: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
-    /// Project addresses with a member restore in flight.
+    /// Workspace addresses with a member restore in flight.
     restoring: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// When a window or tab was last created, by session address.
+    /// When a screen or tab was last created, by session address.
     spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
 
@@ -33,7 +33,7 @@ impl Default for RestoreQueue {
 }
 
 impl RestoreQueue {
-    /// Queues a project for the restore worker.
+    /// Queues a workspace for the restore worker.
     pub fn queue(&self, target: Target) {
         let _ = self.tx.send(target);
     }
@@ -43,7 +43,7 @@ impl RestoreQueue {
         self.worker.lock_or_recover().take()
     }
 
-    /// Marks a project as being restored, or `None` when it already is.
+    /// Marks a workspace as being restored, or `None` when it already is.
     pub fn mark(&self, project: &str) -> Option<Marked<'_>> {
         sync::mark(&self.restoring, project)
     }
@@ -55,7 +55,7 @@ impl RestoreQueue {
             .insert(address.to_string(), std::time::Instant::now());
     }
 
-    /// Whether a window or tab for that address was created less than `ttl`
+    /// Whether a screen or tab for that address was created less than `ttl`
     /// ago.
     pub async fn spawned_within(&self, address: &str, ttl: Duration) -> bool {
         self.spawned_at

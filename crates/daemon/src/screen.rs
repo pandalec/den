@@ -1,4 +1,4 @@
-use crate::registry::{Window, WindowId, WmEvent};
+use crate::registry::{ScreenEvent, ScreenId, ScreenInfo};
 use async_trait::async_trait;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
 #[derive(Debug, thiserror::Error)]
-pub enum CouplerError {
+pub enum ScreenError {
     #[error("compositor socket unavailable: {0}")]
     Unavailable(String),
     #[error("compositor protocol error: {0}")]
@@ -16,21 +16,24 @@ pub enum CouplerError {
 }
 
 #[async_trait]
-pub trait Coupler: Send + Sync {
+pub trait Screen: Send + Sync {
     fn backend(&self) -> &'static str;
-    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError>;
-    async fn focus(&self, id: WindowId) -> Result<(), CouplerError>;
-    /// Closes a window (another screen takes its project over). Backends
+    async fn snapshot(&self) -> Result<Vec<ScreenInfo>, ScreenError>;
+    async fn focus(&self, id: ScreenId) -> Result<(), ScreenError>;
+    /// Closes a screen (another screen claimed its workspace). Backends
     /// that cannot say so.
-    async fn close(&self, _id: WindowId) -> Result<(), CouplerError> {
-        Err(CouplerError::ActionFailed(
-            "this backend cannot close windows".into(),
+    async fn close(&self, _id: ScreenId) -> Result<(), ScreenError> {
+        Err(ScreenError::ActionFailed(
+            "this backend cannot close screens".into(),
         ))
     }
-    /// Streams window events into `tx` forever, reconnecting as needed.
-    /// Every (re)connection starts with a [`WmEvent::Snapshot`], so the
+    /// Streams screen events into `tx` forever, reconnecting as needed.
+    /// Every (re)connection starts with a [`ScreenEvent::Snapshot`], so the
     /// registry reconciles in order with the events that follow.
-    async fn event_loop(&self, tx: tokio::sync::mpsc::Sender<WmEvent>) -> Result<(), CouplerError>;
+    async fn event_loop(
+        &self,
+        tx: tokio::sync::mpsc::Sender<ScreenEvent>,
+    ) -> Result<(), ScreenError>;
 }
 
 #[derive(Default)]
@@ -38,7 +41,7 @@ pub struct NiriState {
     workspaces: HashMap<u64, String>,
 }
 
-pub struct NiriCoupler {
+pub struct NiriScreen {
     socket_path: PathBuf,
 }
 
@@ -47,14 +50,14 @@ impl NiriState {
         Self::default()
     }
 
-    pub fn apply(&mut self, event: &niri_ipc::Event) -> Option<WmEvent> {
+    pub fn apply(&mut self, event: &niri_ipc::Event) -> Option<ScreenEvent> {
         match event {
             niri_ipc::Event::WindowOpenedOrChanged { window } => {
-                Some(WmEvent::Opened(self.translate(window)))
+                Some(ScreenEvent::Opened(self.translate(window)))
             }
-            niri_ipc::Event::WindowClosed { id } => Some(WmEvent::Closed(WindowId(*id))),
-            niri_ipc::Event::WindowFocusChanged { id } => Some(WmEvent::FocusChanged {
-                id: id.map(WindowId),
+            niri_ipc::Event::WindowClosed { id } => Some(ScreenEvent::Closed(ScreenId(*id))),
+            niri_ipc::Event::WindowFocusChanged { id } => Some(ScreenEvent::FocusChanged {
+                id: id.map(ScreenId),
             }),
             niri_ipc::Event::WorkspacesChanged { workspaces } => {
                 self.workspaces = workspaces
@@ -68,18 +71,18 @@ impl NiriState {
                     .collect();
                 None
             }
-            // niri sends the full window list first on every event-stream
-            // connection (never for single-window changes).
-            niri_ipc::Event::WindowsChanged { windows } => Some(WmEvent::Snapshot(
+            // niri sends the full screen list first on every event-stream
+            // connection (never for single-screen changes).
+            niri_ipc::Event::WindowsChanged { windows } => Some(ScreenEvent::Snapshot(
                 windows.iter().map(|w| self.translate(w)).collect(),
             )),
             _ => None,
         }
     }
 
-    fn translate(&self, window: &niri_ipc::Window) -> Window {
-        Window {
-            id: WindowId(window.id),
+    fn translate(&self, window: &niri_ipc::Window) -> ScreenInfo {
+        ScreenInfo {
+            id: ScreenId(window.id),
             title: window.title.clone().unwrap_or_default(),
             app_id: window.app_id.clone(),
             workspace: window
@@ -100,55 +103,56 @@ fn next_backoff(delay: std::time::Duration) -> std::time::Duration {
     (delay * 2).min(RECONNECT_MAX)
 }
 
-pub struct HeadlessCoupler;
+pub struct HeadlessScreen;
 
-impl HeadlessCoupler {
-    pub const NO_WINDOWS: &'static str =
-        "this host has no compositor: there is no window to focus or close";
+impl HeadlessScreen {
+    pub const NO_SCREENS: &'static str =
+        "this host has no compositor: there is no screen to focus or close";
 }
 
 #[async_trait]
-impl Coupler for HeadlessCoupler {
+impl Screen for HeadlessScreen {
     fn backend(&self) -> &'static str {
         "none"
     }
 
-    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
+    async fn snapshot(&self) -> Result<Vec<ScreenInfo>, ScreenError> {
         Ok(Vec::new())
     }
 
-    async fn focus(&self, _id: WindowId) -> Result<(), CouplerError> {
-        Err(CouplerError::ActionFailed(Self::NO_WINDOWS.into()))
+    async fn focus(&self, _id: ScreenId) -> Result<(), ScreenError> {
+        Err(ScreenError::ActionFailed(Self::NO_SCREENS.into()))
     }
 
-    async fn close(&self, _id: WindowId) -> Result<(), CouplerError> {
-        Err(CouplerError::ActionFailed(Self::NO_WINDOWS.into()))
+    async fn close(&self, _id: ScreenId) -> Result<(), ScreenError> {
+        Err(ScreenError::ActionFailed(Self::NO_SCREENS.into()))
     }
 
     async fn event_loop(
         &self,
-        _tx: tokio::sync::mpsc::Sender<WmEvent>,
-    ) -> Result<(), CouplerError> {
+        _tx: tokio::sync::mpsc::Sender<ScreenEvent>,
+    ) -> Result<(), ScreenError> {
         std::future::pending::<()>().await;
         Ok(())
     }
 }
 
-/// The coupler for the configured `[wm] backend`. `auto` takes the compositor
-/// this session runs under and falls back to `none`, which draws nothing.
-pub fn for_backend(backend: crate::config::Backend) -> Result<Arc<dyn Coupler>, CouplerError> {
+/// The screen backend for the configured `[wm] backend`. `auto` takes the
+/// compositor this session runs under and falls back to `none`, which draws
+/// nothing.
+pub fn for_backend(backend: crate::config::Backend) -> Result<Arc<dyn Screen>, ScreenError> {
     for_backend_with(backend, std::env::var_os("NIRI_SOCKET"))
 }
 
 fn for_backend_with(
     backend: crate::config::Backend,
     niri_socket: Option<std::ffi::OsString>,
-) -> Result<Arc<dyn Coupler>, CouplerError> {
+) -> Result<Arc<dyn Screen>, ScreenError> {
     use crate::config::Backend;
     match (backend, niri_socket) {
-        (Backend::None, _) => Ok(Arc::new(HeadlessCoupler)),
-        (Backend::Niri | Backend::Auto, Some(socket)) => Ok(Arc::new(NiriCoupler::new(socket))),
-        (Backend::Niri, None) => Err(CouplerError::Unavailable(
+        (Backend::None, _) => Ok(Arc::new(HeadlessScreen)),
+        (Backend::Niri | Backend::Auto, Some(socket)) => Ok(Arc::new(NiriScreen::new(socket))),
+        (Backend::Niri, None) => Err(ScreenError::Unavailable(
             "wm.backend = \"niri\" but NIRI_SOCKET is not set (is dend running inside the niri session?)"
                 .into(),
         )),
@@ -157,15 +161,15 @@ fn for_backend_with(
                 "no NIRI_SOCKET: wm.backend = \"auto\" falls back to \"none\"; this host draws nothing \
                  and its sessions are shown on the screens that ask for them"
             );
-            Ok(Arc::new(HeadlessCoupler))
+            Ok(Arc::new(HeadlessScreen))
         }
     }
 }
 
-impl NiriCoupler {
-    pub fn from_env() -> Result<Self, CouplerError> {
+impl NiriScreen {
+    pub fn from_env() -> Result<Self, ScreenError> {
         let path = std::env::var_os("NIRI_SOCKET")
-            .ok_or_else(|| CouplerError::Unavailable("NIRI_SOCKET is not set".into()))?;
+            .ok_or_else(|| ScreenError::Unavailable("NIRI_SOCKET is not set".into()))?;
         Ok(Self::new(path))
     }
 
@@ -175,14 +179,11 @@ impl NiriCoupler {
         }
     }
 
-    async fn request(
-        &self,
-        request: niri_ipc::Request,
-    ) -> Result<niri_ipc::Response, CouplerError> {
+    async fn request(&self, request: niri_ipc::Request) -> Result<niri_ipc::Response, ScreenError> {
         tokio::time::timeout(REQUEST_TIMEOUT, self.request_unbounded(request))
             .await
             .map_err(|_| {
-                CouplerError::Unavailable(format!(
+                ScreenError::Unavailable(format!(
                     "niri did not answer within {}s",
                     REQUEST_TIMEOUT.as_secs()
                 ))
@@ -192,28 +193,28 @@ impl NiriCoupler {
     async fn request_unbounded(
         &self,
         request: niri_ipc::Request,
-    ) -> Result<niri_ipc::Response, CouplerError> {
+    ) -> Result<niri_ipc::Response, ScreenError> {
         let mut stream = tokio::net::UnixStream::connect(&self.socket_path)
             .await
-            .map_err(|e| CouplerError::Unavailable(e.to_string()))?;
+            .map_err(|e| ScreenError::Unavailable(e.to_string()))?;
         let mut buf = serde_json::to_string(&request).expect("request serializes");
         buf.push('\n');
         stream
             .write_all(buf.as_bytes())
             .await
-            .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+            .map_err(|e| ScreenError::Protocol(e.to_string()))?;
         let mut lines = tokio::io::BufReader::new(stream).lines();
         let line = lines
             .next_line()
             .await
-            .map_err(|e| CouplerError::Protocol(e.to_string()))?
-            .ok_or_else(|| CouplerError::Protocol("niri closed without a reply".into()))?;
+            .map_err(|e| ScreenError::Protocol(e.to_string()))?
+            .ok_or_else(|| ScreenError::Protocol("niri closed without a reply".into()))?;
         let reply: niri_ipc::Reply =
-            serde_json::from_str(&line).map_err(|e| CouplerError::Protocol(e.to_string()))?;
-        reply.map_err(CouplerError::ActionFailed)
+            serde_json::from_str(&line).map_err(|e| ScreenError::Protocol(e.to_string()))?;
+        reply.map_err(ScreenError::ActionFailed)
     }
 
-    pub async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
+    pub async fn snapshot(&self) -> Result<Vec<ScreenInfo>, ScreenError> {
         // Independent requests: one round of latency, not two.
         let (windows_reply, workspaces_reply) = tokio::try_join!(
             self.request(niri_ipc::Request::Windows),
@@ -222,7 +223,7 @@ impl NiriCoupler {
         let windows = match windows_reply {
             niri_ipc::Response::Windows(windows) => windows,
             other => {
-                return Err(CouplerError::Protocol(format!(
+                return Err(ScreenError::Protocol(format!(
                     "unexpected reply to Windows: {other:?}"
                 )));
             }
@@ -233,15 +234,15 @@ impl NiriCoupler {
                 .map(|w| (w.id, w.name.unwrap_or_else(|| format!("WS{}", w.idx))))
                 .collect::<HashMap<_, _>>(),
             other => {
-                return Err(CouplerError::Protocol(format!(
+                return Err(ScreenError::Protocol(format!(
                     "unexpected reply to Workspaces: {other:?}"
                 )));
             }
         };
         Ok(windows
             .iter()
-            .map(|w| Window {
-                id: WindowId(w.id),
+            .map(|w| ScreenInfo {
+                id: ScreenId(w.id),
                 title: w.title.clone().unwrap_or_default(),
                 app_id: w.app_id.clone(),
                 workspace: w
@@ -252,7 +253,7 @@ impl NiriCoupler {
             .collect())
     }
 
-    pub async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {
+    pub async fn focus(&self, id: ScreenId) -> Result<(), ScreenError> {
         match self
             .request(niri_ipc::Request::Action(niri_ipc::Action::FocusWindow {
                 id: id.0,
@@ -260,13 +261,13 @@ impl NiriCoupler {
             .await?
         {
             niri_ipc::Response::Handled => Ok(()),
-            other => Err(CouplerError::Protocol(format!(
+            other => Err(ScreenError::Protocol(format!(
                 "unexpected reply to FocusWindow: {other:?}"
             ))),
         }
     }
 
-    pub async fn close(&self, id: WindowId) -> Result<(), CouplerError> {
+    pub async fn close(&self, id: ScreenId) -> Result<(), ScreenError> {
         match self
             .request(niri_ipc::Request::Action(niri_ipc::Action::CloseWindow {
                 id: Some(id.0),
@@ -274,7 +275,7 @@ impl NiriCoupler {
             .await?
         {
             niri_ipc::Response::Handled => Ok(()),
-            other => Err(CouplerError::Protocol(format!(
+            other => Err(ScreenError::Protocol(format!(
                 "unexpected reply to CloseWindow: {other:?}"
             ))),
         }
@@ -282,8 +283,8 @@ impl NiriCoupler {
 
     pub async fn event_loop(
         &self,
-        tx: tokio::sync::mpsc::Sender<WmEvent>,
-    ) -> Result<(), CouplerError> {
+        tx: tokio::sync::mpsc::Sender<ScreenEvent>,
+    ) -> Result<(), ScreenError> {
         let mut delay = RECONNECT_MIN;
         let mut failures = 0u32;
         loop {
@@ -312,12 +313,12 @@ impl NiriCoupler {
 
     async fn run_stream(
         &self,
-        tx: &tokio::sync::mpsc::Sender<WmEvent>,
+        tx: &tokio::sync::mpsc::Sender<ScreenEvent>,
         connected: &mut bool,
-    ) -> Result<(), CouplerError> {
+    ) -> Result<(), ScreenError> {
         let stream = tokio::net::UnixStream::connect(&self.socket_path)
             .await
-            .map_err(|e| CouplerError::Unavailable(e.to_string()))?;
+            .map_err(|e| ScreenError::Unavailable(e.to_string()))?;
         let (rd, mut wr) = stream.into_split();
         let mut lines = tokio::io::BufReader::new(rd).lines();
         let mut request =
@@ -325,22 +326,22 @@ impl NiriCoupler {
         request.push('\n');
         wr.write_all(request.as_bytes())
             .await
-            .map_err(|e| CouplerError::Protocol(e.to_string()))?;
+            .map_err(|e| ScreenError::Protocol(e.to_string()))?;
         let reply_line = lines
             .next_line()
             .await
-            .map_err(|e| CouplerError::Protocol(e.to_string()))?
-            .ok_or_else(|| CouplerError::Protocol("niri closed without a reply".into()))?;
+            .map_err(|e| ScreenError::Protocol(e.to_string()))?
+            .ok_or_else(|| ScreenError::Protocol("niri closed without a reply".into()))?;
         let reply: niri_ipc::Reply =
-            serde_json::from_str(&reply_line).map_err(|e| CouplerError::Protocol(e.to_string()))?;
+            serde_json::from_str(&reply_line).map_err(|e| ScreenError::Protocol(e.to_string()))?;
         match reply {
             Ok(niri_ipc::Response::Handled) => {}
             Ok(other) => {
-                return Err(CouplerError::Protocol(format!(
+                return Err(ScreenError::Protocol(format!(
                     "unexpected reply to EventStream: {other:?}"
                 )));
             }
-            Err(msg) => return Err(CouplerError::ActionFailed(msg)),
+            Err(msg) => return Err(ScreenError::ActionFailed(msg)),
         }
         *connected = true;
         tracing::info!("niri event stream connected");
@@ -349,7 +350,7 @@ impl NiriCoupler {
         while let Some(line) = lines
             .next_line()
             .await
-            .map_err(|e| CouplerError::Protocol(e.to_string()))?
+            .map_err(|e| ScreenError::Protocol(e.to_string()))?
         {
             let event: niri_ipc::Event = match serde_json::from_str(&line) {
                 Ok(event) => event,
@@ -371,10 +372,10 @@ impl NiriCoupler {
                 tracing::debug!("wm event translated: {wm_event:?}");
                 tx.send(wm_event)
                     .await
-                    .map_err(|_| CouplerError::Protocol("event channel closed".into()))?;
+                    .map_err(|_| ScreenError::Protocol("event channel closed".into()))?;
             }
         }
-        Err(CouplerError::Protocol("event stream ended".into()))
+        Err(ScreenError::Protocol("event stream ended".into()))
     }
 }
 
@@ -387,25 +388,28 @@ fn event_name(line: &str) -> String {
 }
 
 #[async_trait]
-impl Coupler for NiriCoupler {
+impl Screen for NiriScreen {
     fn backend(&self) -> &'static str {
         "niri"
     }
 
-    async fn snapshot(&self) -> Result<Vec<Window>, CouplerError> {
-        NiriCoupler::snapshot(self).await
+    async fn snapshot(&self) -> Result<Vec<ScreenInfo>, ScreenError> {
+        NiriScreen::snapshot(self).await
     }
 
-    async fn close(&self, id: WindowId) -> Result<(), CouplerError> {
-        NiriCoupler::close(self, id).await
+    async fn close(&self, id: ScreenId) -> Result<(), ScreenError> {
+        NiriScreen::close(self, id).await
     }
 
-    async fn focus(&self, id: WindowId) -> Result<(), CouplerError> {
-        NiriCoupler::focus(self, id).await
+    async fn focus(&self, id: ScreenId) -> Result<(), ScreenError> {
+        NiriScreen::focus(self, id).await
     }
 
-    async fn event_loop(&self, tx: tokio::sync::mpsc::Sender<WmEvent>) -> Result<(), CouplerError> {
-        NiriCoupler::event_loop(self, tx).await
+    async fn event_loop(
+        &self,
+        tx: tokio::sync::mpsc::Sender<ScreenEvent>,
+    ) -> Result<(), ScreenError> {
+        NiriScreen::event_loop(self, tx).await
     }
 }
 
@@ -444,8 +448,8 @@ mod tests {
             window: niri_window(7, Some("den:abcd proj"), Some(1)),
         };
         match state.apply(&event) {
-            Some(WmEvent::Opened(w)) => {
-                assert_eq!(w.id, WindowId(7));
+            Some(ScreenEvent::Opened(w)) => {
+                assert_eq!(w.id, ScreenId(7));
                 assert_eq!(w.title, "den:abcd proj");
                 assert_eq!(w.app_id.as_deref(), Some("ghostty"));
             }
@@ -458,17 +462,17 @@ mod tests {
         let mut state = NiriState::new();
         assert_eq!(
             state.apply(&Event::WindowClosed { id: 3 }),
-            Some(WmEvent::Closed(WindowId(3)))
+            Some(ScreenEvent::Closed(ScreenId(3)))
         );
         assert_eq!(
             state.apply(&Event::WindowFocusChanged { id: Some(9) }),
-            Some(WmEvent::FocusChanged {
-                id: Some(WindowId(9))
+            Some(ScreenEvent::FocusChanged {
+                id: Some(ScreenId(9))
             })
         );
         assert_eq!(
             state.apply(&Event::WindowFocusChanged { id: None }),
-            Some(WmEvent::FocusChanged { id: None })
+            Some(ScreenEvent::FocusChanged { id: None })
         );
     }
 
@@ -483,17 +487,17 @@ mod tests {
     }
 
     #[test]
-    fn full_window_list_becomes_a_snapshot() {
+    fn full_screen_list_becomes_a_snapshot() {
         let mut state = NiriState::new();
         let mut focused = niri_window(9, Some("focused one"), None);
         focused.is_focused = true;
         let windows = vec![niri_window(1, Some("a"), None), focused];
-        let Some(WmEvent::Snapshot(snapshot)) = state.apply(&Event::WindowsChanged { windows })
+        let Some(ScreenEvent::Snapshot(snapshot)) = state.apply(&Event::WindowsChanged { windows })
         else {
             panic!("expected a snapshot");
         };
         assert_eq!(snapshot.len(), 2);
-        assert_eq!(snapshot[1].id, WindowId(9));
+        assert_eq!(snapshot[1].id, ScreenId(9));
         assert!(snapshot[1].focused);
         assert_eq!(snapshot[0].title, "a");
     }
@@ -521,7 +525,7 @@ mod tests {
             window: niri_window(4, Some("x"), Some(2)),
         };
         match state.apply(&event) {
-            Some(WmEvent::Opened(w)) => assert_eq!(w.workspace.as_deref(), Some("main")),
+            Some(ScreenEvent::Opened(w)) => assert_eq!(w.workspace.as_deref(), Some("main")),
             other => panic!("expected Opened, got {other:?}"),
         }
     }
@@ -592,10 +596,10 @@ mod tests {
             niri_window(2, Some("b"), None),
         ];
         let task = tokio::spawn(fake_niri(listener, 2, windows, vec![]));
-        let coupler = NiriCoupler::new(&path);
-        let snapshot = coupler.snapshot().await.unwrap();
+        let screen = NiriScreen::new(&path);
+        let snapshot = screen.snapshot().await.unwrap();
         assert_eq!(snapshot.len(), 2);
-        assert_eq!(snapshot[0].id, WindowId(1));
+        assert_eq!(snapshot[0].id, ScreenId(1));
         assert_eq!(snapshot[1].title, "b");
         task.await.unwrap();
     }
@@ -608,8 +612,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let listener = UnixListener::bind(&path).unwrap();
         let task = tokio::spawn(fake_niri(listener, 1, vec![], vec![]));
-        let coupler = NiriCoupler::new(&path);
-        coupler.focus(WindowId(7)).await.unwrap();
+        let screen = NiriScreen::new(&path);
+        screen.focus(ScreenId(7)).await.unwrap();
         task.await.unwrap();
     }
 
@@ -622,7 +626,7 @@ mod tests {
 
         let listener = UnixListener::bind(&path).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        let coupler = NiriCoupler::new(&path);
+        let screen = NiriScreen::new(&path);
 
         let server = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
@@ -656,12 +660,12 @@ mod tests {
                 .unwrap();
         });
 
-        let loop_task = tokio::spawn(async move { coupler.event_loop(tx).await });
+        let loop_task = tokio::spawn(async move { screen.event_loop(tx).await });
 
         let first = rx.recv().await.unwrap();
-        assert!(matches!(first, WmEvent::Opened(ref w) if w.title == "first"));
+        assert!(matches!(first, ScreenEvent::Opened(ref w) if w.title == "first"));
         let second = rx.recv().await.unwrap();
-        assert_eq!(second, WmEvent::Closed(WindowId(1)), "stream resumed");
+        assert_eq!(second, ScreenEvent::Closed(ScreenId(1)), "stream resumed");
         loop_task.abort();
         server.await.unwrap();
     }
@@ -696,40 +700,40 @@ mod tests {
             // reconnect.
             let _ = lines.next_line().await;
         });
-        let coupler = NiriCoupler::new(&path);
+        let screen = NiriScreen::new(&path);
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
-        let loop_task = tokio::spawn(async move { coupler.event_loop(tx).await });
-        assert_eq!(rx.recv().await.unwrap(), WmEvent::Closed(WindowId(4)));
+        let loop_task = tokio::spawn(async move { screen.event_loop(tx).await });
+        assert_eq!(rx.recv().await.unwrap(), ScreenEvent::Closed(ScreenId(4)));
         loop_task.abort();
         server.abort();
     }
 
     #[tokio::test]
     async fn missing_socket_is_typed_unavailable() {
-        let coupler = NiriCoupler::new("/nonexistent/den-test-missing.sock");
-        let err = coupler.snapshot().await.unwrap_err();
-        assert!(matches!(err, CouplerError::Unavailable(_)));
+        let screen = NiriScreen::new("/nonexistent/den-test-missing.sock");
+        let err = screen.snapshot().await.unwrap_err();
+        assert!(matches!(err, ScreenError::Unavailable(_)));
     }
 
     #[tokio::test]
-    async fn headless_coupler_has_no_windows_and_never_ends() {
-        let coupler = HeadlessCoupler;
-        assert_eq!(coupler.backend(), "none");
-        assert_eq!(coupler.snapshot().await.unwrap(), Vec::new());
-        let refused = coupler.focus(WindowId(1)).await.unwrap_err();
+    async fn headless_screen_has_no_screens_and_never_ends() {
+        let screen = HeadlessScreen;
+        assert_eq!(screen.backend(), "none");
+        assert_eq!(screen.snapshot().await.unwrap(), Vec::new());
+        let refused = screen.focus(ScreenId(1)).await.unwrap_err();
         assert_eq!(
             refused.to_string(),
-            format!("compositor action failed: {}", HeadlessCoupler::NO_WINDOWS)
+            format!("compositor action failed: {}", HeadlessScreen::NO_SCREENS)
         );
-        let refused = coupler.close(WindowId(1)).await.unwrap_err();
+        let refused = screen.close(ScreenId(1)).await.unwrap_err();
         assert_eq!(
             refused.to_string(),
-            format!("compositor action failed: {}", HeadlessCoupler::NO_WINDOWS)
+            format!("compositor action failed: {}", HeadlessScreen::NO_SCREENS)
         );
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         let pending = tokio::time::timeout(
             std::time::Duration::from_millis(50),
-            HeadlessCoupler.event_loop(tx),
+            HeadlessScreen.event_loop(tx),
         )
         .await;
         assert!(pending.is_err(), "the event loop must never finish");
@@ -758,6 +762,6 @@ mod tests {
         let Err(err) = for_backend_with(crate::config::Backend::Niri, None) else {
             panic!("explicit niri without a socket must fail");
         };
-        assert!(matches!(err, CouplerError::Unavailable(_)), "{err:?}");
+        assert!(matches!(err, ScreenError::Unavailable(_)), "{err:?}");
     }
 }
