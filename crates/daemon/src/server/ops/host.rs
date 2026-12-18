@@ -17,6 +17,10 @@ pub(super) async fn add<S: Sessions + 'static>(
         .remotes
         .provision(&user_at_host, fingerprint.as_deref(), zmx.as_deref())
         .await?;
+    daemon.journal_append(
+        "host_add_installed",
+        host_install_payload(&user_at_host, &info.items, "host-add"),
+    );
     let mut hosts = daemon.host_state.hosts.write().await;
     let file = &daemon.host_state.hosts_file;
     // The file is the source of truth: re-read it so edits made
@@ -84,6 +88,7 @@ pub(super) async fn remove<S: Sessions + 'static>(
             )),
         }
     }
+    import_host_installs(daemon, &user_at_host, &undo.manifest).await;
     let unregistered = deregister(daemon, &user_at_host).await?;
     if unregistered {
         daemon.unbind_client_socket(&user_at_host).await;
@@ -157,6 +162,11 @@ pub(super) async fn status<S: Sessions + 'static>(
                 format!("{user_at_host} does not answer over ssh: {}", e.message()),
             )
         })?;
+    let manifest_item = if registered {
+        manifest_drift_item(daemon, &user_at_host, facts.manifest.as_deref()).await
+    } else {
+        None
+    };
     let local_version = env!("CARGO_PKG_VERSION");
     let mut items = Vec::new();
     items.push(binary_item(
@@ -252,6 +262,9 @@ pub(super) async fn status<S: Sessions + 'static>(
             _ => None,
         },
     });
+    if let Some(item) = manifest_item {
+        items.push(item);
+    }
     let drift = items.iter().filter(|item| item.drift.is_some()).count();
     Ok(Reply::ok(HostStatusReply {
         host: user_at_host,
@@ -288,5 +301,85 @@ fn binary_item(
         present: if present { "installed" } else { "missing" }.to_string(),
         version: reported,
         drift,
+    }
+}
+
+fn host_install_payload(
+    host: &str,
+    items: &[crate::ssh::ManifestEntry],
+    origin: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "host": host,
+        "items": items
+            .iter()
+            .map(crate::ssh::ManifestEntry::to_json)
+            .collect::<Vec<_>>(),
+        "origin": origin,
+    })
+}
+
+async fn import_host_installs<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    host: &str,
+    items: &[crate::ssh::ManifestEntry],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let Some(journal) = &daemon.journal else {
+        return;
+    };
+    if journal.flush().await.is_err() {
+        return;
+    }
+    let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
+        return;
+    };
+    let recorded = read.entries.iter().any(|entry| {
+        entry["type"].as_str() == Some("host_add_installed") && entry["host"].as_str() == Some(host)
+    });
+    if recorded {
+        return;
+    }
+    daemon.journal_append(
+        "host_add_installed",
+        host_install_payload(host, items, "migrated:host-add"),
+    );
+}
+
+async fn manifest_drift_item<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    host: &str,
+    observed: Option<&[String]>,
+) -> Option<HostItem> {
+    let Some(journal) = &daemon.journal else {
+        return None;
+    };
+    if journal.flush().await.is_err() {
+        return None;
+    }
+    let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
+        return None;
+    };
+    let installs = crate::ssh::replay_host_installs(&read.entries);
+    let recorded = installs.get(host);
+    let observed = observed.map(|lines| crate::ssh::parse_manifest(&lines.join("\n")));
+    match (recorded, observed) {
+        (None, Some(items)) => {
+            import_host_installs(daemon, host, &items).await;
+            None
+        }
+        (Some(recorded), Some(observed)) if recorded != &observed => Some(HostItem {
+            item: "manifest".to_string(),
+            wanted: format!("{} items recorded", recorded.len()),
+            present: format!("{} items on the host", observed.len()),
+            version: None,
+            drift: Some(format!(
+                "the journal record and the on-host manifest of {host} disagree; \
+                 `den host remove {host}` undo runs from the on-host manifest"
+            )),
+        }),
+        _ => None,
     }
 }

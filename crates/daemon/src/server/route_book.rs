@@ -49,6 +49,7 @@ impl RouteBook {
             *self.claimed.lock_or_recover() = replay_claims(&read.entries);
             *self.pending.lock_or_recover() =
                 replay_pending(&read.entries, crate::journal::now_unix_ms());
+            *self.opened.lock_or_recover() = replay_opened(&read.entries);
         }
         *self.journal.lock_or_recover() = Some(journal);
     }
@@ -316,9 +317,16 @@ impl RouteBook {
     }
 
     pub fn mark_opened(&self, host: &str, project: &str) {
-        self.opened
+        let inserted = self
+            .opened
             .lock_or_recover()
             .insert((host.to_string(), project.to_string()));
+        if inserted {
+            self.shadow(
+                "workspace_opened",
+                serde_json::json!({ "host": host, "workspace": project }),
+            );
+        }
     }
 
     pub fn is_opened(&self, host: &str, project: &str) -> bool {
@@ -328,9 +336,16 @@ impl RouteBook {
     }
 
     pub fn forget_opened(&self, host: &str, project: &str) {
-        self.opened
+        let removed = self
+            .opened
             .lock_or_recover()
             .remove(&(host.to_string(), project.to_string()));
+        if removed {
+            self.shadow(
+                "workspace_forgotten",
+                serde_json::json!({ "host": host, "workspace": project }),
+            );
+        }
     }
 
     pub fn add_tab(&self, host: &str, session: &str, tab: LocalTabScreen) {
@@ -608,6 +623,61 @@ pub fn snapshot_pending(pending: &HashMap<String, NextAttach>) -> serde_json::Va
         carried.insert(session.clone(), spec.to_json());
     }
     serde_json::Value::Object(carried)
+}
+
+pub fn folds_opened_entry(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry["type"].as_str(),
+        Some("workspace_opened" | "workspace_forgotten")
+    )
+}
+
+pub fn replay_opened(entries: &[serde_json::Value]) -> HashSet<(String, String)> {
+    let mut opened = HashSet::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("workspace_opened") => {
+                if let (Some(host), Some(workspace)) =
+                    (entry["host"].as_str(), entry["workspace"].as_str())
+                {
+                    opened.insert((host.to_string(), workspace.to_string()));
+                }
+            }
+            Some("workspace_forgotten") => {
+                if let (Some(host), Some(workspace)) =
+                    (entry["host"].as_str(), entry["workspace"].as_str())
+                {
+                    opened.remove(&(host.to_string(), workspace.to_string()));
+                }
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["opened"].as_array() {
+                    opened = carried
+                        .iter()
+                        .filter_map(|pair| {
+                            Some((
+                                pair["host"].as_str()?.to_string(),
+                                pair["workspace"].as_str()?.to_string(),
+                            ))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    opened
+}
+
+pub fn snapshot_opened(opened: &HashSet<(String, String)>) -> serde_json::Value {
+    let mut sorted: Vec<&(String, String)> = opened.iter().collect();
+    sorted.sort();
+    serde_json::Value::Array(
+        sorted
+            .into_iter()
+            .map(|(host, workspace)| serde_json::json!({ "host": host, "workspace": workspace }))
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -997,6 +1067,107 @@ mod tests {
         assert_eq!(spec.argv, vec!["lazygit".to_string()]);
         assert_eq!(spec.dir, Some(PathBuf::from("/home/p/x")));
         assert!(book.take_pending("bbbb2222-den:vibe").is_none());
+    }
+
+    #[tokio::test]
+    async fn opened_workspaces_are_shadowed_and_survive_a_restart() {
+        let dir = crate::testutil::unique_dir("route-book-opened-restart");
+        let path = dir.join("journal.log");
+        let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
+        let book = RouteBook::new();
+        book.set_journal(journal.clone());
+        book.mark_opened("testhost", "aaaa1111-den");
+        book.mark_opened("testhost", "aaaa1111-den");
+        book.mark_opened("testhost", "bbbb2222-den");
+        book.forget_opened("testhost", "bbbb2222-den");
+        book.forget_opened("testhost", "bbbb2222-den");
+        journal.flush().await.unwrap();
+
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "workspace_opened",
+                "workspace_opened",
+                "workspace_forgotten"
+            ],
+            "a duplicate mark and a forget of nothing emit nothing"
+        );
+        assert_eq!(read.entries[0]["host"].as_str(), Some("testhost"));
+        assert_eq!(read.entries[0]["workspace"].as_str(), Some("aaaa1111-den"));
+        assert_eq!(read.entries[2]["workspace"].as_str(), Some("bbbb2222-den"));
+        drop(book);
+        drop(journal);
+
+        let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
+        let book = RouteBook::new();
+        book.set_journal(journal.clone());
+        assert!(
+            book.is_opened("testhost", "aaaa1111-den"),
+            "the opened workspace survives the restart"
+        );
+        assert!(
+            !book.is_opened("testhost", "bbbb2222-den"),
+            "the forgotten workspace stays forgotten"
+        );
+        assert!(!book.is_opened("otherhost", "aaaa1111-den"));
+    }
+
+    #[test]
+    fn opened_fold_and_snapshot_round_trip() {
+        let entries = vec![
+            serde_json::json!({"type": "workspace_opened", "host": "h", "workspace": "aaaa1111-den"}),
+            serde_json::json!({"type": "workspace_opened", "host": "h", "workspace": "bbbb2222-den"}),
+            serde_json::json!({"type": "workspace_opened", "host": "g", "workspace": "aaaa1111-den"}),
+            serde_json::json!({"type": "workspace_forgotten", "host": "h", "workspace": "bbbb2222-den"}),
+            serde_json::json!({"type": "workspace_forgotten", "host": "h", "workspace": "cccc3333-den"}),
+        ];
+        let opened = replay_opened(&entries);
+        assert_eq!(
+            opened,
+            HashSet::from([
+                ("h".to_string(), "aaaa1111-den".to_string()),
+                ("g".to_string(), "aaaa1111-den".to_string()),
+            ])
+        );
+
+        let carried = snapshot_opened(&opened);
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "opened": carried
+        });
+        let mut compacted = vec![snapshot];
+        compacted.push(serde_json::json!({"type": "workspace_opened", "host": "h", "workspace": "dddd4444-den"}));
+        compacted.push(serde_json::json!({"type": "workspace_forgotten", "host": "g", "workspace": "aaaa1111-den"}));
+        assert_eq!(
+            replay_opened(&compacted),
+            HashSet::from([
+                ("h".to_string(), "aaaa1111-den".to_string()),
+                ("h".to_string(), "dddd4444-den".to_string()),
+            ]),
+            "the snapshot carries the folded set and later entries apply on top"
+        );
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        assert_eq!(
+            replay_opened(&[slice2_snapshot, entries[0].clone()]),
+            HashSet::from([("h".to_string(), "aaaa1111-den".to_string())]),
+            "a snapshot without opened leaves the fold to the entries after it"
+        );
+        assert!(folds_opened_entry(&entries[0]));
+        assert!(folds_opened_entry(&entries[3]));
+        assert!(!folds_opened_entry(
+            &serde_json::json!({"type": "observation"})
+        ));
+        assert!(!folds_opened_entry(
+            &serde_json::json!({"type": "snapshot"})
+        ));
     }
 
     #[test]

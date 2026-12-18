@@ -507,3 +507,154 @@ async fn host_add_unreachable_host_is_exit_two() {
     assert_eq!(error.code, ErrorCode::UnreachableHost);
     assert_eq!(error.exit_code(), 2);
 }
+
+fn status_facts(manifest: Option<&str>) -> String {
+    let block = match manifest {
+        Some(lines) => format!("host_manifest_begin\n{lines}host_manifest_end\n"),
+        None => String::new(),
+    };
+    format!(
+        "arch {}\nlinger yes\nden_present 1\ndend_present 1\nzmx_present 1\nunit_present 1\nunit_active active\n{block}",
+        std::env::consts::ARCH
+    )
+}
+
+#[tokio::test]
+async fn host_status_imports_the_on_host_manifest_once() {
+    let facts = status_facts(Some("file\t~/.local/bin/den\t0\nlinger\tuser\t0\n"));
+    let (daemon, journal) = remote_journaled_daemon(vec![("sh -s", ok_output(&facts))]).await;
+    for round in 0..2 {
+        let reply = ask(
+            &daemon,
+            Request::HostStatus {
+                user_at_host: "testhost".to_string(),
+            },
+        )
+        .await;
+        let Reply::Ok(value) = reply else {
+            panic!("expected ok, got {reply:?}");
+        };
+        let status: den_protocol::reply::HostStatusReply =
+            serde_json::from_value(value).expect("host status shape");
+        assert!(
+            !status.items.iter().any(|item| item.item == "manifest"),
+            "a fresh import is not drift: {status:?}"
+        );
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let installs: Vec<_> = read
+            .entries
+            .iter()
+            .filter(|e| e["type"].as_str() == Some("host_add_installed"))
+            .collect();
+        assert_eq!(installs.len(), 1, "round {round} re-imported: {installs:?}");
+        assert_eq!(installs[0]["host"].as_str(), Some("testhost"));
+        assert_eq!(installs[0]["origin"].as_str(), Some("migrated:host-add"));
+        assert_eq!(installs[0]["items"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn host_status_flags_journal_manifest_drift() {
+    let dir = crate::testutil::unique_dir("host-status-drift");
+    let facts = status_facts(Some("file\t~/.local/bin/den\t0\n"));
+    let (daemon, journal) =
+        remote_journaled_daemon_in(&dir, vec![("sh -s", ok_output(&facts))]).await;
+    journal.append(
+        "host_add_installed",
+        serde_json::json!({
+            "host": "testhost",
+            "origin": "host-add",
+            "items": [
+                {"kind": "file", "name": "~/.local/bin/den", "existed": false},
+                {"kind": "file", "name": "~/.local/bin/dend", "existed": false}
+            ]
+        }),
+    );
+    journal.flush().await.unwrap();
+    let reply = ask(
+        &daemon,
+        Request::HostStatus {
+            user_at_host: "testhost".to_string(),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let status: den_protocol::reply::HostStatusReply =
+        serde_json::from_value(value).expect("host status shape");
+    let manifest = status
+        .items
+        .iter()
+        .find(|item| item.item == "manifest")
+        .expect("a drift row");
+    assert!(manifest.drift.is_some(), "{manifest:?}");
+    assert_eq!(manifest.wanted, "2 items recorded");
+    assert_eq!(manifest.present, "1 items on the host");
+
+    let dir = crate::testutil::unique_dir("host-status-agree");
+    let facts = status_facts(Some("file\t~/.local/bin/den\t0\n"));
+    let (daemon, journal) =
+        remote_journaled_daemon_in(&dir, vec![("sh -s", ok_output(&facts))]).await;
+    journal.append(
+        "host_add_installed",
+        serde_json::json!({
+            "host": "testhost",
+            "origin": "host-add",
+            "items": [{"kind": "file", "name": "~/.local/bin/den", "existed": false}]
+        }),
+    );
+    journal.flush().await.unwrap();
+    let reply = ask(
+        &daemon,
+        Request::HostStatus {
+            user_at_host: "testhost".to_string(),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let status: den_protocol::reply::HostStatusReply =
+        serde_json::from_value(value).expect("host status shape");
+    assert!(
+        !status.items.iter().any(|item| item.item == "manifest"),
+        "agreeing records are not drift: {status:?}"
+    );
+}
+
+#[tokio::test]
+async fn host_remove_imports_the_on_host_manifest() {
+    let (daemon, journal) = remote_journaled_daemon(vec![
+        (
+            "cat ~/.local/state/den/host-add",
+            ok_output("file\t~/.local/bin/den\t0\n"),
+        ),
+        ("sh -s", ok_output("")),
+    ])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::HostRemove {
+            user_at_host: "testhost".to_string(),
+            keep: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let kinds: Vec<&str> = read
+        .entries
+        .iter()
+        .map(|e| e["type"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(kinds, vec!["host_add_installed", "host_deregistered"]);
+    assert_eq!(read.entries[0]["host"].as_str(), Some("testhost"));
+    assert_eq!(
+        read.entries[0]["origin"].as_str(),
+        Some("migrated:host-add")
+    );
+    assert_eq!(read.entries[0]["items"].as_array().unwrap().len(), 1);
+}

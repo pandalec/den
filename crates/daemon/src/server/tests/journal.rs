@@ -124,11 +124,23 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
         .iter()
         .map(|e| e["type"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(kinds, vec!["host_registered", "host_deregistered"]);
+    assert_eq!(
+        kinds,
+        vec!["host_add_installed", "host_registered", "host_deregistered"]
+    );
     assert_eq!(read.entries[0]["host"].as_str(), Some("panda@newhost.de"));
     assert_eq!(read.entries[0]["origin"].as_str(), Some("host-add"));
+    let items = read.entries[0]["items"].as_array().expect("items");
+    assert!(!items.is_empty(), "provision recorded nothing: {items:?}");
+    for item in items {
+        assert!(item["kind"].as_str().is_some(), "{item:?}");
+        assert!(item["name"].as_str().is_some(), "{item:?}");
+        assert!(item["existed"].as_bool().is_some(), "{item:?}");
+    }
     assert_eq!(read.entries[1]["host"].as_str(), Some("panda@newhost.de"));
-    assert_eq!(read.entries[1]["origin"].as_str(), Some("host-remove"));
+    assert_eq!(read.entries[1]["origin"].as_str(), Some("host-add"));
+    assert_eq!(read.entries[2]["host"].as_str(), Some("panda@newhost.de"));
+    assert_eq!(read.entries[2]["origin"].as_str(), Some("host-remove"));
 }
 
 #[tokio::test]

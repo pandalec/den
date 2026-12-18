@@ -48,8 +48,9 @@ pub(crate) use reconcile::{
     snapshot_spawned,
 };
 pub(crate) use route_book::{
-    folds_claim_entry, folds_pending_entry, folds_route_entry, replay_claims, replay_pending,
-    replay_routes, snapshot_claims, snapshot_pending, snapshot_routes,
+    folds_claim_entry, folds_opened_entry, folds_pending_entry, folds_route_entry, replay_claims,
+    replay_opened, replay_pending, replay_routes, snapshot_claims, snapshot_opened,
+    snapshot_pending, snapshot_routes,
 };
 pub use socket::serve;
 #[cfg(test)]

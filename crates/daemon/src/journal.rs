@@ -407,6 +407,8 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     let claims = crate::server::replay_claims(&read.entries);
     let pending = crate::server::replay_pending(&read.entries, now_unix_ms());
     let restoring = crate::server::replay_restoring(&read.entries);
+    let opened = crate::server::replay_opened(&read.entries);
+    let host_installs = crate::ssh::replay_host_installs(&read.entries);
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
         "type": den_protocol::journal::HEADER_TYPE,
@@ -429,6 +431,8 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "claims": crate::server::snapshot_claims(&claims),
         "pending": crate::server::snapshot_pending(&pending),
         "restoring": crate::server::snapshot_restoring(&restoring),
+        "opened": crate::server::snapshot_opened(&opened),
+        "host_installs": crate::ssh::snapshot_host_installs(&host_installs),
     });
     out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
     out.push(b'\n');
@@ -453,8 +457,9 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
 }
 
 /// The entry types a snapshot line captures: the registry's own folds plus
-/// the route, session, observation, spawn, claim, pending-attach and
-/// restore folds, so compaction drops them once the snapshot is written.
+/// the route, session, observation, spawn, claim, pending-attach, restore,
+/// opened-workspace and host-install folds, so compaction drops them once
+/// the snapshot is written.
 fn folds_entry(entry: &serde_json::Value) -> bool {
     crate::registry::Registry::folds_entry(entry)
         || crate::server::folds_route_entry(entry)
@@ -464,6 +469,8 @@ fn folds_entry(entry: &serde_json::Value) -> bool {
         || crate::server::folds_claim_entry(entry)
         || crate::server::folds_pending_entry(entry)
         || crate::server::folds_restore_entry(entry)
+        || crate::server::folds_opened_entry(entry)
+        || crate::ssh::folds_host_install_entry(entry)
 }
 
 fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
@@ -943,6 +950,67 @@ mod tests {
                 .get("bbbb2222-den:vibe")
                 .map(|s| s.expires_at),
             "the compacted journal replays to the same pending attaches"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_carries_opened_workspaces_and_host_installs() {
+        let dir = crate::testutil::unique_dir("journal-compact-opened");
+        let path = dir.join("journal.log");
+        let mut lines = String::from("{\"type\":\"journal_header\",\"version\":1}\n");
+        let mut seq = 0u64;
+        let mut push = |line: String| {
+            seq += 1;
+            lines.push_str(&line.replace("\"seq\":0", &format!("\"seq\":{seq}")));
+            lines.push('\n');
+        };
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"workspace_opened\",\"host\":\"h\",\"workspace\":\"aaaa1111-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"workspace_opened\",\"host\":\"h\",\"workspace\":\"bbbb2222-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"workspace_forgotten\",\"host\":\"h\",\"workspace\":\"bbbb2222-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"host_add_installed\",\"host\":\"panda@server\",\"origin\":\"host-add\",\"items\":[{\"kind\":\"file\",\"name\":\"~/.local/bin/den\",\"existed\":false},{\"kind\":\"linger\",\"name\":\"user\",\"existed\":false}]}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"host_add_installed\",\"host\":\"panda@server\",\"origin\":\"host-add\",\"items\":[{\"kind\":\"file\",\"name\":\"~/.local/bin/dend\",\"existed\":true}]}".to_string());
+        for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"c\",\"i\":{i}}}"
+            ));
+        }
+        std::fs::write(&path, &lines).unwrap();
+
+        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let opened_before = crate::server::replay_opened(&before.entries);
+        let installs_before = crate::ssh::replay_host_installs(&before.entries);
+        assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
+        assert_eq!(installs_before["panda@server"].len(), 3);
+
+        assert!(compact_journal(&path).unwrap());
+
+        let after = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(
+            after.entries[0]["opened"],
+            serde_json::json!([{ "host": "h", "workspace": "aaaa1111-den" }]),
+            "the snapshot carries the folded opened set: {}",
+            after.entries[0]
+        );
+        assert_eq!(
+            after.entries[0]["host_installs"]["panda@server"],
+            serde_json::json!([
+                { "kind": "file", "name": "~/.local/bin/den", "existed": false },
+                { "kind": "linger", "name": "user", "existed": false },
+                { "kind": "file", "name": "~/.local/bin/dend", "existed": true }
+            ]),
+            "the snapshot carries the install record in entry order: {}",
+            after.entries[0]
+        );
+        assert_eq!(
+            crate::server::replay_opened(&after.entries),
+            opened_before,
+            "the compacted journal replays to the same opened set"
+        );
+        assert_eq!(
+            crate::ssh::replay_host_installs(&after.entries),
+            installs_before,
+            "the compacted journal replays to the same install records"
         );
     }
 

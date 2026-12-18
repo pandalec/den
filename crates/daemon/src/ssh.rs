@@ -141,6 +141,7 @@ pub struct ProvisionInfo {
     pub service_installed: bool,
     pub service_started: bool,
     pub warnings: Vec<String>,
+    pub items: Vec<ManifestEntry>,
 }
 
 /// What a host has now, as one ssh round trip answers it: the facts
@@ -163,6 +164,9 @@ pub struct HostFacts {
     /// Whether the host runs a compositor session, where `host-add` leaves the
     /// unit installed but not started on purpose.
     pub graphical: Option<bool>,
+    /// The on-host manifest lines the probe read back, between its markers;
+    /// `None` when the answer carried no manifest block at all.
+    pub manifest: Option<Vec<String>>,
 }
 
 impl HostFacts {
@@ -202,6 +206,24 @@ impl HostFacts {
     }
 }
 
+fn manifest_block(text: &str) -> Option<Vec<String>> {
+    let mut collected = Vec::new();
+    let mut in_block = false;
+    let mut seen = false;
+    for line in text.lines() {
+        match line.trim() {
+            "host_manifest_begin" => {
+                in_block = true;
+                seen = true;
+            }
+            "host_manifest_end" => in_block = false,
+            _ if in_block => collected.push(line.to_string()),
+            _ => {}
+        }
+    }
+    seen.then_some(collected)
+}
+
 /// What `host-remove` took off a host, and what it left because it was there
 /// before `host-add` ran.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -209,6 +231,7 @@ pub struct UndoInfo {
     pub removed: Vec<String>,
     pub kept: Vec<String>,
     pub warnings: Vec<String>,
+    pub manifest: Vec<ManifestEntry>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -362,10 +385,10 @@ pub fn parse_den_version(text: &str) -> Option<String> {
 /// One item `host-add` put on a host: what it is, where, and whether the
 /// host had it before.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ManifestEntry {
-    kind: String,
-    name: String,
-    existed: bool,
+pub struct ManifestEntry {
+    pub kind: String,
+    pub name: String,
+    pub existed: bool,
 }
 
 fn manifest_line(kind: &str, name: &str, existed: bool) -> String {
@@ -376,7 +399,7 @@ fn manifest_line(kind: &str, name: &str, existed: bool) -> String {
     )
 }
 
-fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
+pub fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
@@ -390,6 +413,80 @@ fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
             })
         })
         .collect()
+}
+
+impl ManifestEntry {
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": self.kind,
+            "name": self.name,
+            "existed": self.existed,
+        })
+    }
+
+    pub fn from_json(value: &serde_json::Value) -> Option<Self> {
+        Some(Self {
+            kind: value["kind"].as_str()?.to_string(),
+            name: value["name"].as_str()?.to_string(),
+            existed: value["existed"].as_bool()?,
+        })
+    }
+}
+
+pub fn folds_host_install_entry(entry: &serde_json::Value) -> bool {
+    entry["type"].as_str() == Some("host_add_installed")
+}
+
+/// Folds in entry order, duplicates kept: the on-host manifest accumulates
+/// the same way (`cat >>`), and host status compares the two line for line.
+pub fn replay_host_installs(
+    entries: &[serde_json::Value],
+) -> std::collections::BTreeMap<String, Vec<ManifestEntry>> {
+    let mut installs: std::collections::BTreeMap<String, Vec<ManifestEntry>> =
+        std::collections::BTreeMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("host_add_installed") => {
+                let Some(host) = entry["host"].as_str() else {
+                    continue;
+                };
+                let items = entry["items"].as_array().map_or_else(Vec::new, |items| {
+                    items.iter().filter_map(ManifestEntry::from_json).collect()
+                });
+                installs.entry(host.to_string()).or_default().extend(items);
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["host_installs"].as_object() {
+                    installs = carried
+                        .iter()
+                        .filter_map(|(host, items)| {
+                            let items: Vec<ManifestEntry> = items
+                                .as_array()?
+                                .iter()
+                                .filter_map(ManifestEntry::from_json)
+                                .collect();
+                            Some((host.clone(), items))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    installs
+}
+
+pub fn snapshot_host_installs(
+    installs: &std::collections::BTreeMap<String, Vec<ManifestEntry>>,
+) -> serde_json::Value {
+    let mut carried = serde_json::Map::new();
+    for (host, items) in installs {
+        carried.insert(
+            host.clone(),
+            serde_json::Value::Array(items.iter().map(ManifestEntry::to_json).collect()),
+        );
+    }
+    serde_json::Value::Object(carried)
 }
 
 /// What `host-remove` runs on the host: stop and disable the unit `add`
@@ -1228,6 +1325,7 @@ impl SshTransport {
         if let Err(e) = self.append_manifest(host, &manifest).await {
             warnings.push(format!("{host}: could not record what was installed: {e}"));
         }
+        let items = parse_manifest(&manifest.concat());
 
         Ok(ProvisionInfo {
             linger,
@@ -1242,6 +1340,7 @@ impl SshTransport {
             service_installed: den.service_installed,
             service_started: den.service_started,
             warnings,
+            items,
         })
     }
 
@@ -1542,7 +1641,9 @@ if [ -x {zmx} ] || command -v zmx >/dev/null 2>&1; then echo "zmx_present 1"; el
 if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
 echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
 echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/null | head -1)"
-{terminfo_line}"#,
+{terminfo_line}echo "host_manifest_begin"
+cat "$HOME/.local/state/den/host-add" 2>/dev/null
+echo "host_manifest_end"#,
             den = "$(command -v den || echo \"$HOME/.local/bin/den\")",
             dend = "$(command -v dend || echo \"$HOME/.local/bin/dend\")",
             zmx = "$(command -v zmx || echo \"$HOME/.local/bin/zmx\")",
@@ -1551,7 +1652,9 @@ echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/nul
             .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
             .await
             .map_err(|e| RemoteError::Unreachable(e.message().to_string()))?;
-        let mut facts = HostFacts::parse(&stdout_string(&output), terminfo.is_some());
+        let text = stdout_string(&output);
+        let mut facts = HostFacts::parse(&text, terminfo.is_some());
+        facts.manifest = manifest_block(&text);
         // A shell that could not run the binary answers with prose; only
         // `den <version>` is a version.
         if facts
@@ -1615,6 +1718,7 @@ echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/nul
                  removed"
             ));
         }
+        info.manifest = entries;
         Ok(info)
     }
 
@@ -2469,6 +2573,133 @@ mod tests {
         );
         assert!(parse_manifest("").is_empty());
         assert!(parse_manifest("garbage\n\n").is_empty());
+    }
+
+    #[test]
+    fn host_installs_fold_and_snapshot_round_trip() {
+        let entries = vec![
+            serde_json::json!({
+                "type": "host_add_installed",
+                "host": "panda@server",
+                "origin": "host-add",
+                "items": [
+                    {"kind": "file", "name": "~/.local/bin/den", "existed": false},
+                    {"kind": "linger", "name": "user", "existed": false}
+                ]
+            }),
+            serde_json::json!({
+                "type": "host_add_installed",
+                "host": "panda@server",
+                "origin": "host-add",
+                "items": [{"kind": "file", "name": "~/.local/bin/dend", "existed": true}]
+            }),
+            serde_json::json!({
+                "type": "host_add_installed",
+                "host": "other",
+                "origin": "migrated:host-add",
+                "items": []
+            }),
+        ];
+        let installs = replay_host_installs(&entries);
+        assert_eq!(installs.len(), 2);
+        let server = &installs["panda@server"];
+        assert_eq!(server.len(), 3, "entries accumulate in order: {server:?}");
+        assert_eq!(server[0].name, "~/.local/bin/den");
+        assert!(!server[0].existed);
+        assert_eq!(server[2].name, "~/.local/bin/dend");
+        assert!(server[2].existed);
+        assert!(installs["other"].is_empty());
+
+        let carried = snapshot_host_installs(&installs);
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "host_installs": carried
+        });
+        let mut compacted = vec![snapshot];
+        compacted.push(serde_json::json!({
+            "type": "host_add_installed",
+            "host": "panda@server",
+            "items": [{"kind": "file", "name": "~/.local/bin/zmx", "existed": false}]
+        }));
+        let after = replay_host_installs(&compacted);
+        assert_eq!(after["panda@server"].len(), 4);
+        assert_eq!(after["panda@server"][3].name, "~/.local/bin/zmx");
+        assert!(
+            after["other"].is_empty(),
+            "the snapshot carries the empty record too"
+        );
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        assert_eq!(
+            replay_host_installs(&[slice2_snapshot, entries[0].clone()])["panda@server"].len(),
+            2,
+            "a snapshot without host_installs leaves the fold to the entries after it"
+        );
+        assert!(folds_host_install_entry(&entries[0]));
+        assert!(!folds_host_install_entry(
+            &serde_json::json!({"type": "host_registered"})
+        ));
+        assert!(!folds_host_install_entry(
+            &serde_json::json!({"type": "snapshot"})
+        ));
+    }
+
+    #[tokio::test]
+    async fn host_facts_carry_the_on_host_manifest_block() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = argv.join(" ");
+                if line.contains("sh -s") {
+                    return Some((
+                        0,
+                        "arch x86_64\nden_present 1\n\
+                         host_manifest_begin\n\
+                         file\t~/.local/bin/den\t0\n\
+                         linger\tuser\t0\n\
+                         host_manifest_end\n"
+                            .to_string(),
+                    ));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("facts-manifest"),
+        );
+        let facts = remotes.facts("panda@server", None).await.unwrap();
+        let manifest = facts.manifest.expect("the manifest block");
+        assert_eq!(
+            parse_manifest(&manifest.join("\n")),
+            vec![
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.local/bin/den".into(),
+                    existed: false,
+                },
+                ManifestEntry {
+                    kind: "linger".into(),
+                    name: "user".into(),
+                    existed: false,
+                },
+            ]
+        );
+        assert_eq!(facts.arch.as_deref(), Some("x86_64"));
+        assert!(facts.den_present);
+
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = argv.join(" ");
+                if line.contains("sh -s") {
+                    return Some((0, "arch x86_64\nden_present 1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("facts-no-manifest"),
+        );
+        let facts = remotes.facts("panda@server", None).await.unwrap();
+        assert!(
+            facts.manifest.is_none(),
+            "an answer without the markers observes nothing"
+        );
     }
 
     #[tokio::test]
