@@ -88,6 +88,79 @@ def test_rec_04_stale_client_sockets(run):
     )
 
 
+def test_rec_06_marker_re_correlation_after_restart(run):
+    if not run.cfg.restart:
+        run.skip_mode("needs --restart")
+        return
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    start_ids = {window["id"] for window in run.local.screens()}
+    root = run.workspace_dir("a")
+    project = run.open_workspace(root)
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project or "no name")
+    if not project:
+        return
+    opened_tab = run.local.den("tab", "shell", str(root))
+    run.check("a tab opens on the workspace", opened_tab.code == 0, opened_tab.first())
+
+    def bound(name: str) -> bool:
+        for row in run.local.den_list():
+            if row.get("name") == name:
+                return row.get("window_alive") is True
+        return False
+
+    run.check(
+        "the screen column is bound before the restart",
+        bool(run.local.wait(lambda: bound(project), timeout=15)),
+        project,
+    )
+    drawn_ids = {window["id"] for window in run.local.screens()} - start_ids
+    run.check("the open drew a screen", bool(drawn_ids), f"{len(drawn_ids)} new screens")
+    run.check("dend stopped and came back", run.dend_restart())
+    run.check(
+        "the screen column is bound again within one poll plus margin",
+        bool(run.local.wait(lambda: bound(project), timeout=10)),
+        project,
+    )
+    titles = [
+        (window.get("title") or "")
+        for window in run.local.screens()
+        if window["id"] in drawn_ids
+    ]
+    run.check(
+        "the screens of the case survived the restart",
+        bool(titles) and len(titles) == len(drawn_ids),
+        f"{len(titles)} of {len(drawn_ids)} drawn screens",
+    )
+    run.check(
+        "every title is a plain human name, never a den: token",
+        all(title and not title.startswith("den:") for title in titles),
+        ", ".join(titles)[:200],
+    )
+    before_count = run.local.screen_count()
+    focused = run.local.den("focus", project)
+    run.check("focus on the re-bound screen answers", focused.code == 0, focused.first())
+    run.check(
+        "focus opened no new screen",
+        run.local.screen_count() == before_count,
+        f"{before_count} -> {run.local.screen_count()}",
+    )
+
+    def focused_drawn() -> bool:
+        for window in run.local.screens():
+            if window.get("is_focused"):
+                return window["id"] in drawn_ids
+        return False
+
+    run.check(
+        "the re-bound screen takes the focus",
+        bool(run.local.wait(focused_drawn, timeout=10)),
+        run.local.focused_title(),
+    )
+    run.kill_workspace(project)
+
+
 def test_pkg_01_version_after_install(run):
     cargo = ""
     for line in (ROOT / "Cargo.toml").read_text().splitlines():

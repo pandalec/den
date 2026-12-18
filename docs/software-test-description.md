@@ -27,21 +27,22 @@ means.
 | group | area                                                                    | cases |
 | ----- | ----------------------------------------------------------------------- | ----- |
 | ENV   | daemon, protocol, CLI commands, socket privacy, daemon down              | 3     |
-| SES   | sessions: listing, kill, input and capture, kinds and gate              | 4     |
+| SES   | sessions: listing, kill, input and capture, kinds and gate, hand-kill cascade | 5     |
 | PRJ   | workspaces: open, dirs and picker, autostart                            | 3     |
 | TOOL  | tab sessions and their environment                                      | 2     |
 | WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
 | STA   | tab status and its relay                                                | 2     |
 | EVT   | event stream                                                            | 1     |
 | CFG   | `den.toml`: validation, reload, colours                                 | 2     |
-| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host          | 11    |
+| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset | 15    |
 | CLP   | clipboard text and images                                               | 4     |
-| REC   | restart and upgrade recovery                                            | 5     |
+| REC   | restart and upgrade recovery                                            | 6     |
 | ERR   | error codes, exit codes, host keys, version skew                        | 4     |
 | EDT   | editor integration                                                      | 1     |
 | PNL   | client socket operations                                                | 1     |
 | ROB   | load, churn, limits                                                     | 2     |
 | PKG   | release artefacts and packaging                                         | 3     |
+| DOC   | doctor: the journal read-out                                            | 1     |
 
 The group IDs (ENV, SES, PRJ, TOOL, WIN, ...) and the case IDs below are stable
 identifiers referenced by the test report; they are not renamed. The words in
@@ -245,6 +246,27 @@ NOSUCHVAR`.
 - Expected: the workspace and the tab are classified, the plain attach is `other`;
   the gated command does not run before a client appears.
 - Pass: no session under two kinds; gated command runs after the attach only.
+
+#### SES-05 a hand-killed session cascades - `auto`
+
+- Objective: a session killed outside den - by hand in zmx, bypassing den
+  entirely - is noticed within one poll interval: the listing drops it, the
+  journal marks it ended, the screen it drew closes and no route stays bound.
+- Procedure:
+  1. open a scratch workspace, confirm its session is listed and drawn
+  2. `zmx kill <session> --force` - by hand, not through `den kill`
+  3. wait one poll interval (the local poll is 2 s) plus margin
+  4. `den list`, `den doctor --json`, `niri msg --json windows`
+- Expected: `den list` no longer shows the session; the journal carries a
+  `session_ended` entry for it; the screen it drew is gone (the screen count is
+  back to the pre-open baseline, no stale screen); no `route_bound` entry for
+  it is left without a later `route_dropped`. A local workspace never has a
+  route, so the route check holds trivially here - the journal is the witness.
+- Pass: all four hold within one poll plus margin.
+- Automated: `SES-05` in `scripts/den_test/cases/test_ses.py`. The unit-level
+  proof is `crates/daemon/src/server/tests/journal_cascade.rs`
+  (`hand_kill_journals_session_ended`, `hand_kill_unbinds_the_screen`,
+  `hand_kill_drops_the_route`, `hand_kill_issues_the_screen_close`).
 
 ### 4.3 PRJ
 
@@ -620,6 +642,24 @@ NOSUCHVAR`.
 - Automated: `RMT-14` in `scripts/den_test/cases/test_rmt.py`, run with
   `--remote panda@den-b --headless panda@den-c`.
 
+#### RMT-15 session labels carry no user text - `auto+remote`
+
+- Objective: every zmx label den writes stays inside the zmx charset, whatever
+  the input carries - an `@`-host mount or a tab name with a space and an `@`.
+- Procedure:
+  1. `den open --mode mount <user>@<host>:$HOME/<dir>` (the RMT-05 shape)
+  2. open a tab whose name carries a space and an `@`
+  3. `zmx get <session>` for every session the case created
+- Expected: the mount opens and lists; the hostile tab still opens (the #18
+  class cannot recur); every label value of every created session matches
+  `^[A-Za-z0-9._-]+$` - no user text, no `@`, no spaces.
+- Pass: the charset holds on every label of every created session.
+- Automated: `RMT-15` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--remote USER@HOST`. The Rust-level proofs are the charset assertions in
+  `crates/daemon/src/server/tests/open.rs` (`assert_labels_clean` and the
+  hostile `my tool@x` attach) and the fake-zmx charset validation in
+  `crates/daemon/src/testutil.rs`.
+
 ### 4.10 CLP
 
 #### CLP-01 text stays with the terminal - `auto`
@@ -687,6 +727,29 @@ NOSUCHVAR`.
 - Expected: sockets without a listener are gone, the registered host's socket is
   bound.
 - Pass: no orphan socket file.
+
+#### REC-06 the screen re-binds after a restart - `auto --restart`
+
+- Objective: after a dend restart the screen column of `den list` is bound again
+  - the `DEN_LAUNCH` marker re-correlated through the pid bridge - the screen
+  title stays a plain human name, and focus still works.
+- Procedure:
+  1. open a workspace with a tab; confirm the screen column is bound
+     (`window_alive` in `den list -j`, not `?`)
+  2. restart dend (the harness restart helper, REC-01's pattern)
+  3. wait one poll interval plus margin; read `den list -j`,
+     `niri msg --json windows` and `den focus <workspace>`
+- Expected: the screen column is bound again; every title of the case's screens
+  is a plain human name and never starts with `den:`; focus answers exit 0,
+  opens no new screen and lands on the re-bound screen.
+- Pass: bound within one poll plus margin, plain titles, focus on the re-bound
+  screen.
+- Automated: `REC-06` in `scripts/den_test/cases/test_rec_pkg.py`, run with
+  `--restart`. The Rust-level proof is
+  `crates/daemon/src/server/tests/correlate.rs`
+  (`a_restart_re_correlates_from_the_marker`,
+  `marker_and_pid_bridge_binds_a_plain_title`); the mechanism is documented
+  under KI-02 in 5.2.
 
 ### 4.12 ERR
 
@@ -811,6 +874,29 @@ NOSUCHVAR`.
   release job's own step (`sha256sum -c checksums.txt` after downloading what it
   uploaded), so the case records a `mode` skip for it instead of downloading a
   release during a test run.
+
+### 4.17 DOC
+
+#### DOC-01 doctor reads the journal - `auto`
+
+- Objective: `den doctor` reports the journal in a human and a machine form, and
+  survives a missing or a corrupt journal without taking the daemon down.
+- Procedure:
+  1. open a workspace (the daemon journals the launch), then `den doctor` and
+     `den doctor --json`
+  2. `XDG_STATE_HOME=<empty dir> den doctor` - the override on this command only
+  3. write a header, one valid entry and a garbage line into
+     `<dir>/den/journal.log`, then `XDG_STATE_HOME=<dir> den doctor`
+- Expected: exit 0 in the first two steps; the human output names the journal
+  path and the entry count; the JSON parses and carries `journal` (a non-empty
+  array), `observations` (an object), `path` and `seq_last`; the missing journal
+  answers `no journal yet` with exit 0 (JSON: empty `journal`, `present` false,
+  `seq_last` 0); the corrupt journal exits non-zero with the file and the line
+  named. The daemon is never stopped - ENV-03 covers daemon-down.
+- Pass: all as stated.
+- Automated: `DOC-01` in `scripts/den_test/cases/test_doc.py`. The Rust-level
+  proof is `crates/cli/tests/doctor.rs` (missing, empty, valid, torn, corrupt
+  and unknown-version journals, and the folded observations).
 
 ## 5. Notes
 

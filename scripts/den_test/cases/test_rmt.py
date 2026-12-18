@@ -604,3 +604,74 @@ def test_rmt_14_host_status_reports_drift_and_update_fixes_it(run):
         and bare.shell(f"test -x {den} && echo yes || echo no").out.strip() == "yes",
         again.text[:400],
     )
+
+
+LABEL_VALUE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def label_violations(name: str, tokens: list[str]) -> list[str]:
+    bad = []
+    for token in tokens:
+        if "=" not in token:
+            bad.append(f"{name}: a label value carries a space: {token!r}")
+            continue
+        key, value = token.split("=", 1)
+        if not LABEL_VALUE.fullmatch(value):
+            bad.append(f"{name}: {key}={value!r}")
+    return bad
+
+
+def test_rmt_15_label_charset_hostility(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    before = {row.get("name") or "" for row in run.local.zmx()}
+    directory = remote_dir(run, "charset")
+    marker = f"charset-{run.cfg.stamp}"
+    mount = run.local.den("open", "--mode", "mount", f"{run.cfg.remote}:{directory}")
+    run.check("the @-host mount open answers", mount.code == 0, mount.first())
+    workspace = ""
+
+    def mounted_row() -> bool:
+        nonlocal workspace
+        for row in run.local.den_list():
+            if row.get("name", "").endswith(marker):
+                workspace = row["name"]
+                return True
+        return False
+
+    run.check(
+        "the mount workspace is listed",
+        bool(run.local.wait(mounted_row, timeout=15)),
+        marker,
+    )
+    hostile = run.open_tab("my tool@x", run.workspace_dir("hostile"))
+    run.check(
+        "a tab whose name carries a space and an @ still opens",
+        bool(hostile) and run.wait_listed(hostile, timeout=15),
+        hostile or "no name",
+    )
+
+    def created_listed() -> bool:
+        names = {row.get("name") or "" for row in run.local.zmx()}
+        return hostile in names and bool(names - before)
+
+    run.check(
+        "zmx lists the sessions this case created",
+        bool(run.local.wait(created_listed, timeout=20)),
+        f"{workspace} {hostile}",
+    )
+    names = sorted({row.get("name") or "" for row in run.local.zmx()} - before)
+    run.check("there are created sessions to inspect", bool(names), ", ".join(names) or "none")
+    worst = []
+    for name in names:
+        tokens = run.local.zmx_labels(name)
+        run.check(f"{name} carries labels to inspect", bool(tokens), "zmx get answered nothing")
+        worst.extend(label_violations(name, tokens))
+    run.check(
+        "every label value keeps the zmx charset",
+        not worst,
+        "; ".join(worst)[:300],
+    )
+    run.kill_started()
+    run.close_screens()

@@ -235,6 +235,10 @@ class Machine:
                 sessions.append(fields)
         return sessions
 
+    def zmx_labels(self, name: str) -> list[str]:
+        proc = self.run(["zmx", "get", name])
+        return proc.out.split()
+
     def den_list(self) -> list[dict]:
         value = self.den_json("list", "-j")
         return value if isinstance(value, list) else []

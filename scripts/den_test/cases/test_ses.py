@@ -112,3 +112,89 @@ def test_ses_04_session_kinds_and_gate(run):
     run.local.run(["zmx", "kill", gate_name, "--force"])
     run.local.wait(lambda: not any(row.get("name") == gate_name for row in run.local.zmx()), timeout=10)
     run.kill_workspace(project)
+
+
+def test_ses_05_hand_kill_cascade(run):
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    start_ids = {window["id"] for window in run.local.screens()}
+    before = {row.get("name") or "" for row in run.local.zmx()}
+    project = run.open_workspace(run.workspace_dir("handkill"))
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project or "no name")
+    if not project:
+        return
+
+    def drawn_session() -> str:
+        created = {row.get("name") or "" for row in run.local.zmx()} - before
+        for row in run.local.den_list():
+            name = row.get("name") or ""
+            if name in created and row.get("window_alive") is True:
+                return name
+        return ""
+
+    victim = run.local.wait(drawn_session, timeout=20)
+    run.check("a created session is listed and drawn", bool(victim), victim or "none drawn")
+    if not victim:
+        run.kill_workspace(project)
+        return
+    drawn_ids = {window["id"] for window in run.local.screens()} - start_ids
+    run.check("the open drew a screen", bool(drawn_ids), f"{len(drawn_ids)} new screens")
+    killed = run.local.run(["zmx", "kill", victim, "--force"])
+    run.check("the hand-kill in zmx bypassed den and answered", killed.code == 0, killed.first())
+    gone = run.local.wait(
+        lambda: not any(row.get("name") == victim for row in run.local.den_list()), timeout=10
+    )
+    run.check("den list no longer shows the session", bool(gone), victim)
+
+    def journal_entries() -> list:
+        dump = run.local.den_json("doctor", "--json")
+        if not isinstance(dump, dict):
+            return []
+        entries = dump.get("journal")
+        return entries if isinstance(entries, list) else []
+
+    def ended() -> bool:
+        return any(
+            isinstance(entry, dict)
+            and entry.get("type") == "session_ended"
+            and entry.get("session") == victim
+            for entry in journal_entries()
+        )
+
+    run.check(
+        "the journal marks the session ended",
+        bool(run.local.wait(ended, timeout=15)),
+        victim,
+    )
+
+    def route_left() -> bool:
+        entries = journal_entries()
+        bound = [
+            index
+            for index, entry in enumerate(entries)
+            if isinstance(entry, dict)
+            and entry.get("type") == "route_bound"
+            and entry.get("session") == victim
+        ]
+        dropped = [
+            index
+            for index, entry in enumerate(entries)
+            if isinstance(entry, dict)
+            and entry.get("type") == "route_dropped"
+            and entry.get("session") == victim
+        ]
+        return any(not any(later > earlier for later in dropped) for earlier in bound)
+
+    run.check("no route remains bound for the session", not route_left(), victim)
+    screens_gone = run.local.wait(
+        lambda: not ({window["id"] for window in run.local.screens()} & drawn_ids), timeout=15
+    )
+    run.check("no stale screen is left", bool(screens_gone), ", ".join(str(i) for i in drawn_ids))
+    back = run.local.wait(lambda: run.local.screen_count() == len(start_ids), timeout=15)
+    run.check(
+        "the screen count is back to the pre-open baseline",
+        bool(back),
+        f"{run.local.screen_count()} against {len(start_ids)}",
+    )
+    run.kill_workspace(project)

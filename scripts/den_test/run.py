@@ -20,6 +20,7 @@ PLAN: list[tuple[str, str]] = [
     ("SES-02", "kill semantics"),
     ("SES-03", "session input and capture"),
     ("SES-04", "session kinds and gate"),
+    ("SES-05", "a hand-killed session cascades"),
     ("PRJ-01", "open and focus a workspace"),
     ("PRJ-02", "dirs and picker"),
     ("PRJ-03", "autostart"),
@@ -50,6 +51,7 @@ PLAN: list[tuple[str, str]] = [
     ("RMT-12", "host add on a bare server"),
     ("RMT-13", "a host without den"),
     ("RMT-14", "host status and update"),
+    ("RMT-15", "session labels carry no user text"),
     ("CLP-01", "text stays with the terminal"),
     ("CLP-02", "images both ways"),
     ("CLP-03", "images after a restart"),
@@ -60,6 +62,7 @@ PLAN: list[tuple[str, str]] = [
     ("REC-03", "restore and no auto-restore"),
     ("REC-04", "stale client sockets"),
     ("REC-05", "a session moves between the screens"),
+    ("REC-06", "the screen re-binds after a restart"),
     ("ERR-01", "local error codes"),
     ("ERR-02", "remote error codes"),
     ("ERR-03", "host key errors"),
@@ -70,6 +73,7 @@ PLAN: list[tuple[str, str]] = [
     ("PKG-01", "version after install"),
     ("PKG-02", "upgrade keeps sessions"),
     ("PKG-03", "release artefacts and packaging"),
+    ("DOC-01", "doctor reads the journal"),
 ]
 
 TITLES = dict(PLAN)

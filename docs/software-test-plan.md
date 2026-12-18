@@ -250,6 +250,7 @@ the test cases in DEN-STD-001.
 | `den daemon`, `den daemon status`                | F-26       | start the daemon or query its health                             |
 | `den completions bash\|fish`                     | F-27       | shell completions                                                |
 | `den --version`, `den --help`, `<cmd> --help`    | F-28       | version and usage                                                |
+| `den doctor [--json]`                            | F-48       | read the journal: path, entry count, observations, corrupt-line reporting |
 
 ### 4.2 Behavioural features
 
@@ -272,6 +273,9 @@ the test cases in DEN-STD-001.
 | Error handling and exit codes | F-44       | one exit code per error code, actionable messages                                |
 | Packaging and upgrade         | F-45       | install, unit restart, checksums, `--version` after upgrade                      |
 | Socket privacy                | F-46       | the daemon socket answers only its owner, whatever the request                   |
+| Hand-kill cascade             | F-49       | a session killed outside den is noticed within one poll: listing, journal, screen, routes |
+| Label charset                 | F-50       | zmx labels carry machine-generated values only, whatever the input               |
+| Marker re-correlation         | F-51       | after a restart the `DEN_LAUNCH` marker re-binds the screen through the pid bridge |
 
 ## 5. Test approach
 
@@ -540,13 +544,17 @@ whether the screen showed what a step line claims.
 | F-38    | PRJ-03                                 |
 | F-39    | EDT-01                                 |
 | F-40    | PNL-01                                 |
-| F-41    | REC-01, REC-02, REC-03, REC-04, RMT-10 |
+| F-41    | REC-01, REC-02, REC-03, REC-04, REC-06, RMT-10 |
 | F-42    | ERR-04, EVT-01                         |
 | F-43    | CFG-01, CFG-02                         |
 | F-44    | ERR-01, ERR-02, ERR-03                 |
 | F-45    | PKG-01, PKG-02, PKG-03                 |
 | F-46    | ENV-01                                 |
 | F-47    | RMT-12                                 |
+| F-48    | DOC-01                                 |
+| F-49    | SES-05                                 |
+| F-50    | RMT-15                                 |
+| F-51    | REC-06                                 |
 
 Cases not tied to a single feature: ENV-01 (socket privacy, also F-46) and
 ROB-01 to ROB-02 (load, churn and limits), which apply to every feature above.
