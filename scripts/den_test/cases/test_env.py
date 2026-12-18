@@ -34,16 +34,38 @@ def test_env_01_daemon_health(run):
         f"exit {second.code}: {second.first()}",
     )
     if run.local.has("socat") and run.local.run(["sudo", "-n", "true"]).code == 0:
-        foreign = run.local.run(
-            ["sudo", "-n", "-u", "nobody", "socat", "-", f"UNIX-CONNECT:{socket}"],
-            input='{"request":"list"}',
-            
+        payload = '{"op":"list"}'
+        own = run.local.run(
+            ["timeout", "10", "socat", "-", f"UNIX-CONNECT:{socket}"],
+            input=payload,
         )
         run.check(
-            "another user gets no reply from the socket",
+            "the own uid gets an ok reply to a valid request",
+            '"ok"' in own.text,
+            own.first(),
+        )
+        foreign = run.local.run(
+            ["sudo", "-n", "-u", "nobody", "socat", "-", f"UNIX-CONNECT:{socket}"],
+            input=payload,
+        )
+        run.check(
+            "another user gets no ok reply while the socket is mode 600",
             '"ok"' not in foreign.text,
             foreign.first(),
         )
+        run.local.run(["chmod", "666", socket])
+        try:
+            peer = run.local.run(
+                ["sudo", "-n", "-u", "nobody", "socat", "-", f"UNIX-CONNECT:{socket}"],
+                input=payload,
+            )
+            run.check(
+                "the daemon drops a foreign peer uid even on a world-writable socket",
+                '"ok"' not in peer.text,
+                peer.first(),
+            )
+        finally:
+            run.local.run(["chmod", "600", socket])
     else:
         run.skip_mode("foreign uid check needs socat and passwordless sudo")
 

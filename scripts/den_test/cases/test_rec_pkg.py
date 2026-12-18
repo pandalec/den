@@ -240,4 +240,37 @@ def test_pkg_03_release_artefacts_and_packaging(run):
         len(sums) == 2 and all(len(value) == 64 for value in sums.values()) and len(set(sums.values())) == 2,
         str(sums),
     )
-    run.skip_mode("the published release and its checksums are compared by the release job, not here")
+    pkgver = ""
+    for line in (ROOT / "packaging/aur-bin/PKGBUILD").read_text().splitlines():
+        if line.startswith("pkgver="):
+            pkgver = line.split("=", 1)[1].strip()
+            break
+    compared = 0
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    auth = f"-H 'Authorization: Bearer {token}'" if token else ""
+    for arch, suffix in (("x86_64", "amd64"), ("aarch64", "arm64")):
+        key = f"sha256sums_{arch}"
+        if key not in sums or not pkgver:
+            continue
+        url = (
+            f"https://github.com/pandalec/den/releases/download/v{pkgver}/"
+            f"den-v{pkgver}-linux-{suffix}.tar.gz"
+        )
+        probe = run.local.shell(
+            f"set -o pipefail; curl -fsSL --max-time 30 {auth} {url} "
+            "| sha256sum | cut -d' ' -f1"
+        )
+        digest = probe.out.strip()
+        if probe.code != 0 or len(digest) != 64:
+            continue
+        compared += 1
+        run.check(
+            f"{key} matches the published v{pkgver} {arch} asset",
+            digest == sums[key],
+            f"{digest} against {sums[key]}",
+        )
+    if compared == 0:
+        run.skip_mode(
+            "release assets are not reachable from here (private repo without GH_TOKEN, "
+            "or pre-release); the sums stay structural only"
+        )
