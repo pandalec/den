@@ -62,7 +62,7 @@ pub struct ReconcileSummary {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Registry {
-    entries: HashMap<String, Entry>,
+    pub(crate) entries: HashMap<String, Entry>,
     #[serde(skip)]
     pending: HashMap<Token, Pending>,
     #[serde(skip)]
@@ -94,74 +94,7 @@ impl Registry {
     }
 
     pub fn replay(entries: &[Value]) -> Self {
-        let mut registry = Registry::default();
-        for entry in entries {
-            match entry["type"].as_str() {
-                Some("launch_registered") => {
-                    let (Some(session), Some(token)) = (
-                        entry["session"].as_str(),
-                        entry["token"].as_str().and_then(Token::from_hex),
-                    ) else {
-                        continue;
-                    };
-                    let screen = registry.entries.get(session).and_then(|e| e.screen);
-                    registry.entries.insert(
-                        session.to_string(),
-                        Entry {
-                            session: session.to_string(),
-                            token,
-                            screen,
-                        },
-                    );
-                }
-                Some("screen_bound") => {
-                    let (Some(session), Some(screen)) = (
-                        entry["session"].as_str(),
-                        entry["screen"].as_u64().map(ScreenId),
-                    ) else {
-                        continue;
-                    };
-                    match registry.entries.get_mut(session) {
-                        Some(e) => e.screen = Some(screen),
-                        None => {
-                            let Some(token) = entry["token"].as_str().and_then(Token::from_hex)
-                            else {
-                                continue;
-                            };
-                            registry.entries.insert(
-                                session.to_string(),
-                                Entry {
-                                    session: session.to_string(),
-                                    token,
-                                    screen: Some(screen),
-                                },
-                            );
-                        }
-                    }
-                }
-                Some("screen_unbound") => {
-                    if let Some(session) = entry["session"].as_str()
-                        && let Some(e) = registry.entries.get_mut(session)
-                    {
-                        e.screen = None;
-                    }
-                }
-                Some("session_ended") => {
-                    if let Some(session) = entry["session"].as_str() {
-                        registry.entries.remove(session);
-                    }
-                }
-                Some("snapshot") => {
-                    if let Ok(list) = serde_json::from_value::<Vec<Entry>>(entry["entries"].clone())
-                    {
-                        registry.entries =
-                            list.into_iter().map(|e| (e.session.clone(), e)).collect();
-                    }
-                }
-                _ => {}
-            }
-        }
-        registry
+        crate::journal_state::JournalState::replay(entries).registry
     }
 
     pub fn snapshot_entries(&self) -> Vec<Value> {

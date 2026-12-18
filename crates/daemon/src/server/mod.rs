@@ -44,15 +44,20 @@ mod windows;
 pub use host_registry::HostRegistry;
 pub(crate) use reconcile::{
     folds_observation_entry, folds_restore_entry, folds_session_entry, folds_spawn_entry,
-    replay_identities, replay_observations, replay_pending_closes, replay_restoring,
-    replay_sessions, replay_spawned, snapshot_identities, snapshot_observations,
-    snapshot_pending_closes, snapshot_restoring, snapshot_sessions, snapshot_spawned,
+    replay_restoring, snapshot_identities, snapshot_observations, snapshot_pending_closes,
+    snapshot_restoring, snapshot_sessions, snapshot_spawned,
 };
+#[cfg(test)]
+pub(crate) use reconcile::{
+    replay_identities, replay_observations, replay_pending_closes, replay_sessions, replay_spawned,
+};
+pub(crate) use remote_driven::NextAttach;
 pub(crate) use route_book::{
-    folds_claim_entry, folds_opened_entry, folds_pending_entry, folds_route_entry, replay_claims,
-    replay_opened, replay_pending, replay_routes, snapshot_claims, snapshot_opened,
-    snapshot_pending, snapshot_routes,
+    folds_claim_entry, folds_opened_entry, folds_pending_entry, folds_route_entry, replay_routes,
+    snapshot_claims, snapshot_opened, snapshot_pending, snapshot_routes,
 };
+#[cfg(test)]
+pub(crate) use route_book::{replay_claims, replay_opened, replay_pending};
 pub use socket::serve;
 #[cfg(test)]
 use socket::*;

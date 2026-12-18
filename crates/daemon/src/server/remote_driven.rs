@@ -117,7 +117,7 @@ impl NextAttach {
         })
     }
 
-    pub(super) fn from_json(entry: &serde_json::Value) -> Option<Self> {
+    pub(crate) fn from_json(entry: &serde_json::Value) -> Option<Self> {
         let dir = match &entry["dir"] {
             serde_json::Value::String(dir) => Some(PathBuf::from(dir)),
             serde_json::Value::Null => None,

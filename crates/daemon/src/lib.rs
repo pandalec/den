@@ -8,6 +8,7 @@ pub mod fsutil;
 pub mod hosts;
 pub mod journal;
 pub mod journal_entry;
+pub(crate) mod journal_state;
 pub mod mount;
 mod naming;
 pub mod notify;

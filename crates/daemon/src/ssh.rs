@@ -397,47 +397,10 @@ pub fn folds_host_install_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
-/// Folds in entry order, duplicates kept: the on-host manifest accumulates
-/// the same way (`cat >>`), and host status compares the two line for line.
 pub fn replay_host_installs(
     entries: &[serde_json::Value],
 ) -> std::collections::BTreeMap<String, Vec<ManifestEntry>> {
-    let mut installs: std::collections::BTreeMap<String, Vec<ManifestEntry>> =
-        std::collections::BTreeMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some(kind @ ("host_add_installed" | "host_manifest_snapshot")) => {
-                let Some(host) = entry["host"].as_str() else {
-                    continue;
-                };
-                let items = entry["items"].as_array().map_or_else(Vec::new, |items| {
-                    items.iter().filter_map(ManifestEntry::from_json).collect()
-                });
-                if kind == "host_manifest_snapshot" {
-                    installs.insert(host.to_string(), items);
-                } else {
-                    installs.entry(host.to_string()).or_default().extend(items);
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["host_installs"].as_object() {
-                    installs = carried
-                        .iter()
-                        .filter_map(|(host, items)| {
-                            let items: Vec<ManifestEntry> = items
-                                .as_array()?
-                                .iter()
-                                .filter_map(ManifestEntry::from_json)
-                                .collect();
-                            Some((host.clone(), items))
-                        })
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    installs
+    crate::journal_state::JournalState::replay(entries).host_installs
 }
 
 pub fn snapshot_host_installs(

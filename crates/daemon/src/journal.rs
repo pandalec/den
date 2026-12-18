@@ -96,24 +96,12 @@ impl Journal {
             Err(source) => return Err(JournalStartError::Read { path, source }),
         };
         let seq = existing.as_ref().map_or(0, |read| read.seq_last);
-        let sessions = existing.as_ref().map_or_else(BTreeSet::new, |read| {
-            crate::server::replay_sessions(&read.entries)
-        });
-        let pending_closes = existing
+        let state = existing
             .as_ref()
-            .map_or_else(std::collections::BTreeMap::new, |read| {
-                crate::server::replay_pending_closes(&read.entries)
+            .map_or_else(crate::journal_state::JournalState::default, |read| {
+                crate::journal_state::JournalState::replay(&read.entries)
             });
-        let spawned = existing
-            .as_ref()
-            .map_or_else(std::collections::BTreeMap::new, |read| {
-                crate::server::replay_spawned(&read.entries)
-            });
-        let identities = existing
-            .as_ref()
-            .map_or_else(std::collections::BTreeMap::new, |read| {
-                crate::server::replay_identities(&read.entries)
-            });
+        let pending_closes = state.pending_closes.clone();
         let boot = format!("{:016x}", rand::random::<u64>());
         let prepare_path = path.clone();
         let opened = tokio::task::spawn_blocking(move || {
@@ -149,20 +137,7 @@ impl Journal {
         let fail_writes = journal.fail_writes.clone();
         let writer_dead = journal.writer_dead.clone();
         tokio::spawn(async move {
-            writer_loop(
-                file,
-                boot,
-                seq,
-                rx,
-                fail_writes,
-                durable_tx,
-                Folded {
-                    sessions,
-                    spawned,
-                    identities,
-                },
-            )
-            .await;
+            writer_loop(file, boot, seq, rx, fail_writes, durable_tx, state).await;
             writer_dead.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         Ok(journal)
@@ -443,18 +418,10 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     if read.entries.len() < COMPACT_AFTER_ENTRIES {
         return Ok(false);
     }
-    let registry = crate::registry::Registry::replay(&read.entries);
-    let routes = crate::server::replay_routes(&read.entries);
-    let sessions = crate::server::replay_sessions(&read.entries);
-    let observations = crate::server::replay_observations(&read.entries);
-    let pending_closes = crate::server::replay_pending_closes(&read.entries);
-    let spawned = crate::server::replay_spawned(&read.entries);
-    let identities = crate::server::replay_identities(&read.entries);
-    let claims = crate::server::replay_claims(&read.entries);
-    let pending = crate::server::replay_pending(&read.entries, now_unix_ms());
-    let restoring = crate::server::replay_restoring(&read.entries);
-    let opened = crate::server::replay_opened(&read.entries);
-    let host_installs = crate::ssh::replay_host_installs(&read.entries);
+    let mut state = crate::journal_state::JournalState::replay(&read.entries);
+    state
+        .pending
+        .retain(|_, spec| spec.expires_at > now_unix_ms());
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
         "type": den_protocol::journal::HEADER_TYPE,
@@ -468,18 +435,18 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "boot": format!("{:016x}", rand::random::<u64>()),
         "at": now_unix_ms(),
         "type": SNAPSHOT_TYPE,
-        "entries": registry.snapshot_entries(),
-        "routes": crate::server::snapshot_routes(&routes),
-        "sessions": crate::server::snapshot_sessions(&sessions),
-        "observations": crate::server::snapshot_observations(&observations),
-        "closes": crate::server::snapshot_pending_closes(&pending_closes),
-        "spawned": crate::server::snapshot_spawned(&spawned),
-        "identities": crate::server::snapshot_identities(&identities),
-        "claims": crate::server::snapshot_claims(&claims),
-        "pending": crate::server::snapshot_pending(&pending),
-        "restoring": crate::server::snapshot_restoring(&restoring),
-        "opened": crate::server::snapshot_opened(&opened),
-        "host_installs": crate::ssh::snapshot_host_installs(&host_installs),
+        "entries": state.registry.snapshot_entries(),
+        "routes": crate::server::snapshot_routes(&state.routes),
+        "sessions": crate::server::snapshot_sessions(&state.sessions),
+        "observations": crate::server::snapshot_observations(&state.observations),
+        "closes": crate::server::snapshot_pending_closes(&state.pending_closes),
+        "spawned": crate::server::snapshot_spawned(&state.spawned),
+        "identities": crate::server::snapshot_identities(&state.identities),
+        "claims": crate::server::snapshot_claims(&state.claims),
+        "pending": crate::server::snapshot_pending(&state.pending),
+        "restoring": crate::server::snapshot_restoring(&state.restoring),
+        "opened": crate::server::snapshot_opened(&state.opened),
+        "host_installs": crate::ssh::snapshot_host_installs(&state.host_installs),
     });
     out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
     out.push(b'\n');
@@ -571,43 +538,25 @@ enum Absorbed {
     Closed,
 }
 
-struct Folded {
-    sessions: BTreeSet<String>,
-    spawned: std::collections::BTreeMap<String, u64>,
-    identities: std::collections::BTreeMap<String, SessionIdentity>,
-}
-
 fn absorb(
     msg: Option<Msg>,
     seq: &mut u64,
     boot: &str,
     pending: &mut Vec<u8>,
     flushes: &mut Vec<oneshot::Sender<Result<(), JournalWriteFailed>>>,
-    folded: &mut Folded,
+    folded: &mut crate::journal_state::JournalState,
 ) -> Absorbed {
     match msg {
         Some(Msg::Entry { kind, payload, at }) => {
             *seq += 1;
-            fold_session(
-                &mut folded.sessions,
-                &mut folded.identities,
-                &kind,
-                &payload,
-            );
-            fold_spawned(&mut folded.spawned, &kind, &payload, at);
+            apply_folded(folded, &kind, &payload, at);
             pending.extend_from_slice(&render(*seq, boot, at, &kind, payload));
             Absorbed::More
         }
         Some(Msg::Batch { entries, at }) => {
             for (kind, payload) in entries {
                 *seq += 1;
-                fold_session(
-                    &mut folded.sessions,
-                    &mut folded.identities,
-                    &kind,
-                    &payload,
-                );
-                fold_spawned(&mut folded.spawned, &kind, &payload, at);
+                apply_folded(folded, &kind, &payload, at);
                 pending.extend_from_slice(&render(*seq, boot, at, &kind, payload));
             }
             Absorbed::More
@@ -632,46 +581,18 @@ fn absorb(
     }
 }
 
-fn fold_session(
-    sessions: &mut BTreeSet<String>,
-    identities: &mut std::collections::BTreeMap<String, SessionIdentity>,
-    kind: &str,
-    payload: &serde_json::Value,
-) {
-    let Some(session) = payload["session"].as_str() else {
-        return;
-    };
-    if kind == "session_opened" {
-        sessions.insert(session.to_string());
-        let identity = identities.entry(session.to_string()).or_default();
-        if let Some(host) = payload["host"].as_str() {
-            identity.host = Some(host.to_string());
-        }
-        if let Some(display) = payload["display"].as_str() {
-            identity.display = Some(display.to_string());
-        }
-        if let Some(mode) = payload["mode"].as_str() {
-            identity.mode = Some(mode.to_string());
-        }
-    } else if kind == "session_ended" {
-        sessions.remove(session);
-        identities.remove(session);
-    }
-}
-
-fn fold_spawned(
-    spawned: &mut std::collections::BTreeMap<String, u64>,
+fn apply_folded(
+    folded: &mut crate::journal_state::JournalState,
     kind: &str,
     payload: &serde_json::Value,
     at: u64,
 ) {
-    if kind != "tab_spawned" {
-        return;
-    }
-    let Some(session) = payload["session"].as_str() else {
+    let mut value = payload.clone();
+    value["type"] = serde_json::Value::String(kind.to_string());
+    let Ok(entry) = serde_json::from_value::<crate::journal_entry::JournalEntry>(value) else {
         return;
     };
-    spawned.insert(session.to_string(), at);
+    folded.apply(&entry, Some(at));
 }
 
 async fn writer_loop(
@@ -681,7 +602,7 @@ async fn writer_loop(
     mut rx: mpsc::Receiver<Msg>,
     fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
     durable: watch::Sender<u64>,
-    mut folded: Folded,
+    mut folded: crate::journal_state::JournalState,
 ) {
     // A batch stays pending until a write of it succeeded: dropping it after
     // a failed write would lose state the journal is now the truth for.

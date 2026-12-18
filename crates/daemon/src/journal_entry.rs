@@ -15,6 +15,7 @@ pub enum JournalEntry {
     },
     SessionOpened {
         session: String,
+        #[serde(default)]
         origin: String,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         host: Option<String>,
@@ -25,6 +26,7 @@ pub enum JournalEntry {
     },
     SessionEnded {
         session: String,
+        #[serde(default)]
         origin: String,
     },
     ScreenBound {
@@ -99,25 +101,32 @@ pub enum JournalEntry {
     },
     HostRegistered {
         host: String,
+        #[serde(default)]
         origin: String,
     },
     HostDeregistered {
         host: String,
+        #[serde(default)]
         origin: String,
     },
     HostAddInstalled {
         host: String,
         items: Vec<ManifestEntry>,
+        #[serde(default)]
         origin: String,
     },
     HostManifestSnapshot {
         host: String,
         items: Vec<ManifestEntry>,
+        #[serde(default)]
         origin: String,
     },
     Migrated {
+        #[serde(default)]
         origin: String,
+        #[serde(default)]
         source: String,
+        #[serde(default)]
         imported: u64,
     },
 }

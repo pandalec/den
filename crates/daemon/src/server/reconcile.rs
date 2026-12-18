@@ -387,32 +387,9 @@ pub fn folds_session_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
+#[cfg(test)]
 pub fn replay_sessions(entries: &[serde_json::Value]) -> BTreeSet<String> {
-    let mut sessions = BTreeSet::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("session_opened") => {
-                if let Some(session) = entry["session"].as_str() {
-                    sessions.insert(session.to_string());
-                }
-            }
-            Some("session_ended") => {
-                if let Some(session) = entry["session"].as_str() {
-                    sessions.remove(session);
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["sessions"].as_array() {
-                    sessions = carried
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    sessions
+    crate::journal_state::JournalState::replay(entries).sessions
 }
 
 pub fn snapshot_sessions(sessions: &BTreeSet<String>) -> serde_json::Value {
@@ -424,55 +401,11 @@ pub fn snapshot_sessions(sessions: &BTreeSet<String>) -> serde_json::Value {
     )
 }
 
+#[cfg(test)]
 pub fn replay_identities(
     entries: &[serde_json::Value],
 ) -> BTreeMap<String, crate::naming::SessionIdentity> {
-    let mut identities = BTreeMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("session_opened") => {
-                let Some(session) = entry["session"].as_str() else {
-                    continue;
-                };
-                let identity = identities
-                    .entry(session.to_string())
-                    .or_insert_with(crate::naming::SessionIdentity::default);
-                if let Some(host) = entry["host"].as_str() {
-                    identity.host = Some(host.to_string());
-                }
-                if let Some(display) = entry["display"].as_str() {
-                    identity.display = Some(display.to_string());
-                }
-                if let Some(mode) = entry["mode"].as_str() {
-                    identity.mode = Some(mode.to_string());
-                }
-            }
-            Some("session_ended") => {
-                if let Some(session) = entry["session"].as_str() {
-                    identities.remove(session);
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["identities"].as_object() {
-                    identities = carried
-                        .iter()
-                        .map(|(session, value)| {
-                            (
-                                session.clone(),
-                                crate::naming::SessionIdentity {
-                                    host: value["host"].as_str().map(str::to_string),
-                                    display: value["display"].as_str().map(str::to_string),
-                                    mode: value["mode"].as_str().map(str::to_string),
-                                },
-                            )
-                        })
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    identities
+    crate::journal_state::JournalState::replay(entries).identities
 }
 
 pub fn snapshot_identities(
@@ -495,55 +428,9 @@ pub fn snapshot_identities(
     serde_json::Value::Object(carried)
 }
 
+#[cfg(test)]
 pub fn replay_pending_closes(entries: &[serde_json::Value]) -> BTreeMap<u64, String> {
-    let mut ended: BTreeSet<String> = BTreeSet::new();
-    let mut pending: BTreeMap<u64, String> = BTreeMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("session_opened") => {
-                if let Some(session) = entry["session"].as_str() {
-                    ended.remove(session);
-                    pending.retain(|_, owner| owner != session);
-                }
-            }
-            Some("session_ended") => {
-                if let Some(session) = entry["session"].as_str() {
-                    ended.insert(session.to_string());
-                }
-            }
-            Some("screen_unbound") => {
-                let (Some(session), Some(screen)) =
-                    (entry["session"].as_str(), entry["screen"].as_u64())
-                else {
-                    continue;
-                };
-                if ended.contains(session) {
-                    pending.insert(screen, session.to_string());
-                }
-            }
-            Some("screen_bound") => {
-                if let Some(screen) = entry["screen"].as_u64() {
-                    pending.remove(&screen);
-                }
-            }
-            Some("snapshot") => {
-                ended.clear();
-                if let Some(carried) = entry["closes"].as_array() {
-                    pending = carried
-                        .iter()
-                        .filter_map(|close| {
-                            Some((
-                                close["screen"].as_u64()?,
-                                close["session"].as_str()?.to_string(),
-                            ))
-                        })
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    pending
+    crate::journal_state::JournalState::replay(entries).pending_closes
 }
 
 pub fn snapshot_pending_closes(pending: &BTreeMap<u64, String>) -> serde_json::Value {
@@ -559,8 +446,9 @@ pub fn folds_observation_entry(entry: &serde_json::Value) -> bool {
     entry["type"].as_str() == Some("observation")
 }
 
+#[cfg(test)]
 pub fn replay_observations(entries: &[serde_json::Value]) -> BTreeMap<String, serde_json::Value> {
-    den_protocol::journal::fold_observations(entries)
+    crate::journal_state::JournalState::replay(entries).observations
 }
 
 pub fn snapshot_observations(
@@ -577,29 +465,9 @@ pub fn folds_spawn_entry(entry: &serde_json::Value) -> bool {
     entry["type"].as_str() == Some("tab_spawned")
 }
 
+#[cfg(test)]
 pub fn replay_spawned(entries: &[serde_json::Value]) -> BTreeMap<String, u64> {
-    let mut spawned = BTreeMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("tab_spawned") => {
-                let (Some(session), Some(at)) = (entry["session"].as_str(), entry["at"].as_u64())
-                else {
-                    continue;
-                };
-                spawned.insert(session.to_string(), at);
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["spawned"].as_object() {
-                    spawned = carried
-                        .iter()
-                        .filter_map(|(session, at)| Some((session.clone(), at.as_u64()?)))
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    spawned
+    crate::journal_state::JournalState::replay(entries).spawned
 }
 
 pub fn snapshot_spawned(spawned: &BTreeMap<String, u64>) -> serde_json::Value {
@@ -618,31 +486,7 @@ pub fn folds_restore_entry(entry: &serde_json::Value) -> bool {
 }
 
 pub fn replay_restoring(entries: &[serde_json::Value]) -> HashSet<String> {
-    let mut restoring = HashSet::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("restore_started") => {
-                if let Some(workspace) = entry["workspace"].as_str() {
-                    restoring.insert(workspace.to_string());
-                }
-            }
-            Some("restore_finished") => {
-                if let Some(workspace) = entry["workspace"].as_str() {
-                    restoring.remove(workspace);
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["restoring"].as_array() {
-                    restoring = carried
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    restoring
+    crate::journal_state::JournalState::replay(entries).restoring
 }
 
 pub fn snapshot_restoring(restoring: &HashSet<String>) -> serde_json::Value {

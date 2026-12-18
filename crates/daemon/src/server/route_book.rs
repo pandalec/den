@@ -46,10 +46,12 @@ impl RouteBook {
 
     pub fn set_journal(&self, journal: crate::journal::Journal) {
         if let Ok(read) = den_protocol::journal::read_journal(journal.path()) {
-            *self.claimed.lock_or_recover() = replay_claims(&read.entries);
-            *self.pending.lock_or_recover() =
-                replay_pending(&read.entries, crate::journal::now_unix_ms());
-            *self.opened.lock_or_recover() = replay_opened(&read.entries);
+            let state = crate::journal_state::JournalState::replay(&read.entries);
+            *self.claimed.lock_or_recover() = state.claims;
+            let mut pending = state.pending;
+            pending.retain(|_, spec| spec.expires_at > crate::journal::now_unix_ms());
+            *self.pending.lock_or_recover() = pending;
+            *self.opened.lock_or_recover() = state.opened;
         }
         *self.journal.lock_or_recover() = Some(journal);
     }
@@ -472,48 +474,7 @@ pub fn folds_route_entry(entry: &serde_json::Value) -> bool {
 }
 
 pub fn replay_routes(entries: &[serde_json::Value]) -> HashMap<String, String> {
-    let mut routes: HashMap<String, String> = HashMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("route_bound") => {
-                let (Some(session), Some(route)) =
-                    (entry["session"].as_str(), entry["route"].as_str())
-                else {
-                    continue;
-                };
-                routes.insert(session.to_string(), route.to_string());
-            }
-            Some("route_dropped") => {
-                let Some(session) = entry["session"].as_str() else {
-                    continue;
-                };
-                match entry["route"].as_str() {
-                    Some(route) => {
-                        if routes.get(session).map(String::as_str) == Some(route) {
-                            routes.remove(session);
-                        }
-                    }
-                    None => {
-                        routes.remove(session);
-                    }
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["routes"].as_object() {
-                    routes = carried
-                        .iter()
-                        .filter_map(|(session, route)| {
-                            route
-                                .as_str()
-                                .map(|route| (session.clone(), route.to_string()))
-                        })
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    routes
+    crate::journal_state::JournalState::replay(entries).routes
 }
 
 pub fn snapshot_routes(routes: &HashMap<String, String>) -> serde_json::Value {
@@ -533,32 +494,9 @@ pub fn folds_claim_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
+#[cfg(test)]
 pub fn replay_claims(entries: &[serde_json::Value]) -> HashSet<String> {
-    let mut claims = HashSet::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("claim_placed") => {
-                if let Some(workspace) = entry["workspace"].as_str() {
-                    claims.insert(workspace.to_string());
-                }
-            }
-            Some("claim_lifted") => {
-                if let Some(workspace) = entry["workspace"].as_str() {
-                    claims.remove(workspace);
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["claims"].as_array() {
-                    claims = carried
-                        .iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    claims
+    crate::journal_state::JournalState::replay(entries).claims
 }
 
 pub fn snapshot_claims(claims: &HashSet<String>) -> serde_json::Value {
@@ -581,37 +519,9 @@ pub fn folds_pending_entry(entry: &serde_json::Value) -> bool {
 
 /// Not past `expires_at` at `now` (wall-clock ms, not an Instant): expiry is a
 /// journal-time query, so a restart keeps the rest of the TTL.
+#[cfg(test)]
 pub fn replay_pending(entries: &[serde_json::Value], now: u64) -> HashMap<String, NextAttach> {
-    let mut pending = HashMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("next_attach_recorded") => {
-                let Some(session) = entry["session"].as_str() else {
-                    continue;
-                };
-                let Some(spec) = NextAttach::from_json(entry) else {
-                    continue;
-                };
-                pending.insert(session.to_string(), spec);
-            }
-            Some("next_attach_taken") => {
-                if let Some(session) = entry["session"].as_str() {
-                    pending.remove(session);
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["pending"].as_object() {
-                    pending = carried
-                        .iter()
-                        .filter_map(|(session, spec)| {
-                            Some((session.clone(), NextAttach::from_json(spec)?))
-                        })
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
+    let mut pending = crate::journal_state::JournalState::replay(entries).pending;
     pending.retain(|_, spec| spec.expires_at > now);
     pending
 }
@@ -633,41 +543,9 @@ pub fn folds_opened_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
+#[cfg(test)]
 pub fn replay_opened(entries: &[serde_json::Value]) -> HashSet<(String, String)> {
-    let mut opened = HashSet::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("workspace_opened") => {
-                if let (Some(host), Some(workspace)) =
-                    (entry["host"].as_str(), entry["workspace"].as_str())
-                {
-                    opened.insert((host.to_string(), workspace.to_string()));
-                }
-            }
-            Some("workspace_forgotten") => {
-                if let (Some(host), Some(workspace)) =
-                    (entry["host"].as_str(), entry["workspace"].as_str())
-                {
-                    opened.remove(&(host.to_string(), workspace.to_string()));
-                }
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["opened"].as_array() {
-                    opened = carried
-                        .iter()
-                        .filter_map(|pair| {
-                            Some((
-                                pair["host"].as_str()?.to_string(),
-                                pair["workspace"].as_str()?.to_string(),
-                            ))
-                        })
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    opened
+    crate::journal_state::JournalState::replay(entries).opened
 }
 
 pub fn snapshot_opened(opened: &HashSet<(String, String)>) -> serde_json::Value {
