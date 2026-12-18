@@ -51,9 +51,10 @@ async fn events_gap_on_ring_overflow_over_socket() {
     let bus = crate::bus::EventBus::new(2, 64);
     let dir2 = crate::testutil::unique_dir("gap-actor");
     std::fs::create_dir_all(&dir2).unwrap();
-    let state = dir2.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, bus.clone()).await;
+    let journal = crate::journal::Journal::start(dir2.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, bus.clone()).await;
     let daemon = Arc::new(Daemon::new(
         Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),

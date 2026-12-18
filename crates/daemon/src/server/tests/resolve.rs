@@ -131,9 +131,10 @@ async fn a_filesystem_path_is_not_read_as_a_host_address() {
 async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
     let sdir = crate::testutil::unique_dir("resolve");
     std::fs::create_dir_all(&sdir).unwrap();
-    let state = sdir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(sdir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon = Arc::new(Daemon::new(
         Arc::new(FakeScreen {
@@ -185,6 +186,11 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
     let bus = EventBus::new(64, 64);
     let hosts = Hosts::default();
     let (host_tx, _host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
+    let journal = crate::journal::Journal::start(
+        crate::testutil::unique_dir("hung-registry").join("journal.log"),
+    )
+    .await
+    .expect("the journal starts");
     let daemon = Arc::new(Daemon::new(
         Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
@@ -192,11 +198,7 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
             on_focus: Box::new(|_| {}),
         }),
         Arc::new(HungListSessions),
-        RegistryActor::start(
-            crate::testutil::unique_dir("hung-registry").join("registry.json"),
-            bus.clone(),
-        )
-        .await,
+        RegistryActor::start(journal, bus.clone()).await,
         ConfigSource {
             config: Config::default(),
             path: crate::testutil::unique_dir("config").join("den.toml"),

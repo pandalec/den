@@ -1,5 +1,6 @@
 use crate::token::{Token, token_from_title};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -77,42 +78,111 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Reads persisted state. `NotFound` means a first start; any other
-    /// error means the file exists but cannot be used.
+    /// Reads the legacy registry.json state for the one-time import.
+    /// `NotFound` means there is nothing to import.
     pub fn load(path: &Path) -> std::io::Result<Self> {
         let raw = std::fs::read_to_string(path)?;
         serde_json::from_str(&raw)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
-    /// Loads persisted state for a daemon start. An unreadable file is moved
-    /// aside, not overwritten, and the daemon starts empty: reconciling
-    /// against the compositor rebuilds what can be rebuilt.
-    pub fn load_or_quarantine(path: &Path) -> Self {
-        match Self::load(path) {
-            Ok(registry) => registry,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
-            Err(e) => {
-                match crate::fsutil::quarantine(path) {
-                    Ok(moved) => tracing::warn!(
-                        "registry {} unreadable ({e}); moved to {} and starting empty",
-                        path.display(),
-                        moved.display()
-                    ),
-                    Err(move_err) => tracing::warn!(
-                        "registry {} unreadable ({e}) and could not be moved aside ({move_err})",
-                        path.display()
-                    ),
-                }
-                Self::default()
-            }
-        }
+    /// The journal entry types whose state a snapshot line captures, so
+    /// compaction can drop them once the snapshot is written.
+    pub fn folds_entry(entry: &Value) -> bool {
+        matches!(
+            entry["type"].as_str(),
+            Some(
+                "launch_registered"
+                    | "screen_bound"
+                    | "screen_unbound"
+                    | "session_ended"
+                    | "snapshot"
+            )
+        )
     }
 
-    /// The persisted form (entries only; pending launches and focus are
-    /// runtime state).
-    pub fn to_json(&self) -> std::io::Result<Vec<u8>> {
-        serde_json::to_vec_pretty(self).map_err(std::io::Error::other)
+    /// Builds the in-memory state from replayed journal entries. Pending
+    /// launches, expiry and focus are runtime state, never restored.
+    pub fn replay(entries: &[Value]) -> Self {
+        let mut registry = Registry::default();
+        for entry in entries {
+            match entry["type"].as_str() {
+                Some("launch_registered") => {
+                    let (Some(session), Some(token)) = (
+                        entry["session"].as_str(),
+                        entry["token"].as_str().and_then(Token::from_hex),
+                    ) else {
+                        continue;
+                    };
+                    let screen = registry.entries.get(session).and_then(|e| e.screen);
+                    registry.entries.insert(
+                        session.to_string(),
+                        Entry {
+                            session: session.to_string(),
+                            token,
+                            screen,
+                        },
+                    );
+                }
+                Some("screen_bound") => {
+                    let (Some(session), Some(screen)) = (
+                        entry["session"].as_str(),
+                        entry["screen"].as_u64().map(ScreenId),
+                    ) else {
+                        continue;
+                    };
+                    match registry.entries.get_mut(session) {
+                        Some(e) => e.screen = Some(screen),
+                        None => {
+                            let Some(token) = entry["token"].as_str().and_then(Token::from_hex)
+                            else {
+                                continue;
+                            };
+                            registry.entries.insert(
+                                session.to_string(),
+                                Entry {
+                                    session: session.to_string(),
+                                    token,
+                                    screen: Some(screen),
+                                },
+                            );
+                        }
+                    }
+                }
+                Some("screen_unbound") => {
+                    if let Some(session) = entry["session"].as_str()
+                        && let Some(e) = registry.entries.get_mut(session)
+                    {
+                        e.screen = None;
+                    }
+                }
+                Some("session_ended") => {
+                    if let Some(session) = entry["session"].as_str() {
+                        registry.entries.remove(session);
+                    }
+                }
+                Some("snapshot") => {
+                    if let Ok(list) = serde_json::from_value::<Vec<Entry>>(entry["entries"].clone())
+                    {
+                        registry.entries =
+                            list.into_iter().map(|e| (e.session.clone(), e)).collect();
+                    }
+                }
+                _ => {}
+            }
+        }
+        registry
+    }
+
+    /// The entries a snapshot line carries: the full binding state, sorted
+    /// by session so compaction output is deterministic.
+    pub fn snapshot_entries(&self) -> Vec<Value> {
+        let mut entries: Vec<&Entry> = self.entries.values().collect();
+        entries.sort_by(|a, b| a.session.cmp(&b.session));
+        entries
+            .into_iter()
+            .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+            .collect()
     }
 
     pub fn entries(&self) -> impl Iterator<Item = &Entry> {
@@ -555,22 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_state_is_moved_aside_not_overwritten() {
-        let dir = crate::testutil::unique_dir("registry-corrupt");
-        let path = dir.join("registry.json");
-        std::fs::write(&path, "{ truncated").unwrap();
-        let r = Registry::load_or_quarantine(&path);
-        assert_eq!(r.entries().count(), 0);
-        assert!(!path.exists());
-        let moved: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert_eq!(moved.len(), 1);
-        assert_eq!(std::fs::read_to_string(&moved[0]).unwrap(), "{ truncated");
-    }
-
-    #[test]
     fn persistence_round_trip_keeps_entries_not_pending() {
         let mut r = Registry::default();
         let (_, title) = launched(&mut r, "abcd1234-proj");
@@ -580,6 +634,106 @@ mod tests {
         assert_eq!(
             back.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(5))
+        );
+    }
+
+    fn bindings(r: &Registry) -> Vec<(String, Option<ScreenId>)> {
+        let mut out: Vec<_> = r.entries().map(|e| (e.session.clone(), e.screen)).collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
+    #[test]
+    fn replay_folds_bindings_and_drops_ended_sessions() {
+        let token = Token::generate();
+        let entries = vec![
+            serde_json::json!({"type": "launch_registered", "session": "aaaa1111-one", "token": token.to_string()}),
+            serde_json::json!({"type": "screen_bound", "session": "aaaa1111-one", "screen": 5, "token": token.to_string()}),
+            serde_json::json!({"type": "launch_registered", "session": "bbbb2222-two", "token": token.to_string()}),
+            serde_json::json!({"type": "screen_bound", "session": "bbbb2222-two", "screen": 6, "token": token.to_string()}),
+            serde_json::json!({"type": "screen_unbound", "session": "bbbb2222-two"}),
+            serde_json::json!({"type": "launch_registered", "session": "cccc3333-three", "token": token.to_string()}),
+            serde_json::json!({"type": "session_ended", "session": "cccc3333-three"}),
+            serde_json::json!({"type": "route_bound", "session": "aaaa1111-one", "route": "/run/x/one.sock"}),
+        ];
+        let r = Registry::replay(&entries);
+        assert_eq!(
+            bindings(&r),
+            vec![
+                ("aaaa1111-one".to_string(), Some(ScreenId(5))),
+                ("bbbb2222-two".to_string(), None),
+            ]
+        );
+        assert_eq!(
+            r.focus_decision_for("aaaa1111-one"),
+            FocusDecision::FocusScreen(ScreenId(5))
+        );
+        assert_eq!(
+            r.focus_decision_for("cccc3333-three"),
+            FocusDecision::Unknown
+        );
+    }
+
+    #[test]
+    fn replay_keeps_the_screen_a_relaunch_had() {
+        let first = Token::generate();
+        let second = Token::generate();
+        let entries = vec![
+            serde_json::json!({"type": "launch_registered", "session": "aaaa1111-one", "token": first.to_string()}),
+            serde_json::json!({"type": "screen_bound", "session": "aaaa1111-one", "screen": 5, "token": first.to_string()}),
+            serde_json::json!({"type": "launch_registered", "session": "aaaa1111-one", "token": second.to_string()}),
+        ];
+        let r = Registry::replay(&entries);
+        assert_eq!(
+            r.focus_decision_for("aaaa1111-one"),
+            FocusDecision::FocusScreen(ScreenId(5))
+        );
+        assert_eq!(r.entry("aaaa1111-one").map(|e| e.token), Some(second));
+    }
+
+    #[test]
+    fn a_snapshot_line_replaces_the_replayed_state() {
+        let first = Token::generate();
+        let second = Token::generate();
+        let mut captured = Registry::default();
+        captured.register_launch("aaaa1111-one", second, 1_000);
+        captured.on_event(&ScreenEvent::Opened(screen(7, &title_for(&second, "den"))));
+        let entries = vec![
+            serde_json::json!({"type": "launch_registered", "session": "aaaa1111-one", "token": first.to_string()}),
+            serde_json::json!({"type": "screen_bound", "session": "aaaa1111-one", "screen": 5, "token": first.to_string()}),
+            serde_json::json!({
+                "type": "snapshot",
+                "entries": captured.snapshot_entries(),
+            }),
+            serde_json::json!({"type": "screen_bound", "session": "aaaa1111-one", "screen": 9, "token": second.to_string()}),
+        ];
+        let replayed = Registry::replay(&entries);
+        assert_eq!(
+            bindings(&replayed),
+            vec![("aaaa1111-one".to_string(), Some(ScreenId(9)))],
+            "the snapshot resets the state, later entries fold on top"
+        );
+        assert_eq!(
+            replayed.entry("aaaa1111-one").map(|e| e.token),
+            Some(second),
+            "the snapshot replaces the entry wholesale, token included"
+        );
+    }
+
+    #[test]
+    fn snapshot_entries_round_trip_through_replay() {
+        let mut r = Registry::default();
+        let (token, title) = launched(&mut r, "abcd1234-proj");
+        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": r.snapshot_entries(),
+        });
+        let replayed = Registry::replay(&[snapshot]);
+        assert_eq!(bindings(&replayed), bindings(&r));
+        assert_eq!(
+            replayed.entry("abcd1234-proj").map(|e| e.token),
+            Some(token)
         );
     }
 }

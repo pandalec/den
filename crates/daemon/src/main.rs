@@ -7,7 +7,6 @@ use den_daemon::server::{Daemon, serve};
 use den_daemon::sessions::{Sessions, ZmxCli};
 use den_daemon::ssh::SshTransport;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -19,10 +18,6 @@ fn poll_interval(host: &str) -> Duration {
         .unwrap_or(0)
         % 1500;
     Duration::from_secs(5) + Duration::from_millis(jitter)
-}
-
-fn state_path() -> PathBuf {
-    den_protocol::journal::state_dir().join("registry.json")
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -49,21 +44,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         den_daemon::screen::for_backend(config.wm.backend).map_err(|e| format!("screen: {e}"))?;
 
     let bus = EventBus::default();
-    let journal =
-        match den_daemon::journal::Journal::start(den_protocol::journal::journal_path()).await {
-            Ok(journal) => Some(journal),
-            Err(e) => {
-                // The journal only shadows state: a broken one must not keep the daemon from starting.
-                tracing::warn!("the journal is disabled: {e}");
-                None
-            }
-        };
-    let registry = match &journal {
-        Some(journal) => {
-            RegistryActor::start_with_journal(state_path(), bus.clone(), journal.clone()).await
-        }
-        None => RegistryActor::start(state_path(), bus.clone()).await,
-    };
+    let journal = den_daemon::journal::start_state(&den_protocol::journal::state_dir())
+        .await
+        .map_err(|e| format!("{e}"))?;
+    let registry = RegistryActor::start(journal.clone(), bus.clone()).await;
     let hosts = Hosts::load(&hosts_path()).map_err(|e| {
         format!(
             "hosts {}: {e} (fix the file or move it away)",
@@ -81,7 +65,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let sessions: Arc<ZmxCli> = Arc::new(ZmxCli);
     let initial = sessions.list().await.unwrap_or_default();
-    let mut daemon = Daemon::new(
+    let daemon = Daemon::new(
         screen.clone(),
         sessions.clone(),
         registry.clone(),
@@ -97,10 +81,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             hosts_path(),
             host_tx,
         ),
-    );
-    if let Some(journal) = journal {
-        daemon = daemon.with_journal(journal);
-    }
+    )
+    .with_journal(journal);
     let daemon: Arc<Daemon<ZmxCli>> = Arc::new(daemon);
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);

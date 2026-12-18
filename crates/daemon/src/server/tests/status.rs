@@ -79,10 +79,9 @@ async fn set_table_tails_tab_sessions_and_status_op_reports() {
         RegistryActor::start(
             {
                 let dir = crate::testutil::unique_dir("status");
-                std::fs::create_dir_all(&dir).unwrap();
-                let state = dir.join("registry.json");
-                std::fs::remove_file(&state).ok();
-                state
+                crate::journal::Journal::start(dir.join("journal.log"))
+                    .await
+                    .expect("the journal starts")
             },
             EventBus::default(),
         )

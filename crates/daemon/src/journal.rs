@@ -5,17 +5,53 @@ use tokio::sync::{mpsc, oneshot};
 const COALESCE_MILLIS: u64 = 250;
 const QUEUE: usize = 256;
 
+pub const LEGACY_REGISTRY_FILE: &str = "registry.json";
+pub const MIGRATED_TYPE: &str = "migrated";
+pub const IMPORT_ORIGIN: &str = "migrated:registry.json";
+pub const SNAPSHOT_TYPE: &str = "snapshot";
+pub const COMPACT_AFTER_ENTRIES: usize = 1000;
+
 #[derive(Debug, thiserror::Error)]
 pub enum JournalStartError {
+    #[error("the journal {path} cannot be read: {source}")]
+    Read {
+        path: PathBuf,
+        source: JournalReadError,
+    },
+    #[error("the journal {path} cannot be opened: {source}")]
+    Open {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StateStartError {
     #[error("{0}")]
+    Journal(#[from] JournalStartError),
+    #[error("{0}")]
+    Import(#[from] ImportError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    #[error("the journal cannot be read for the registry.json import: {0}")]
     Read(#[from] JournalReadError),
-    #[error("{0}")]
-    Io(#[from] std::io::Error),
+    #[error("the imported entries could not be flushed to the journal")]
+    Flush,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("the journal writer stopped")]
-pub struct JournalStopped;
+pub enum JournalFlushError {
+    #[error("the journal writer stopped")]
+    Stopped,
+    #[error("the journal could not be written to disk")]
+    WriteFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the journal could not be written to disk")]
+pub struct JournalWriteFailed;
 
 enum Msg {
     Entry {
@@ -23,7 +59,7 @@ enum Msg {
         payload: serde_json::Value,
         at: u64,
     },
-    Flush(oneshot::Sender<()>),
+    Flush(oneshot::Sender<Result<(), JournalWriteFailed>>),
 }
 
 #[derive(Clone)]
@@ -31,6 +67,7 @@ pub struct Journal {
     tx: mpsc::Sender<Msg>,
     boot: String,
     path: PathBuf,
+    fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Journal {
@@ -38,27 +75,44 @@ impl Journal {
         let existing = match den_protocol::journal::read_journal(&path) {
             Ok(read) => Some(read),
             Err(JournalReadError::NotFound(_)) => None,
-            Err(e) => return Err(JournalStartError::Read(e)),
+            Err(source) => return Err(JournalStartError::Read { path, source }),
         };
         let seq = existing.as_ref().map_or(0, |read| read.seq_last);
         let boot = format!("{:016x}", rand::random::<u64>());
         let prepare_path = path.clone();
-        let file = tokio::task::spawn_blocking(move || {
+        let opened = tokio::task::spawn_blocking(move || {
             prepare(&prepare_path, existing.as_ref())?;
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&prepare_path)
         })
-        .await
-        .map_err(|e| {
-            JournalStartError::Io(std::io::Error::other(format!(
-                "the journal prepare task failed: {e}"
-            )))
-        })??;
+        .await;
+        let file = match opened {
+            Ok(Ok(file)) => file,
+            Ok(Err(source)) => return Err(JournalStartError::Open { path, source }),
+            Err(e) => {
+                return Err(JournalStartError::Open {
+                    path,
+                    source: std::io::Error::other(format!("the journal prepare task failed: {e}")),
+                });
+            }
+        };
         let (tx, rx) = mpsc::channel(QUEUE);
-        tokio::spawn(writer_loop(file, boot.clone(), seq, rx));
-        Ok(Self { tx, boot, path })
+        let journal = Self {
+            tx,
+            boot,
+            path,
+            fail_writes: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        };
+        tokio::spawn(writer_loop(
+            file,
+            journal.boot.clone(),
+            seq,
+            rx,
+            journal.fail_writes.clone(),
+        ));
+        Ok(journal)
     }
 
     pub fn boot(&self) -> &str {
@@ -86,14 +140,204 @@ impl Journal {
         }
     }
 
-    pub async fn flush(&self) -> Result<(), JournalStopped> {
+    /// Waits for queue capacity instead of dropping: the import must never
+    /// lose an entry it then quarantines the source of.
+    async fn append_wait(
+        &self,
+        kind: &str,
+        payload: serde_json::Value,
+    ) -> Result<(), JournalFlushError> {
+        let msg = Msg::Entry {
+            kind: kind.to_string(),
+            payload,
+            at: now_unix_ms(),
+        };
+        self.tx
+            .send(msg)
+            .await
+            .map_err(|_| JournalFlushError::Stopped)
+    }
+
+    pub async fn flush(&self) -> Result<(), JournalFlushError> {
         let (reply, wait) = oneshot::channel();
         self.tx
             .send(Msg::Flush(reply))
             .await
-            .map_err(|_| JournalStopped)?;
-        wait.await.map_err(|_| JournalStopped)
+            .map_err(|_| JournalFlushError::Stopped)?;
+        wait.await
+            .map_err(|_| JournalFlushError::Stopped)?
+            .map_err(|_| JournalFlushError::WriteFailed)
     }
+
+    #[cfg(test)]
+    pub fn set_fail_writes(&self, fail: bool) {
+        self.fail_writes
+            .store(fail, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Compaction, the writer (which refuses a bad journal), then the one-time
+/// registry.json import; the caller replays the journal into the registry.
+pub async fn start_state(state_dir: &Path) -> Result<Journal, StateStartError> {
+    let path = state_dir.join(den_protocol::journal::JOURNAL_FILE);
+    let compact_path = path.clone();
+    match tokio::task::spawn_blocking(move || compact_journal(&compact_path)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("the journal could not be compacted: {e}"),
+        Err(e) => tracing::warn!("the journal compaction task failed: {e}"),
+    }
+    let journal = Journal::start(path).await?;
+    let legacy = state_dir.join(LEGACY_REGISTRY_FILE);
+    import_legacy_registry(&journal, &legacy).await?;
+    Ok(journal)
+}
+
+/// One-time import of the legacy registry.json; the `migrated` marker entry
+/// is the exactly-once guarantee, and the file is moved aside only after the
+/// entries are fsynced, so a failed flush leaves it for the next start.
+pub async fn import_legacy_registry(
+    journal: &Journal,
+    legacy_path: &Path,
+) -> Result<bool, ImportError> {
+    let read = match den_protocol::journal::read_journal(journal.path()) {
+        Ok(read) => read,
+        Err(JournalReadError::NotFound(_)) => return Ok(false),
+        Err(e) => return Err(ImportError::Read(e)),
+    };
+    if read
+        .entries
+        .iter()
+        .any(|e| e["type"].as_str() == Some(MIGRATED_TYPE))
+    {
+        return Ok(false);
+    }
+    if !legacy_path.exists() {
+        return Ok(false);
+    }
+    let registry = match crate::registry::Registry::load(legacy_path) {
+        Ok(registry) => registry,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            match crate::fsutil::quarantine(legacy_path) {
+                Ok(moved) => tracing::warn!(
+                    "registry {} unreadable ({e}); moved to {} without importing it",
+                    legacy_path.display(),
+                    moved.display()
+                ),
+                Err(move_err) => tracing::warn!(
+                    "registry {} unreadable ({e}) and could not be moved aside ({move_err})",
+                    legacy_path.display()
+                ),
+            }
+            return Ok(false);
+        }
+    };
+    let mut imported = 0usize;
+    for entry in registry.entries() {
+        journal
+            .append_wait(
+                "launch_registered",
+                serde_json::json!({
+                    "session": entry.session.clone(),
+                    "token": entry.token,
+                    "origin": IMPORT_ORIGIN,
+                }),
+            )
+            .await
+            .map_err(|_| ImportError::Flush)?;
+        if let Some(screen) = entry.screen {
+            journal
+                .append_wait(
+                    "screen_bound",
+                    serde_json::json!({
+                        "session": entry.session.clone(),
+                        "screen": screen,
+                        "token": entry.token,
+                        "origin": IMPORT_ORIGIN,
+                    }),
+                )
+                .await
+                .map_err(|_| ImportError::Flush)?;
+        }
+        imported += 1;
+    }
+    journal
+        .append_wait(
+            MIGRATED_TYPE,
+            serde_json::json!({
+                "origin": IMPORT_ORIGIN,
+                "source": LEGACY_REGISTRY_FILE,
+                "imported": imported,
+            }),
+        )
+        .await
+        .map_err(|_| ImportError::Flush)?;
+    journal.flush().await.map_err(|_| ImportError::Flush)?;
+    match crate::fsutil::quarantine(legacy_path) {
+        Ok(moved) => tracing::info!(
+            "imported {imported} entries from {} into the journal; moved it to {}",
+            legacy_path.display(),
+            moved.display()
+        ),
+        Err(e) => tracing::warn!(
+            "imported {imported} entries from {} but could not move it aside: {e}",
+            legacy_path.display()
+        ),
+    }
+    Ok(true)
+}
+
+/// Rewrites an overgrown journal as one snapshot line plus the entries the
+/// snapshot does not fold; runs before the writer opens the file, and any
+/// read problem means "leave the file alone" (Journal::start refuses it).
+pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
+    let read = match den_protocol::journal::read_journal(path) {
+        Ok(read) => read,
+        Err(_) => return Ok(false),
+    };
+    if read.entries.len() < COMPACT_AFTER_ENTRIES {
+        return Ok(false);
+    }
+    let registry = crate::registry::Registry::replay(&read.entries);
+    let mut out: Vec<u8> = Vec::new();
+    let header = serde_json::to_vec(&serde_json::json!({
+        "type": den_protocol::journal::HEADER_TYPE,
+        "version": den_protocol::journal::JOURNAL_VERSION,
+    }))
+    .map_err(std::io::Error::other)?;
+    out.extend_from_slice(&header);
+    out.push(b'\n');
+    let snapshot = serde_json::json!({
+        "seq": 1,
+        "boot": format!("{:016x}", rand::random::<u64>()),
+        "at": now_unix_ms(),
+        "type": SNAPSHOT_TYPE,
+        "entries": registry.snapshot_entries(),
+    });
+    out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
+    out.push(b'\n');
+    let mut seq = 1u64;
+    for entry in read
+        .entries
+        .iter()
+        .filter(|e| !crate::registry::Registry::folds_entry(e))
+    {
+        seq += 1;
+        let mut map = entry.as_object().cloned().unwrap_or_default();
+        map.insert("seq".to_string(), seq.into());
+        out.extend_from_slice(
+            &serde_json::to_vec(&serde_json::Value::Object(map)).map_err(std::io::Error::other)?,
+        );
+        out.push(b'\n');
+    }
+    crate::fsutil::write_atomic(path, &out)?;
+    tracing::info!(
+        "compacted {}: {} entries became one snapshot plus {} preserved",
+        path.display(),
+        read.entries.len(),
+        seq - 1
+    );
+    Ok(true)
 }
 
 fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
@@ -149,14 +393,17 @@ async fn writer_loop(
     boot: String,
     mut seq: u64,
     mut rx: mpsc::Receiver<Msg>,
+    fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) {
-    let mut batch: Vec<u8> = Vec::new();
+    // A batch stays pending until a write of it succeeded: dropping it after
+    // a failed write would lose state the journal is now the truth for.
+    let mut pending: Vec<u8> = Vec::new();
     loop {
-        let mut flushes: Vec<oneshot::Sender<()>> = Vec::new();
+        let mut flushes: Vec<oneshot::Sender<Result<(), JournalWriteFailed>>> = Vec::new();
         let mut closed = match rx.recv().await {
             Some(Msg::Entry { kind, payload, at }) => {
                 seq += 1;
-                batch.extend_from_slice(&render(seq, &boot, at, &kind, payload));
+                pending.extend_from_slice(&render(seq, &boot, at, &kind, payload));
                 false
             }
             Some(Msg::Flush(reply)) => {
@@ -174,7 +421,7 @@ async fn writer_loop(
                     msg = rx.recv() => match msg {
                         Some(Msg::Entry { kind, payload, at }) => {
                             seq += 1;
-                            batch.extend_from_slice(&render(seq, &boot, at, &kind, payload));
+                            pending.extend_from_slice(&render(seq, &boot, at, &kind, payload));
                         }
                         Some(Msg::Flush(reply)) => {
                             flushes.push(reply);
@@ -188,19 +435,27 @@ async fn writer_loop(
                 }
             }
         }
-        if !batch.is_empty() {
-            let bytes = std::mem::take(&mut batch);
+        let mut outcome = Ok(());
+        if !pending.is_empty() {
+            let bytes = std::mem::take(&mut pending);
+            let fail = fail_writes.clone();
             let written = tokio::task::spawn_blocking(move || {
                 use std::io::Write;
-                let result = file.write_all(&bytes).and_then(|()| file.sync_all());
-                (file, result)
+                let result = if fail.load(std::sync::atomic::Ordering::Relaxed) {
+                    Err(std::io::Error::other("injected journal write failure"))
+                } else {
+                    file.write_all(&bytes).and_then(|()| file.sync_all())
+                };
+                (file, bytes, result)
             })
             .await;
             match written {
-                Ok((returned, Ok(()))) => file = returned,
-                Ok((returned, Err(e))) => {
+                Ok((returned, _, Ok(()))) => file = returned,
+                Ok((returned, bytes, Err(e))) => {
                     file = returned;
+                    pending = bytes;
                     tracing::warn!("the journal could not be written: {e}");
+                    outcome = Err(JournalWriteFailed);
                 }
                 Err(e) => {
                     tracing::warn!("the journal writer task failed: {e}");
@@ -209,7 +464,7 @@ async fn writer_loop(
             }
         }
         for reply in flushes {
-            let _ = reply.send(());
+            let _ = reply.send(outcome);
         }
         if closed {
             return;
@@ -247,8 +502,8 @@ mod tests {
     use super::*;
     use crate::actor::RegistryActor;
     use crate::bus::EventBus;
-    use crate::registry::{ScreenEvent, ScreenId, ScreenInfo};
-    use crate::token::title_for;
+    use crate::registry::{FocusDecision, Registry, ScreenEvent, ScreenId, ScreenInfo};
+    use crate::token::{Token, title_for};
 
     #[tokio::test]
     async fn append_and_replay_round_trip() {
@@ -407,16 +662,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_write_is_retried_by_the_next_flush() {
+        let dir = crate::testutil::unique_dir("journal-retry");
+        let path = dir.join("journal.log");
+        let journal = Journal::start(path.clone()).await.unwrap();
+        journal.set_fail_writes(true);
+        journal.append(
+            "launch_registered",
+            serde_json::json!({ "session": "abcd1234-den" }),
+        );
+        assert_eq!(
+            journal.flush().await,
+            Err(JournalFlushError::WriteFailed),
+            "a flush must not report a failed write as saved"
+        );
+        journal.set_fail_writes(false);
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(read.entries.len(), 1);
+        assert_eq!(read.entries[0]["type"].as_str(), Some("launch_registered"));
+        assert_eq!(read.entries[0]["seq"], 1);
+    }
+
+    #[tokio::test]
     async fn registry_mutations_are_shadowed() {
         let dir = crate::testutil::unique_dir("journal-shadow");
         let path = dir.join("journal.log");
         let journal = Journal::start(path.clone()).await.unwrap();
-        let actor = RegistryActor::start_with_journal(
-            dir.join("registry.json"),
-            EventBus::default(),
-            journal.clone(),
-        )
-        .await;
+        let actor = RegistryActor::start(journal.clone(), EventBus::default()).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let token_hex = token.to_string();
         actor
@@ -459,6 +732,444 @@ mod tests {
             read.entries
                 .iter()
                 .all(|e| e["boot"].as_str() == Some(journal.boot()))
+        );
+    }
+
+    #[tokio::test]
+    async fn reconcile_and_snapshot_bindings_are_shadowed() {
+        let dir = crate::testutil::unique_dir("journal-reconcile-shadow");
+        let path = dir.join("journal.log");
+        let journal = Journal::start(path.clone()).await.unwrap();
+        let actor = RegistryActor::start(journal.clone(), EventBus::default()).await;
+        let token = actor.launch("abcd1234-den").await.unwrap();
+        let title = title_for(&token, "den");
+        actor
+            .screen_event(ScreenEvent::Opened(ScreenInfo {
+                id: ScreenId(5),
+                title: title.clone(),
+                app_id: None,
+                workspace: None,
+                focused: false,
+            }))
+            .await;
+        actor.count().await;
+        journal.flush().await.unwrap();
+        let before = den_protocol::journal::read_journal(&path)
+            .unwrap()
+            .entries
+            .len();
+
+        actor
+            .reconcile(vec![ScreenInfo {
+                id: ScreenId(5),
+                title: title.clone(),
+                app_id: None,
+                workspace: None,
+                focused: false,
+            }])
+            .await;
+        actor.count().await;
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(
+            read.entries.len(),
+            before,
+            "a reconcile that changes nothing emits nothing"
+        );
+
+        actor.reconcile(vec![]).await;
+        actor.count().await;
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let last = read.entries.last().unwrap();
+        assert_eq!(last["type"].as_str(), Some("screen_unbound"));
+        assert_eq!(last["session"].as_str(), Some("abcd1234-den"));
+
+        actor
+            .screen_event(ScreenEvent::Snapshot(vec![ScreenInfo {
+                id: ScreenId(5),
+                title,
+                app_id: None,
+                workspace: None,
+                focused: false,
+            }]))
+            .await;
+        actor.count().await;
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let last = read.entries.last().unwrap();
+        assert_eq!(last["type"].as_str(), Some("screen_bound"));
+        assert_eq!(last["screen"], 5);
+        assert_eq!(last["session"].as_str(), Some("abcd1234-den"));
+    }
+
+    fn seeded_registry_json(dir: &Path) -> (PathBuf, Token) {
+        let legacy = dir.join(LEGACY_REGISTRY_FILE);
+        let mut registry = Registry::default();
+        let token = Token::generate();
+        registry.register_launch("abcd1234-den", token, 1_000);
+        registry.on_event(&ScreenEvent::Opened(ScreenInfo {
+            id: ScreenId(5),
+            title: title_for(&token, "den"),
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }));
+        registry.register_launch("bbbb2222-two", Token::generate(), 1_000);
+        std::fs::write(&legacy, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
+        (legacy, token)
+    }
+
+    fn quarantined_copy(dir: &Path) -> Option<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().starts_with("registry.json.corrupt-"))
+                    .unwrap_or(false)
+            })
+    }
+
+    #[tokio::test]
+    async fn a_legacy_registry_is_imported_exactly_once() {
+        let dir = crate::testutil::unique_dir("journal-import");
+        let (legacy, token) = seeded_registry_json(&dir);
+        let original = std::fs::read(&legacy).unwrap();
+        let journal = Journal::start(dir.join("journal.log")).await.unwrap();
+
+        assert!(import_legacy_registry(&journal, &legacy).await.unwrap());
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        let mut sorted = kinds.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            vec![
+                "launch_registered",
+                "launch_registered",
+                "migrated",
+                "screen_bound"
+            ]
+        );
+        assert_eq!(
+            kinds.last(),
+            Some(&"migrated"),
+            "the marker is appended last"
+        );
+        assert!(
+            read.entries
+                .iter()
+                .all(|e| e["origin"].as_str() == Some(IMPORT_ORIGIN))
+        );
+        let token_hex = token.to_string();
+        let bound = read
+            .entries
+            .iter()
+            .find(|e| e["type"].as_str() == Some("screen_bound"))
+            .expect("the screen binding was imported");
+        assert_eq!(bound["session"].as_str(), Some("abcd1234-den"));
+        assert_eq!(bound["token"].as_str(), Some(token_hex.as_str()));
+        assert_eq!(bound["screen"], 5);
+        let launched = read
+            .entries
+            .iter()
+            .filter(|e| e["type"].as_str() == Some("launch_registered"))
+            .count();
+        assert_eq!(launched, 2);
+        let marker = read.entries.last().unwrap();
+        assert_eq!(marker["imported"], 2);
+
+        assert!(!legacy.exists(), "registry.json is moved aside");
+        let moved = quarantined_copy(&dir).expect("the quarantined copy exists");
+        assert_eq!(std::fs::read(&moved).unwrap(), original);
+
+        let replayed = Registry::replay(&read.entries);
+        assert_eq!(
+            replayed.focus_decision_for("abcd1234-den"),
+            FocusDecision::FocusScreen(ScreenId(5))
+        );
+        assert_eq!(
+            replayed.focus_decision_for("bbbb2222-two"),
+            FocusDecision::Reattach
+        );
+
+        let entries_after_first = read.entries.len();
+        assert!(
+            !import_legacy_registry(&journal, &legacy).await.unwrap(),
+            "a second start does not re-import"
+        );
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert_eq!(read.entries.len(), entries_after_first);
+    }
+
+    #[tokio::test]
+    async fn a_large_import_never_drops_entries() {
+        let dir = crate::testutil::unique_dir("journal-import-large");
+        let legacy = dir.join(LEGACY_REGISTRY_FILE);
+        let mut registry = Registry::default();
+        for i in 0..300u32 {
+            registry.register_launch(&format!("session-{i:04}"), Token::generate(), 1_000);
+        }
+        std::fs::write(&legacy, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
+        let journal = Journal::start(dir.join("journal.log")).await.unwrap();
+
+        assert!(import_legacy_registry(&journal, &legacy).await.unwrap());
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert_eq!(
+            read.entries.len(),
+            301,
+            "300 launches plus the marker, more than the writer queue holds"
+        );
+        assert_eq!(
+            read.entries
+                .iter()
+                .filter(|e| e["type"].as_str() == Some(MIGRATED_TYPE))
+                .count(),
+            1
+        );
+        assert_eq!(Registry::replay(&read.entries).entries().count(), 300);
+        assert!(!legacy.exists());
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_legacy_registry_is_quarantined_without_import() {
+        let dir = crate::testutil::unique_dir("journal-import-corrupt");
+        let legacy = dir.join(LEGACY_REGISTRY_FILE);
+        std::fs::write(&legacy, "{ truncated").unwrap();
+        let journal = Journal::start(dir.join("journal.log")).await.unwrap();
+
+        assert!(!import_legacy_registry(&journal, &legacy).await.unwrap());
+        assert!(!legacy.exists());
+        let moved = quarantined_copy(&dir).expect("the quarantined copy exists");
+        assert_eq!(std::fs::read_to_string(&moved).unwrap(), "{ truncated");
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert!(read.entries.is_empty(), "nothing was imported");
+    }
+
+    #[tokio::test]
+    async fn a_marked_journal_is_never_imported_into_again() {
+        let dir = crate::testutil::unique_dir("journal-import-marker");
+        let (legacy, _) = seeded_registry_json(&dir);
+        let journal = Journal::start(dir.join("journal.log")).await.unwrap();
+        assert!(import_legacy_registry(&journal, &legacy).await.unwrap());
+
+        std::fs::write(&legacy, "{\"entries\":{}}").unwrap();
+        assert!(
+            !import_legacy_registry(&journal, &legacy).await.unwrap(),
+            "the migrated marker blocks a re-import even if the file reappears"
+        );
+        assert!(legacy.exists(), "a skipped import leaves the file alone");
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert_eq!(
+            read.entries
+                .iter()
+                .filter(|e| e["type"].as_str() == Some(MIGRATED_TYPE))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unmarked_journal_does_not_block_the_import() {
+        let dir = crate::testutil::unique_dir("journal-import-unmarked");
+        let (legacy, _) = seeded_registry_json(&dir);
+        let journal = Journal::start(dir.join("journal.log")).await.unwrap();
+        journal.append(
+            "screen_bound",
+            serde_json::json!({ "session": "cccc3333-three", "screen": 9 }),
+        );
+        journal.flush().await.unwrap();
+
+        assert!(
+            import_legacy_registry(&journal, &legacy).await.unwrap(),
+            "slice-1 journals carry entries but no marker; the legacy file is newer"
+        );
+        assert!(!legacy.exists());
+    }
+
+    #[tokio::test]
+    async fn startup_refuses_an_unknown_version_with_a_clear_message() {
+        let dir = crate::testutil::unique_dir("journal-start-version");
+        std::fs::write(
+            dir.join("journal.log"),
+            "{\"type\":\"journal_header\",\"version\":99}\n",
+        )
+        .unwrap();
+        let err = start_state(&dir).await.err().unwrap();
+        let message = err.to_string();
+        assert!(message.contains("journal.log"), "got {message}");
+        assert!(message.contains("version 99"), "got {message}");
+        assert!(message.contains("version 1"), "got {message}");
+    }
+
+    #[tokio::test]
+    async fn startup_refuses_a_mid_file_corruption_naming_the_line() {
+        let dir = crate::testutil::unique_dir("journal-start-corrupt");
+        let good = "{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"launch_registered\",\"session\":\"x\"}\n";
+        std::fs::write(
+            dir.join("journal.log"),
+            format!("{{\"type\":\"journal_header\",\"version\":1}}\n{good}garbage\n{good}"),
+        )
+        .unwrap();
+        let err = start_state(&dir).await.err().unwrap();
+        let message = err.to_string();
+        assert!(message.contains("journal.log"), "got {message}");
+        assert!(message.contains("line 3"), "got {message}");
+    }
+
+    #[tokio::test]
+    async fn startup_skips_a_torn_tail() {
+        let dir = crate::testutil::unique_dir("journal-start-torn");
+        let good = "{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"launch_registered\",\"session\":\"x\"}\n";
+        std::fs::write(
+            dir.join("journal.log"),
+            format!("{{\"type\":\"journal_header\",\"version\":1}}\n{good}{{\"seq\":2,\"bo"),
+        )
+        .unwrap();
+        let journal = start_state(&dir).await.unwrap();
+        journal.append(
+            "screen_bound",
+            serde_json::json!({ "session": "x", "screen": 5 }),
+        );
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert_eq!(read.entries.len(), 2);
+        assert!(!read.torn_tail);
+    }
+
+    #[tokio::test]
+    async fn startup_imports_a_legacy_registry() {
+        let dir = crate::testutil::unique_dir("journal-start-import");
+        let (legacy, _) = seeded_registry_json(&dir);
+        let journal = start_state(&dir).await.unwrap();
+        assert!(!legacy.exists());
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert_eq!(
+            read.entries
+                .iter()
+                .filter(|e| e["type"].as_str() == Some(MIGRATED_TYPE))
+                .count(),
+            1
+        );
+        let replayed = Registry::replay(&read.entries);
+        assert_eq!(
+            replayed.focus_decision_for("abcd1234-den"),
+            FocusDecision::FocusScreen(ScreenId(5))
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_preserves_the_replayed_state_exactly() {
+        let dir = crate::testutil::unique_dir("journal-compact");
+        let path = dir.join("journal.log");
+        let token = Token::generate();
+        let mut lines = String::from("{\"type\":\"journal_header\",\"version\":1}\n");
+        let mut seq = 0u64;
+        let mut push = |line: String| {
+            seq += 1;
+            lines.push_str(&line.replace("\"seq\":0", &format!("\"seq\":{seq}")));
+            lines.push('\n');
+        };
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"launch_registered\",\"session\":\"aaaa1111-one\",\"token\":\"{token}\"}}"
+        ));
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"aaaa1111-one\",\"screen\":5,\"token\":\"{token}\"}}"
+        ));
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"launch_registered\",\"session\":\"bbbb2222-two\",\"token\":\"{token}\"}}"
+        ));
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"bbbb2222-two\",\"screen\":6,\"token\":\"{token}\"}}"
+        ));
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"bbbb2222-two\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"aaaa1111-one\",\"route\":\"/run/x/one.sock\"}".to_string());
+        for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"ddd{i}\",\"screen\":{i}}}"
+            ));
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"ddd{i}\"}}"
+            ));
+        }
+        std::fs::write(&path, &lines).unwrap();
+
+        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let state_before = Registry::replay(&before.entries);
+        assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
+
+        assert!(compact_journal(&path).unwrap());
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            raw.lines().count(),
+            3,
+            "header, one snapshot, one preserved route entry: got {raw}"
+        );
+        let after = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(after.entries.len(), 2);
+        assert_eq!(after.entries[0]["type"].as_str(), Some(SNAPSHOT_TYPE));
+        assert_eq!(after.entries[0]["seq"], 1);
+        assert_eq!(after.entries[1]["type"].as_str(), Some("route_bound"));
+        assert_eq!(after.entries[1]["seq"], 2);
+        assert_eq!(after.entries[1]["route"].as_str(), Some("/run/x/one.sock"));
+
+        let state_after = Registry::replay(&after.entries);
+        let bindings_of = |r: &Registry| {
+            let mut out: Vec<_> = r
+                .entries()
+                .map(|e| (e.session.clone(), e.token, e.screen))
+                .collect();
+            out.sort_by(|a, b| a.0.cmp(&b.0));
+            out
+        };
+        assert_eq!(bindings_of(&state_after), bindings_of(&state_before));
+        assert_eq!(
+            state_after.focus_decision_for("aaaa1111-one"),
+            FocusDecision::FocusScreen(ScreenId(5))
+        );
+        assert_eq!(
+            state_after.focus_decision_for("bbbb2222-two"),
+            FocusDecision::Reattach
+        );
+
+        let journal = Journal::start(path.clone()).await.unwrap();
+        journal.append("observation", serde_json::json!({ "after": "compaction" }));
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(read.entries.last().unwrap()["seq"], 3);
+        assert_eq!(
+            Registry::replay(&read.entries).entries().count(),
+            state_before.entries().count()
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_leaves_a_small_journal_alone() {
+        let dir = crate::testutil::unique_dir("journal-compact-small");
+        let path = dir.join("journal.log");
+        let journal = Journal::start(path.clone()).await.unwrap();
+        journal.append("observation", serde_json::json!({ "i": 1 }));
+        journal.flush().await.unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(!compact_journal(&path).unwrap());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn compaction_leaves_an_unreadable_journal_alone() {
+        let dir = crate::testutil::unique_dir("journal-compact-bad");
+        let path = dir.join("journal.log");
+        std::fs::write(&path, "{\"type\":\"journal_header\",\"version\":99}\n").unwrap();
+        assert!(!compact_journal(&path).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"type\":\"journal_header\",\"version\":99}\n"
         );
     }
 }

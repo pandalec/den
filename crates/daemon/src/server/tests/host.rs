@@ -455,9 +455,10 @@ async fn host_add_unreachable_host_is_exit_two() {
     }
     let dir = crate::testutil::unique_dir("remote");
     std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry2.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let daemon: Arc<Daemon<FakeSessions>> = Arc::new(Daemon::new(
         Arc::new(FakeScreen {

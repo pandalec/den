@@ -351,7 +351,14 @@ pub(crate) async fn journaled_daemon(
     table: Vec<ZmxSession>,
 ) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
     let dir = crate::testutil::unique_dir("journaled");
-    std::fs::create_dir_all(&dir).unwrap();
+    journaled_daemon_in(&dir, table).await
+}
+
+pub(crate) async fn journaled_daemon_in(
+    dir: &std::path::Path,
+    table: Vec<ZmxSession>,
+) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
+    std::fs::create_dir_all(dir).unwrap();
     let journal = crate::journal::Journal::start(dir.join("journal.log"))
         .await
         .expect("the journal starts");
@@ -360,7 +367,7 @@ pub(crate) async fn journaled_daemon(
         snap: Mutex::new(vec![]),
         on_focus: Box::new(|_| {}),
     });
-    let (daemon, journal) = daemon_with_optional_journal(table, screen, Some(journal)).await;
+    let (daemon, journal) = daemon_in_dir(dir, table, screen, Some(journal)).await;
     (daemon, journal.expect("the journal was passed in"))
 }
 
@@ -370,15 +377,23 @@ async fn daemon_with_optional_journal(
     journal: Option<crate::journal::Journal>,
 ) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     let dir = crate::testutil::unique_dir("server");
-    std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = match &journal {
-        Some(journal) => {
-            RegistryActor::start_with_journal(state, EventBus::default(), journal.clone()).await
-        }
-        None => RegistryActor::start(state, EventBus::default()).await,
+    daemon_in_dir(&dir, table, screen, journal).await
+}
+
+async fn daemon_in_dir(
+    dir: &std::path::Path,
+    table: Vec<ZmxSession>,
+    screen: Arc<dyn Screen>,
+    journal: Option<crate::journal::Journal>,
+) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
+    std::fs::create_dir_all(dir).unwrap();
+    let registry_journal = match &journal {
+        Some(journal) => journal.clone(),
+        None => crate::journal::Journal::start(dir.join("journal.log"))
+            .await
+            .expect("the journal starts"),
     };
+    let registry = RegistryActor::start(registry_journal, EventBus::default()).await;
     let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
     let daemon = Daemon::new(
         screen,
@@ -500,14 +515,13 @@ async fn remote_daemon_inner(
 ) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     let dir = crate::testutil::unique_dir("remote");
     std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = match &journal {
-        Some(journal) => {
-            RegistryActor::start_with_journal(state, EventBus::default(), journal.clone()).await
-        }
-        None => RegistryActor::start(state, EventBus::default()).await,
+    let registry_journal = match &journal {
+        Some(journal) => journal.clone(),
+        None => crate::journal::Journal::start(dir.join("journal.log"))
+            .await
+            .expect("the journal starts"),
     };
+    let registry = RegistryActor::start(registry_journal, EventBus::default()).await;
     let runner = Arc::new(CannedRunner {
         responses,
         calls: Mutex::new(vec![]),
@@ -696,9 +710,10 @@ pub(crate) async fn tab_daemon_with_config(
 ) -> Arc<Daemon<FakeSessions>> {
     let dir = crate::testutil::unique_dir("tool");
     std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let registry_cb = registry.clone();
     let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
@@ -777,9 +792,10 @@ pub(crate) async fn tailed_daemon(
 ) -> (Arc<Daemon<FakeSessions>>, Arc<HeldSpawner>) {
     let sdir = crate::testutil::unique_dir("tail");
     std::fs::create_dir_all(&sdir).unwrap();
-    let state = sdir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(sdir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let spawner = Arc::new(HeldSpawner {
         calls: Mutex::new(vec![]),
     });

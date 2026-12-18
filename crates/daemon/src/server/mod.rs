@@ -402,11 +402,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Writes down what only lives in memory, before the process goes.
+    /// Flushes the journal before the process goes.
     pub async fn flush_state(&self) {
         self.status.update_table(Vec::new()).await;
         if let Err(e) = self.registry.flush().await {
-            tracing::warn!("registry state left unsaved: {e}");
+            tracing::warn!("the journal could not be flushed: {e}");
         }
     }
 

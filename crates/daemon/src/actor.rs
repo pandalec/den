@@ -4,7 +4,7 @@ use crate::registry::{
 };
 use crate::token::Token;
 use den_protocol::Event;
-use std::path::PathBuf;
+use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub enum RegistryCmd {
@@ -41,93 +41,10 @@ pub enum RegistryCmd {
     },
 }
 
-/// How long the persister collects state changes before one write.
-const PERSIST_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
-
-enum PersistMsg {
-    Save(Vec<u8>),
-    Flush(oneshot::Sender<Result<(), PersistFailed>>),
-}
-
-/// A registry snapshot could not be written to the state file.
+/// The journal could not be flushed to disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("cannot write the registry state file")]
+#[error("the journal could not be flushed to disk")]
 pub struct PersistFailed;
-
-/// Writes registry snapshots off the async runtime (atomic write plus
-/// fsync), coalescing bursts into one write of the newest snapshot. Every
-/// write goes through this one task, so writes never race each other.
-async fn persist_loop(path: PathBuf, mut rx: mpsc::UnboundedReceiver<PersistMsg>) {
-    // A snapshot stays pending until a write of it succeeded: dropping it
-    // after a failed write (full disk, read-only mount) would lose it, since
-    // the actor only reports state changes.
-    let mut pending: Option<Vec<u8>> = None;
-    let mut on_disk: Option<Vec<u8>> = None;
-    loop {
-        let mut flushes: Vec<oneshot::Sender<Result<(), PersistFailed>>> = Vec::new();
-        let mut closed = match rx.recv().await {
-            Some(PersistMsg::Save(bytes)) => {
-                pending = Some(bytes);
-                false
-            }
-            Some(PersistMsg::Flush(reply)) => {
-                flushes.push(reply);
-                false
-            }
-            None => true,
-        };
-        if !closed && flushes.is_empty() {
-            let window = tokio::time::sleep(PERSIST_INTERVAL);
-            tokio::pin!(window);
-            loop {
-                tokio::select! {
-                    () = &mut window => break,
-                    msg = rx.recv() => match msg {
-                        Some(PersistMsg::Save(bytes)) => pending = Some(bytes),
-                        Some(PersistMsg::Flush(reply)) => {
-                            flushes.push(reply);
-                            break;
-                        }
-                        None => {
-                            closed = true;
-                            break;
-                        }
-                    },
-                }
-            }
-        }
-        let mut outcome = Ok(());
-        let unsaved = pending
-            .take()
-            .filter(|bytes| on_disk.as_deref() != Some(bytes));
-        if let Some(bytes) = unsaved {
-            let path = path.clone();
-            let written = tokio::task::spawn_blocking(move || {
-                let result = crate::fsutil::write_atomic(&path, &bytes);
-                (bytes, result)
-            })
-            .await;
-            match written {
-                Ok((bytes, Ok(()))) => on_disk = Some(bytes),
-                Ok((bytes, Err(e))) => {
-                    tracing::warn!("cannot persist the registry: {e}");
-                    pending = Some(bytes);
-                    outcome = Err(PersistFailed);
-                }
-                Err(e) => {
-                    tracing::warn!("registry persist task failed: {e}");
-                    outcome = Err(PersistFailed);
-                }
-            }
-        }
-        for reply in flushes {
-            let _ = reply.send(outcome);
-        }
-        if closed {
-            return;
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistryStats {
@@ -146,33 +63,31 @@ pub struct RegistryActor {
 }
 
 impl RegistryActor {
-    pub async fn start(state_path: PathBuf, bus: EventBus) -> Self {
-        Self::start_inner(state_path, bus, None).await
-    }
-
-    pub async fn start_with_journal(
-        state_path: PathBuf,
-        bus: EventBus,
-        journal: crate::journal::Journal,
-    ) -> Self {
-        Self::start_inner(state_path, bus, Some(journal)).await
+    /// Starts the actor over the journal: replayed entries are the starting
+    /// state, and every later mutation is appended as it happens.
+    pub async fn start(journal: crate::journal::Journal, bus: EventBus) -> Self {
+        let registry = match den_protocol::journal::read_journal(journal.path()) {
+            Ok(read) => Registry::replay(&read.entries),
+            Err(e) => {
+                tracing::warn!("the journal could not be replayed ({e}); starting empty");
+                Registry::default()
+            }
+        };
+        Self::start_inner(registry, bus, journal).await
     }
 
     async fn start_inner(
-        state_path: PathBuf,
+        registry: Registry,
         bus: EventBus,
-        journal: Option<crate::journal::Journal>,
+        journal: crate::journal::Journal,
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
         let (focus_tx, focus_rx) = watch::channel(None);
-        let registry = Registry::load_or_quarantine(&state_path);
         let actor = Self {
             cmd: cmd_tx,
             focus_watch: focus_rx,
             stopped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        let (persist_tx, persist_rx) = mpsc::unbounded_channel();
-        tokio::spawn(persist_loop(state_path, persist_rx));
         let mut registry = registry;
         let mut last_reconcile: Option<u64> = None;
         tokio::spawn(async move {
@@ -184,19 +99,16 @@ impl RegistryActor {
                     _ = ticker.tick() => Some(RegistryCmd::Sweep),
                     cmd = cmd_rx.recv() => cmd,
                 };
-                let mut maybe_changed = false;
                 match cmd {
                     Some(RegistryCmd::Wm(event)) => {
+                        let before = match event {
+                            ScreenEvent::Snapshot(_) => Some(bindings(&registry)),
+                            _ => None,
+                        };
                         let cores = registry.on_event(&event);
-                        // Only a (re)correlation or a lost screen changes
-                        // persisted state; focus and title changes do not.
-                        maybe_changed = matches!(event, ScreenEvent::Snapshot(_))
-                            || cores.iter().any(|c| {
-                                matches!(
-                                    c,
-                                    CoreEvent::ScreenOpened { .. } | CoreEvent::ScreenClosed { .. }
-                                )
-                            });
+                        if let Some(before) = before {
+                            emit_binding_diff(&journal, &before, &registry);
+                        }
                         if matches!(event, ScreenEvent::Snapshot(_)) {
                             last_reconcile = Some(now_unix_ms() / 1000);
                         }
@@ -209,29 +121,25 @@ impl RegistryActor {
                         for core in cores {
                             match core {
                                 CoreEvent::ScreenOpened { session, id } => {
-                                    if let Some(journal) = &journal {
-                                        let token = registry.entry(&session).map(|e| e.token);
-                                        journal.append(
-                                            "screen_bound",
-                                            serde_json::json!({
-                                                "session": session.clone(),
-                                                "screen": id,
-                                                "token": token,
-                                            }),
-                                        );
-                                    }
+                                    let token = registry.entry(&session).map(|e| e.token);
+                                    journal.append(
+                                        "screen_bound",
+                                        serde_json::json!({
+                                            "session": session.clone(),
+                                            "screen": id,
+                                            "token": token,
+                                        }),
+                                    );
                                     bus.publish(|seq| Event::ScreenOpened {
                                         seq,
                                         session: session.clone(),
                                     });
                                 }
                                 CoreEvent::ScreenClosed { session } => {
-                                    if let Some(journal) = &journal {
-                                        journal.append(
-                                            "screen_unbound",
-                                            serde_json::json!({ "session": session.clone() }),
-                                        );
-                                    }
+                                    journal.append(
+                                        "screen_unbound",
+                                        serde_json::json!({ "session": session.clone() }),
+                                    );
                                     bus.publish(|seq| Event::ScreenClosed {
                                         seq,
                                         session: session.clone(),
@@ -252,23 +160,21 @@ impl RegistryActor {
                     Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
                         registry.register_launch(&session, token, now_unix_ms());
-                        if let Some(journal) = &journal {
-                            journal.append(
-                                "launch_registered",
-                                serde_json::json!({ "session": session.clone(), "token": token }),
-                            );
-                        }
+                        journal.append(
+                            "launch_registered",
+                            serde_json::json!({ "session": session.clone(), "token": token }),
+                        );
                         let _ = reply.send(token);
-                        maybe_changed = true;
                     }
                     Some(RegistryCmd::Sweep) => {
                         // Expiry only moves runtime state (pending launches).
                         registry.sweep_expired(now_unix_ms());
                     }
                     Some(RegistryCmd::Reconcile(windows)) => {
+                        let before = bindings(&registry);
                         registry.reconcile(&windows);
+                        emit_binding_diff(&journal, &before, &registry);
                         last_reconcile = Some(now_unix_ms() / 1000);
-                        maybe_changed = true;
                     }
                     Some(RegistryCmd::FocusQuery { session, reply }) => {
                         let _ = reply.send(registry.focus_decision_for(&session));
@@ -296,28 +202,16 @@ impl RegistryActor {
                     }
                     Some(RegistryCmd::Drop { session }) => {
                         registry.retain_sessions(&|name| name != session);
-                        if let Some(journal) = &journal {
-                            journal.append(
-                                "session_ended",
-                                serde_json::json!({ "session": session.clone() }),
-                            );
-                        }
-                        maybe_changed = true;
+                        journal.append(
+                            "session_ended",
+                            serde_json::json!({ "session": session.clone() }),
+                        );
                     }
                     Some(RegistryCmd::Flush { reply }) => {
-                        let _ = persist_tx.send(PersistMsg::Flush(reply));
+                        let result = journal.flush().await.map_err(|_| PersistFailed);
+                        let _ = reply.send(result);
                     }
-                    // Dropping persist_tx lets the persister write what is
-                    // queued and stop.
                     None => break,
-                }
-                if maybe_changed {
-                    match registry.to_json() {
-                        Ok(bytes) => {
-                            let _ = persist_tx.send(PersistMsg::Save(bytes));
-                        }
-                        Err(e) => tracing::warn!("cannot serialize the registry: {e}"),
-                    }
                 }
             }
         });
@@ -441,6 +335,42 @@ fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
+fn bindings(registry: &Registry) -> HashMap<String, Option<ScreenId>> {
+    registry
+        .entries()
+        .map(|e| (e.session.clone(), e.screen))
+        .collect()
+}
+
+/// Reconcile and snapshot change bindings with no CoreEvent; without this
+/// diff the journal would miss them now that it is the truth.
+fn emit_binding_diff(
+    journal: &crate::journal::Journal,
+    before: &HashMap<String, Option<ScreenId>>,
+    registry: &Registry,
+) {
+    for entry in registry.entries() {
+        let old = before.get(&entry.session).copied().flatten();
+        if old == entry.screen {
+            continue;
+        }
+        match entry.screen {
+            Some(id) => journal.append(
+                "screen_bound",
+                serde_json::json!({
+                    "session": entry.session.clone(),
+                    "screen": id,
+                    "token": entry.token,
+                }),
+            ),
+            None => journal.append(
+                "screen_unbound",
+                serde_json::json!({ "session": entry.session.clone() }),
+            ),
+        }
+    }
+}
+
 /// The registry actor task is gone (it panicked). Requests that need the
 /// registry fail with this instead of panicking their connection task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -463,18 +393,18 @@ mod tests {
     use super::*;
     use crate::token::title_for;
 
-    async fn actor_with(state: &std::path::Path) -> RegistryActor {
-        RegistryActor::start(state.to_path_buf(), EventBus::default()).await
+    async fn actor_with(dir: &std::path::Path) -> (RegistryActor, crate::journal::Journal) {
+        let journal = crate::journal::Journal::start(dir.join("journal.log"))
+            .await
+            .expect("the journal starts");
+        let actor = RegistryActor::start(journal.clone(), EventBus::default()).await;
+        (actor, journal)
     }
 
     #[tokio::test]
-    async fn launch_then_open_correlates_and_persists() {
+    async fn launch_then_open_correlates_and_reaches_the_journal() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("launch.json");
-        std::fs::remove_file(&state).ok();
-
-        let actor = actor_with(&state).await;
+        let (actor, journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
@@ -494,20 +424,31 @@ mod tests {
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(true));
 
         actor.flush().await.unwrap();
-        let raw = std::fs::read_to_string(&state).unwrap();
-        assert!(raw.contains("abcd1234-den"));
-        assert!(raw.contains(&token.to_string()));
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(kinds, vec!["launch_registered", "screen_bound"]);
+        let token_hex = token.to_string();
+        assert_eq!(read.entries[0]["session"].as_str(), Some("abcd1234-den"));
+        assert_eq!(read.entries[0]["token"].as_str(), Some(token_hex.as_str()));
+        assert_eq!(read.entries[1]["screen"], 5);
+        assert!(
+            !dir.join("registry.json").exists(),
+            "the journal replaced the registry.json write target"
+        );
     }
 
     #[tokio::test]
     async fn screen_events_publish_screen_and_focus_events() {
         let dir = crate::testutil::unique_dir("actor-bus");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("bus.json");
-        std::fs::remove_file(&state).ok();
-
         let bus = EventBus::default();
-        let actor = RegistryActor::start(state, bus.clone()).await;
+        let journal = crate::journal::Journal::start(dir.join("journal.log"))
+            .await
+            .expect("the journal starts");
+        let actor = RegistryActor::start(journal, bus.clone()).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
@@ -558,11 +499,7 @@ mod tests {
     #[tokio::test]
     async fn focus_watch_tracks_focus_events() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("watch.json");
-        std::fs::remove_file(&state).ok();
-
-        let actor = actor_with(&state).await;
+        let (actor, _journal) = actor_with(&dir).await;
         let mut watch = actor.focus_watch();
         actor
             .screen_event(ScreenEvent::FocusChanged {
@@ -587,13 +524,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn state_reloads_across_actor_restarts() {
+    async fn state_replays_across_actor_restarts() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("reload.json");
-        std::fs::remove_file(&state).ok();
-
-        let actor = actor_with(&state).await;
+        let (actor, journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
@@ -606,19 +539,22 @@ mod tests {
             }))
             .await;
         actor.flush().await.unwrap();
+        drop(actor);
+        drop(journal);
 
-        let actor2 = actor_with(&state).await;
+        let (actor2, _journal2) = actor_with(&dir).await;
         assert_eq!(
             actor2.focus_query("abcd1234-den").await.unwrap(),
-            FocusDecision::FocusScreen(ScreenId(3))
+            FocusDecision::FocusScreen(ScreenId(3)),
+            "the journal is the truth across a restart, with no registry.json"
         );
+        assert!(!dir.join("registry.json").exists());
     }
 
     #[tokio::test]
     async fn stats_report_the_last_reconcile() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let actor = actor_with(&dir.join("stats.json")).await;
+        let (actor, _journal) = actor_with(&dir).await;
         assert_eq!(actor.stats().await.unwrap().last_reconcile_unix, None);
         actor.screen_event(ScreenEvent::Snapshot(vec![])).await;
         let stats = actor.stats().await.unwrap();
@@ -627,12 +563,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_real_state_changes_are_written() {
-        use std::os::unix::fs::MetadataExt;
+    async fn only_real_state_changes_reach_the_journal() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("writes.json");
-        let actor = actor_with(&state).await;
+        let (actor, journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         actor
             .screen_event(ScreenEvent::Opened(ScreenInfo {
@@ -644,8 +577,10 @@ mod tests {
             }))
             .await;
         actor.flush().await.unwrap();
-        // Every write replaces the file (atomic rename): a new inode.
-        let inode = std::fs::metadata(&state).unwrap().ino();
+        let before = den_protocol::journal::read_journal(journal.path())
+            .unwrap()
+            .entries
+            .len();
         for i in 0..50 {
             actor
                 .screen_event(ScreenEvent::Opened(ScreenInfo {
@@ -664,44 +599,48 @@ mod tests {
         }
         actor.flush().await.unwrap();
         assert_eq!(
-            std::fs::metadata(&state).unwrap().ino(),
-            inode,
-            "title and focus changes are not persisted state"
+            den_protocol::journal::read_journal(journal.path())
+                .unwrap()
+                .entries
+                .len(),
+            before,
+            "title and focus changes are not journaled state"
         );
         actor.screen_event(ScreenEvent::Closed(ScreenId(3))).await;
         actor.flush().await.unwrap();
-        assert_ne!(std::fs::metadata(&state).unwrap().ino(), inode);
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        assert_eq!(read.entries.len(), before + 1);
+        assert_eq!(
+            read.entries.last().unwrap()["type"].as_str(),
+            Some("screen_unbound")
+        );
     }
 
     #[tokio::test]
     async fn a_failed_write_is_retried_by_the_next_flush() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::testutil::unique_dir("actor-persist");
-        let state = dir.join("locked.json");
-        let actor = actor_with(&state).await;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let dir = crate::testutil::unique_dir("actor-retry");
+        let (actor, journal) = actor_with(&dir).await;
+        journal.set_fail_writes(true);
 
         actor.launch("abcd1234-den").await.unwrap();
         let _ = actor.flush().await;
-        let blocked = !state.exists();
 
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(blocked, "a read-only directory cannot take the write");
+        journal.set_fail_writes(false);
         actor.flush().await.unwrap();
-        let raw = std::fs::read_to_string(&state).unwrap();
+        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
         assert!(
-            raw.contains("abcd1234-den"),
-            "the snapshot a failed write dropped is retried by the next flush"
+            read.entries
+                .iter()
+                .any(|e| e["type"].as_str() == Some("launch_registered")),
+            "the entry a failed write dropped is retried by the next flush"
         );
     }
 
     #[tokio::test]
     async fn flush_reports_a_write_that_could_not_land() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::testutil::unique_dir("actor-flush");
-        let state = dir.join("locked.json");
-        let actor = actor_with(&state).await;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (actor, journal) = actor_with(&dir).await;
+        journal.set_fail_writes(true);
 
         actor.launch("abcd1234-den").await.unwrap();
         assert_eq!(
@@ -710,23 +649,14 @@ mod tests {
             "a flush after a failed write must not report the state as saved"
         );
 
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        journal.set_fail_writes(false);
         assert_eq!(actor.flush().await, Ok(()));
-        assert!(
-            std::fs::read_to_string(&state)
-                .unwrap()
-                .contains("abcd1234-den")
-        );
     }
 
     #[tokio::test]
     async fn closed_screen_reconciles_via_snapshot() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("reconcile.json");
-        std::fs::remove_file(&state).ok();
-
-        let actor = actor_with(&state).await;
+        let (actor, _journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let title = title_for(&token, "den");
         actor
@@ -749,11 +679,7 @@ mod tests {
     #[tokio::test]
     async fn sweep_after_grace_and_drop_session() {
         let dir = crate::testutil::unique_dir("actor");
-        std::fs::create_dir_all(&dir).unwrap();
-        let state = dir.join("sweep.json");
-        std::fs::remove_file(&state).ok();
-
-        let actor = actor_with(&state).await;
+        let (actor, _journal) = actor_with(&dir).await;
         actor.launch("abcd1234-den").await.unwrap();
         actor.sweep().await;
         assert_eq!(

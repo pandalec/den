@@ -33,9 +33,10 @@ async fn focus_remote_session_reattaches_here_over_ssh() {
 async fn focus_on_live_screen_focuses_via_screen_and_verifies() {
     let dir = crate::testutil::unique_dir("focus");
     std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let reg_for_cb = registry.clone();
     let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
@@ -140,9 +141,10 @@ async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
 async fn focus_verification_falls_back_to_compositor_snapshot() {
     let dir = crate::testutil::unique_dir("snap");
     std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
         snap: Mutex::new(vec![crate::registry::ScreenInfo {
@@ -311,9 +313,10 @@ async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
     let table = vec![session(&project, 1), session(&tool, 2)];
     let sdir = crate::testutil::unique_dir("tab-focus");
     std::fs::create_dir_all(&sdir).unwrap();
-    let state = sdir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(sdir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let reg_for_cb = registry.clone();
     let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
@@ -440,9 +443,10 @@ async fn focus_attached_tab_presents_its_tab() {
     let table = vec![session(&project, 1), session(&tool, 2)];
     let sdir = crate::testutil::unique_dir("present");
     std::fs::create_dir_all(&sdir).unwrap();
-    let state = sdir.join("registry.json");
-    std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let journal = crate::journal::Journal::start(sdir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
     let reg_for_cb = registry.clone();
     let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
