@@ -6,8 +6,10 @@ const COALESCE_MILLIS: u64 = 250;
 const QUEUE: usize = 256;
 
 pub const LEGACY_REGISTRY_FILE: &str = "registry.json";
+pub const LEGACY_ROUTES_FILE: &str = "den-routes";
 pub const MIGRATED_TYPE: &str = "migrated";
 pub const IMPORT_ORIGIN: &str = "migrated:registry.json";
+pub const ROUTES_IMPORT_ORIGIN: &str = "migrated:den-routes";
 pub const SNAPSHOT_TYPE: &str = "snapshot";
 pub const COMPACT_AFTER_ENTRIES: usize = 1000;
 
@@ -142,7 +144,7 @@ impl Journal {
 
     /// Waits for queue capacity instead of dropping: the import must never
     /// lose an entry it then quarantines the source of.
-    async fn append_wait(
+    pub(crate) async fn append_wait(
         &self,
         kind: &str,
         payload: serde_json::Value,
@@ -204,11 +206,9 @@ pub async fn import_legacy_registry(
         Err(JournalReadError::NotFound(_)) => return Ok(false),
         Err(e) => return Err(ImportError::Read(e)),
     };
-    if read
-        .entries
-        .iter()
-        .any(|e| e["type"].as_str() == Some(MIGRATED_TYPE))
-    {
+    if read.entries.iter().any(|e| {
+        e["type"].as_str() == Some(MIGRATED_TYPE) && e["origin"].as_str() == Some(IMPORT_ORIGIN)
+    }) {
         return Ok(false);
     }
     if !legacy_path.exists() {
@@ -299,6 +299,7 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         return Ok(false);
     }
     let registry = crate::registry::Registry::replay(&read.entries);
+    let routes = crate::server::replay_routes(&read.entries);
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
         "type": den_protocol::journal::HEADER_TYPE,
@@ -313,15 +314,12 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "at": now_unix_ms(),
         "type": SNAPSHOT_TYPE,
         "entries": registry.snapshot_entries(),
+        "routes": crate::server::snapshot_routes(&routes),
     });
     out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
     out.push(b'\n');
     let mut seq = 1u64;
-    for entry in read
-        .entries
-        .iter()
-        .filter(|e| !crate::registry::Registry::folds_entry(e))
-    {
+    for entry in read.entries.iter().filter(|e| !folds_entry(e)) {
         seq += 1;
         let mut map = entry.as_object().cloned().unwrap_or_default();
         map.insert("seq".to_string(), seq.into());
@@ -338,6 +336,12 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         seq - 1
     );
     Ok(true)
+}
+
+/// The entry types a snapshot line captures: the registry's own folds plus
+/// the route folds, so compaction drops them once the snapshot is written.
+fn folds_entry(entry: &serde_json::Value) -> bool {
+    crate::registry::Registry::folds_entry(entry) || crate::server::folds_route_entry(entry)
 }
 
 fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
@@ -1089,6 +1093,11 @@ mod tests {
         ));
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"bbbb2222-two\"}".to_string());
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"aaaa1111-one\",\"route\":\"/run/x/one.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"bbbb2222-two\",\"route\":\"/run/x/two.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_dropped\",\"session\":\"bbbb2222-two\",\"route\":\"/run/x/two.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"cccc3333-three\",\"route\":\"/run/x/old.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"cccc3333-three\",\"route\":\"/run/x/new.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"screens\",\"diff\":7}".to_string());
         for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
             push(format!(
                 "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"ddd{i}\",\"screen\":{i}}}"
@@ -1101,7 +1110,9 @@ mod tests {
 
         let before = den_protocol::journal::read_journal(&path).unwrap();
         let state_before = Registry::replay(&before.entries);
+        let routes_before = crate::server::replay_routes(&before.entries);
         assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
+        assert_eq!(routes_before.len(), 2);
 
         assert!(compact_journal(&path).unwrap());
 
@@ -1109,17 +1120,28 @@ mod tests {
         assert_eq!(
             raw.lines().count(),
             3,
-            "header, one snapshot, one preserved route entry: got {raw}"
+            "header, one snapshot, one preserved observation: got {raw}"
         );
         let after = den_protocol::journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 2);
         assert_eq!(after.entries[0]["type"].as_str(), Some(SNAPSHOT_TYPE));
         assert_eq!(after.entries[0]["seq"], 1);
-        assert_eq!(after.entries[1]["type"].as_str(), Some("route_bound"));
+        assert_eq!(
+            after.entries[0]["routes"],
+            serde_json::json!({
+                "aaaa1111-one": "/run/x/one.sock",
+                "cccc3333-three": "/run/x/new.sock"
+            }),
+            "a dropped route and a superseded binding fold away"
+        );
+        assert_eq!(after.entries[1]["type"].as_str(), Some("observation"));
         assert_eq!(after.entries[1]["seq"], 2);
-        assert_eq!(after.entries[1]["route"].as_str(), Some("/run/x/one.sock"));
+        assert_eq!(after.entries[1]["channel"].as_str(), Some("screens"));
+        assert_eq!(after.entries[1]["diff"], 7);
 
         let state_after = Registry::replay(&after.entries);
+        let routes_after = crate::server::replay_routes(&after.entries);
+        assert_eq!(routes_after, routes_before);
         let bindings_of = |r: &Registry| {
             let mut out: Vec<_> = r
                 .entries()
@@ -1146,6 +1168,11 @@ mod tests {
         assert_eq!(
             Registry::replay(&read.entries).entries().count(),
             state_before.entries().count()
+        );
+        assert_eq!(
+            crate::server::replay_routes(&read.entries),
+            routes_before,
+            "appending after a compaction keeps the folded routes"
         );
     }
 

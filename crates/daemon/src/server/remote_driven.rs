@@ -217,6 +217,97 @@ async fn socket_state(path: &Path) -> SocketState {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(super) enum RouteImportError {
+    #[error("the journal cannot be read for the den-routes import: {0}")]
+    Read(#[from] den_protocol::journal::JournalReadError),
+    #[error("the imported routes could not be flushed to the journal")]
+    Flush,
+}
+
+/// One-time import of the legacy den-routes file. The marker goes last and
+/// the file moves aside only after a fsynced flush, so a failed import
+/// leaves the file for the next start; a line whose socket does not answer
+/// Live is not imported, the filter recovery applies too.
+pub(super) async fn import_legacy_routes(
+    journal: &crate::journal::Journal,
+    legacy: &Path,
+) -> Result<bool, RouteImportError> {
+    let read = match den_protocol::journal::read_journal(journal.path()) {
+        Ok(read) => read,
+        Err(den_protocol::journal::JournalReadError::NotFound(_)) => return Ok(false),
+        Err(e) => return Err(RouteImportError::Read(e)),
+    };
+    if read.entries.iter().any(|e| {
+        e["type"].as_str() == Some(crate::journal::MIGRATED_TYPE)
+            && e["origin"].as_str() == Some(crate::journal::ROUTES_IMPORT_ORIGIN)
+    }) {
+        return Ok(false);
+    }
+    if !legacy.exists() {
+        return Ok(false);
+    }
+    let text = match std::fs::read_to_string(legacy) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            tracing::warn!(
+                "den-routes {} is unreadable ({e}); left in place for the next start",
+                legacy.display()
+            );
+            return Ok(false);
+        }
+    };
+    let mut imported = 0usize;
+    for line in text.lines() {
+        let Some((session, route)) = line.split_once('\t') else {
+            continue;
+        };
+        if session.is_empty() || route.is_empty() {
+            continue;
+        }
+        if socket_state(Path::new(route)).await != SocketState::Live {
+            continue;
+        }
+        journal
+            .append_wait(
+                "route_bound",
+                serde_json::json!({
+                    "session": session,
+                    "route": route,
+                    "origin": crate::journal::ROUTES_IMPORT_ORIGIN,
+                }),
+            )
+            .await
+            .map_err(|_| RouteImportError::Flush)?;
+        imported += 1;
+    }
+    journal
+        .append_wait(
+            crate::journal::MIGRATED_TYPE,
+            serde_json::json!({
+                "origin": crate::journal::ROUTES_IMPORT_ORIGIN,
+                "source": crate::journal::LEGACY_ROUTES_FILE,
+                "imported": imported,
+            }),
+        )
+        .await
+        .map_err(|_| RouteImportError::Flush)?;
+    journal.flush().await.map_err(|_| RouteImportError::Flush)?;
+    match crate::fsutil::quarantine(legacy) {
+        Ok(moved) => tracing::info!(
+            "imported {imported} routes from {} into the journal; moved it to {}",
+            legacy.display(),
+            moved.display()
+        ),
+        Err(e) => tracing::warn!(
+            "imported {imported} routes from {} but could not move it aside: {e}",
+            legacy.display()
+        ),
+    }
+    Ok(true)
+}
+
 /// Binds `path` for this user only. The file in the way is probed here, right
 /// before it is replaced: a socket another daemon serves is an error, since
 /// taking it would send routes to the wrong dend, and a probe from before
@@ -792,9 +883,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             "recovered {} client screens from live attaches",
             found.len()
         );
-        self.session_routes
-            .adopt_viewers(found, self.routes_file().as_deref())
-            .await;
+        self.session_routes.adopt_viewers(found).await;
     }
 
     /// The ssh argv for one tab wrapper run; registers the tab's screen.
@@ -1178,9 +1267,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await
         .unwrap_or_default();
         if !gone.is_empty() {
-            self.session_routes
-                .forget_gone(&gone, self.routes_file().as_deref())
-                .await;
+            self.session_routes.forget_gone(&gone).await;
             for (_, route) in &gone {
                 let path = Path::new(route);
                 if socket_state(path).await.is_free() {
@@ -1223,50 +1310,51 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn bind_route(&self, session: &str, route: String) {
-        self.session_routes
-            .bind_route(session, route, self.routes_file().as_deref())
-            .await;
+        self.session_routes.bind_route(session, route).await;
     }
 
     async fn drop_route(&self, route: &str) {
-        self.session_routes
-            .drop_route(route, self.routes_file().as_deref())
-            .await;
+        self.session_routes.drop_route(route).await;
     }
 
-    fn routes_file(&self) -> Option<PathBuf> {
-        self.socket_dir.get().map(|dir| dir.join("den-routes"))
-    }
-
-    /// Puts back the routes of the tabs that are still attached: a client
-    /// keeps its clipboard and its routed opens across a restart of this
-    /// dend. A route whose socket nobody listens on is dropped.
+    /// Puts back the routes the journal carries for tabs still attached; a
+    /// route whose socket does not answer Live is dropped, like the
+    /// den-routes file recovery did.
     pub(super) async fn recover_routes(&self) {
-        let Some(path) = self.routes_file() else {
+        let Some(dir) = self.socket_dir.get().cloned() else {
             return;
         };
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Some(journal) = self.journal.clone() else {
             return;
+        };
+        if let Err(e) = journal.flush().await {
+            tracing::warn!("the journal could not be flushed before route recovery: {e}");
+        }
+        let legacy = dir.join(crate::journal::LEGACY_ROUTES_FILE);
+        if let Err(e) = import_legacy_routes(&journal, &legacy).await {
+            tracing::warn!("the den-routes file could not be imported: {e}");
+        }
+        let candidates = match den_protocol::journal::read_journal(journal.path()) {
+            Ok(read) => super::replay_routes(&read.entries),
+            Err(e) => {
+                tracing::warn!("the journal could not be replayed for route recovery: {e}");
+                return;
+            }
         };
         let mut kept: Vec<(String, String)> = Vec::new();
-        for line in text.lines() {
-            let Some((session, route)) = line.split_once('\t') else {
-                continue;
-            };
-            if session.is_empty() || route.is_empty() {
-                continue;
+        let mut dead: Vec<(String, String)> = Vec::new();
+        for (session, route) in candidates {
+            if socket_state(Path::new(&route)).await == SocketState::Live {
+                kept.push((session, route));
+            } else {
+                dead.push((session, route));
             }
-            if socket_state(Path::new(route)).await != SocketState::Live {
-                continue;
-            }
-            kept.push((session.to_string(), route.to_string()));
         }
         if !kept.is_empty() {
             tracing::info!("recovered {} routes of tabs still attached", kept.len());
         }
-        self.session_routes
-            .restore_routes(&kept, self.routes_file().as_deref())
-            .await;
+        self.session_routes.restore_routes(&kept).await;
+        self.session_routes.journal_dropped_routes(&dead).await;
     }
 
     /// What a host's request means on this (the client) screen.

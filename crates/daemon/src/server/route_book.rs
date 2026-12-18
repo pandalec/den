@@ -62,10 +62,9 @@ impl RouteBook {
         self.session_routes.lock().await.values().cloned().collect()
     }
 
-    pub async fn bind_route(&self, session: &str, route: String, save: Option<&Path>) {
+    pub async fn bind_route(&self, session: &str, route: String) {
         let mut routes = self.session_routes.lock().await;
         routes.insert(session.to_string(), route.clone());
-        save_routes(save, &routes);
         drop(routes);
         self.shadow(
             "route_bound",
@@ -73,7 +72,7 @@ impl RouteBook {
         );
     }
 
-    pub async fn drop_route(&self, route: &str, save: Option<&Path>) {
+    pub async fn drop_route(&self, route: &str) {
         let mut routes = self.session_routes.lock().await;
         let dropped: Vec<String> = routes
             .iter()
@@ -81,7 +80,6 @@ impl RouteBook {
             .map(|(session, _)| session.clone())
             .collect();
         routes.retain(|_, r| r != route);
-        save_routes(save, &routes);
         drop(routes);
         for session in dropped {
             self.shadow(
@@ -94,16 +92,26 @@ impl RouteBook {
     /// Puts back the routes of the tabs that are still attached, so a client
     /// keeps its clipboard and its routed opens across a restart of this
     /// dend.
-    pub async fn restore_routes(&self, kept: &[(String, String)], save: Option<&Path>) {
+    pub async fn restore_routes(&self, kept: &[(String, String)]) {
         let mut routes = self.session_routes.lock().await;
         for (session, route) in kept {
             routes.insert(session.clone(), route.clone());
         }
-        save_routes(save, &routes);
         drop(routes);
         for (session, route) in kept {
             self.shadow(
                 "route_bound",
+                serde_json::json!({ "session": session, "route": route }),
+            );
+        }
+    }
+
+    /// Appends `route_dropped` for routes recovery found dead, even when
+    /// this boot's memory never held them: they came out of the journal.
+    pub async fn journal_dropped_routes(&self, dropped: &[(String, String)]) {
+        for (session, route) in dropped {
+            self.shadow(
+                "route_dropped",
                 serde_json::json!({ "session": session, "route": route }),
             );
         }
@@ -180,43 +188,57 @@ impl RouteBook {
     }
 
     /// Forgets viewers whose attach is gone, and their routes.
-    pub async fn forget_gone(&self, gone: &[(String, String)], save: Option<&Path>) {
-        let mut viewers = self.tab_viewers.lock().await;
-        let mut routes = self.session_routes.lock().await;
-        for (session, route) in gone {
-            viewers.remove(session);
-            if routes.get(session) == Some(route) {
-                routes.remove(session);
+    pub async fn forget_gone(&self, gone: &[(String, String)]) {
+        let mut dropped: Vec<(String, String)> = Vec::new();
+        {
+            let mut viewers = self.tab_viewers.lock().await;
+            let mut routes = self.session_routes.lock().await;
+            for (session, route) in gone {
+                viewers.remove(session);
+                if routes.get(session) == Some(route) {
+                    routes.remove(session);
+                    dropped.push((session.clone(), route.clone()));
+                }
             }
         }
-        save_routes(save, &routes);
-        drop(routes);
-        drop(viewers);
+        for (session, route) in dropped {
+            self.shadow(
+                "route_dropped",
+                serde_json::json!({ "session": session, "route": route }),
+            );
+        }
     }
 
     /// Recovers the viewers and routes of the screens a restart of this
     /// dend forgot: their tabs are still attached and their wrappers never
     /// ask again.
-    pub async fn adopt_viewers(&self, found: Vec<(String, ClientAttach)>, save: Option<&Path>) {
-        let mut viewers = self.tab_viewers.lock().await;
-        let mut routes = self.session_routes.lock().await;
-        for (session, viewer) in found {
-            if viewers.len() >= MAX_VIEWERS {
-                return;
+    pub async fn adopt_viewers(&self, found: Vec<(String, ClientAttach)>) {
+        let mut bound: Vec<(String, String)> = Vec::new();
+        {
+            let mut viewers = self.tab_viewers.lock().await;
+            let mut routes = self.session_routes.lock().await;
+            for (session, viewer) in found {
+                if viewers.len() >= MAX_VIEWERS {
+                    break;
+                }
+                if viewers.contains_key(&session) {
+                    continue;
+                }
+                // A forward the client's ssh kept alive answers; one it took down
+                // left nothing behind.
+                if !viewer.route.is_empty() && Path::new(&viewer.route).exists() {
+                    routes.insert(session.clone(), viewer.route.clone());
+                    bound.push((session.clone(), viewer.route.clone()));
+                }
+                viewers.insert(session, viewer);
             }
-            if viewers.contains_key(&session) {
-                continue;
-            }
-            // A forward the client's ssh kept alive answers; one it took down
-            // left nothing behind.
-            if !viewer.route.is_empty() && Path::new(&viewer.route).exists() {
-                routes.insert(session.clone(), viewer.route.clone());
-            }
-            viewers.insert(session, viewer);
         }
-        save_routes(save, &routes);
-        drop(routes);
-        drop(viewers);
+        for (session, route) in bound {
+            self.shadow(
+                "route_bound",
+                serde_json::json!({ "session": session, "route": route }),
+            );
+        }
     }
 
     #[cfg(test)]
@@ -393,23 +415,68 @@ impl RouteBook {
     }
 }
 
-fn save_routes(path: Option<&Path>, routes: &HashMap<String, String>) {
-    let Some(path) = path else {
-        return;
-    };
-    let mut text = String::new();
-    for (session, route) in routes {
-        if session.contains('\t') || route.contains('\n') {
-            continue;
+pub fn folds_route_entry(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry["type"].as_str(),
+        Some("route_bound" | "route_dropped")
+    )
+}
+
+/// A snapshot line carries the whole set in `routes`; one without that
+/// field (a slice-2 snapshot) leaves the set alone.
+pub fn replay_routes(entries: &[serde_json::Value]) -> HashMap<String, String> {
+    let mut routes: HashMap<String, String> = HashMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("route_bound") => {
+                let (Some(session), Some(route)) =
+                    (entry["session"].as_str(), entry["route"].as_str())
+                else {
+                    continue;
+                };
+                routes.insert(session.to_string(), route.to_string());
+            }
+            Some("route_dropped") => {
+                let Some(session) = entry["session"].as_str() else {
+                    continue;
+                };
+                match entry["route"].as_str() {
+                    Some(route) => {
+                        if routes.get(session).map(String::as_str) == Some(route) {
+                            routes.remove(session);
+                        }
+                    }
+                    None => {
+                        routes.remove(session);
+                    }
+                }
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["routes"].as_object() {
+                    routes = carried
+                        .iter()
+                        .filter_map(|(session, route)| {
+                            route
+                                .as_str()
+                                .map(|route| (session.clone(), route.to_string()))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
         }
-        text.push_str(session);
-        text.push('\t');
-        text.push_str(route);
-        text.push('\n');
     }
-    if let Err(e) = std::fs::write(path, text) {
-        tracing::warn!("routes not written to {}: {e}", path.display());
+    routes
+}
+
+pub fn snapshot_routes(routes: &HashMap<String, String>) -> serde_json::Value {
+    let mut sorted: Vec<(&String, &String)> = routes.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut carried = serde_json::Map::new();
+    for (session, route) in sorted {
+        carried.insert(session.clone(), serde_json::Value::String(route.clone()));
     }
+    serde_json::Value::Object(carried)
 }
 
 #[cfg(test)]
@@ -433,13 +500,13 @@ mod tests {
         let book = std::sync::Arc::new(RouteBook::new());
         book.add_viewer("abcd1234-den", viewer("/run/x/one.sock"))
             .await;
-        book.bind_route("abcd1234-den:one", "/run/x/one.sock".to_string(), None)
+        book.bind_route("abcd1234-den:one", "/run/x/one.sock".to_string())
             .await;
 
         let adopter = {
             let book = book.clone();
             tokio::spawn(async move {
-                book.adopt_viewers(vec![], None).await;
+                book.adopt_viewers(vec![]).await;
             })
         };
         let sweeper = {
@@ -449,7 +516,7 @@ mod tests {
                     "abcd1234-den:gone".to_string(),
                     "/run/x/two.sock".to_string(),
                 )];
-                book.forget_gone(&gone, None).await;
+                book.forget_gone(&gone).await;
             })
         };
         let both = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -470,16 +537,13 @@ mod tests {
         let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
         let book = RouteBook::new();
         book.set_journal(journal.clone());
-        book.bind_route("abcd1234-den:one", "/run/x/one.sock".to_string(), None)
+        book.bind_route("abcd1234-den:one", "/run/x/one.sock".to_string())
             .await;
-        book.drop_route("/run/x/one.sock", None).await;
-        book.restore_routes(
-            &[(
-                "abcd1234-den:two".to_string(),
-                "/run/x/two.sock".to_string(),
-            )],
-            None,
-        )
+        book.drop_route("/run/x/one.sock").await;
+        book.restore_routes(&[(
+            "abcd1234-den:two".to_string(),
+            "/run/x/two.sock".to_string(),
+        )])
         .await;
         journal.flush().await.unwrap();
 
@@ -505,5 +569,113 @@ mod tests {
             Some("abcd1234-den:two")
         );
         assert_eq!(read.entries[2]["route"].as_str(), Some("/run/x/two.sock"));
+    }
+
+    #[tokio::test]
+    async fn forget_gone_and_adopt_viewers_are_shadowed() {
+        let dir = crate::testutil::unique_dir("route-book-journal-gone");
+        let path = dir.join("journal.log");
+        let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
+        let book = RouteBook::new();
+        book.set_journal(journal.clone());
+        let route_dir = crate::testutil::unique_dir("route-book-adopt");
+        let route = route_dir.join("one.sock");
+        std::fs::write(&route, b"").unwrap();
+        let route = route.display().to_string();
+
+        book.adopt_viewers(vec![("abcd1234-den:one".to_string(), viewer(&route))])
+            .await;
+        book.forget_gone(&[(
+            "abcd1234-den:one".to_string(),
+            "/run/x/other.sock".to_string(),
+        )])
+        .await;
+        book.forget_gone(&[("abcd1234-den:one".to_string(), route.clone())])
+            .await;
+        journal.flush().await.unwrap();
+
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["route_bound", "route_dropped"],
+            "a forget_gone whose route does not match emits nothing"
+        );
+        assert_eq!(
+            read.entries[0]["session"].as_str(),
+            Some("abcd1234-den:one")
+        );
+        assert_eq!(read.entries[0]["route"].as_str(), Some(route.as_str()));
+        assert_eq!(
+            read.entries[1]["session"].as_str(),
+            Some("abcd1234-den:one")
+        );
+        assert_eq!(read.entries[1]["route"].as_str(), Some(route.as_str()));
+        assert!(book.routes_empty().await);
+    }
+
+    #[test]
+    fn replay_folds_bindings_drops_and_snapshots() {
+        let entries = vec![
+            serde_json::json!({"type": "route_bound", "session": "a", "route": "/x/one"}),
+            serde_json::json!({"type": "route_bound", "session": "b", "route": "/x/two"}),
+            serde_json::json!({"type": "route_dropped", "session": "a", "route": "/x/one"}),
+            serde_json::json!({"type": "route_bound", "session": "a", "route": "/x/three"}),
+            serde_json::json!({"type": "route_dropped", "session": "b", "route": "/x/other"}),
+        ];
+        let routes = replay_routes(&entries);
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes.get("a").map(String::as_str), Some("/x/three"));
+        assert_eq!(
+            routes.get("b").map(String::as_str),
+            Some("/x/two"),
+            "a drop whose route does not match removes nothing"
+        );
+
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "routes": { "c": "/x/four" }
+        });
+        let mut with_snapshot = vec![snapshot];
+        with_snapshot.extend(entries.iter().cloned());
+        let routes = replay_routes(&with_snapshot);
+        assert_eq!(routes.len(), 3);
+        assert_eq!(routes.get("c").map(String::as_str), Some("/x/four"));
+        assert_eq!(routes.get("a").map(String::as_str), Some("/x/three"));
+        assert_eq!(routes.get("b").map(String::as_str), Some("/x/two"));
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        let routes = replay_routes(&[slice2_snapshot, entries[0].clone()]);
+        assert_eq!(routes.len(), 1);
+        assert_eq!(routes.get("a").map(String::as_str), Some("/x/one"));
+    }
+    #[test]
+    fn the_snapshot_round_trips_the_route_set() {
+        let mut routes = HashMap::new();
+        routes.insert("b".to_string(), "/x/two".to_string());
+        routes.insert("a".to_string(), "/x/one".to_string());
+        let carried = snapshot_routes(&routes);
+        assert_eq!(carried, serde_json::json!({ "a": "/x/one", "b": "/x/two" }));
+        let entries = vec![serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "routes": carried
+        })];
+        assert_eq!(replay_routes(&entries), routes);
+        assert!(!folds_route_entry(&entries[0]));
+        assert!(folds_route_entry(
+            &serde_json::json!({"type": "route_bound"})
+        ));
+        assert!(folds_route_entry(
+            &serde_json::json!({"type": "route_dropped"})
+        ));
+        assert!(!folds_route_entry(
+            &serde_json::json!({"type": "observation"})
+        ));
     }
 }

@@ -41,6 +41,7 @@ mod tab_launcher;
 mod windows;
 
 pub use host_registry::HostRegistry;
+pub(crate) use route_book::{folds_route_entry, replay_routes, snapshot_routes};
 pub use socket::serve;
 #[cfg(test)]
 use socket::*;

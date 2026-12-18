@@ -943,14 +943,24 @@ async fn a_route_of_a_tab_still_attached_survives_a_restart() {
     // `attach-session` hands the session to zmx, which keeps no DEN_ROUTE:
     // after a restart the route is only in this dend's own notes.
     let dir = crate::testutil::unique_dir("routes-restart");
-    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state");
+    let sockets = dir.join("sockets");
+    std::fs::create_dir_all(&sockets).unwrap();
     let (route, seen) = fake_route("route-restart").await;
-    let before = remote_daemon(vec![]).await;
-    before.socket_dir.set(dir.clone()).unwrap();
+    let (before, journal) = remote_journaled_daemon_in(&state, vec![]).await;
+    before.socket_dir.set(sockets.clone()).unwrap();
     before.bind_route("sess", route).await;
+    journal.flush().await.unwrap();
+    drop(before);
+    drop(journal);
 
-    let after = remote_daemon(vec![]).await;
-    after.socket_dir.set(dir.clone()).unwrap();
+    assert!(
+        !sockets.join("den-routes").exists(),
+        "no den-routes file was ever written"
+    );
+
+    let (after, _journal) = remote_journaled_daemon_in(&state, vec![]).await;
+    after.socket_dir.set(sockets.clone()).unwrap();
     after.recover_routes().await;
     after.push_clipboard(&image("image/png", b"png")).await;
     crate::testutil::eventually("the image went over the recovered route", || {
@@ -962,18 +972,171 @@ async fn a_route_of_a_tab_still_attached_survives_a_restart() {
 #[tokio::test]
 async fn a_route_whose_socket_is_gone_is_forgotten() {
     let dir = crate::testutil::unique_dir("routes-gone");
-    std::fs::create_dir_all(&dir).unwrap();
-    let gone = dir.join("nobody-listens.sock");
+    let state = dir.join("state");
+    let sockets = dir.join("sockets");
+    std::fs::create_dir_all(&sockets).unwrap();
+    let gone = sockets.join("nobody-listens.sock");
+    let (before, journal) = remote_journaled_daemon_in(&state, vec![]).await;
+    before.socket_dir.set(sockets.clone()).unwrap();
+    before.bind_route("sess", gone.display().to_string()).await;
+    journal.flush().await.unwrap();
+    drop(before);
+    drop(journal);
+
+    let (after, journal) = remote_journaled_daemon_in(&state, vec![]).await;
+    after.socket_dir.set(sockets.clone()).unwrap();
+    after.recover_routes().await;
+    journal.flush().await.unwrap();
+    assert!(after.session_routes.routes_empty().await);
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert!(
+        read.entries.iter().any(|e| {
+            e["type"].as_str() == Some("route_dropped") && e["session"].as_str() == Some("sess")
+        }),
+        "the dead route is dropped in the journal too: {:?}",
+        read.entries
+    );
+    assert!(crate::server::replay_routes(&read.entries).is_empty());
+}
+
+#[tokio::test]
+async fn the_den_routes_file_is_imported_once_with_the_liveness_filter() {
+    let dir = crate::testutil::unique_dir("routes-import");
+    let state = dir.join("state");
+    let sockets = dir.join("sockets");
+    std::fs::create_dir_all(&sockets).unwrap();
+    let (live, _seen) = fake_route("route-import-live").await;
+    let dead = sockets.join("dead.sock");
     std::fs::write(
-        dir.join("den-routes"),
-        format!("sess\t{}\n", gone.display()),
+        sockets.join("den-routes"),
+        format!(
+            "sess-live\t{live}\nsess-dead\t{}\nno-tab-here\n\tsess-empty-route\n",
+            dead.display()
+        ),
     )
     .unwrap();
-    let daemon = remote_daemon(vec![]).await;
-    daemon.socket_dir.set(dir.clone()).unwrap();
+
+    let (daemon, journal) = remote_journaled_daemon_in(&state, vec![]).await;
+    daemon.socket_dir.set(sockets.clone()).unwrap();
     daemon.recover_routes().await;
-    assert!(daemon.session_routes.routes_empty().await);
-    assert_eq!(std::fs::read_to_string(dir.join("den-routes")).unwrap(), "");
+    journal.flush().await.unwrap();
+
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let imported: Vec<&serde_json::Value> = read
+        .entries
+        .iter()
+        .filter(|e| e["origin"].as_str() == Some(crate::journal::ROUTES_IMPORT_ORIGIN))
+        .collect();
+    assert_eq!(
+        imported.len(),
+        2,
+        "one route_bound plus the marker: {imported:?}"
+    );
+    assert_eq!(imported[0]["type"].as_str(), Some("route_bound"));
+    assert_eq!(imported[0]["session"].as_str(), Some("sess-live"));
+    assert_eq!(imported[0]["route"].as_str(), Some(live.as_str()));
+    assert_eq!(
+        imported[1]["type"].as_str(),
+        Some(crate::journal::MIGRATED_TYPE),
+        "the marker is appended last"
+    );
+    assert_eq!(imported[1]["imported"], 1);
+    assert!(
+        !read
+            .entries
+            .iter()
+            .any(|e| e["session"].as_str() == Some("sess-dead")),
+        "a dead socket route is not imported"
+    );
+    assert!(!sockets.join("den-routes").exists());
+    let moved = std::fs::read_dir(&sockets)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().starts_with("den-routes.corrupt-"))
+                .unwrap_or(false)
+        })
+        .expect("the den-routes file was moved aside");
+    assert!(
+        std::fs::read_to_string(&moved)
+            .unwrap()
+            .contains("sess-live")
+    );
+    assert_eq!(
+        daemon.session_routes.route("sess-live").await.as_deref(),
+        Some(live.as_str())
+    );
+    assert_eq!(daemon.session_routes.route("sess-dead").await, None);
+
+    let entries_after_first = read.entries.len();
+    let (second, journal) = remote_journaled_daemon_in(&state, vec![]).await;
+    second.socket_dir.set(sockets.clone()).unwrap();
+    second.recover_routes().await;
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert_eq!(
+        read.entries
+            .iter()
+            .filter(|e| e["origin"].as_str() == Some(crate::journal::ROUTES_IMPORT_ORIGIN))
+            .count(),
+        2,
+        "a second start does not re-import"
+    );
+    assert_eq!(
+        read.entries
+            .iter()
+            .filter(|e| e["type"].as_str() == Some(crate::journal::MIGRATED_TYPE))
+            .count(),
+        1
+    );
+    assert!(
+        read.entries.len() > entries_after_first,
+        "recovery re-records the surviving route, but imports nothing"
+    );
+    assert_eq!(
+        second.session_routes.route("sess-live").await.as_deref(),
+        Some(live.as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_large_den_routes_import_never_drops_entries() {
+    let dir = crate::testutil::unique_dir("routes-import-large");
+    let state = dir.join("state");
+    let sockets = dir.join("sockets");
+    std::fs::create_dir_all(&sockets).unwrap();
+    let (live, _seen) = fake_route("route-import-large").await;
+    let mut text = String::new();
+    for i in 0..300 {
+        text.push_str(&format!("sess-{i:04}\t{live}\n"));
+    }
+    let legacy = sockets.join("den-routes");
+    std::fs::write(&legacy, text).unwrap();
+    let journal = crate::journal::Journal::start(state.join("journal.log"))
+        .await
+        .unwrap();
+
+    assert!(
+        crate::server::remote_driven::import_legacy_routes(&journal, &legacy)
+            .await
+            .unwrap()
+    );
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert_eq!(
+        read.entries.len(),
+        301,
+        "300 routes plus the marker, more than the writer queue holds"
+    );
+    assert_eq!(
+        read.entries
+            .iter()
+            .filter(|e| e["type"].as_str() == Some(crate::journal::MIGRATED_TYPE))
+            .count(),
+        1
+    );
+    assert_eq!(crate::server::replay_routes(&read.entries).len(), 300);
+    assert!(!legacy.exists());
 }
 
 #[tokio::test]

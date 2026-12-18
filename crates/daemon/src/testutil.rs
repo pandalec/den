@@ -486,7 +486,14 @@ pub(crate) async fn remote_journaled_daemon(
     responses: Vec<(&'static str, std::process::Output)>,
 ) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
     let dir = crate::testutil::unique_dir("remote-journaled");
-    std::fs::create_dir_all(&dir).unwrap();
+    remote_journaled_daemon_in(&dir, responses).await
+}
+
+pub(crate) async fn remote_journaled_daemon_in(
+    dir: &std::path::Path,
+    responses: Vec<(&'static str, std::process::Output)>,
+) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
+    std::fs::create_dir_all(dir).unwrap();
     let journal = crate::journal::Journal::start(dir.join("journal.log"))
         .await
         .expect("the journal starts");

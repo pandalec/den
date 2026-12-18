@@ -64,7 +64,7 @@ Work through this list before a pass; each line is one command to check it.
 
 1. The item is installed and it is the build under test: `den --version` matches
    `Cargo.toml`, `den daemon status` names that version, and the daemon carries a
-   marker of the change (`strings /usr/bin/dend | grep -c den-routes`).
+   marker of the change (`strings /usr/bin/dend | grep -c journal.log`).
    `cargo build --release --workspace`, then install `target/release/den` and
    `target/release/dend` as `/usr/bin/den` and `/usr/bin/dend` and restart the
    daemon - or install the package and take it from there. On the VM pair
