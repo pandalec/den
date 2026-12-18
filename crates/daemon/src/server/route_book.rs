@@ -75,6 +75,7 @@ impl RouteBook {
         self.shadow_entry(&JournalEntry::RouteBound {
             session: session.to_string(),
             route,
+            origin: None,
         });
     }
 
@@ -105,6 +106,7 @@ impl RouteBook {
             self.shadow_entry(&JournalEntry::RouteBound {
                 session: session.clone(),
                 route: route.clone(),
+                origin: None,
             });
         }
     }
@@ -236,7 +238,11 @@ impl RouteBook {
             }
         }
         for (session, route) in bound {
-            self.shadow_entry(&JournalEntry::RouteBound { session, route });
+            self.shadow_entry(&JournalEntry::RouteBound {
+                session,
+                route,
+                origin: None,
+            });
         }
     }
 

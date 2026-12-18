@@ -15,10 +15,11 @@ pub(super) async fn add<S: Sessions + 'static>(
         .remotes
         .provision(&user_at_host, fingerprint.as_deref(), zmx.as_deref())
         .await?;
-    daemon.journal_append(
-        "host_manifest_snapshot",
-        host_install_payload(&user_at_host, &info.items, "host-add"),
-    );
+    daemon.journal_append_entry(&crate::journal_entry::JournalEntry::HostManifestSnapshot {
+        host: user_at_host.clone(),
+        items: info.items.clone(),
+        origin: "host-add".to_string(),
+    });
     let mut hosts = daemon.host_state.hosts.write().await;
     let file = &daemon.host_state.hosts_file;
     // The file is the source of truth: re-read it so edits made
@@ -35,10 +36,10 @@ pub(super) async fn add<S: Sessions + 'static>(
     };
     if updated.add(&user_at_host) {
         updated.save(file)?;
-        daemon.journal_append(
-            "host_registered",
-            serde_json::json!({ "host": user_at_host.as_str(), "origin": "host-add" }),
-        );
+        daemon.journal_append_entry(&crate::journal_entry::JournalEntry::HostRegistered {
+            host: user_at_host.clone(),
+            origin: "host-add".to_string(),
+        });
     }
     if *hosts != updated {
         *hosts = updated;
@@ -119,10 +120,10 @@ async fn deregister<S: Sessions + 'static>(
     let removed = updated.remove(user_at_host);
     if removed {
         updated.save(file)?;
-        daemon.journal_append(
-            "host_deregistered",
-            serde_json::json!({ "host": user_at_host, "origin": "host-remove" }),
-        );
+        daemon.journal_append_entry(&crate::journal_entry::JournalEntry::HostDeregistered {
+            host: user_at_host.to_string(),
+            origin: "host-remove".to_string(),
+        });
     }
     if *hosts != updated {
         *hosts = updated;
@@ -293,21 +294,6 @@ fn binary_item(
     }
 }
 
-fn host_install_payload(
-    host: &str,
-    items: &[crate::ssh::ManifestEntry],
-    origin: &str,
-) -> serde_json::Value {
-    serde_json::json!({
-        "host": host,
-        "items": items
-            .iter()
-            .map(crate::ssh::ManifestEntry::to_json)
-            .collect::<Vec<_>>(),
-        "origin": origin,
-    })
-}
-
 async fn import_host_installs<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     host: &str,
@@ -329,10 +315,11 @@ async fn import_host_installs<S: Sessions + 'static>(
     if recorded {
         return;
     }
-    daemon.journal_append(
-        "host_add_installed",
-        host_install_payload(host, items, "migrated:host-add"),
-    );
+    daemon.journal_append_entry(&crate::journal_entry::JournalEntry::HostAddInstalled {
+        host: host.to_string(),
+        items: items.to_vec(),
+        origin: "migrated:host-add".to_string(),
+    });
 }
 
 async fn manifest_drift_item<S: Sessions + 'static>(

@@ -308,27 +308,21 @@ pub(super) async fn import_legacy_routes(
             continue;
         }
         journal
-            .append_wait(
-                "route_bound",
-                serde_json::json!({
-                    "session": session,
-                    "route": route,
-                    "origin": crate::journal::ROUTES_IMPORT_ORIGIN,
-                }),
-            )
+            .append_entry_wait(&crate::journal_entry::JournalEntry::RouteBound {
+                session: session.to_string(),
+                route: route.to_string(),
+                origin: Some(crate::journal::ROUTES_IMPORT_ORIGIN.to_string()),
+            })
             .await
             .map_err(|_| RouteImportError::Flush)?;
         imported += 1;
     }
     journal
-        .append_wait(
-            crate::journal::MIGRATED_TYPE,
-            serde_json::json!({
-                "origin": crate::journal::ROUTES_IMPORT_ORIGIN,
-                "source": crate::journal::LEGACY_ROUTES_FILE,
-                "imported": imported,
-            }),
-        )
+        .append_entry_wait(&crate::journal_entry::JournalEntry::Migrated {
+            origin: crate::journal::ROUTES_IMPORT_ORIGIN.to_string(),
+            source: crate::journal::LEGACY_ROUTES_FILE.to_string(),
+            imported: imported as u64,
+        })
         .await
         .map_err(|_| RouteImportError::Flush)?;
     journal.flush().await.map_err(|_| RouteImportError::Flush)?;

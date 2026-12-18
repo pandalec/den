@@ -863,10 +863,13 @@ pub(crate) fn mount_session(name: &str) -> ZmxSession {
 }
 
 pub(crate) fn seed_mount_identity(daemon: &Daemon<FakeSessions>, name: &str, host: &str) {
-    daemon.journal_append(
-        "session_opened",
-        serde_json::json!({ "session": name, "origin": "den", "host": host, "mode": "mount" }),
-    );
+    daemon.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
+        session: name.to_string(),
+        origin: "den".to_string(),
+        host: Some(host.to_string()),
+        display: None,
+        mode: Some("mount".to_string()),
+    });
 }
 
 pub(crate) fn legacy_mount_session(name: &str, escaped_host: &str) -> ZmxSession {

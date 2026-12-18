@@ -402,6 +402,7 @@ fn register_launch(
         crate::journal_entry::JournalEntry::LaunchRegistered {
             session: session.to_string(),
             token,
+            origin: None,
         },
         crate::journal_entry::JournalEntry::SessionOpened {
             session: session.to_string(),
@@ -426,6 +427,7 @@ fn emit_core(
                 session: session.clone(),
                 screen: id.0,
                 token,
+                origin: None,
             });
             bus.publish(|seq| Event::ScreenOpened {
                 seq,
@@ -485,6 +487,7 @@ fn emit_binding_diff(
                 session: entry.session.clone(),
                 screen: id.0,
                 token: Some(entry.token),
+                origin: None,
             }),
             None => journal.append_entry(&crate::journal_entry::JournalEntry::ScreenUnbound {
                 session: entry.session.clone(),

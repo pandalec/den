@@ -22,10 +22,10 @@ async fn a_journaled_host_keeps_its_mount_busy() {
 async fn a_mount_whose_session_ended_is_not_busy() {
     let (daemon, journal) = journaled_daemon(vec![mount_session("abcd1234-proj")]).await;
     seed_mount_identity(&daemon, "abcd1234-proj", "panda@den-b");
-    daemon.journal_append(
-        "session_ended",
-        serde_json::json!({ "session": "abcd1234-proj", "origin": "den-kill" }),
-    );
+    daemon.journal_append_entry(&crate::journal_entry::JournalEntry::SessionEnded {
+        session: "abcd1234-proj".to_string(),
+        origin: "den-kill".to_string(),
+    });
     journal.flush().await.unwrap();
     let identities = daemon.journal_identities().await;
     let table = daemon.table.copy().await;
@@ -48,10 +48,13 @@ async fn a_mount_host_reads_the_journaled_mode_and_host() {
     ])
     .await;
     seed_mount_identity(&daemon, "abcd1234-proj", "panda@den-b");
-    daemon.journal_append(
-        "session_opened",
-        serde_json::json!({ "session": "ssh-panda_den-b", "origin": "den", "host": "panda@den-b" }),
-    );
+    daemon.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
+        session: "ssh-panda_den-b".to_string(),
+        origin: "den".to_string(),
+        host: Some("panda@den-b".to_string()),
+        display: None,
+        mode: None,
+    });
     let identities = daemon.journal_identities().await;
     let table = daemon.table.copy().await;
     let mount = table

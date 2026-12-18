@@ -323,7 +323,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn mark_spawned(&self, address: &str) {
-        self.journal_append("tab_spawned", serde_json::json!({ "session": address }));
+        self.journal_append_entry(&crate::journal_entry::JournalEntry::TabSpawned {
+            session: address.to_string(),
+        });
     }
 
     #[cfg(test)]
@@ -397,16 +399,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             return;
         };
         for workspace in replay_restoring(&read.entries) {
-            journal.append(
-                "restore_finished",
-                serde_json::json!({ "workspace": workspace, "origin": "startup" }),
-            );
-        }
-    }
-
-    pub(crate) fn journal_append(&self, kind: &str, payload: serde_json::Value) {
-        if let Some(journal) = &self.journal {
-            journal.append(kind, payload);
+            journal.append_entry(&crate::journal_entry::JournalEntry::RestoreFinished {
+                workspace,
+                origin: Some("startup".to_string()),
+            });
         }
     }
 
@@ -517,10 +513,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) {
         if self.host_state.poll_ok(host) {
             tracing::info!("host {host} is reachable again");
-            self.journal_append(
-                "observation",
-                serde_json::json!({ "channel": host, "reachable": true }),
-            );
+            self.journal_append_entry(&crate::journal_entry::JournalEntry::Observation {
+                channel: host.to_string(),
+                reachable: true,
+                error: None,
+            });
         }
         self.set_host_table_at(host, sessions, listed_at).await;
     }
@@ -530,10 +527,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub fn host_poll_failed(&self, host: &str, error: &str) {
         if self.host_state.poll_failed(host, error) {
             tracing::warn!("host {host} poll failed: {error}; keeping its last session list");
-            self.journal_append(
-                "observation",
-                serde_json::json!({ "channel": host, "reachable": false, "error": error }),
-            );
+            self.journal_append_entry(&crate::journal_entry::JournalEntry::Observation {
+                channel: host.to_string(),
+                reachable: false,
+                error: Some(error.to_string()),
+            });
         } else {
             tracing::debug!("host {host} still unreachable: {error}");
         }

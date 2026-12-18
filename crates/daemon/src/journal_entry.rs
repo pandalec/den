@@ -1,3 +1,4 @@
+use crate::ssh::ManifestEntry;
 use crate::token::Token;
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +10,8 @@ pub enum JournalEntry {
     LaunchRegistered {
         session: String,
         token: Token,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        origin: Option<String>,
     },
     SessionOpened {
         session: String,
@@ -28,6 +31,8 @@ pub enum JournalEntry {
         session: String,
         screen: u64,
         token: Option<Token>,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        origin: Option<String>,
     },
     ScreenUnbound {
         session: String,
@@ -41,6 +46,8 @@ pub enum JournalEntry {
     RouteBound {
         session: String,
         route: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        origin: Option<String>,
     },
     ClaimPlaced {
         workspace: String,
@@ -73,6 +80,46 @@ pub enum JournalEntry {
         route: String,
         pid: Option<u32>,
     },
+    Observation {
+        channel: String,
+        reachable: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        error: Option<String>,
+    },
+    TabSpawned {
+        session: String,
+    },
+    RestoreStarted {
+        workspace: String,
+    },
+    RestoreFinished {
+        workspace: String,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        origin: Option<String>,
+    },
+    HostRegistered {
+        host: String,
+        origin: String,
+    },
+    HostDeregistered {
+        host: String,
+        origin: String,
+    },
+    HostAddInstalled {
+        host: String,
+        items: Vec<ManifestEntry>,
+        origin: String,
+    },
+    HostManifestSnapshot {
+        host: String,
+        items: Vec<ManifestEntry>,
+        origin: String,
+    },
+    Migrated {
+        origin: String,
+        source: String,
+        imported: u64,
+    },
 }
 
 impl JournalEntry {
@@ -100,12 +147,28 @@ mod tests {
         let entry = JournalEntry::LaunchRegistered {
             session: "abcd1234-den".to_string(),
             token,
+            origin: None,
         };
         let (kind, payload) = entry.parts();
         assert_eq!(kind, "launch_registered");
         assert_eq!(
             payload,
             serde_json::json!({"session": "abcd1234-den", "token": token})
+        );
+
+        let imported = JournalEntry::LaunchRegistered {
+            session: "abcd1234-den".to_string(),
+            token,
+            origin: Some("migrated:registry.json".to_string()),
+        };
+        let (_, payload) = imported.parts();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "session": "abcd1234-den",
+                "token": token,
+                "origin": "migrated:registry.json",
+            })
         );
     }
 
@@ -151,6 +214,7 @@ mod tests {
             session: "abcd1234-den".to_string(),
             screen: 7,
             token: None,
+            origin: None,
         };
         let (kind, payload) = bound.parts();
         assert_eq!(kind, "screen_bound");
@@ -215,6 +279,7 @@ mod tests {
         let bound = JournalEntry::RouteBound {
             session: "abcd1234-den".to_string(),
             route: "r1".to_string(),
+            origin: None,
         };
         let (kind, payload) = bound.parts();
         assert_eq!(kind, "route_bound");
@@ -290,12 +355,149 @@ mod tests {
     }
 
     #[test]
+    fn host_and_observation_entries_match_the_handwritten_payloads() {
+        let ok = JournalEntry::Observation {
+            channel: "panda@den-b".to_string(),
+            reachable: true,
+            error: None,
+        };
+        let (kind, payload) = ok.parts();
+        assert_eq!(kind, "observation");
+        assert_eq!(
+            payload,
+            serde_json::json!({"channel": "panda@den-b", "reachable": true})
+        );
+
+        let failed = JournalEntry::Observation {
+            channel: "panda@den-b".to_string(),
+            reachable: false,
+            error: Some("boom".to_string()),
+        };
+        let (_, payload) = failed.parts();
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "channel": "panda@den-b",
+                "reachable": false,
+                "error": "boom",
+            })
+        );
+
+        let spawned = JournalEntry::TabSpawned {
+            session: "abcd1234-den:vibe".to_string(),
+        };
+        let (kind, payload) = spawned.parts();
+        assert_eq!(kind, "tab_spawned");
+        assert_eq!(payload, serde_json::json!({"session": "abcd1234-den:vibe"}));
+
+        let started = JournalEntry::RestoreStarted {
+            workspace: "aaaa1111-den".to_string(),
+        };
+        let (kind, payload) = started.parts();
+        assert_eq!(kind, "restore_started");
+        assert_eq!(payload, serde_json::json!({"workspace": "aaaa1111-den"}));
+
+        let finished = JournalEntry::RestoreFinished {
+            workspace: "aaaa1111-den".to_string(),
+            origin: None,
+        };
+        let (kind, payload) = finished.parts();
+        assert_eq!(kind, "restore_finished");
+        assert_eq!(payload, serde_json::json!({"workspace": "aaaa1111-den"}));
+
+        let finished_startup = JournalEntry::RestoreFinished {
+            workspace: "aaaa1111-den".to_string(),
+            origin: Some("startup".to_string()),
+        };
+        let (_, payload) = finished_startup.parts();
+        assert_eq!(
+            payload,
+            serde_json::json!({"workspace": "aaaa1111-den", "origin": "startup"})
+        );
+
+        let registered = JournalEntry::HostRegistered {
+            host: "panda@den-b".to_string(),
+            origin: "host-add".to_string(),
+        };
+        let (kind, payload) = registered.parts();
+        assert_eq!(kind, "host_registered");
+        assert_eq!(
+            payload,
+            serde_json::json!({"host": "panda@den-b", "origin": "host-add"})
+        );
+
+        let deregistered = JournalEntry::HostDeregistered {
+            host: "panda@den-b".to_string(),
+            origin: "host-remove".to_string(),
+        };
+        let (kind, payload) = deregistered.parts();
+        assert_eq!(kind, "host_deregistered");
+        assert_eq!(
+            payload,
+            serde_json::json!({"host": "panda@den-b", "origin": "host-remove"})
+        );
+
+        let installed = JournalEntry::HostAddInstalled {
+            host: "panda@den-b".to_string(),
+            items: vec![ManifestEntry {
+                kind: "bin".to_string(),
+                name: "den".to_string(),
+                existed: true,
+            }],
+            origin: "migrated:host-add".to_string(),
+        };
+        let (kind, payload) = installed.parts();
+        assert_eq!(kind, "host_add_installed");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "host": "panda@den-b",
+                "items": [{"kind": "bin", "name": "den", "existed": true}],
+                "origin": "migrated:host-add",
+            })
+        );
+
+        let snapshot = JournalEntry::HostManifestSnapshot {
+            host: "panda@den-b".to_string(),
+            items: vec![],
+            origin: "host-add".to_string(),
+        };
+        let (kind, payload) = snapshot.parts();
+        assert_eq!(kind, "host_manifest_snapshot");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "host": "panda@den-b",
+                "items": [],
+                "origin": "host-add",
+            })
+        );
+
+        let migrated = JournalEntry::Migrated {
+            origin: "migrated:den-routes".to_string(),
+            source: "den-routes".to_string(),
+            imported: 3,
+        };
+        let (kind, payload) = migrated.parts();
+        assert_eq!(kind, "migrated");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "origin": "migrated:den-routes",
+                "source": "den-routes",
+                "imported": 3,
+            })
+        );
+    }
+
+    #[test]
     fn round_trip_preserves_every_variant() {
         let token = Token::from_hex("0b944c9c81f47971c489d3af86820d9c").unwrap();
         let entries = vec![
             JournalEntry::LaunchRegistered {
                 session: "s".to_string(),
                 token,
+                origin: Some("migrated:registry.json".to_string()),
             },
             JournalEntry::SessionOpened {
                 session: "s".to_string(),
@@ -312,6 +514,7 @@ mod tests {
                 session: "s".to_string(),
                 screen: 3,
                 token: Some(token),
+                origin: None,
             },
             JournalEntry::ScreenUnbound {
                 session: "s".to_string(),
@@ -324,6 +527,7 @@ mod tests {
             JournalEntry::RouteBound {
                 session: "s".to_string(),
                 route: "r".to_string(),
+                origin: Some("migrated:den-routes".to_string()),
             },
             JournalEntry::ClaimPlaced {
                 workspace: "w".to_string(),
@@ -349,6 +553,48 @@ mod tests {
             JournalEntry::WorkspaceForgotten {
                 host: "h".to_string(),
                 workspace: "w".to_string(),
+            },
+            JournalEntry::Observation {
+                channel: "h".to_string(),
+                reachable: false,
+                error: Some("boom".to_string()),
+            },
+            JournalEntry::TabSpawned {
+                session: "s".to_string(),
+            },
+            JournalEntry::RestoreStarted {
+                workspace: "w".to_string(),
+            },
+            JournalEntry::RestoreFinished {
+                workspace: "w".to_string(),
+                origin: Some("startup".to_string()),
+            },
+            JournalEntry::HostRegistered {
+                host: "h".to_string(),
+                origin: "host-add".to_string(),
+            },
+            JournalEntry::HostDeregistered {
+                host: "h".to_string(),
+                origin: "host-remove".to_string(),
+            },
+            JournalEntry::HostAddInstalled {
+                host: "h".to_string(),
+                items: vec![ManifestEntry {
+                    kind: "bin".to_string(),
+                    name: "den".to_string(),
+                    existed: false,
+                }],
+                origin: "migrated:host-add".to_string(),
+            },
+            JournalEntry::HostManifestSnapshot {
+                host: "h".to_string(),
+                items: vec![],
+                origin: "host-add".to_string(),
+            },
+            JournalEntry::Migrated {
+                origin: "migrated:den-routes".to_string(),
+                source: "den-routes".to_string(),
+                imported: 3,
             },
             JournalEntry::ViewerDetached {
                 session: "s".to_string(),

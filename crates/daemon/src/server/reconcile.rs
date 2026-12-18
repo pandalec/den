@@ -229,10 +229,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         if let Some(journal) = &self.journal {
-            journal.append(
-                "restore_started",
-                serde_json::json!({ "workspace": workspace }),
-            );
+            journal.append_entry(&crate::journal_entry::JournalEntry::RestoreStarted {
+                workspace: workspace.to_string(),
+            });
         }
         Some(Restoring {
             set: &self.restoring,
@@ -669,10 +668,10 @@ impl Drop for Restoring<'_> {
     fn drop(&mut self) {
         self.set.lock_or_recover().remove(&self.workspace);
         if let Some(journal) = self.journal {
-            journal.append(
-                "restore_finished",
-                serde_json::json!({ "workspace": self.workspace }),
-            );
+            journal.append_entry(&crate::journal_entry::JournalEntry::RestoreFinished {
+                workspace: self.workspace.clone(),
+                origin: None,
+            });
         }
     }
 }

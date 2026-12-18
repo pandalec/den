@@ -215,6 +215,14 @@ impl Journal {
             .map_err(|_| JournalFlushError::Stopped)
     }
 
+    pub async fn append_entry_wait(
+        &self,
+        entry: &crate::journal_entry::JournalEntry,
+    ) -> Result<(), JournalFlushError> {
+        let (kind, payload) = entry.parts();
+        self.append_wait(&kind, payload).await
+    }
+
     pub async fn flush(&self) -> Result<(), JournalFlushError> {
         let (reply, wait) = oneshot::channel();
         self.tx
@@ -382,41 +390,32 @@ pub async fn import_legacy_registry(
     let mut imported = 0usize;
     for entry in registry.entries() {
         journal
-            .append_wait(
-                "launch_registered",
-                serde_json::json!({
-                    "session": entry.session.clone(),
-                    "token": entry.token,
-                    "origin": IMPORT_ORIGIN,
-                }),
-            )
+            .append_entry_wait(&crate::journal_entry::JournalEntry::LaunchRegistered {
+                session: entry.session.clone(),
+                token: entry.token,
+                origin: Some(IMPORT_ORIGIN.to_string()),
+            })
             .await
             .map_err(|_| ImportError::Flush)?;
         if let Some(screen) = entry.screen {
             journal
-                .append_wait(
-                    "screen_bound",
-                    serde_json::json!({
-                        "session": entry.session.clone(),
-                        "screen": screen,
-                        "token": entry.token,
-                        "origin": IMPORT_ORIGIN,
-                    }),
-                )
+                .append_entry_wait(&crate::journal_entry::JournalEntry::ScreenBound {
+                    session: entry.session.clone(),
+                    screen: screen.0,
+                    token: Some(entry.token),
+                    origin: Some(IMPORT_ORIGIN.to_string()),
+                })
                 .await
                 .map_err(|_| ImportError::Flush)?;
         }
         imported += 1;
     }
     journal
-        .append_wait(
-            MIGRATED_TYPE,
-            serde_json::json!({
-                "origin": IMPORT_ORIGIN,
-                "source": LEGACY_REGISTRY_FILE,
-                "imported": imported,
-            }),
-        )
+        .append_entry_wait(&crate::journal_entry::JournalEntry::Migrated {
+            origin: IMPORT_ORIGIN.to_string(),
+            source: LEGACY_REGISTRY_FILE.to_string(),
+            imported: imported as u64,
+        })
         .await
         .map_err(|_| ImportError::Flush)?;
     journal.flush().await.map_err(|_| ImportError::Flush)?;

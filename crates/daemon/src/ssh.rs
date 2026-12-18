@@ -341,7 +341,7 @@ pub fn parse_den_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ManifestEntry {
     pub kind: String,
     pub name: String,
