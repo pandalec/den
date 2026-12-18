@@ -59,9 +59,11 @@ async fn open_on_host<S: Sessions + 'static>(
         .map(|d| d.to_string_lossy().to_string())
         .unwrap_or_else(|| name.clone());
     if mode == den_protocol::config::HostMode::Mount {
-        return daemon
+        let reply = daemon
             .open_mounted_project(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
-            .await;
+            .await?;
+        daemon.settle_open_local(&name).await;
+        return Ok(reply);
     }
     let target = Target {
         host: Some(host.clone()),
@@ -89,6 +91,7 @@ async fn open_on_host<S: Sessions + 'static>(
     daemon
         .launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
         .await?;
+    daemon.settle_open_host(&host, &name).await;
     Ok(Reply::ok(OpenReply {
         session: target.address(),
         existing: false,
@@ -148,6 +151,7 @@ async fn open_here<S: Sessions + 'static>(
                 None,
             )
             .await?;
+        daemon.settle_open_local(&name).await;
         return Ok(Reply::ok(SessionOpened::new(&name, false)));
     }
     let dir_arg = Some(path.as_path());
@@ -155,6 +159,7 @@ async fn open_here<S: Sessions + 'static>(
     for error in &errors {
         tracing::warn!("open {name}: {error}");
     }
+    daemon.settle_open_local(&name).await;
     Ok(Reply::ok(SessionOpened::new(&name, existing)))
 }
 

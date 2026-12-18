@@ -85,6 +85,14 @@ fn settle_timeout() -> Duration {
     }
 }
 
+fn open_settle_timeout() -> Duration {
+    if cfg!(test) {
+        Duration::ZERO
+    } else {
+        Duration::from_secs(10)
+    }
+}
+
 pub(crate) const REQUEST_RELIST_WITHIN: Duration = Duration::from_millis(500);
 const SUFFIX_MIN: usize = 4;
 
@@ -471,6 +479,75 @@ impl<S: Sessions + 'static> Daemon<S> {
                 wanted
                     .iter()
                     .all(|(name, present)| table.local.iter().any(|s| &s.name == name) == *present)
+            })
+            .await
+    }
+
+    // The window's command creates the session only after the launch returns,
+    // so an open that answers immediately races any kill issued right after it.
+    // Tests use a zero timeout: their fakes never gain the session.
+    pub async fn settle_open_local(&self, name: &str) {
+        let deadline = std::time::Instant::now() + open_settle_timeout();
+        let mut wait = Duration::from_millis(25);
+        loop {
+            if self.open_listed_local(name).await {
+                return;
+            }
+            let _ = tokio::time::timeout(REQUEST_RELIST_WITHIN, self.refresh_local()).await;
+            if self.open_listed_local(name).await {
+                return;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                tracing::warn!("open {name}: still not listed after the settle; answering anyway");
+                return;
+            }
+            tokio::time::sleep(left.min(wait)).await;
+            wait = (wait * 2).min(Duration::from_millis(400));
+        }
+    }
+
+    async fn open_listed_local(&self, name: &str) -> bool {
+        self.table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .any(|s| crate::naming::is_member(s, name))
+            })
+            .await
+    }
+
+    pub async fn settle_open_host(&self, host: &str, name: &str) {
+        let deadline = std::time::Instant::now() + open_settle_timeout();
+        let mut wait = Duration::from_millis(50);
+        loop {
+            if self.open_listed_host(host, name).await {
+                return;
+            }
+            if let Ok(sessions) = self.host_state.remotes.list(host).await
+                && sessions.iter().any(|s| crate::naming::is_member(s, name))
+            {
+                return;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                tracing::warn!(
+                    "open {host}/{name}: the host still lists no session after the settle; answering anyway"
+                );
+                return;
+            }
+            tokio::time::sleep(left.min(wait)).await;
+            wait = (wait * 2).min(Duration::from_millis(400));
+        }
+    }
+
+    async fn open_listed_host(&self, host: &str, name: &str) -> bool {
+        self.table
+            .with(|table| {
+                table.host_table(host).is_some_and(|sessions| {
+                    sessions.iter().any(|s| crate::naming::is_member(s, name))
+                })
             })
             .await
     }
