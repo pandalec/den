@@ -585,6 +585,19 @@ async fn no_label_writer_emits_user_text() {
         },
     )
     .await;
+    assert!(
+        matches!(&reply, Reply::Err(e) if e.code == ErrorCode::InvalidArgument),
+        "a session name outside the plain charset is refused at the socket: {reply:?}"
+    );
+    let reply = ask(
+        &daemon,
+        Request::AttachSession {
+            session: format!("{project}:notes"),
+            route: None,
+            client: None,
+        },
+    )
+    .await;
     let Reply::Ok(value) = reply else {
         panic!("expected ok, got {reply:?}");
     };

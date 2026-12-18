@@ -58,6 +58,12 @@ pub fn local_path(
         }
         MountRoot::Fs => resolved.trim_start_matches('/'),
     };
+    if Path::new(rest)
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
     Some(if rest.is_empty() {
         point.to_path_buf()
     } else {
@@ -357,6 +363,27 @@ mod tests {
             Some(PathBuf::from(
                 "/run/user/1000/den/mnt/server-fs/etc/hostname"
             ))
+        );
+    }
+
+    #[test]
+    fn a_path_with_parent_components_never_leaves_the_mountpoint() {
+        let point = Path::new("/run/user/1000/den/mnt/server-home");
+        for resolved in [
+            "/home/panda/../etc",
+            "/home/panda/Git/../../..",
+            "/home/panda/./../x",
+        ] {
+            assert_eq!(
+                local_path(point, MountRoot::Home, resolved, Some("/home/panda")),
+                None,
+                "{resolved}"
+            );
+        }
+        assert_eq!(local_path(point, MountRoot::Fs, "/../etc", None), None);
+        assert_eq!(
+            local_path(point, MountRoot::Fs, "/etc/../hostname", None),
+            None
         );
     }
 

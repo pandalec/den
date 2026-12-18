@@ -503,7 +503,9 @@ pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
     if den_protocol::zmx::session_socket(name).is_none()
         || name.starts_with('-')
         || name.len() > 200
-        || name.chars().any(|c| c.is_control())
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-:".contains(&b))
     {
         return Err(ApiError::new(
             ErrorCode::InvalidArgument,
@@ -2558,7 +2560,20 @@ mod tests {
     #[test]
     fn session_names_are_one_plain_token() {
         assert!(check_session_name("abcd1234-den:lazygit").is_ok());
-        for bad in ["", "..", "a/b", "-rf", "a\nb", "a\u{1b}[31m"] {
+        assert!(check_session_name("c80ab9ae-routed-20261217T221952").is_ok());
+        for bad in [
+            "",
+            "..",
+            "a/b",
+            "-rf",
+            "a\nb",
+            "a\u{1b}[31m",
+            "a b",
+            "a;b",
+            "a$b",
+            "a\"b",
+            "a'b",
+        ] {
             assert!(check_session_name(bad).is_err(), "{bad:?}");
         }
     }

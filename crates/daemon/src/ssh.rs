@@ -906,7 +906,7 @@ pub fn parse_ping(output: &str) -> Option<DenProbe> {
         runtime_dir: value
             .get("runtime_dir")
             .and_then(|v| v.as_str())
-            .filter(|d| d.starts_with('/') && !d.chars().any(char::is_control))
+            .filter(|d| d.starts_with('/') && !d.contains(':') && !d.chars().any(char::is_control))
             .map(str::to_string),
         capabilities: value
             .get("capabilities")
@@ -1156,11 +1156,14 @@ impl SshTransport {
             .must_succeed(&self.remote(host, "printf '%s' \"$HOME\""), None)
             .await?;
         let home = stdout_string(&output);
-        if home.starts_with('/') {
+        if home.starts_with('/')
+            && !home.contains([',', '\\'])
+            && !home.chars().any(char::is_control)
+        {
             Ok(home)
         } else {
             Err(RemoteError::Failed(format!(
-                "{host} reported no home directory ({home:?})"
+                "{host} reported an unusable home directory ({home:?})"
             )))
         }
     }
@@ -2511,6 +2514,36 @@ mod tests {
         assert!(!folds_host_install_entry(
             &serde_json::json!({"type": "snapshot"})
         ));
+    }
+
+    #[tokio::test]
+    async fn remote_home_rejects_values_that_could_inject_mount_options() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = argv.join(" ");
+                if line.contains("$HOME") {
+                    return Some((0, "/home/panda,ssh_command=touch /tmp/pwned".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("home-injection"),
+        );
+        assert!(remotes.remote_home("panda@server").await.is_err());
+
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = argv.join(" ");
+                if line.contains("$HOME") {
+                    return Some((0, "/home/panda".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("home-plain"),
+        );
+        assert_eq!(
+            remotes.remote_home("panda@server").await.unwrap(),
+            "/home/panda"
+        );
     }
 
     #[tokio::test]
