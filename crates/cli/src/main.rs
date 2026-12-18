@@ -158,6 +158,11 @@ enum Command {
         #[command(subcommand)]
         command: Option<DaemonCommand>,
     },
+    /// Check the local journal (read-only, works with the daemon down)
+    Doctor {
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -319,6 +324,7 @@ impl Command {
             Command::Config {
                 command: ConfigCommand::Reload,
             } => Plan::Run(Request::ConfigReload),
+            Command::Doctor { json } => done(run_doctor(*json)),
             Command::Ssh { host, args, plain } => {
                 if let Some(message) =
                     nested_ssh_error(std::env::var("DEN_SESSION").ok().as_deref())
@@ -1349,6 +1355,80 @@ fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn run_doctor(json: bool) -> std::process::ExitCode {
+    let path = den_protocol::journal::journal_path();
+    let read = match den_protocol::journal::read_journal(&path) {
+        Ok(read) => Some(read),
+        Err(den_protocol::journal::JournalReadError::NotFound(_)) => None,
+        Err(e) => {
+            eprintln!("den: {}: {e}", path.display());
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    if json {
+        let (entries, seq_last, version, torn_tail, present) = match &read {
+            Some(read) => (
+                read.entries.clone(),
+                read.seq_last,
+                read.version,
+                read.torn_tail,
+                true,
+            ),
+            None => (
+                Vec::new(),
+                0,
+                den_protocol::journal::JOURNAL_VERSION,
+                false,
+                false,
+            ),
+        };
+        let dump = serde_json::json!({
+            "journal": entries,
+            "observations": [],
+            "path": path.display().to_string(),
+            "seq_last": seq_last,
+            "version": version,
+            "torn_tail": torn_tail,
+            "present": present,
+        });
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&dump).unwrap_or_default()
+        );
+        return std::process::ExitCode::SUCCESS;
+    }
+    match &read {
+        None => println!(
+            "{}: no journal yet (a fresh install or an upgrade from before the journal)",
+            path.display()
+        ),
+        Some(read) => {
+            println!("journal: {}", path.display());
+            if read.entries.is_empty() {
+                println!("entries: none");
+            } else {
+                let boot = read
+                    .entries
+                    .last()
+                    .and_then(|e| e["boot"].as_str())
+                    .unwrap_or("-");
+                println!(
+                    "entries: {} (last seq {}, boot {boot})",
+                    read.entries.len(),
+                    read.seq_last
+                );
+            }
+            if !read.header {
+                println!("note: the file is empty (no header yet)");
+            }
+            if read.torn_tail {
+                println!("note: a torn tail line was skipped (a crash mid-write)");
+            }
+        }
+    }
+    std::process::ExitCode::SUCCESS
 }
 
 fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {

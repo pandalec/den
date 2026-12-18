@@ -1,4 +1,5 @@
 pub mod config;
+pub mod journal;
 pub mod reply;
 pub mod socket;
 pub mod zmx;

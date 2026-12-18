@@ -19,6 +19,7 @@ pub struct RouteBook {
     client_sockets: std::sync::Mutex<HashMap<String, PathBuf>>,
     client_bind: tokio::sync::Mutex<()>,
     client_budget: std::sync::Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
+    journal: std::sync::Mutex<Option<crate::journal::Journal>>,
 }
 
 impl Default for RouteBook {
@@ -39,6 +40,17 @@ impl RouteBook {
             client_sockets: std::sync::Mutex::new(HashMap::new()),
             client_bind: tokio::sync::Mutex::new(()),
             client_budget: std::sync::Mutex::new(HashMap::new()),
+            journal: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn set_journal(&self, journal: crate::journal::Journal) {
+        *self.journal.lock_or_recover() = Some(journal);
+    }
+
+    fn shadow(&self, kind: &str, payload: serde_json::Value) {
+        if let Some(journal) = self.journal.lock_or_recover().as_ref() {
+            journal.append(kind, payload);
         }
     }
 
@@ -52,16 +64,31 @@ impl RouteBook {
 
     pub async fn bind_route(&self, session: &str, route: String, save: Option<&Path>) {
         let mut routes = self.session_routes.lock().await;
-        routes.insert(session.to_string(), route);
+        routes.insert(session.to_string(), route.clone());
         save_routes(save, &routes);
         drop(routes);
+        self.shadow(
+            "route_bound",
+            serde_json::json!({ "session": session, "route": route }),
+        );
     }
 
     pub async fn drop_route(&self, route: &str, save: Option<&Path>) {
         let mut routes = self.session_routes.lock().await;
+        let dropped: Vec<String> = routes
+            .iter()
+            .filter(|(_, r)| r.as_str() == route)
+            .map(|(session, _)| session.clone())
+            .collect();
         routes.retain(|_, r| r != route);
         save_routes(save, &routes);
         drop(routes);
+        for session in dropped {
+            self.shadow(
+                "route_dropped",
+                serde_json::json!({ "session": session, "route": route }),
+            );
+        }
     }
 
     /// Puts back the routes of the tabs that are still attached, so a client
@@ -74,6 +101,12 @@ impl RouteBook {
         }
         save_routes(save, &routes);
         drop(routes);
+        for (session, route) in kept {
+            self.shadow(
+                "route_bound",
+                serde_json::json!({ "session": session, "route": route }),
+            );
+        }
     }
 
     /// The routes of the sessions of `project`, once each.
@@ -428,5 +461,49 @@ mod tests {
             both.is_ok(),
             "the two lock takers must not wait on each other"
         );
+    }
+
+    #[tokio::test]
+    async fn route_changes_are_shadowed_to_the_journal() {
+        let dir = crate::testutil::unique_dir("route-book-journal");
+        let path = dir.join("journal.log");
+        let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
+        let book = RouteBook::new();
+        book.set_journal(journal.clone());
+        book.bind_route("abcd1234-den:one", "/run/x/one.sock".to_string(), None)
+            .await;
+        book.drop_route("/run/x/one.sock", None).await;
+        book.restore_routes(
+            &[(
+                "abcd1234-den:two".to_string(),
+                "/run/x/two.sock".to_string(),
+            )],
+            None,
+        )
+        .await;
+        journal.flush().await.unwrap();
+
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(kinds, vec!["route_bound", "route_dropped", "route_bound"]);
+        assert_eq!(
+            read.entries[0]["session"].as_str(),
+            Some("abcd1234-den:one")
+        );
+        assert_eq!(read.entries[0]["route"].as_str(), Some("/run/x/one.sock"));
+        assert_eq!(
+            read.entries[1]["session"].as_str(),
+            Some("abcd1234-den:one")
+        );
+        assert_eq!(read.entries[1]["route"].as_str(), Some("/run/x/one.sock"));
+        assert_eq!(
+            read.entries[2]["session"].as_str(),
+            Some("abcd1234-den:two")
+        );
+        assert_eq!(read.entries[2]["route"].as_str(), Some("/run/x/two.sock"));
     }
 }

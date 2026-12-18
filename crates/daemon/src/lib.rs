@@ -7,6 +7,7 @@ pub use den_protocol::config;
 mod env;
 pub mod fsutil;
 pub mod hosts;
+pub mod journal;
 pub mod mount;
 mod naming;
 pub mod notify;

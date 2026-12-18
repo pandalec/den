@@ -3,6 +3,7 @@ mod clipboard;
 mod focus;
 mod headless;
 mod host;
+mod journal;
 mod kill;
 mod list;
 mod notify;

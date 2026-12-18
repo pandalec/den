@@ -147,6 +147,22 @@ pub struct RegistryActor {
 
 impl RegistryActor {
     pub async fn start(state_path: PathBuf, bus: EventBus) -> Self {
+        Self::start_inner(state_path, bus, None).await
+    }
+
+    pub async fn start_with_journal(
+        state_path: PathBuf,
+        bus: EventBus,
+        journal: crate::journal::Journal,
+    ) -> Self {
+        Self::start_inner(state_path, bus, Some(journal)).await
+    }
+
+    async fn start_inner(
+        state_path: PathBuf,
+        bus: EventBus,
+        journal: Option<crate::journal::Journal>,
+    ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::channel(64);
         let (focus_tx, focus_rx) = watch::channel(None);
         let registry = Registry::load_or_quarantine(&state_path);
@@ -192,13 +208,30 @@ impl RegistryActor {
                         }
                         for core in cores {
                             match core {
-                                CoreEvent::ScreenOpened { session, .. } => {
+                                CoreEvent::ScreenOpened { session, id } => {
+                                    if let Some(journal) = &journal {
+                                        let token = registry.entry(&session).map(|e| e.token);
+                                        journal.append(
+                                            "screen_bound",
+                                            serde_json::json!({
+                                                "session": session.clone(),
+                                                "screen": id,
+                                                "token": token,
+                                            }),
+                                        );
+                                    }
                                     bus.publish(|seq| Event::ScreenOpened {
                                         seq,
                                         session: session.clone(),
                                     });
                                 }
                                 CoreEvent::ScreenClosed { session } => {
+                                    if let Some(journal) = &journal {
+                                        journal.append(
+                                            "screen_unbound",
+                                            serde_json::json!({ "session": session.clone() }),
+                                        );
+                                    }
                                     bus.publish(|seq| Event::ScreenClosed {
                                         seq,
                                         session: session.clone(),
@@ -219,6 +252,12 @@ impl RegistryActor {
                     Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
                         registry.register_launch(&session, token, now_unix_ms());
+                        if let Some(journal) = &journal {
+                            journal.append(
+                                "launch_registered",
+                                serde_json::json!({ "session": session.clone(), "token": token }),
+                            );
+                        }
                         let _ = reply.send(token);
                         maybe_changed = true;
                     }
@@ -257,6 +296,12 @@ impl RegistryActor {
                     }
                     Some(RegistryCmd::Drop { session }) => {
                         registry.retain_sessions(&|name| name != session);
+                        if let Some(journal) = &journal {
+                            journal.append(
+                                "session_ended",
+                                serde_json::json!({ "session": session.clone() }),
+                            );
+                        }
                         maybe_changed = true;
                     }
                     Some(RegistryCmd::Flush { reply }) => {

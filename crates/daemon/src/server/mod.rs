@@ -160,6 +160,7 @@ pub struct Daemon<S: Sessions> {
     client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
     client_rx:
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
+    journal: Option<crate::journal::Journal>,
 }
 
 /// Upper bound of automatic restores queued by one table update.
@@ -248,6 +249,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             socket_dir: std::sync::OnceLock::new(),
             client_tx,
             client_rx: std::sync::Mutex::new(Some(client_rx)),
+            journal: None,
         }
     }
 
@@ -386,6 +388,18 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub fn with_clipboard(mut self, clipboard: Arc<dyn crate::clipboard::Clipboard>) -> Self {
         self.clipboard = clipboard::ClipboardBridge::new(clipboard);
         self
+    }
+
+    pub fn with_journal(mut self, journal: crate::journal::Journal) -> Self {
+        self.session_routes.set_journal(journal.clone());
+        self.journal = Some(journal);
+        self
+    }
+
+    pub(crate) fn journal_append(&self, kind: &str, payload: serde_json::Value) {
+        if let Some(journal) = &self.journal {
+            journal.append(kind, payload);
+        }
     }
 
     /// Writes down what only lives in memory, before the process goes.

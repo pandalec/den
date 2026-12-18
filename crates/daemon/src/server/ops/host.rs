@@ -33,6 +33,10 @@ pub(super) async fn add<S: Sessions + 'static>(
     };
     if updated.add(&user_at_host) {
         updated.save(file)?;
+        daemon.journal_append(
+            "host_registered",
+            serde_json::json!({ "host": user_at_host.as_str(), "origin": "host-add" }),
+        );
     }
     if *hosts != updated {
         *hosts = updated;
@@ -118,6 +122,10 @@ async fn deregister<S: Sessions + 'static>(
     let removed = updated.remove(user_at_host);
     if removed {
         updated.save(file)?;
+        daemon.journal_append(
+            "host_deregistered",
+            serde_json::json!({ "host": user_at_host, "origin": "host-remove" }),
+        );
     }
     if *hosts != updated {
         *hosts = updated;

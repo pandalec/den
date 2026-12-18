@@ -344,13 +344,43 @@ pub(crate) async fn daemon_with_screen(
     table: Vec<ZmxSession>,
     screen: Arc<dyn Screen>,
 ) -> Arc<Daemon<FakeSessions>> {
+    daemon_with_optional_journal(table, screen, None).await.0
+}
+
+pub(crate) async fn journaled_daemon(
+    table: Vec<ZmxSession>,
+) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
+    let dir = crate::testutil::unique_dir("journaled");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (daemon, journal) = daemon_with_optional_journal(table, screen, Some(journal)).await;
+    (daemon, journal.expect("the journal was passed in"))
+}
+
+async fn daemon_with_optional_journal(
+    table: Vec<ZmxSession>,
+    screen: Arc<dyn Screen>,
+    journal: Option<crate::journal::Journal>,
+) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     let dir = crate::testutil::unique_dir("server");
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let registry = match &journal {
+        Some(journal) => {
+            RegistryActor::start_with_journal(state, EventBus::default(), journal.clone()).await
+        }
+        None => RegistryActor::start(state, EventBus::default()).await,
+    };
     let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
-    Arc::new(Daemon::new(
+    let daemon = Daemon::new(
         screen,
         Arc::new(FakeSessions {
             table: table.clone(),
@@ -379,7 +409,12 @@ pub(crate) async fn daemon_with_screen(
             dir.join("hosts.toml"),
             host_tx,
         ),
-    ))
+    );
+    let daemon = match &journal {
+        Some(journal) => daemon.with_journal(journal.clone()),
+        None => daemon,
+    };
+    (Arc::new(daemon), journal)
 }
 
 pub(crate) async fn ask(daemon: &Daemon<FakeSessions>, request: Request) -> Reply {
@@ -427,7 +462,22 @@ pub(crate) async fn remote_daemon_with_deps(
     config: Config,
     clipboard: Option<Arc<dyn crate::clipboard::Clipboard>>,
 ) -> Arc<Daemon<FakeSessions>> {
-    remote_daemon_inner(responses, config, clipboard, vec![]).await
+    remote_daemon_inner(responses, config, clipboard, vec![], None)
+        .await
+        .0
+}
+
+pub(crate) async fn remote_journaled_daemon(
+    responses: Vec<(&'static str, std::process::Output)>,
+) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
+    let dir = crate::testutil::unique_dir("remote-journaled");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let (daemon, journal) =
+        remote_daemon_inner(responses, Config::default(), None, vec![], Some(journal)).await;
+    (daemon, journal.expect("the journal was passed in"))
 }
 
 /// The same daemon with local sessions already in its table, for the paths
@@ -436,7 +486,9 @@ pub(crate) async fn remote_daemon_with_sessions(
     responses: Vec<(&'static str, std::process::Output)>,
     table: Vec<ZmxSession>,
 ) -> Arc<Daemon<FakeSessions>> {
-    remote_daemon_inner(responses, Config::default(), None, table).await
+    remote_daemon_inner(responses, Config::default(), None, table, None)
+        .await
+        .0
 }
 
 async fn remote_daemon_inner(
@@ -444,12 +496,18 @@ async fn remote_daemon_inner(
     config: Config,
     clipboard: Option<Arc<dyn crate::clipboard::Clipboard>>,
     table: Vec<ZmxSession>,
-) -> Arc<Daemon<FakeSessions>> {
+    journal: Option<crate::journal::Journal>,
+) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     let dir = crate::testutil::unique_dir("remote");
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("registry.json");
     std::fs::remove_file(&state).ok();
-    let registry = RegistryActor::start(state, EventBus::default()).await;
+    let registry = match &journal {
+        Some(journal) => {
+            RegistryActor::start_with_journal(state, EventBus::default(), journal.clone()).await
+        }
+        None => RegistryActor::start(state, EventBus::default()).await,
+    };
     let runner = Arc::new(CannedRunner {
         responses,
         calls: Mutex::new(vec![]),
@@ -493,7 +551,11 @@ async fn remote_daemon_inner(
         Some(clipboard) => daemon.with_clipboard(clipboard),
         None => daemon,
     };
-    Arc::new(daemon)
+    let daemon = match &journal {
+        Some(journal) => daemon.with_journal(journal.clone()),
+        None => daemon,
+    };
+    (Arc::new(daemon), journal)
 }
 
 /// A notifier that keeps what it was asked to show.

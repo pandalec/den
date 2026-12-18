@@ -380,6 +380,7 @@ Commands:
   config          Work with den.toml
   completions     Print a shell completion script (bash or fish) to stdout
   daemon          Start dend (for niri spawn-at-startup) or query its status
+  doctor          Check the local journal (read-only, works with the daemon down)
   help            Print this message or the help of the given subcommand(s)
 
 Options:
