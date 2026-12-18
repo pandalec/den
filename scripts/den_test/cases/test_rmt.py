@@ -197,7 +197,7 @@ def test_rmt_06_reconnect_after_a_drop(run):
     run.check("a remote workspace is drawn here", bool(session), session or "no name")
     if not session:
         return
-    wrappers = run.local.shell("pgrep -af 'den (remote-attach|attach-session)'").out.strip()
+    wrappers = run.local.shell("pgrep -af 'den (remote-attach|host attach|attach-session)'").out.strip()
     if not wrappers:
         run.skip("no remote tab wrapper is running here, so there is nothing to reconnect")
         run.kill_workspace(session)
@@ -206,9 +206,9 @@ def test_rmt_06_reconnect_after_a_drop(run):
         return
     # A drop on the host must not take the tab here with it: the wrapper keeps
     # its ssh and reconnects, or at least stays alive while the link is gone.
-    run.host.run(["pkill", "-f", "den remote-attach"])
+    run.host.run(["pkill", "-f", "den (remote-attach|host attach)"])
     survived = run.local.wait(
-        lambda: bool(run.local.shell("pgrep -f 'den remote-attach'").out.strip()),
+        lambda: bool(run.local.shell("pgrep -f '[d]en (remote-attach|host attach)'").out.strip()),
         timeout=20,
     )
     run.check("the wrapper survives a drop on the other side", bool(survived), "no wrapper process")
@@ -275,7 +275,7 @@ def test_rmt_10_no_route_on_the_host(run):
         return
     time.sleep(5)
     before = run.host.screen_count()
-    run.local.run(["pkill", "-f", "den remote-attach"])
+    run.local.run(["pkill", "-f", "den (remote-attach|host attach)"])
     time.sleep(2)
     focused = run.host.shell(f"den focus '{project}' 2>&1")
     time.sleep(3)
@@ -328,7 +328,7 @@ def test_rmt_07_takeover_refusal(run):
         "the host still names a screen for it",
     )
     wrapped = run.local.shell(
-        f'script -qec "den remote-attach {run.cfg.remote} {project}" /dev/null </dev/null 2>&1',
+        f'script -qec "den host attach {run.cfg.remote} {project}" /dev/null </dev/null 2>&1',
         
     )
     text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", wrapped.out.replace("\r", ""))
@@ -761,7 +761,7 @@ def test_rmt_16_attach_finds_the_tools_outside_the_ssh_path(run):
         run.check("the host was registered and provisioned", added.code == 0, added.text)
     digits = re.sub(r"\D", "", run.cfg.stamp)
     session = f"ssh-newproject-{digits}"
-    pid = run.spawn_detached(f"script -qec 'den remote-attach {address} {session}' /dev/null")
+    pid = run.spawn_detached(f"script -qec 'den host attach {address} {session}' /dev/null")
 
     def finished() -> bool:
         out = run.detached_output()

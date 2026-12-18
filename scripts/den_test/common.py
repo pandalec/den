@@ -111,7 +111,7 @@ def png_size(path: Path) -> tuple[int, int]:
 
 
 def wrapper_pids(machine) -> list[int]:
-    proc = machine.shell("ps -eo pid,args | grep '[d]en remote-attach' || true")
+    proc = machine.shell("ps -eo pid,args | grep -E '[d]en (remote-attach|host attach)' || true")
     return sorted(
         int(line.split(None, 1)[0]) for line in proc.out.splitlines() if line.split(None, 1)[:1]
     )

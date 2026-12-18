@@ -180,7 +180,7 @@ pub(crate) fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::pro
         }
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
         let err = std::process::Command::new(program)
-            .args(["remote-attach", host, &shell])
+            .args(["host", "attach", host, &shell])
             .exec();
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;
@@ -196,7 +196,7 @@ pub(crate) fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::pro
     if workspace == NEW_WORKSPACE {
         let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
         let err = std::process::Command::new(program)
-            .args(["remote-attach", host, &new_workspace_tab_session()])
+            .args(["host", "attach", host, &new_workspace_tab_session()])
             .exec();
         eprintln!("den: cannot start the tab wrapper: {err}");
         return std::process::ExitCode::FAILURE;

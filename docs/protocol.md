@@ -273,7 +273,7 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   answer, fail with `unreachable-host` and change nothing. A host that says it
   has no `zmx` capability is given a plain shell with the reason, because a tab
   there would die with its screen.
-- The CLI then runs `den remote-attach <host> <session>` in the terminal: it
+- The CLI then runs `den host attach <host> <session>` in the terminal: it
   asks `remote-argv` for the ssh argv on every (re)connect, registers its own
   screen (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped link
   (ssh exit 255; never for a link that did not connect once).
@@ -351,7 +351,7 @@ nowhere else).
 The client accepts `ensure-tab`, `focus-tab` and `close` only for workspaces
 it opened: sockets are per host and the host is no more trusted than that.
 What it opened is rebuilt after a restart from the tab wrappers that are
-still running (`den remote-attach <host> <session>`), so an upgrade of dend
+still running (`den host attach <host> <session>`, old spelling `den remote-attach`), so an upgrade of dend
 does not cut a running workspace off from its host.
 
 ## Copied images

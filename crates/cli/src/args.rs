@@ -130,6 +130,8 @@ pub(crate) enum Command {
     #[command(hide = true, alias = "pick-dir")]
     PickWorkspace,
     /// Keep one tab of a remote workspace attached; reconnects when ssh drops
+    /// (deprecated spelling: den host attach)
+    #[command(hide = true)]
     RemoteAttach { host: String, session: String },
     /// Close this machine's own screen of a workspace (another screen claimed it)
     Claim { workspace: String },
@@ -200,6 +202,14 @@ pub(crate) enum HostCommand {
         /// Only forget the host; leave den, dend and its unit in place
         #[arg(long)]
         keep: bool,
+    },
+    /// Keep one tab of a remote workspace attached; reconnects when ssh drops
+    /// (old spelling: den remote-attach, deprecated)
+    Attach {
+        /// user@host
+        host: String,
+        /// session name on that host
+        session: String,
     },
 }
 

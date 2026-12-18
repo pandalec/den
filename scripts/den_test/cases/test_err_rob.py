@@ -145,12 +145,12 @@ def test_cfg_02_config_reload_and_colours(run):
         path.write_text(f'[remote.colors]\n"{run.cfg.remote}" = "#112233"\n')
         run.check("reload accepts a per-host colour", run.local.den("config", "reload").code == 0)
         tinted = run.stream_until(
-            f"den remote-attach {run.cfg.remote} {member}", "]11;#112233"
+            f"den host attach {run.cfg.remote} {member}", "]11;#112233"
         )
         run.check("the tab of the host is tinted (OSC 11 #112233)", "]11;#112233" in tinted, tinted[:120])
         path.write_text('[tab_title]\nmode = "tab"\n')
         run.local.den("config", "reload")
-        plain = run.stream_until(f"den remote-attach {run.cfg.remote} {member}", "]11")
+        plain = run.stream_until(f"den host attach {run.cfg.remote} {member}", "]11")
         run.check("without the entry the tint is gone", "]11" in plain and "#112233" not in plain, plain[:120])
         run.local.den("kill", "--workspace", "--force", member)
         run.host.shell(f"den kill --workspace --force '{member}'")

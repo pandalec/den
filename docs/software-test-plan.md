@@ -245,7 +245,7 @@ the test cases in DEN-STD-001.
 | `den claim [WORKSPACE]`                          | F-21       | close this machine's screen when another screen claimed the workspace |
 | `den gate [-- CMD]`                              | F-22       | hold until the session has a client, then exec                   |
 | `den attach-session SESSION`                     | F-23       | create or attach by name (what a remote tab runs)                |
-| `den remote-attach HOST SESSION`                 | F-24       | keep one tab attached, reconnect after a drop                    |
+| `den host attach HOST SESSION`                   | F-24       | keep one tab attached, reconnect after a drop (old spelling `den remote-attach`, deprecated) |
 | `den config check [PATH]`, `den config reload`   | F-25       | validate and reload `den.toml`                                   |
 | `den daemon`, `den daemon status`                | F-26       | start the daemon or query its health                             |
 | `den completions bash\|fish`                     | F-27       | shell completions                                                |
@@ -407,7 +407,7 @@ clipboard, `ps` for processes. A test that has no independent witness says so.
 | injected failure                      | how                                                                    | expected                                                                                                   |
 | ------------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
 | daemon restart                        | `systemctl --user restart den` or `den kill` of dend then `den daemon` | sessions survive, tabs keep working (F-41)                                                                 |
-| client link drop                      | unplug network or `pkill -f 'den remote-attach'`                       | wrapper reconnects, tab returns (F-24)                                                                     |
+| client link drop                      | unplug network or `pkill -f 'den host attach'`                         | wrapper reconnects, tab returns (F-24)                                                                     |
 | terminal screen closed                | close the ghostty screen                                               | session stays alive, `den restore` brings it back (F-05)                                                   |
 | plain ssh host that is not registered | `den ssh root@jdownloader`                                             | either an attach in the caller's terminal or a refusal with the `den host add` hint, never a silent screen |
 | version skew                          | run the previous CLI against the new daemon                            | requests still work or fail with a clear message (F-42)                                                    |

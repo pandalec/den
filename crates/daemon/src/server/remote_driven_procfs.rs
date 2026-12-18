@@ -48,10 +48,17 @@ pub(super) fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a s
         return None;
     }
     let tail = &args[args.len() - 4..args.len() - 1];
-    if tail[0] != b"remote-attach" || tail[1] != host.as_bytes() {
-        return None;
+    if tail[0] == b"remote-attach" && tail[1] == host.as_bytes() {
+        return std::str::from_utf8(tail[2]).ok();
     }
-    std::str::from_utf8(tail[2]).ok()
+    // New spelling: den host attach <host> <session> (one more argv element).
+    if args.len() >= 5 {
+        let tail = &args[args.len() - 5..args.len() - 1];
+        if tail[0] == b"host" && tail[1] == b"attach" && tail[2] == host.as_bytes() {
+            return std::str::from_utf8(tail[3]).ok();
+        }
+    }
+    None
 }
 
 pub(super) fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
@@ -259,6 +266,25 @@ mod tests {
         assert_eq!(wrapper_session(&argv[..2], "panda@box"), None);
         let shell: [&[u8]; 5] = [b"den", b"ssh", b"panda@box", b"x", b""];
         assert_eq!(wrapper_session(&shell, "panda@box"), None);
+    }
+
+    #[test]
+    fn a_wrapper_is_recognised_by_the_new_spelling_too() {
+        let argv: [&[u8]; 6] = [
+            b"den",
+            b"host",
+            b"attach",
+            b"panda@box",
+            b"abcd1234-den:neovim",
+            b"",
+        ];
+        assert_eq!(
+            wrapper_session(&argv, "panda@box"),
+            Some("abcd1234-den:neovim")
+        );
+        assert_eq!(wrapper_session(&argv, "other"), None);
+        let wrong: [&[u8]; 6] = [b"den", b"host", b"status", b"panda@box", b"x", b""];
+        assert_eq!(wrapper_session(&wrong, "panda@box"), None);
     }
 
     #[test]

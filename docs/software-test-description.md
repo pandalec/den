@@ -443,7 +443,7 @@ NOSUCHVAR`.
 - Objective: changes apply without a restart, and the one exception says so.
 - Procedure: change `[tab_title] mode`, reload, open a tab; set `[wm] backend`,
   reload; set `[remote.colors]` for `<client>`, open a remote workspace,
-  `den remote-attach <client> <workspace>` and read the escape it writes; remove
+  `den host attach <client> <workspace>` and read the escape it writes; remove
   the entry, read again.
 - Expected: `reloaded <path>` and the new mode in effect; a note that
   `wm.backend` needs a restart; `OSC 11` carries the tint with the entry and carries
@@ -501,7 +501,7 @@ NOSUCHVAR`.
 #### RMT-06 reconnect after a drop - `auto+remote`
 
 - Objective: a tab survives a dead link.
-- Procedure: `pkill -f 'den remote-attach'` on the client; wait; check the tab and
+- Procedure: `pkill -f 'den host attach'` on the client; wait; check the tab and
   `den list` on the host.
 - Expected: the wrapper reconnects, the same session is attached, no second session.
 - Pass: same session, one tab.
@@ -544,7 +544,7 @@ NOSUCHVAR`.
 #### RMT-10 drawn elsewhere without a route - `auto+remote` (deviation KI-01)
 
 - Objective: a viewer whose route is gone is not drawn on the host.
-- Procedure: with the workspace on the client, `pkill -f 'den remote-attach'` (the
+- Procedure: with the workspace on the client, `pkill -f 'den host attach'` (the
   route socket goes with it, the attach process stays); from a host session
   `den focus <workspace>`; `niri windows` count before and after.
 - Expected today: handled locally, i.e. focused or reopened on the host, ending in

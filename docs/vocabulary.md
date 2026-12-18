@@ -44,8 +44,10 @@ was `den path`, kept as an alias).
 
 Wire names (op tags, field names, kind values, error codes, event tags) are
 pinned for compat with peers older than this release and keep the older
-spellings on the wire; see [protocol.md](protocol.md). `den remote-attach` is
-not renamed (open decision).
+spellings on the wire; see [protocol.md](protocol.md). The command formerly known
+as `den remote-attach` is `den host attach`; the old spelling stays as a hidden
+deprecated alias, and the daemon still emits the old spelling in attach argv
+until every peer has upgraded (the emit flip is tracked in #35).
 
 Rules that follow from the list:
 

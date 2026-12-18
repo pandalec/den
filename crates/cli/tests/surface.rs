@@ -152,6 +152,16 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             r#"{"host":"desk","mode":"mount","path":"/home/p/.den/mnt/x"}"#,
         ),
         (
+            "host-attach",
+            &["host", "attach", "testhost", "abcd1234-den"],
+            r#"{"argv":["true"]}"#,
+        ),
+        (
+            "host-attach-alias",
+            &["remote-attach", "testhost", "abcd1234-den"],
+            r#"{"argv":["true"]}"#,
+        ),
+        (
             "config-reload",
             &["config", "reload"],
             r#"{"notes":["den.toml: unknown key `foo`"],"path":"/home/p/.config/den/den.toml"}"#,
@@ -318,6 +328,14 @@ code 0
 --stdout--
 /home/p/.den/mnt/x
 --stderr--
+### host-attach
+code 0
+--stdout--
+--stderr--
+### host-attach-alias
+code 0
+--stdout--
+--stderr--
 ### config-reload
 code 0
 --stdout--
@@ -382,7 +400,6 @@ Commands:
   pick            Pick a session with fzf and focus it
   ping            Report protocol version and capabilities (`den ssh` asks this of a host)
   attach-session  Create or attach a session by name (what remote tabs run on the host)
-  remote-attach   Keep one tab of a remote workspace attached; reconnects when ssh drops
   claim           Close this machine's own screen of a workspace (another screen claimed it)
   gate            Hold until this zmx session has a client, then exec the command
   config          Work with den.toml

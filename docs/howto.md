@@ -549,7 +549,8 @@ client that reads the socket sees the same shapes - see
 Other commands, mostly for clients and wrappers: `den attach <session>`
 (reattach in a new screen), `den env <session> <key>`, `den dirs`,
 `den ping`, `den claim <workspace>`, and `den attach-session`,
-`den remote-attach` and `den gate`, which remote tabs and autostart entries
+`den host attach` (old spelling `den remote-attach`, deprecated) and `den gate`,
+which remote tabs and autostart entries
 run (`den pick-workspace` is the same kind of command, hidden from the help).
 
 `den send` passes its text as a process argument. So the text is visible in

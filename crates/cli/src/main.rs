@@ -104,6 +104,9 @@ impl Command {
             Command::Host {
                 command: HostCommand::Remove { user_at_host, keep },
             } => done(run_host_remove(user_at_host, *keep)),
+            Command::Host {
+                command: HostCommand::Attach { host, session },
+            } => done(run_remote_attach(host, session)),
             Command::Gate { cmd } => done(run_gate(cmd)),
             Command::RemoteAttach { host, session } => done(run_remote_attach(host, session)),
             Command::AttachSession { session } => done(run_attach_session(session)),
