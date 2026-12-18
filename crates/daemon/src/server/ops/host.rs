@@ -16,7 +16,7 @@ pub(super) async fn add<S: Sessions + 'static>(
         .provision(&user_at_host, fingerprint.as_deref(), zmx.as_deref())
         .await?;
     daemon.journal_append(
-        "host_add_installed",
+        "host_manifest_snapshot",
         host_install_payload(&user_at_host, &info.items, "host-add"),
     );
     let mut hosts = daemon.host_state.hosts.write().await;
@@ -325,9 +325,7 @@ async fn import_host_installs<S: Sessions + 'static>(
     let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
         return;
     };
-    let recorded = read.entries.iter().any(|entry| {
-        entry["type"].as_str() == Some("host_add_installed") && entry["host"].as_str() == Some(host)
-    });
+    let recorded = crate::ssh::replay_host_installs(&read.entries).contains_key(host);
     if recorded {
         return;
     }

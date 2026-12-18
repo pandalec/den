@@ -82,6 +82,10 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
     responses.extend([
         ("loginctl", ok_output("Linger=yes")),
         ("command -v zmx", ok_output("/usr/bin/zmx")),
+        (
+            "cat >>",
+            ok_output("file\t~/.local/bin/den\t0\nfile\t~/.local/bin/dend\t0\n"),
+        ),
     ]);
     let (daemon, journal) = remote_journaled_daemon(responses).await;
     let reply = ask(
@@ -113,7 +117,11 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
         .collect();
     assert_eq!(
         kinds,
-        vec!["host_add_installed", "host_registered", "host_deregistered"]
+        vec![
+            "host_manifest_snapshot",
+            "host_registered",
+            "host_deregistered"
+        ]
     );
     assert_eq!(read.entries[0]["host"].as_str(), Some("panda@newhost.de"));
     assert_eq!(read.entries[0]["origin"].as_str(), Some("host-add"));

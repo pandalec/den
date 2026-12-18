@@ -391,7 +391,10 @@ impl ManifestEntry {
 }
 
 pub fn folds_host_install_entry(entry: &serde_json::Value) -> bool {
-    entry["type"].as_str() == Some("host_add_installed")
+    matches!(
+        entry["type"].as_str(),
+        Some("host_add_installed" | "host_manifest_snapshot")
+    )
 }
 
 /// Folds in entry order, duplicates kept: the on-host manifest accumulates
@@ -403,14 +406,18 @@ pub fn replay_host_installs(
         std::collections::BTreeMap::new();
     for entry in entries {
         match entry["type"].as_str() {
-            Some("host_add_installed") => {
+            Some(kind @ ("host_add_installed" | "host_manifest_snapshot")) => {
                 let Some(host) = entry["host"].as_str() else {
                     continue;
                 };
                 let items = entry["items"].as_array().map_or_else(Vec::new, |items| {
                     items.iter().filter_map(ManifestEntry::from_json).collect()
                 });
-                installs.entry(host.to_string()).or_default().extend(items);
+                if kind == "host_manifest_snapshot" {
+                    installs.insert(host.to_string(), items);
+                } else {
+                    installs.entry(host.to_string()).or_default().extend(items);
+                }
             }
             Some("snapshot") => {
                 if let Some(carried) = entry["host_installs"].as_object() {
@@ -1270,10 +1277,13 @@ impl SshTransport {
 
         let den = self.provision_den(host, &mut warnings, &mut manifest).await;
 
-        if let Err(e) = self.append_manifest(host, &manifest).await {
-            warnings.push(format!("{host}: could not record what was installed: {e}"));
-        }
-        let items = parse_manifest(&manifest.concat());
+        let items = match self.append_manifest(host, &manifest).await {
+            Ok(recorded) => parse_manifest(&recorded),
+            Err(e) => {
+                warnings.push(format!("{host}: could not record what was installed: {e}"));
+                parse_manifest(&manifest.concat())
+            }
+        };
 
         Ok(ProvisionInfo {
             linger,
@@ -2073,18 +2083,17 @@ impl SshTransport {
         }
     }
 
-    async fn append_manifest(&self, host: &str, lines: &[String]) -> Result<(), String> {
-        if lines.is_empty() {
-            return Ok(());
-        }
-        let command = format!("mkdir -p ~/.local/state/den && cat >> {HOST_MANIFEST}");
-        self.must_succeed(
-            &self.remote(host, &command),
-            Some(lines.concat().into_bytes()),
-        )
-        .await
-        .map(|_| ())
-        .map_err(|e| e.message().to_string())
+    async fn append_manifest(&self, host: &str, lines: &[String]) -> Result<String, String> {
+        let command =
+            format!("mkdir -p ~/.local/state/den && cat >> {HOST_MANIFEST} && cat {HOST_MANIFEST}");
+        let output = self
+            .must_succeed(
+                &self.remote(host, &command),
+                Some(lines.concat().into_bytes()),
+            )
+            .await
+            .map_err(|e| e.message().to_string())?;
+        Ok(stdout_string(&output))
     }
 
     async fn has_graphical_session(&self, host: &str) -> bool {
@@ -2616,12 +2625,59 @@ mod tests {
             "a snapshot without host_installs leaves the fold to the entries after it"
         );
         assert!(folds_host_install_entry(&entries[0]));
+        assert!(folds_host_install_entry(&serde_json::json!({
+            "type": "host_manifest_snapshot"
+        })));
         assert!(!folds_host_install_entry(
             &serde_json::json!({"type": "host_registered"})
         ));
         assert!(!folds_host_install_entry(
             &serde_json::json!({"type": "snapshot"})
         ));
+    }
+
+    #[test]
+    fn a_manifest_snapshot_replaces_the_hosts_record() {
+        let entries = vec![
+            serde_json::json!({
+                "type": "host_add_installed",
+                "host": "panda@server",
+                "items": [
+                    {"kind": "file", "name": "~/.local/bin/den", "existed": false},
+                    {"kind": "file", "name": "~/.local/bin/dend", "existed": false}
+                ]
+            }),
+            serde_json::json!({
+                "type": "host_manifest_snapshot",
+                "host": "panda@server",
+                "items": [{"kind": "file", "name": "~/.local/bin/den", "existed": false}]
+            }),
+        ];
+        let installs = replay_host_installs(&entries);
+        assert_eq!(
+            installs["panda@server"].len(),
+            1,
+            "the snapshot replaces, it does not extend: {installs:?}"
+        );
+        assert_eq!(installs["panda@server"][0].name, "~/.local/bin/den");
+
+        let re_add = vec![
+            entries[1].clone(),
+            serde_json::json!({
+                "type": "host_manifest_snapshot",
+                "host": "panda@server",
+                "items": [
+                    {"kind": "file", "name": "~/.local/bin/den", "existed": false},
+                    {"kind": "file", "name": "~/.local/bin/zmx", "existed": false}
+                ]
+            }),
+        ];
+        let after = replay_host_installs(&re_add);
+        assert_eq!(
+            after["panda@server"].len(),
+            2,
+            "a re-add after a remove records only the new manifest: {after:?}"
+        );
     }
 
     #[tokio::test]
