@@ -1,10 +1,8 @@
 use super::*;
 
-/// The sessions den knows - the local listing and one per host - and the
-/// latch that keeps an older `zmx list` from overwriting a newer one.
+/// The sessions den knows - the local listing and one per host.
 pub struct SessionTable {
     tables: RwLock<Tables>,
-    refreshing: tokio::sync::Mutex<()>,
 }
 
 impl SessionTable {
@@ -14,7 +12,6 @@ impl SessionTable {
                 local,
                 hosts: BTreeMap::new(),
             }),
-            refreshing: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -62,10 +59,5 @@ impl SessionTable {
     #[cfg(test)]
     pub async fn retain_local(&self, keep: impl FnMut(&ZmxSession) -> bool) {
         self.tables.write().await.local.retain(keep);
-    }
-
-    /// Held across `zmx list` and the table swap.
-    pub async fn refreshing(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.refreshing.lock().await
     }
 }

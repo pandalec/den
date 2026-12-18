@@ -60,6 +60,11 @@ enum ScreenKind<'a> {
     Own { session: &'a str },
 }
 
+/// How long a session counts as just spawned. The session table lags by up to
+/// a poll interval, so a tab that was just created still looks detached and a
+/// restore would open it a second time.
+const SPAWN_GRACE: Duration = Duration::from_secs(5);
+
 impl<S: Sessions + 'static> Daemon<S> {
     async fn launch_window(&self, spawn: ScreenSpawn<'_>) -> Result<(), ApiError> {
         if !self.can_draw() {
@@ -102,10 +107,16 @@ impl<S: Sessions + 'static> Daemon<S> {
             .launch(&title, dir, env, &argv)
             .await
             .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-        if let ScreenKind::Own { session } = kind
-            && !self.settle_local(&[(session.to_string(), true)]).await
-        {
-            tracing::warn!("session {session} is not listed yet; the next command may not see it");
+        if let ScreenKind::Own { session } = kind {
+            self.journal_append(
+                "session_opened",
+                serde_json::json!({ "session": session, "origin": "den" }),
+            );
+            if !self.settle_local(&[(session.to_string(), true)]).await {
+                tracing::warn!(
+                    "session {session} is not listed yet; the next command may not see it"
+                );
+            }
         }
         Ok(())
     }
@@ -294,9 +305,17 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub async fn is_recent_spawn(&self, address: &str) -> bool {
-        self.restores
-            .spawned_within(address, restore_queue::SPAWN_GRACE)
-            .await
+        self.spawned_within(address, SPAWN_GRACE).await
+    }
+
+    pub async fn spawned_within(&self, address: &str, ttl: Duration) -> bool {
+        let Some(journal) = &self.journal else {
+            return false;
+        };
+        let Ok(Some(at)) = journal.query_spawned(address).await else {
+            return false;
+        };
+        crate::journal::now_unix_ms().saturating_sub(at) < ttl.as_millis() as u64
     }
 
     pub(super) async fn restore_project(
@@ -582,8 +601,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .await
                 .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         }
-        if project.host.is_none() && !self.settle_local(&[(tab_session.to_string(), true)]).await {
-            tracing::warn!("tab {tab_session} is not listed yet");
+        if project.host.is_none() {
+            self.journal_append(
+                "session_opened",
+                serde_json::json!({ "session": tab_session, "origin": "den" }),
+            );
+            if !self.settle_local(&[(tab_session.to_string(), true)]).await {
+                tracing::warn!("tab {tab_session} is not listed yet");
+            }
         }
         self.mark_spawned(
             &Target {

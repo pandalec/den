@@ -4,11 +4,6 @@
 use super::*;
 use crate::sync::{self, Marked};
 
-/// How long a session counts as just spawned. The session table lags by up to
-/// a poll interval, so a tab that was just created still looks detached and a
-/// restore would open it a second time.
-pub const SPAWN_GRACE: Duration = Duration::from_secs(5);
-
 pub struct RestoreQueue {
     tx: tokio::sync::mpsc::UnboundedSender<Target>,
     /// The worker's end, taken once by `take_worker`. Inside the unit, so a
@@ -16,8 +11,6 @@ pub struct RestoreQueue {
     worker: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
     /// Workspace addresses with a member restore in flight.
     restoring: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// When a screen or tab was last created, by session address.
-    spawned_at: tokio::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
 }
 
 impl Default for RestoreQueue {
@@ -27,7 +20,6 @@ impl Default for RestoreQueue {
             tx,
             worker: std::sync::Mutex::new(Some(rx)),
             restoring: std::sync::Mutex::new(std::collections::HashSet::new()),
-            spawned_at: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 }
@@ -46,22 +38,5 @@ impl RestoreQueue {
     /// Marks a workspace as being restored, or `None` when it already is.
     pub fn mark(&self, project: &str) -> Option<Marked<'_>> {
         sync::mark(&self.restoring, project)
-    }
-
-    pub async fn mark_spawned(&self, address: &str) {
-        self.spawned_at
-            .lock()
-            .await
-            .insert(address.to_string(), std::time::Instant::now());
-    }
-
-    /// Whether a screen or tab for that address was created less than `ttl`
-    /// ago.
-    pub async fn spawned_within(&self, address: &str, ttl: Duration) -> bool {
-        self.spawned_at
-            .lock()
-            .await
-            .get(address)
-            .is_some_and(|at| at.elapsed() < ttl)
     }
 }

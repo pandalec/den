@@ -46,7 +46,7 @@ async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
 
 #[tokio::test]
 async fn set_host_table_publishes_remote_address_events() {
-    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let (daemon, _journal) = journaled_daemon(vec![]).await;
     daemon
         .set_host_table("testhost", vec![session("abcd1234-den", 1)])
         .await;
@@ -78,7 +78,7 @@ async fn set_host_table_publishes_remote_address_events() {
 
 #[tokio::test]
 async fn set_table_publishes_session_lifecycle_events() {
-    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let (daemon, _journal) = journaled_daemon(vec![]).await;
     let sub = daemon.bus.subscribe(None);
     assert!(sub.replay.is_empty());
 
@@ -129,7 +129,7 @@ async fn host_table_cannot_queue_unbounded_auto_restores() {
 
 #[tokio::test]
 async fn set_host_table_publishes_only_real_changes() {
-    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let (daemon, _journal) = journaled_daemon(vec![]).await;
     daemon
         .set_host_table("box", vec![session("abcd1234-den", 0)])
         .await;

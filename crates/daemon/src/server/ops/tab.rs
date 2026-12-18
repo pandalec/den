@@ -61,46 +61,28 @@ async fn present_or_refresh<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     tab: &TabSpec,
 ) -> Result<Option<Reply>, ApiError> {
-    let mut session_exists = daemon.exists(&tab.session).await;
-    if !session_exists {
-        if let Err(err) = daemon.refresh_local().await {
-            tracing::warn!("tab existence refresh failed: {err}");
+    let found = daemon
+        .table
+        .with(|table| table.local.iter().find(|s| s.name == tab.session).cloned())
+        .await;
+    let Some(found) = found else {
+        // Journal-expected but unlisted: den spawned it and no listing has
+        // caught up; answering without action avoids a duplicate tab.
+        if daemon.journal_expects(&tab.session).await {
+            return Ok(Some(Reply::ok(SessionOpened::new(&tab.session, true))));
         }
-        session_exists = daemon.exists(&tab.session).await;
-    }
-    if let (true, Some(want)) = (session_exists, &tab.args_label) {
-        let stale = daemon
-            .table
-            .with(|table| {
-                table
-                    .local
-                    .iter()
-                    .find(|s| s.name == tab.session)
-                    .is_some_and(|s| s.args != *want)
-            })
-            .await;
-        if stale {
-            daemon
-                .sessions
-                .kill(std::slice::from_ref(&tab.session))
-                .await?;
-            session_exists = false;
-        }
-    }
-    if !session_exists {
+        return Ok(None);
+    };
+    if let Some(want) = &tab.args_label
+        && found.args != *want
+    {
+        daemon
+            .sessions
+            .kill(std::slice::from_ref(&tab.session))
+            .await?;
         return Ok(None);
     }
-    let attached = daemon
-        .table
-        .with(|table| {
-            table
-                .local
-                .iter()
-                .find(|s| s.name == tab.session)
-                .is_some_and(|s| daemon.is_attached(s))
-        })
-        .await;
-    if attached {
+    if daemon.is_attached(&found) {
         daemon
             .focus_or_reopen(&Target::local(tab.session.clone()))
             .await?;

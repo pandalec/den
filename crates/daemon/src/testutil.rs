@@ -720,7 +720,7 @@ pub(crate) async fn tab_daemon_with_config(
     let journal = crate::journal::Journal::start(dir.join("journal.log"))
         .await
         .expect("the journal starts");
-    let registry = RegistryActor::start(journal, EventBus::default()).await;
+    let registry = RegistryActor::start(journal.clone(), EventBus::default()).await;
     let registry_cb = registry.clone();
     let screen = Arc::new(FakeScreen {
         focused: Mutex::new(vec![]),
@@ -752,23 +752,26 @@ pub(crate) async fn tab_daemon_with_config(
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let dir2 = crate::testutil::unique_dir("tab-hosts");
     std::fs::create_dir_all(&dir2).unwrap();
-    Arc::new(Daemon::new(
-        screen,
-        sessions,
-        registry,
-        ConfigSource {
-            config,
-            path: crate::testutil::unique_dir("config").join("den.toml"),
-        },
-        table,
-        EventBus::default(),
-        HostRegistry::new(
-            SshTransport::with_runner(Arc::new(FakeRunner)),
-            RwLock::new(Hosts::default()),
-            dir2.join("hosts.toml"),
-            host_tx,
-        ),
-    ))
+    Arc::new(
+        Daemon::new(
+            screen,
+            sessions,
+            registry,
+            ConfigSource {
+                config,
+                path: crate::testutil::unique_dir("config").join("den.toml"),
+            },
+            table,
+            EventBus::default(),
+            HostRegistry::new(
+                SshTransport::with_runner(Arc::new(FakeRunner)),
+                RwLock::new(Hosts::default()),
+                dir2.join("hosts.toml"),
+                host_tx,
+            ),
+        )
+        .with_journal(journal),
+    )
 }
 
 pub(crate) struct HeldSpawner {

@@ -128,46 +128,19 @@ async fn a_filesystem_path_is_not_read_as_a_host_address() {
 }
 
 #[tokio::test]
-async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
-    let sdir = crate::testutil::unique_dir("resolve");
-    std::fs::create_dir_all(&sdir).unwrap();
-    let journal = crate::journal::Journal::start(sdir.join("journal.log"))
-        .await
-        .expect("the journal starts");
-    let registry = RegistryActor::start(journal, EventBus::default()).await;
-    let (host_tx, _) = watch::channel(Vec::<String>::new());
-    let daemon = Arc::new(Daemon::new(
-        Arc::new(FakeScreen {
-            focused: Mutex::new(vec![]),
-            snap: Mutex::new(vec![]),
-            on_focus: Box::new(|_| {}),
-        }),
-        Arc::new(FakeSessions {
-            table: vec![session("abcd1234-den", 0)],
-            launches: Mutex::new(vec![]),
-            launch_envs: Mutex::new(vec![]),
-            kills: Mutex::new(vec![]),
-            screen: Mutex::new(std::collections::HashMap::new()),
-            env_var_errors: Mutex::new(vec![]),
-            detach_after: Mutex::new(None),
-            lists: Mutex::new(0),
-            fail_kill_once: Mutex::new(false),
-            gone_after_kill: Mutex::new(false),
-        }),
-        registry,
-        ConfigSource {
-            config: Config::default(),
-            path: crate::testutil::unique_dir("config").join("den.toml"),
-        },
-        vec![],
-        EventBus::default(),
-        HostRegistry::new(
-            SshTransport::with_runner(Arc::new(FakeRunner)),
-            RwLock::new(Hosts::default()),
-            sdir.join("hosts.toml"),
-            host_tx,
-        ),
-    ));
+async fn a_session_the_journal_knows_resolves_before_the_table_catches_up() {
+    let daemon = tab_daemon(vec![], "abcd1234-den").await;
+    let token = daemon.registry.launch("abcd1234-den").await.unwrap();
+    daemon
+        .registry
+        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
+            id: ScreenId(5),
+            title: crate::token::title_for(&token, "den"),
+            app_id: None,
+            workspace: None,
+            focused: false,
+        }))
+        .await;
     let reply = ask(
         &daemon,
         Request::Focus {
@@ -176,13 +149,15 @@ async fn resolve_refreshes_the_table_when_the_session_is_unknown() {
     )
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
-    let launches = daemon.sessions.launches.lock().unwrap();
-    assert_eq!(launches.len(), 1, "reattach after the refresh");
-    assert_eq!(launches[0][0], "ghostty");
+    assert_eq!(
+        *daemon.sessions.lists.lock().unwrap(),
+        0,
+        "no listing ran: the journal answered the resolve, not a refresh"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_listing_that_never_answers_does_not_block_resolve() {
+async fn a_request_completes_while_a_listing_is_in_flight() {
     let bus = EventBus::new(64, 64);
     let hosts = Hosts::default();
     let (host_tx, _host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
@@ -212,7 +187,6 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
             host_tx,
         ),
     ));
-    // A listing that never answers holds the refresh latch.
     let hung = {
         let daemon = daemon.clone();
         tokio::spawn(async move { daemon.refresh_local().await })
@@ -222,5 +196,9 @@ async fn a_listing_that_never_answers_does_not_block_resolve() {
     let asked = tokio::time::timeout(Duration::from_secs(5), daemon.resolve("nosuch")).await;
     assert!(asked.is_ok(), "resolve must not sit behind a listing");
     assert!(asked.unwrap().is_err(), "there is no such session");
+    assert!(
+        !hung.is_finished(),
+        "the listing is still in flight; the request never waited for it"
+    );
     hung.abort();
 }

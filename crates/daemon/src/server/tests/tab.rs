@@ -269,13 +269,14 @@ async fn tab_with_matching_argv_hash_is_presented_not_restarted() {
 }
 
 #[tokio::test]
-async fn tab_refreshes_the_stale_table_before_creating() {
+async fn a_live_session_the_journal_knows_is_not_killed_or_duplicated() {
     let dir = "/home/p/x";
     let project = naming::project_name(std::path::Path::new(dir));
     let tool = format!("{project}:lazygit");
     let mut existing = session(&tool, 1);
     existing.args = naming::argv_hash(&["lazygit".to_string()]);
     let daemon = tab_daemon(vec![session(&project, 1), existing], &project).await;
+    daemon.refresh_local().await.unwrap();
     daemon.table.retain_local(|s| s.name != tool).await;
     let reply = ask(
         &daemon,

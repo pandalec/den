@@ -664,11 +664,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.register_viewer(session, route, client, peer_pid)
                 .await?;
         }
-        if !self.exists(session).await
-            && let Err(err) = self.refresh_local().await
-        {
-            tracing::warn!("attach-session refresh failed: {err}");
-        }
         let existing = self
             .table
             .with(|table| table.local.iter().find(|s| s.name == session).cloned())
@@ -1413,10 +1408,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     // A wrapper this dend spawned never registers a screen
                     // (only the CLI asks for its argv), so the launch itself is
                     // the record that a tab draws the session.
-                    known = self
-                        .restores
-                        .spawned_within(&address, SPAWNED_STILL_DRAWN)
-                        .await;
+                    known = self.spawned_within(&address, SPAWNED_STILL_DRAWN).await;
                 }
                 if !known {
                     self.recover_remote_tabs(host).await;
@@ -1880,11 +1872,6 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn local_session(&self, name: &str) -> Option<ZmxSession> {
-        if !self.exists(name).await
-            && let Err(err) = self.refresh_local().await
-        {
-            tracing::warn!("routed refresh failed: {err}");
-        }
         self.table
             .with(|table| table.local.iter().find(|s| s.name == name).cloned())
             .await

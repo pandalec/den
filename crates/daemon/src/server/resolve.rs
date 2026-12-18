@@ -17,13 +17,37 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn resolve(&self, wanted: &str) -> Result<Target, ApiError> {
         match self.resolve_from_table(wanted).await {
             Err(e) if e.code == ErrorCode::NotFound => {
-                if let Err(err) = self.refresh_local().await {
-                    tracing::warn!("resolve refresh failed: {err}");
+                match self.resolve_from_journal(wanted).await {
+                    Some(target) => Ok(target),
+                    None => Err(e),
                 }
-                self.resolve_from_table(wanted).await
             }
             other => other,
         }
+    }
+
+    async fn resolve_from_journal(&self, wanted: &str) -> Option<Target> {
+        let journal = self.journal.as_ref()?;
+        let expected = journal.query_sessions().await.ok()?;
+        if expected.contains(wanted) {
+            return Some(match wanted.split_once('/') {
+                Some((host, name)) if !host.is_empty() => Target {
+                    host: Some(host.to_string()),
+                    session: name.to_string(),
+                },
+                _ => Target::local(wanted.to_string()),
+            });
+        }
+        if !wanted.contains('/') {
+            let prefix = format!("{wanted}:");
+            if expected
+                .iter()
+                .any(|address| !address.contains('/') && address.starts_with(&prefix))
+            {
+                return Some(Target::local(wanted.to_string()));
+            }
+        }
+        None
     }
 
     pub(super) async fn resolve_from_table(&self, wanted: &str) -> Result<Target, ApiError> {
@@ -223,6 +247,16 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
+    pub(super) async fn journal_expects(&self, name: &str) -> bool {
+        let Some(journal) = &self.journal else {
+            return false;
+        };
+        journal
+            .query_sessions()
+            .await
+            .is_ok_and(|expected| expected.contains(name))
+    }
+
     /// A caller-named workspace (its `DEN_WORKSPACE`) is a routing hint, not
     /// authority: it must be one plain session name of a workspace that has
     /// sessions here. Anything else fails closed; a workspace is never
@@ -239,18 +273,26 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let has_members =
             |table: &Tables| table.local.iter().any(|s| naming::is_member(s, project));
-        if !self.table.with(has_members).await {
-            if let Err(err) = self.refresh_local().await {
-                tracing::warn!("workspace existence refresh failed: {err}");
-            }
-            if !self.table.with(has_members).await {
-                return Err(ApiError::new(
-                    ErrorCode::NotFound,
-                    format!("workspace {project} has no sessions - den open first"),
-                ));
-            }
+        if !self.table.with(has_members).await && !self.journal_has_member(project).await {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                format!("workspace {project} has no sessions - den open first"),
+            ));
         }
         Ok(project.to_string())
+    }
+
+    async fn journal_has_member(&self, project: &str) -> bool {
+        let Some(journal) = &self.journal else {
+            return false;
+        };
+        let prefix = format!("{project}:");
+        journal.query_sessions().await.is_ok_and(|expected| {
+            expected.iter().any(|address| {
+                !address.contains('/')
+                    && (address.as_str() == project || address.starts_with(&prefix))
+            })
+        })
     }
 
     pub(super) async fn parse_remote_dir(&self, dir: &str) -> Result<Option<RemoteDir>, ApiError> {

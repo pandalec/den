@@ -39,10 +39,6 @@ pub(super) async fn run<S: Sessions + 'static>(
     }
     if !local.is_empty() {
         daemon.sessions.kill(&local).await?;
-        let gone: Vec<(String, bool)> = local.iter().map(|name| (name.clone(), false)).collect();
-        if !daemon.settle_local(&gone).await {
-            tracing::warn!("killed sessions are still listed: {local:?}");
-        }
     }
     for (host, names) in &remote {
         daemon.host_state.remotes.kill(host, names).await?;
@@ -53,6 +49,12 @@ pub(super) async fn run<S: Sessions + 'static>(
     if workspace {
         for root in &roots {
             daemon.end_session(&root.address(), "den-kill").await;
+        }
+    }
+    if !local.is_empty() {
+        let gone: Vec<(String, bool)> = local.iter().map(|name| (name.clone(), false)).collect();
+        if !daemon.settle_local(&gone).await {
+            tracing::warn!("killed sessions are still listed: {local:?}");
         }
     }
     let killed: Vec<String> = targets.iter().map(Target::address).collect();

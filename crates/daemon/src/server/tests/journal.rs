@@ -130,3 +130,127 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
     assert_eq!(read.entries[1]["host"].as_str(), Some("panda@newhost.de"));
     assert_eq!(read.entries[1]["origin"].as_str(), Some("host-remove"));
 }
+
+#[tokio::test]
+async fn a_spawn_is_recorded_in_the_journal_and_queried_back() {
+    let (daemon, journal) = journaled_daemon(vec![]).await;
+    daemon.mark_spawned("abcd1234-den:vibe").await;
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert!(
+        read.entries.iter().any(|e| {
+            e["type"].as_str() == Some("tab_spawned")
+                && e["session"].as_str() == Some("abcd1234-den:vibe")
+        }),
+        "the spawn site emits a tab_spawned entry: {:?}",
+        read.entries
+    );
+    assert!(
+        daemon
+            .spawned_within("abcd1234-den:vibe", Duration::from_secs(60))
+            .await,
+        "the grace query reads the journal"
+    );
+    assert!(daemon.is_recent_spawn("abcd1234-den:vibe").await);
+    assert!(
+        !daemon
+            .spawned_within("abcd1234-den:vibe", Duration::ZERO)
+            .await,
+        "a zero grace is already past"
+    );
+    assert!(
+        !daemon
+            .spawned_within("nobody", Duration::from_secs(60))
+            .await,
+        "an address with no spawn is not recent"
+    );
+}
+
+#[tokio::test]
+async fn a_spawn_survives_a_restart() {
+    let dir = crate::testutil::unique_dir("journal-spawn-restart");
+    let (daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
+    daemon.mark_spawned("abcd1234-den:vibe").await;
+    journal.flush().await.unwrap();
+    drop(daemon);
+    drop(journal);
+
+    let (daemon, _journal) = journaled_daemon_in(&dir, vec![]).await;
+    assert!(
+        daemon
+            .spawned_within("abcd1234-den:vibe", Duration::from_secs(60))
+            .await,
+        "the replayed journal carries the spawn timestamp"
+    );
+}
+
+#[tokio::test]
+async fn settle_local_returns_only_when_the_intent_is_durable() {
+    let (daemon, journal) = journaled_daemon(vec![]).await;
+    daemon.registry.launch("abcd1234-den").await.unwrap();
+    assert!(
+        daemon
+            .settle_local(&[("abcd1234-den".to_string(), true)])
+            .await,
+        "the launch intent settles"
+    );
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert!(
+        read.entries.iter().any(|e| {
+            e["type"].as_str() == Some("session_opened")
+                && e["session"].as_str() == Some("abcd1234-den")
+        }),
+        "the intent is on disk when settle returns, not just folded: {:?}",
+        read.entries
+    );
+    assert!(
+        !daemon
+            .settle_local(&[("abcd1234-den".to_string(), false)])
+            .await,
+        "a present session does not settle as gone"
+    );
+    assert!(
+        daemon.settle_local(&[("nobody".to_string(), false)]).await,
+        "a session the journal never expected settles as gone"
+    );
+}
+
+#[tokio::test]
+async fn a_tab_spawn_emits_session_opened_before_settle() {
+    let dir = "/home/p/x";
+    let project = naming::project_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            workspace: None,
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let journal = daemon.journal.clone().expect("tab_daemon is journaled");
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let tool = format!("{project}:lazygit");
+    assert!(
+        read.entries.iter().any(|e| {
+            e["type"].as_str() == Some("session_opened")
+                && e["session"].as_str() == Some(tool.as_str())
+                && e["origin"].as_str() == Some("den")
+        }),
+        "the tab spawn records the session as den-opened: {:?}",
+        read.entries
+    );
+    assert!(
+        read.entries.iter().any(|e| {
+            e["type"].as_str() == Some("tab_spawned")
+                && e["session"].as_str() == Some(tool.as_str())
+        }),
+        "the tab spawn records its timestamp: {:?}",
+        read.entries
+    );
+}

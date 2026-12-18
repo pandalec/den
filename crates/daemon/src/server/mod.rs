@@ -43,8 +43,9 @@ mod windows;
 
 pub use host_registry::HostRegistry;
 pub(crate) use reconcile::{
-    folds_observation_entry, folds_session_entry, replay_observations, replay_pending_closes,
-    replay_sessions, snapshot_observations, snapshot_pending_closes, snapshot_sessions,
+    folds_observation_entry, folds_session_entry, folds_spawn_entry, replay_observations,
+    replay_pending_closes, replay_sessions, replay_spawned, snapshot_observations,
+    snapshot_pending_closes, snapshot_sessions, snapshot_spawned,
 };
 pub(crate) use route_book::{folds_route_entry, replay_routes, snapshot_routes};
 pub use socket::serve;
@@ -67,9 +68,9 @@ fn no_screen() -> ApiError {
     )
 }
 
-/// How long a mutating request waits for the listing to agree with it. Tests
-/// use zero: their session fake never gains the session, so waiting would only
-/// slow them down.
+/// How long a mutating request waits for the journal to record its intent.
+/// Tests use zero: their session fake never gains the session, so waiting
+/// would only slow them down.
 fn settle_timeout() -> Duration {
     if cfg!(test) {
         Duration::ZERO
@@ -177,10 +178,6 @@ pub struct Daemon<S: Sessions> {
 
 /// Upper bound of automatic restores queued by one table update.
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
-
-/// How long a caller waits for the listing in flight before answering from
-/// the table it has: a request must never sit behind a `zmx list`.
-const REFRESH_LATCH_WITHIN: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 struct TabExtras {
@@ -349,7 +346,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn mark_spawned(&self, address: &str) {
-        self.restores.mark_spawned(address).await;
+        self.journal_append("tab_spawned", serde_json::json!({ "session": address }));
     }
 
     /// Where `config-reload` reads from (default: Config::path()).
@@ -434,26 +431,40 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Blocks until the local listing agrees with `wanted`, so a command that
+    /// Blocks until the journal durably records `wanted`, so a command that
     /// reports success has left that state visible to the next command. The
-    /// poll loop alone would leave up to its interval in between.
+    /// poll loop alone would leave up to its interval in between. Tests use
+    /// a zero timeout: their session fake never gains the session, so waiting
+    /// would only slow them down.
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
         let deadline = std::time::Instant::now() + settle_timeout();
         let mut wait = Duration::from_millis(25);
         loop {
-            if self.listing_matches(wanted).await {
+            if self.settled(wanted).await {
                 return true;
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 return false;
             }
-            if let Err(err) = self.refresh_local().await {
-                tracing::warn!("settle refresh failed: {err}");
-            }
             tokio::time::sleep(left.min(wait)).await;
             wait = (wait * 2).min(Duration::from_millis(400));
         }
+    }
+
+    async fn settled(&self, wanted: &[(String, bool)]) -> bool {
+        let Some(journal) = &self.journal else {
+            return self.listing_matches(wanted).await;
+        };
+        if journal.flush().await.is_err() {
+            return false;
+        }
+        let Ok(expected) = journal.query_sessions().await else {
+            return false;
+        };
+        wanted
+            .iter()
+            .all(|(name, present)| expected.contains(name) == *present)
     }
 
     async fn listing_matches(&self, wanted: &[(String, bool)]) -> bool {
@@ -466,18 +477,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// Re-lists local zmx sessions and swaps the table in. Every refresh
-    /// (poll loop, request handlers) goes through here.
+    /// Re-lists local zmx sessions and swaps the table in. The poll loop and
+    /// the bounded ground-truth waits go through here; request paths read the
+    /// journal and the current tables instead.
     pub async fn refresh_local(&self) -> Result<(), crate::sessions::SessionError> {
-        // A listing that has been running this long is not going to answer
-        // soon: its caller publishes whatever it finds, so waiting here would
-        // only hold this request behind it.
-        let Ok(_serialized) =
-            tokio::time::timeout(REFRESH_LATCH_WITHIN, self.table.refreshing()).await
-        else {
-            tracing::debug!("a listing is already in flight; not waiting for it");
-            return Ok(());
-        };
         let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
         self.set_listed_table(table, listed_at).await;
@@ -502,52 +505,20 @@ impl<S: Sessions + 'static> Daemon<S> {
                 session.clients = session.clients.saturating_sub(1);
             }
         }
-        let old = self.table.replace_local(table.clone()).await;
-        // An unchanged listing (the common case) skips the diff and restore
-        // checks; the tail update below still runs to retry failed tails.
-        let changed = old.is_some();
-        let old = old.unwrap_or_default();
-        if changed {
-            self.publish_table_diff(None, &old, &table);
-        }
-        self.reconcile_observation(None, listed_at, &table).await;
         let tools: Vec<String> = table
             .iter()
             .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab)
             .map(|s| s.name.clone())
             .collect();
-        self.status.update_table(tools).await;
-        if changed {
-            self.auto_restore_attached(None, &old, &table);
-        }
-    }
-
-    /// Publishes `SessionEnded` / `SessionUpdated` for what differs between
-    /// two listings (one pass over each, by name).
-    fn publish_table_diff(&self, host: Option<&str>, old: &[ZmxSession], new: &[ZmxSession]) {
-        let address = |name: &str| match host {
-            Some(host) => format!("{host}/{name}"),
-            None => name.to_string(),
-        };
-        let old_by_name: std::collections::HashMap<&str, &ZmxSession> =
-            old.iter().map(|s| (s.name.as_str(), s)).collect();
-        let new_names: std::collections::HashSet<&str> =
-            new.iter().map(|s| s.name.as_str()).collect();
-        for session in old {
-            if !new_names.contains(session.name.as_str()) {
-                self.bus.publish(|seq| Event::SessionEnded {
-                    seq,
-                    session: address(&session.name),
-                });
+        match self.apply_listing(None, listed_at, &table).await {
+            reconcile::Applied::Changed(old) => {
+                self.status.update_table(tools).await;
+                self.auto_restore_attached(None, &old, &table);
             }
-        }
-        for session in new {
-            if old_by_name.get(session.name.as_str()) != Some(&session) {
-                self.bus.publish(|seq| Event::SessionUpdated {
-                    seq,
-                    session: address(&session.name),
-                });
+            reconcile::Applied::Unchanged => {
+                self.status.update_table(tools).await;
             }
+            reconcile::Applied::Discarded => {}
         }
     }
 
@@ -594,16 +565,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         sessions: Vec<ZmxSession>,
         listed_at: std::time::Instant,
     ) {
-        self.reconcile_observation(Some(host), listed_at, &sessions)
-            .await;
-        let Some(old) = self.table.replace_host(host, sessions.clone()).await else {
-            return;
-        };
-        self.publish_table_diff(Some(host), &old, &sessions);
-        self.auto_restore_attached(Some(host), &old, &sessions);
-        for gone in &old {
-            if !sessions.iter().any(|s| s.name == gone.name) {
-                self.status.forget(&format!("{host}/{}", gone.name));
+        if let reconcile::Applied::Changed(old) =
+            self.apply_listing(Some(host), listed_at, &sessions).await
+        {
+            self.auto_restore_attached(Some(host), &old, &sessions);
+            for gone in &old {
+                if !sessions.iter().any(|s| s.name == gone.name) {
+                    self.status.forget(&format!("{host}/{}", gone.name));
+                }
             }
         }
     }

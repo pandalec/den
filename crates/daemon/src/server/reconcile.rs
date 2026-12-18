@@ -22,25 +22,47 @@ impl Reconciler {
     }
 }
 
+pub enum Applied {
+    Discarded,
+    Unchanged,
+    Changed(Vec<ZmxSession>),
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
-    pub(super) async fn reconcile_observation(
+    pub(super) async fn apply_listing(
         &self,
         host: Option<&str>,
         listed_at: std::time::Instant,
         listed: &[ZmxSession],
-    ) {
-        let Some(journal) = &self.journal else {
-            return;
-        };
+    ) -> Applied {
         let channel = match host {
             Some(host) => host.to_string(),
             None => LOCAL_CHANNEL.to_string(),
         };
+        // Lock order is reconciler, then table, then cascade; the guard gates
+        // the whole application so an older listing changes nothing at all.
         let mut reconciler = self.reconciler.lock().await;
         if !reconciler.accept(&channel, listed_at) {
             tracing::debug!("discarding an out-of-order observation of {channel}");
-            return;
+            return Applied::Discarded;
         }
+        let old = match host {
+            Some(host) => self.table.replace_host(host, listed.to_vec()).await,
+            None => self.table.replace_local(listed.to_vec()).await,
+        };
+        let Some(old) = old else {
+            self.reconcile_journal(host, listed).await;
+            return Applied::Unchanged;
+        };
+        self.publish_listing_updated(host, &old, listed);
+        self.reconcile_journal(host, listed).await;
+        Applied::Changed(old)
+    }
+
+    async fn reconcile_journal(&self, host: Option<&str>, listed: &[ZmxSession]) {
+        let Some(journal) = &self.journal else {
+            return;
+        };
         let _cascade = self.cascade.lock().await;
         let expected = match journal.query_sessions().await {
             Ok(expected) => expected,
@@ -56,6 +78,23 @@ impl<S: Sessions + 'static> Daemon<S> {
         let opened = opened_entries(host, &expected, listed);
         if !opened.is_empty() {
             journal.append_batch(opened);
+        }
+    }
+
+    fn publish_listing_updated(&self, host: Option<&str>, old: &[ZmxSession], new: &[ZmxSession]) {
+        let address = |name: &str| match host {
+            Some(host) => format!("{host}/{name}"),
+            None => name.to_string(),
+        };
+        let old_by_name: HashMap<&str, &ZmxSession> =
+            old.iter().map(|s| (s.name.as_str(), s)).collect();
+        for session in new {
+            if old_by_name.get(session.name.as_str()) != Some(&session) {
+                self.bus.publish(|seq| Event::SessionUpdated {
+                    seq,
+                    session: address(&session.name),
+                });
+            }
         }
     }
 
@@ -97,6 +136,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !known {
             return;
         }
+        self.bus.publish(|seq| Event::SessionEnded {
+            seq,
+            session: address.to_string(),
+        });
         if let Some(journal) = &self.journal {
             let mut batch: Vec<(&str, serde_json::Value)> = vec![(
                 "session_ended",
@@ -396,6 +439,43 @@ pub fn snapshot_observations(
     serde_json::Value::Object(carried)
 }
 
+pub fn folds_spawn_entry(entry: &serde_json::Value) -> bool {
+    entry["type"].as_str() == Some("tab_spawned")
+}
+
+pub fn replay_spawned(entries: &[serde_json::Value]) -> BTreeMap<String, u64> {
+    let mut spawned = BTreeMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("tab_spawned") => {
+                let (Some(session), Some(at)) = (entry["session"].as_str(), entry["at"].as_u64())
+                else {
+                    continue;
+                };
+                spawned.insert(session.to_string(), at);
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["spawned"].as_object() {
+                    spawned = carried
+                        .iter()
+                        .filter_map(|(session, at)| Some((session.clone(), at.as_u64()?)))
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    spawned
+}
+
+pub fn snapshot_spawned(spawned: &BTreeMap<String, u64>) -> serde_json::Value {
+    let mut carried = serde_json::Map::new();
+    for (session, at) in spawned {
+        carried.insert(session.clone(), (*at).into());
+    }
+    serde_json::Value::Object(carried)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -642,5 +722,45 @@ mod tests {
         );
         assert!(reconciler.accept(LOCAL_CHANNEL, newer));
         assert_eq!(reconciler.discarded, 1);
+    }
+
+    #[test]
+    fn spawns_fold_to_the_latest_per_address_and_round_trip() {
+        let entries = vec![
+            serde_json::json!({"type": "tab_spawned", "session": "aaaa1111-den:vibe", "at": 100}),
+            serde_json::json!({"type": "tab_spawned", "session": "aaaa1111-den:vibe", "at": 200}),
+            serde_json::json!({"type": "tab_spawned", "session": "testhost/bbbb2222-den", "at": 150}),
+        ];
+        let spawned = replay_spawned(&entries);
+        assert_eq!(
+            spawned,
+            BTreeMap::from([
+                ("aaaa1111-den:vibe".to_string(), 200),
+                ("testhost/bbbb2222-den".to_string(), 150),
+            ])
+        );
+        let carried = snapshot_spawned(&spawned);
+        let snapshot = serde_json::json!({"type": "snapshot", "spawned": carried});
+        let mut compacted = vec![snapshot];
+        compacted.push(
+            serde_json::json!({"type": "tab_spawned", "session": "aaaa1111-den:vibe", "at": 300}),
+        );
+        assert_eq!(
+            replay_spawned(&compacted),
+            BTreeMap::from([
+                ("aaaa1111-den:vibe".to_string(), 300),
+                ("testhost/bbbb2222-den".to_string(), 150),
+            ]),
+            "the snapshot carries the folded spawns and a later spawn supersedes"
+        );
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        assert_eq!(
+            replay_spawned(&[slice2_snapshot, entries[0].clone()]),
+            BTreeMap::from([("aaaa1111-den:vibe".to_string(), 100)]),
+            "a snapshot without spawns leaves the fold to the entries after it"
+        );
+        assert!(folds_spawn_entry(&entries[0]));
+        assert!(!folds_spawn_entry(&opened("x")));
+        assert!(!folds_spawn_entry(&serde_json::json!({"type": "snapshot"})));
     }
 }

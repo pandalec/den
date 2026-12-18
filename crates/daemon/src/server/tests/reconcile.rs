@@ -106,6 +106,39 @@ async fn an_out_of_order_observation_is_discarded() {
 }
 
 #[tokio::test]
+async fn an_older_listing_changes_nothing_for_the_request_paths() {
+    let (daemon, journal) = journaled_daemon(vec![]).await;
+    let older = std::time::Instant::now();
+    let newer = older + std::time::Duration::from_secs(5);
+    daemon
+        .set_listed_table(vec![tab_session("aaaa1111-den:vibe")], newer)
+        .await;
+    daemon.set_listed_table(vec![], older).await;
+    journal.flush().await.unwrap();
+    assert_eq!(
+        kinds(&journal),
+        vec!["session_opened"],
+        "the older empty listing is discarded whole: {:?}",
+        kinds(&journal)
+    );
+    assert_eq!(daemon.discarded_observations().await, 1);
+    assert!(
+        daemon.exists("aaaa1111-den:vibe").await,
+        "the table kept the newer listing"
+    );
+    let target = daemon
+        .resolve("aaaa1111-den:vibe")
+        .await
+        .expect("the request path still resolves");
+    assert_eq!(target.address(), "aaaa1111-den:vibe");
+    assert_eq!(
+        *daemon.sessions.lists.lock().unwrap(),
+        0,
+        "no listing ran for the resolve"
+    );
+}
+
+#[tokio::test]
 async fn a_host_poll_failure_appends_an_observation_only_on_transition() {
     let (daemon, journal) = journaled_daemon(vec![]).await;
     daemon
