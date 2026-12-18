@@ -685,6 +685,9 @@ NOSUCHVAR`.
 #### CLP-02 images both ways - `auto+remote`
 
 - Objective: images cross machines.
+- Preparation: the bridge is opt-in since #45; the case writes
+  `[remote] clipboard = true` into `~/.config/den/den.toml` on both machines
+  and reloads, and restores both files afterwards.
 - Procedure: `wl-copy < pixel.png` on the host, then `wl-paste --list-types` on the
   client; then the other way round.
 - Expected: `image/png` with the same byte count on the receiving side.
@@ -693,12 +696,23 @@ NOSUCHVAR`.
 #### CLP-03 images after a restart - `auto+remote --restart`
 
 - Objective: the forwards survive a daemon restart.
+- Preparation: as CLP-02, the case opts both machines into the bridge first.
 - Procedure: copy on the client, restart dend on the host, copy again, check the
   host; `ls $XDG_RUNTIME_DIR/clip-*.sock` on the client.
 - Expected: the second image arrives without reopening the tab.
 - Pass: image arrives, forward socket present.
 - Automated: the case first proves an image crosses at all and records a `gap` when
   it does not, because the forward hangs on the viewer of REC-02.
+
+#### CLP-04 the clipboard follows the session - `auto+remote`
+
+- Objective: the bridge targets the session's current viewer, so an image copied
+  on the host reaches whichever screen holds the tab, across a move.
+- Preparation: as CLP-02, the case opts both machines into the bridge first.
+- Procedure: open a remote workspace, copy an image on the host and check the
+  client; move the session to the host, copy again, reopen it here, copy again.
+- Expected: each round's image arrives on the screen that holds the tab.
+- Pass: every round's check holds.
 
 ### 4.11 REC
 

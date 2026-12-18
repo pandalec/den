@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -131,6 +132,35 @@ def ensure_anchor(machine) -> set[int] | None:
 def config_file(name: str) -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
     return Path(base) / "den" / name
+
+
+def clipboard_opt_in_text(text: str) -> str:
+    """`text` with [remote] clipboard = true, everything else preserved."""
+    out: list[str] = []
+    in_remote = False
+    seen_remote = False
+    wrote = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if in_remote and not wrote:
+                out.append("clipboard = true")
+                wrote = True
+            in_remote = stripped == "[remote]"
+            seen_remote = seen_remote or in_remote
+        if in_remote and stripped.startswith("clipboard"):
+            if not wrote:
+                out.append("clipboard = true")
+                wrote = True
+            continue
+        out.append(line)
+    if in_remote and not wrote:
+        out.append("clipboard = true")
+    if not seen_remote:
+        if out and out[-1].strip():
+            out.append("")
+        out.extend(["[remote]", "clipboard = true"])
+    return "\n".join(out) + "\n"
 
 
 def niri_socket() -> str | None:
@@ -599,6 +629,35 @@ class Run:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_text(text)
             self.local.den("config", "reload")
+
+    @contextlib.contextmanager
+    def clipboard_opt_in(self):
+        """The bridge is opt-in since #45; a CLP case enables it on both sides."""
+        machines = [self.local, self.host] if self.cfg.remote else [self.local]
+        saved = []
+        for machine in machines:
+            probe = machine.shell("test -f ~/.config/den/den.toml && cat ~/.config/den/den.toml")
+            saved.append(probe.out if probe.code == 0 else None)
+        try:
+            for machine, text in zip(machines, saved):
+                self._write_host_config(machine, clipboard_opt_in_text(text or ""))
+                machine.den("config", "reload")
+            yield
+        finally:
+            for machine, text in zip(machines, saved):
+                if text is None:
+                    machine.shell("rm -f ~/.config/den/den.toml")
+                else:
+                    self._write_host_config(machine, text)
+                machine.den("config", "reload")
+
+    @staticmethod
+    def _write_host_config(machine, text: str) -> None:
+        encoded = base64.b64encode(text.encode()).decode()
+        machine.run(
+            ["bash", "-c", "mkdir -p ~/.config/den && base64 -d > ~/.config/den/den.toml"],
+            input=encoded,
+        )
 
     def close_focused(self) -> bool:
         for window in self.local.screens():

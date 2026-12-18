@@ -55,91 +55,93 @@ def test_clp_02_images_both_ways(run):
     if not run.cfg.remote or not run.local.has("wl-paste"):
         run.skip_mode("needs --remote USER@HOST and wl-clipboard")
         return
-    directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/clip-{run.cfg.stamp}"
-    run.host.shell(f"mkdir -p '{directory}'")
-    project = run.open_remote_workspace(directory)
-    drawn = bool(project) and bool(
-        run.host.wait(
-            lambda: any(row.get("viewed_from") for row in (run.host.den_json("list", "-j") or [])),
-            timeout=10,
+    with run.clipboard_opt_in():
+        directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/clip-{run.cfg.stamp}"
+        run.host.shell(f"mkdir -p '{directory}'")
+        project = run.open_remote_workspace(directory)
+        drawn = bool(project) and bool(
+            run.host.wait(
+                lambda: any(row.get("viewed_from") for row in (run.host.den_json("list", "-j") or [])),
+                timeout=10,
+            )
         )
-    )
-    run.check("a tab of the host draws a session here", drawn, project or "no workspace")
-    if not drawn:
-        return
-    image = run.cfg.work("clip") / "pixel.png"
-    write_png(image, b"den")
-    host_types = run.remote_clip_put(image)
-    run.check(
-        "the image is on the host's clipboard",
-        "image/png" in host_types,
-        host_types.strip() or "the host clipboard offers nothing",
-    )
-    def offered() -> str:
-        return run.local.shell("wl-paste --list-types 2>/dev/null").out
+        run.check("a tab of the host draws a session here", drawn, project or "no workspace")
+        if not drawn:
+            return
+        image = run.cfg.work("clip") / "pixel.png"
+        write_png(image, b"den")
+        host_types = run.remote_clip_put(image)
+        run.check(
+            "the image is on the host's clipboard",
+            "image/png" in host_types,
+            host_types.strip() or "the host clipboard offers nothing",
+        )
+        def offered() -> str:
+            return run.local.shell("wl-paste --list-types 2>/dev/null").out
 
-    attempts = 0
-    arrived = False
-    while attempts < 3 and not arrived:
-        attempts += 1
-        if attempts > 1:
-            run.remote_clip_put(image)
-        arrived = bool(run.local.wait(lambda: "image/png" in offered(), timeout=10))
-    detail = f"after {attempts} copies this clipboard offers: {offered().strip() or 'nothing'}"
-    if not arrived:
-        status = run.host.den_json("daemon", "status") or {}
-        sockets = [
-            f"{entry.get('host')} {entry.get('client_socket')} bound={entry.get('client_socket_bound')}"
-            for entry in status.get("hosts", [])
-        ]
-        detail += "; the host's client sockets: " + ("; ".join(sockets) or "none")
-    run.check("an image copied on the host reached this clipboard", arrived, detail)
-    if project:
-        run.local.den("kill", "--workspace", "--force", project)
-        run.host.shell(f"den kill --workspace --force '{project}'")
+        attempts = 0
+        arrived = False
+        while attempts < 3 and not arrived:
+            attempts += 1
+            if attempts > 1:
+                run.remote_clip_put(image)
+            arrived = bool(run.local.wait(lambda: "image/png" in offered(), timeout=10))
+        detail = f"after {attempts} copies this clipboard offers: {offered().strip() or 'nothing'}"
+        if not arrived:
+            status = run.host.den_json("daemon", "status") or {}
+            sockets = [
+                f"{entry.get('host')} {entry.get('client_socket')} bound={entry.get('client_socket_bound')}"
+                for entry in status.get("hosts", [])
+            ]
+            detail += "; the host's client sockets: " + ("; ".join(sockets) or "none")
+        run.check("an image copied on the host reached this clipboard", arrived, detail)
+        if project:
+            run.local.den("kill", "--workspace", "--force", project)
+            run.host.shell(f"den kill --workspace --force '{project}'")
 
 
 def test_clp_03_images_after_a_restart(run):
     if not run.cfg.remote or not run.cfg.restart or not run.local.has("wl-paste"):
         run.skip_mode("needs --remote USER@HOST --restart and wl-clipboard")
         return
-    directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/clipr-{run.cfg.stamp}"
-    run.host.shell(f"mkdir -p '{directory}'")
-    project = run.open_remote_workspace(directory)
-    drawn = bool(project) and bool(
-        run.host.wait(
-            lambda: any(row.get("viewed_from") for row in (run.host.den_json("list", "-j") or [])),
-            timeout=10,
-        )
-    )
-    image = run.cfg.work("clip") / "pixel.png"
-    write_png(image, b"one")
-    run.remote_clip_put(image)
-    if not run.local.wait(
-        lambda: "image/png" in run.local.shell("wl-paste --list-types 2>/dev/null").out, timeout=25
-    ):
-        run.skip("no image crosses before the restart either, so the restart proves nothing")
-        return
-    run.step()
-    run.ok("an image copied on the host arrives here before the restart")
-    run.check("the daemon on the host stopped and came back", run.remote_restart())
-    forwards = run.local.shell(f'ls "{run.local.prep()["XDG_RUNTIME_DIR"]}"/clip-*.sock 2>/dev/null | wc -l')
-    run.check("clipboard forward sockets are on this screen", int(forwards.out.strip() or 0) >= 1, forwards.out.strip())
-    second = run.cfg.work("clip") / "pixel2.png"
-    write_png(second, b"two")
-    run.remote_clip_put(second)
-    run.check(
-        "a second image arrives without reopening the tab",
-        bool(
-            run.local.wait(
-                lambda: "image/png" in run.local.shell("wl-paste --list-types 2>/dev/null").out,
-                timeout=25,
+    with run.clipboard_opt_in():
+        directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/clipr-{run.cfg.stamp}"
+        run.host.shell(f"mkdir -p '{directory}'")
+        project = run.open_remote_workspace(directory)
+        drawn = bool(project) and bool(
+            run.host.wait(
+                lambda: any(row.get("viewed_from") for row in (run.host.den_json("list", "-j") or [])),
+                timeout=10,
             )
-        ),
-    )
-    if project:
-        run.local.den("kill", "--workspace", "--force", project)
-        run.host.shell(f"den kill --workspace --force '{project}'")
+        )
+        image = run.cfg.work("clip") / "pixel.png"
+        write_png(image, b"one")
+        run.remote_clip_put(image)
+        if not run.local.wait(
+            lambda: "image/png" in run.local.shell("wl-paste --list-types 2>/dev/null").out, timeout=25
+        ):
+            run.skip("no image crosses before the restart either, so the restart proves nothing")
+            return
+        run.step()
+        run.ok("an image copied on the host arrives here before the restart")
+        run.check("the daemon on the host stopped and came back", run.remote_restart())
+        forwards = run.local.shell(f'ls "{run.local.prep()["XDG_RUNTIME_DIR"]}"/clip-*.sock 2>/dev/null | wc -l')
+        run.check("clipboard forward sockets are on this screen", int(forwards.out.strip() or 0) >= 1, forwards.out.strip())
+        second = run.cfg.work("clip") / "pixel2.png"
+        write_png(second, b"two")
+        run.remote_clip_put(second)
+        run.check(
+            "a second image arrives without reopening the tab",
+            bool(
+                run.local.wait(
+                    lambda: "image/png" in run.local.shell("wl-paste --list-types 2>/dev/null").out,
+                    timeout=25,
+                )
+            ),
+        )
+        if project:
+            run.local.den("kill", "--workspace", "--force", project)
+            run.host.shell(f"den kill --workspace --force '{project}'")
 
 
 def test_edt_01_editor_integration(run):
