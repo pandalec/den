@@ -1,0 +1,2067 @@
+use crate::ssh::{
+    REMOTE_ZMX, RemoteError, SshTransport, den_remote_command, pin_host_key, sh_quote, ssh_opts,
+    stdout_string,
+};
+use crate::ssh_manifest::{
+    HOST_MANIFEST, ManifestEntry, UndoInfo, manifest_block, manifest_line, parse_manifest,
+    undo_script,
+};
+use std::path::{Path, PathBuf};
+pub fn release_arch(uname_m: &str) -> Option<&'static str> {
+    match uname_m.trim() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        "aarch64" | "arm64" => Some("aarch64"),
+        _ => None,
+    }
+}
+
+pub const DEN_RELEASE_REPO: &str = "pandalec/den";
+
+pub fn den_release_arch(uname_m: &str) -> Option<&'static str> {
+    match uname_m.trim() {
+        "x86_64" | "amd64" => Some("amd64"),
+        "aarch64" | "arm64" => Some("arm64"),
+        _ => None,
+    }
+}
+
+pub fn den_asset(version: &str, arch: &str) -> String {
+    format!("den-v{version}-linux-{arch}.tar.gz")
+}
+
+fn den_release_url(version: &str) -> String {
+    format!("https://github.com/{DEN_RELEASE_REPO}/releases/download/v{version}")
+}
+
+pub fn den_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
+    cache
+        .join("den")
+        .join(version)
+        .join(format!("{arch}.sha256"))
+}
+
+/// The hash is checked before anything is unpacked; with no pin the release's
+/// `checksums.txt` is the reference the first host learns and later hosts are checked against.
+pub fn den_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
+    let asset = sh_quote(&den_asset(version, arch));
+    let url = sh_quote(&den_release_url(version));
+    let check = match pin {
+        Some(pin) => format!(
+            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
+            sh_quote(pin)
+        ),
+        None => "get \"$u/checksums.txt\" checksums.txt\n\
+                 if ! grep -q \"$hash  $f\" checksums.txt && ! grep -q \"$hash \" checksums.txt; \
+                 then echo 'checksum mismatch' >&2; exit 3; fi"
+            .to_string(),
+    };
+    format!(
+        "set -e\n\
+         d=$(mktemp -d)\n\
+         trap 'rm -rf \"$d\"' EXIT\n\
+         cd \"$d\"\n\
+         f={asset}\n\
+         u={url}\n\
+         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
+         get \"$u/$f\" \"$f\"\n\
+         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
+         {check}\n\
+         tar -xzf \"$f\"\n\
+         den=$(find . -type f -name den | head -n 1)\n\
+         dend=$(find . -type f -name dend | head -n 1)\n\
+         mkdir -p \"$HOME/.local/bin\"\n\
+         cp \"$den\" \"$HOME/.local/bin/den\"\n\
+         cp \"$dend\" \"$HOME/.local/bin/dend\"\n\
+         chmod 755 \"$HOME/.local/bin/den\" \"$HOME/.local/bin/dend\"\n\
+         printf '%s\\n' \"$hash\"\n\
+         env \"$HOME/.local/bin/den\" --version"
+    )
+}
+
+pub fn parse_den_fetch_output(text: &str) -> (Option<String>, Option<String>) {
+    let sha = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|l| l.to_ascii_lowercase());
+    (sha, parse_den_version(text))
+}
+
+pub fn parse_den_version(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|t| {
+            t.chars().next().is_some_and(|c| c.is_ascii_digit())
+                && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+        })
+        .map(str::to_string)
+}
+
+pub fn parse_zmx_version(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let field = line.split_whitespace().nth(1)?.trim_start_matches('v');
+        let digits = field.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && field.chars().all(|c| c.is_ascii_digit() || c == '.');
+        digits.then(|| field.to_string())
+    })
+}
+
+pub fn zmx_asset(version: &str, arch: &str) -> String {
+    format!("zmx-{version}-linux-{arch}.tar.gz")
+}
+
+fn zmx_release_url(version: &str) -> String {
+    format!("https://github.com/neurosnap/zmx/releases/download/v{version}")
+}
+
+pub fn zmx_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
+    cache
+        .join("zmx")
+        .join(version)
+        .join(format!("{arch}.sha256"))
+}
+
+pub fn read_zmx_pin(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let hash = text.trim();
+    (hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+pub fn write_zmx_pin(path: &Path, hash: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, format!("{hash}\n"))
+}
+
+fn checksum_for_asset(text: &str, asset: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let hash = fields.next()?;
+        let named = fields.any(|field| field.ends_with(asset));
+        (named && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+    })
+}
+
+/// Installs zmx from the upstream release; the checksum is verified before the tarball is unpacked.
+pub fn zmx_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
+    let asset = sh_quote(&zmx_asset(version, arch));
+    let url = sh_quote(&zmx_release_url(version));
+    // The release's `.sha256` names the file by its build path, so the hash
+    // is compared as a string, not through `sha256sum -c`.
+    let check = match pin {
+        Some(pin) => format!(
+            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
+            sh_quote(pin)
+        ),
+        None => "get \"$u/$f.sha256\" \"$f.sha256\"\n\
+                 if [ \"$hash\" != \"$(cut -d' ' -f1 \"$f.sha256\")\" ]; then echo 'checksum \
+                 mismatch' >&2; exit 3; fi"
+            .to_string(),
+    };
+    format!(
+        "set -e\n\
+         d=$(mktemp -d)\n\
+         trap 'rm -rf \"$d\"' EXIT\n\
+         cd \"$d\"\n\
+         f={asset}\n\
+         u={url}\n\
+         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
+         get \"$u/$f\" \"$f\"\n\
+         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
+         {check}\n\
+         tar -xzf \"$f\"\n\
+         m=$(find . -type f -name zmx | head -n 1)\n\
+         mkdir -p \"$HOME/.local/bin\"\n\
+         cp \"$m\" \"$HOME/.local/bin/zmx\"\n\
+         chmod 755 \"$HOME/.local/bin/zmx\"\n\
+         printf '%s\\n' \"$hash\"\n\
+         env \"$HOME/.local/bin/zmx\" version"
+    )
+}
+
+pub fn parse_zmx_fetch_output(text: &str) -> (Option<String>, Option<String>) {
+    let sha = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|l| l.to_ascii_lowercase());
+    (sha, parse_zmx_version(text))
+}
+
+#[derive(Debug, Clone, Default)]
+struct DenInstall {
+    den_pushed: bool,
+    den_version: Option<String>,
+    service_installed: bool,
+    service_started: bool,
+    note: String,
+}
+
+struct ZmxInstall {
+    pushed: bool,
+    version: Option<String>,
+    note: String,
+}
+
+enum ZmxPlan {
+    Present { version: String },
+    Copy { path: String },
+    Fetch { version: String, arch: String },
+    GiveUp { note: &'static str, warning: String },
+}
+
+fn version_gap(host: &str, local: Option<&str>, remote: Option<&str>) -> Option<String> {
+    match (local, remote) {
+        (Some(local), Some(remote)) if local != remote => Some(format!(
+            "{host} runs zmx {remote}, this machine {local}: the session list there may not \
+             parse as expected (install the same version on both)"
+        )),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProvisionInfo {
+    pub linger: bool,
+    pub lingered: bool,
+    pub zmx_pushed: bool,
+    pub zmx_version: Option<String>,
+    pub zmx_note: Option<String>,
+    pub terminfo_pushed: bool,
+    pub den_pushed: bool,
+    pub den_version: Option<String>,
+    pub den_note: Option<String>,
+    pub service_installed: bool,
+    pub service_started: bool,
+    pub warnings: Vec<String>,
+    pub items: Vec<ManifestEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostFacts {
+    pub arch: Option<String>,
+    pub linger: Option<bool>,
+    pub den_present: bool,
+    pub den_version: Option<String>,
+    pub dend_present: bool,
+    pub dend_version: Option<String>,
+    pub zmx_present: bool,
+    pub zmx_version: Option<String>,
+    pub unit_present: bool,
+    pub unit_active: Option<bool>,
+    pub terminfo: Option<bool>,
+    pub graphical: Option<bool>,
+    pub manifest: Option<Vec<String>>,
+}
+
+impl HostFacts {
+    pub fn parse(text: &str, terminfo_asked: bool) -> Self {
+        let mut facts = HostFacts::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.trim().split_once(' ') else {
+                continue;
+            };
+            let value = value.trim();
+            let flag = match value {
+                "1" | "yes" | "true" => Some(true),
+                "0" | "no" | "false" => Some(false),
+                _ => None,
+            };
+            match key {
+                "arch" if !value.is_empty() => facts.arch = Some(value.to_string()),
+                "linger" => facts.linger = flag,
+                "den_present" => facts.den_present = flag == Some(true),
+                "den_version" if !value.is_empty() => facts.den_version = Some(value.to_string()),
+                "dend_present" => facts.dend_present = flag == Some(true),
+                "dend_version" if !value.is_empty() => facts.dend_version = Some(value.to_string()),
+                "zmx_present" => facts.zmx_present = flag == Some(true),
+                "zmx_version" if !value.is_empty() => facts.zmx_version = Some(value.to_string()),
+                "unit_present" => facts.unit_present = flag == Some(true),
+                "unit_active" if !value.is_empty() => {
+                    facts.unit_active = Some(value == "active");
+                }
+                "terminfo" if terminfo_asked => facts.terminfo = flag,
+                "graphical" if !value.is_empty() => facts.graphical = Some(value == "active"),
+                _ => {}
+            }
+        }
+        facts
+    }
+}
+
+fn facts_script(terminfo: Option<&str>) -> String {
+    let terminfo_line = match terminfo {
+        Some(name) => format!(
+            "if infocmp {} >/dev/null 2>&1; then echo terminfo 1; else echo terminfo 0; fi\n",
+            sh_quote(name)
+        ),
+        None => String::new(),
+    };
+    // Safety trap: the raw string must close with ""# - a lone "# eats the shell quote.
+    format!(
+        r#"echo "arch $(uname -m)"
+echo "linger $(loginctl show-user "$USER" --property=Linger 2>/dev/null | cut -d= -f2)"
+echo "den_version $({den} --version 2>&1 | head -1)"
+echo "dend_version $({dend} --version 2>&1 | head -1)"
+echo "zmx_version $({zmx} version 2>&1 | head -1)"
+if [ -x {den} ]; then echo "den_present 1"; else echo "den_present 0"; fi
+if [ -x {dend} ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
+if [ -x {zmx} ] || command -v zmx >/dev/null 2>&1; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
+if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
+echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
+echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/null | head -1)"
+{terminfo_line}echo "host_manifest_begin"
+cat "$HOME/.local/state/den/host-add" 2>/dev/null
+echo "host_manifest_end""#,
+        den = "$(command -v den || echo \"$HOME/.local/bin/den\")",
+        dend = "$(command -v dend || echo \"$HOME/.local/bin/dend\")",
+        zmx = "$(command -v zmx || echo \"$HOME/.local/bin/zmx\")",
+    )
+}
+
+const HOST_DEN_UNIT: &str = "\
+[Unit]
+Description=den session daemon (dend)
+
+[Service]
+ExecStart=%h/.local/bin/dend
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+";
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+impl SshTransport {
+    /// Without a confirmed fingerprint nothing is touched; with one, the matching
+    /// key is pinned in known_hosts (ssh itself verifies a host it already knows).
+    pub async fn provision(
+        &self,
+        host: &str,
+        fingerprint: Option<&str>,
+        zmx_path: Option<&str>,
+    ) -> Result<ProvisionInfo, RemoteError> {
+        let mut warnings = Vec::new();
+        let target = self.resolve(host).await;
+        let keys = self.scan_host_keys(&target).await?;
+        let Some(confirmed) = fingerprint else {
+            return Err(RemoteError::Unconfirmed {
+                message: format!(
+                    "confirm the host key of {host} (den host add asks interactively, \
+                     or pass --fingerprint)"
+                ),
+                fingerprints: keys.iter().map(|k| k.fingerprint_line.clone()).collect(),
+            });
+        };
+        let Some(key) = keys.iter().find(|k| k.fingerprint() == Some(confirmed)) else {
+            return Err(RemoteError::FingerprintMismatch(format!(
+                "host keys of {host} do not match the confirmed fingerprint {confirmed}"
+            )));
+        };
+        if target.known_hosts == Path::new("/dev/null") {
+            // `UserKnownHostsFile /dev/null` leaves nowhere to pin the key and plain ssh
+            // checks nothing either; that is the user's choice - den warns, never overrides.
+            warnings.push(format!(
+                "your ssh config sends known_hosts for {host} to /dev/null: the key you \
+                 confirmed is not pinned, and ssh will not check the host key for this host"
+            ));
+        } else if !self.host_key_known(&target).await {
+            pin_host_key(&target, key).map_err(|e| {
+                RemoteError::Failed(format!(
+                    "cannot record the host key in {}: {e}",
+                    target.known_hosts.display()
+                ))
+            })?;
+        }
+        self.must_succeed(&self.remote(host, "true"), None)
+            .await
+            .map_err(|_| RemoteError::Unreachable(format!("{host} does not answer over ssh")))?;
+        if let Some(command) = &target.remote_command {
+            warnings.push(format!(
+                "your ssh config runs `{command}` for {host}: den cannot run commands there, \
+                 so sessions and the status poll fail (set `RemoteCommand none` for this host)"
+            ));
+        }
+
+        let mut manifest = Vec::new();
+        let (linger, lingered) = self.ensure_linger(host, &mut warnings, &mut manifest).await;
+
+        let zmx_existed = self
+            .path_exists(host, &["~/.local/bin/zmx"])
+            .await
+            .first()
+            .copied()
+            .unwrap_or(false);
+        let (zmx, zmx_warnings) = self.provision_zmx(host, zmx_path).await;
+        warnings.extend(zmx_warnings);
+        if zmx.pushed {
+            manifest.push(manifest_line("file", "~/.local/bin/zmx", zmx_existed));
+        }
+
+        let (terminfo_pushed, terminfo_files) = self.push_terminfo(host, &mut warnings).await;
+        for entry in terminfo_files {
+            manifest.push(manifest_line("file", &entry, false));
+        }
+
+        let den = self.provision_den(host, &mut warnings, &mut manifest).await;
+
+        let items = match self.append_manifest(host, &manifest).await {
+            Ok(recorded) => parse_manifest(&recorded),
+            Err(e) => {
+                warnings.push(format!("{host}: could not record what was installed: {e}"));
+                parse_manifest(&manifest.concat())
+            }
+        };
+
+        Ok(ProvisionInfo {
+            linger,
+            lingered,
+            zmx_pushed: zmx.pushed,
+            zmx_version: zmx.version,
+            zmx_note: Some(zmx.note),
+            terminfo_pushed,
+            den_pushed: den.den_pushed,
+            den_version: den.den_version,
+            den_note: Some(den.note),
+            service_installed: den.service_installed,
+            service_started: den.service_started,
+            warnings,
+            items,
+        })
+    }
+
+    /// Without linger the host's user manager (and dend) dies with the last ssh
+    /// logout; report whether den turned it on so `host-remove` undoes only its own change.
+    async fn ensure_linger(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+    ) -> (bool, bool) {
+        let on = match self
+            .must_succeed(
+                &self.remote(host, "loginctl show-user \"$USER\" --property=Linger"),
+                None,
+            )
+            .await
+        {
+            Ok(output) => stdout_string(&output).contains("Linger=yes"),
+            Err(_) => false,
+        };
+        if on {
+            return (true, false);
+        }
+        match self
+            .must_succeed(&self.remote(host, "loginctl enable-linger"), None)
+            .await
+        {
+            Ok(_) => {
+                manifest.push(manifest_line("linger", "user", false));
+                (true, true)
+            }
+            Err(e) => {
+                warnings.push(format!(
+                    "could not enable linger on {host} ({}): run `loginctl enable-linger` there, \
+                     with sudo if logind refuses it - until then sessions die when the last ssh \
+                     logout ends the user manager",
+                    e.message()
+                ));
+                (false, false)
+            }
+        }
+    }
+
+    /// Nothing already on the host is replaced; every path written is recorded in
+    /// the manifest so `undo` takes back exactly that.
+    async fn provision_den(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+    ) -> DenInstall {
+        let mut install = DenInstall::default();
+        let bins = ["~/.local/bin/den", "~/.local/bin/dend"];
+        let unit = "~/.config/systemd/user/den.service";
+        let existed = self.path_exists(host, &[bins[0], bins[1], unit]).await;
+        if existed[0] && existed[1] {
+            for (i, path) in bins.iter().enumerate() {
+                manifest.push(manifest_line("file", path, existed[i]));
+                warnings.push(format!(
+                    "{host} already had {path}: left it alone, so it may not match this \
+                     machine's den"
+                ));
+            }
+            install.note = "kept".to_string();
+        } else {
+            // Half an install (someone deleted one binary) is put back whole:
+            // the two come from one release and must match.
+            for (i, path) in bins.iter().enumerate() {
+                if existed[i] {
+                    warnings.push(format!(
+                        "{host} had {path} and gets it replaced, so the two binaries match"
+                    ));
+                }
+            }
+            let (note, from_binaries) = self
+                .put_den_binaries(host, warnings, manifest, &existed)
+                .await;
+            install.note = note;
+            if let Some(version) = from_binaries {
+                install.den_pushed = true;
+                install.den_version = Some(version);
+            }
+        }
+        manifest.push(manifest_line("file", unit, existed[2]));
+        if existed[2] {
+            warnings.push(format!(
+                "{host} already had {unit}: left it alone, so dend there starts the way its \
+                 owner configured"
+            ));
+            return install;
+        }
+        if let Err(e) = self
+            .must_succeed(
+                &self.remote(
+                    host,
+                    "mkdir -p ~/.config/systemd/user && cat > ~/.config/systemd/user/den.service",
+                ),
+                Some(HOST_DEN_UNIT.as_bytes().to_vec()),
+            )
+            .await
+        {
+            warnings.push(format!(
+                "could not install {unit} on {host}: {}",
+                e.message()
+            ));
+            return install;
+        }
+        install.service_installed = true;
+        if self.has_graphical_session(host).await {
+            warnings.push(format!(
+                "{host} runs a compositor session: den installed {unit} but did not enable it, \
+                 because dend needs that session's environment (start it there, or run \
+                 `systemctl --user enable --now den.service`)"
+            ));
+            return install;
+        }
+        let _ = self
+            .must_succeed(&self.remote(host, "systemctl --user daemon-reload"), None)
+            .await;
+        match self
+            .must_succeed(
+                &self.remote(host, "systemctl --user enable --now den.service"),
+                None,
+            )
+            .await
+        {
+            Ok(_) => install.service_started = true,
+            Err(e) => warnings.push(format!(
+                "installed {unit} on {host} but could not start it ({}): remote sessions there \
+                 cannot be driven until dend runs",
+                e.message()
+            )),
+        }
+        install
+    }
+
+    async fn put_den_binaries(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+        existed: &[bool],
+    ) -> (String, Option<String>) {
+        let version = env!("CARGO_PKG_VERSION");
+        let remote = self
+            .must_succeed(&self.remote(host, "uname -m"), None)
+            .await
+            .map(|o| stdout_string(&o))
+            .unwrap_or_default();
+        if let Some(arch) = den_release_arch(&remote) {
+            match self.fetch_den(host, version, arch).await {
+                Ok(version) => {
+                    for (i, path) in ["~/.local/bin/den", "~/.local/bin/dend"].iter().enumerate() {
+                        manifest.push(manifest_line("file", path, existed[i]));
+                    }
+                    return (format!("fetched {version} for {arch}"), Some(version));
+                }
+                Err(reason) => warnings.push(reason),
+            }
+        }
+        let local_arch = std::env::consts::ARCH;
+        let foreign = match den_release_arch(&remote) {
+            Some(arch) => Some(arch) != den_release_arch(local_arch),
+            None => !remote.trim().is_empty(),
+        };
+        if foreign {
+            warnings.push(format!(
+                "{host} is {}, this machine is {local_arch}: den did not fetch the {version} \
+                 release there and does not copy binaries across architectures, so the host \
+                 keeps its bare shell",
+                if remote.trim().is_empty() {
+                    "of an unknown architecture"
+                } else {
+                    remote.trim()
+                }
+            ));
+            return ("none".to_string(), None);
+        }
+        match self
+            .copy_den_binaries(host, warnings, manifest, existed)
+            .await
+        {
+            true => (
+                "copied (the host could not fetch its release)".to_string(),
+                self.remote_den_version(host).await,
+            ),
+            false => ("none".to_string(), None),
+        }
+    }
+
+    // A pin must come from this machine's own fetch of the release checksums,
+    // never from a host's stdout: a hostile first host could otherwise poison
+    // the pin and refuse every later install.
+    async fn local_checksum_pin(&self, checksum_url: &str, asset: &str) -> Option<String> {
+        for (program, args) in [
+            ("curl", vec!["-fsSL", "--max-time", "30", checksum_url]),
+            ("wget", vec!["-qO-", checksum_url]),
+        ] {
+            let mut argv = vec![program.to_string()];
+            argv.extend(args.iter().map(|arg| arg.to_string()));
+            let Ok(output) = self.runner.run(&argv, None).await else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            if let Some(pin) = checksum_for_asset(&String::from_utf8_lossy(&output.stdout), asset) {
+                return Some(pin);
+            }
+        }
+        None
+    }
+
+    async fn fetch_den(&self, host: &str, version: &str, arch: &str) -> Result<String, String> {
+        let pin_path = den_pin_path_in(&self.cache, version, arch);
+        let pin = match read_zmx_pin(&pin_path) {
+            Some(pin) => Some(pin),
+            None => {
+                let url = format!("{}/checksums.txt", den_release_url(version));
+                let fetched = self
+                    .local_checksum_pin(&url, &den_asset(version, arch))
+                    .await;
+                if let Some(pin) = &fetched
+                    && let Err(e) = write_zmx_pin(&pin_path, pin)
+                {
+                    tracing::warn!("could not record the den checksum: {e}");
+                }
+                fetched
+            }
+        };
+        let command = den_fetch_command(version, arch, pin.as_deref());
+        let output = self
+            .must_succeed(&self.remote(host, &command), None)
+            .await
+            .map_err(|e| match &pin {
+                Some(pin) => format!(
+                    "{host}: the den tarball did not match the checksum {pin} this machine accepted \
+                     earlier; nothing was installed ({})",
+                    e.message()
+                ),
+                None => format!(
+                    "{host} could not fetch den {version} for {arch} ({}); falling back to this \
+                     machine's binaries",
+                    e.message()
+                ),
+            })?;
+        let (_, remote_version) = parse_den_fetch_output(&stdout_string(&output));
+        let remote_version = remote_version.unwrap_or_else(|| version.to_string());
+        if remote_version != version {
+            tracing::warn!("{host} reports den {remote_version} after installing {version}");
+        }
+        Ok(remote_version)
+    }
+
+    async fn copy_den_binaries(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+        manifest: &mut Vec<String>,
+        existed: &[bool],
+    ) -> bool {
+        let (Some(den), Ok(dend)) = (self.local_den_path().await, std::env::current_exe()) else {
+            warnings.push(format!(
+                "this machine has no den/dend binary of its own to copy to {host}: install den \
+                 there yourself"
+            ));
+            return false;
+        };
+        if let Err(e) = self
+            .must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
+            .await
+        {
+            warnings.push(format!(
+                "could not create ~/.local/bin on {host}: {}",
+                e.message()
+            ));
+            return false;
+        }
+        let mut pushed = 0;
+        for (i, (local, remote)) in [(&den, "~/.local/bin/den"), (&dend, "~/.local/bin/dend")]
+            .into_iter()
+            .enumerate()
+        {
+            manifest.push(manifest_line("file", remote, existed[i]));
+            if let Err(e) = self.scp_to_local_bin(host, local, file_name(remote)).await {
+                warnings.push(format!("could not copy {} to {host}: {e}", local.display()));
+                continue;
+            }
+            pushed += 1;
+        }
+        pushed > 0
+    }
+
+    pub async fn facts(
+        &self,
+        host: &str,
+        terminfo: Option<&str>,
+    ) -> Result<HostFacts, RemoteError> {
+        let script = facts_script(terminfo);
+        let output = self
+            .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
+            .await
+            .map_err(|e| RemoteError::Unreachable(e.message().to_string()))?;
+        let text = stdout_string(&output);
+        let mut facts = HostFacts::parse(&text, terminfo.is_some());
+        facts.manifest = manifest_block(&text);
+        // Only `den <version>` is a version; a shell that could not run the binary answers with prose.
+        if facts
+            .den_version
+            .as_deref()
+            .is_none_or(|v| parse_den_version(v).is_none())
+        {
+            facts.den_version = None;
+        }
+        if facts
+            .dend_version
+            .as_deref()
+            .is_none_or(|v| parse_den_version(v).is_none())
+        {
+            facts.dend_version = None;
+        }
+        Ok(facts)
+    }
+
+    pub async fn undo(&self, host: &str) -> Result<UndoInfo, RemoteError> {
+        let output = self
+            .must_succeed(
+                &self.remote(host, &format!("cat {HOST_MANIFEST} 2>/dev/null || true")),
+                None,
+            )
+            .await?;
+        let entries = parse_manifest(&stdout_string(&output));
+        let script = undo_script(&entries);
+        self.must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
+            .await
+            .map_err(|e| {
+                RemoteError::Failed(format!(
+                    "{host}: could not undo the install: {}",
+                    e.message()
+                ))
+            })?;
+
+        let files: Vec<&ManifestEntry> = entries.iter().filter(|e| e.kind == "file").collect();
+        let refs: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
+        let still_there = self.path_exists(host, &refs).await;
+        let mut info = UndoInfo::default();
+        for (entry, there) in files.iter().zip(still_there.iter()) {
+            match (entry.existed, *there) {
+                (true, _) => info.kept.push(entry.name.clone()),
+                (false, true) => info
+                    .warnings
+                    .push(format!("could not remove {}", entry.name)),
+                (false, false) => info.removed.push(entry.name.clone()),
+            }
+        }
+        if entries.is_empty() {
+            info.warnings.push(format!(
+                "{host} has no record of what den installed there: only the registration was \
+                 removed"
+            ));
+        }
+        info.manifest = entries;
+        Ok(info)
+    }
+
+    async fn provision_zmx(&self, host: &str, explicit: Option<&str>) -> (ZmxInstall, Vec<String>) {
+        let local = self.local_zmx_version().await;
+        let (plan, mut warnings) = self.zmx_plan(host, explicit, local.as_deref()).await;
+        let (install, mut from_install) = match plan {
+            ZmxPlan::Present { version } => (
+                ZmxInstall {
+                    pushed: false,
+                    version: Some(version),
+                    note: "present".to_string(),
+                },
+                Vec::new(),
+            ),
+            ZmxPlan::Copy { path } => self.copy_zmx_onto(host, &path, local.as_deref()).await,
+            ZmxPlan::Fetch { version, arch } => self.fetch_zmx(host, &version, &arch).await,
+            ZmxPlan::GiveUp { note, warning } => (
+                ZmxInstall {
+                    pushed: false,
+                    version: None,
+                    note: note.to_string(),
+                },
+                vec![warning],
+            ),
+        };
+        warnings.append(&mut from_install);
+        (install, warnings)
+    }
+
+    async fn zmx_plan(
+        &self,
+        host: &str,
+        explicit: Option<&str>,
+        local: Option<&str>,
+    ) -> (ZmxPlan, Vec<String>) {
+        if let Some(path) = explicit {
+            return (
+                ZmxPlan::Copy {
+                    path: path.to_string(),
+                },
+                Vec::new(),
+            );
+        }
+        if let Some(version) = self.remote_zmx_version(host).await {
+            let warnings = version_gap(host, local, Some(&version))
+                .into_iter()
+                .collect();
+            return (ZmxPlan::Present { version }, warnings);
+        }
+        let Some(local) = local else {
+            return (
+                ZmxPlan::GiveUp {
+                    note: "missing",
+                    warning: format!(
+                        "{host} has no zmx and this machine has none to offer: sessions there will \
+                         not survive your laptop (install zmx on both)"
+                    ),
+                },
+                Vec::new(),
+            );
+        };
+        let remote_arch = self
+            .must_succeed(&self.remote(host, "uname -s -m"), None)
+            .await
+            .map(|o| stdout_string(&o))
+            .unwrap_or_default();
+        let arch = remote_arch
+            .starts_with("Linux")
+            .then(|| release_arch(remote_arch.rsplit_once(' ').map_or("", |(_, m)| m).trim()))
+            .flatten();
+        let Some(arch) = arch else {
+            return (
+                ZmxPlan::GiveUp {
+                    note: "no release",
+                    warning: format!(
+                        "{host} reports `{remote_arch}`: no zmx release for it, sessions there will \
+                         not survive your laptop (install zmx there yourself)"
+                    ),
+                },
+                Vec::new(),
+            );
+        };
+        (
+            ZmxPlan::Fetch {
+                version: local.to_string(),
+                arch: arch.to_string(),
+            },
+            Vec::new(),
+        )
+    }
+
+    async fn copy_zmx_onto(
+        &self,
+        host: &str,
+        path: &str,
+        local: Option<&str>,
+    ) -> (ZmxInstall, Vec<String>) {
+        match self.copy_zmx(host, path).await {
+            Ok(()) => {
+                let version = self.remote_zmx_version(host).await;
+                let warnings = version_gap(host, local, version.as_deref())
+                    .into_iter()
+                    .collect();
+                (
+                    ZmxInstall {
+                        pushed: true,
+                        version,
+                        note: format!("copied from {path}"),
+                    },
+                    warnings,
+                )
+            }
+            Err(e) => (
+                ZmxInstall {
+                    pushed: false,
+                    version: None,
+                    note: "copy failed".to_string(),
+                },
+                vec![format!("could not copy {path} to {host}: {e}")],
+            ),
+        }
+    }
+
+    async fn fetch_zmx(&self, host: &str, version: &str, arch: &str) -> (ZmxInstall, Vec<String>) {
+        let pin_path = zmx_pin_path_in(&self.cache, version, arch);
+        let pin = match read_zmx_pin(&pin_path) {
+            Some(pin) => Some(pin),
+            None => {
+                let asset = zmx_asset(version, arch);
+                let url = format!("{}/{asset}.sha256", zmx_release_url(version));
+                let fetched = self.local_checksum_pin(&url, &asset).await;
+                if let Some(pin) = &fetched
+                    && let Err(e) = write_zmx_pin(&pin_path, pin)
+                {
+                    tracing::warn!("could not record the zmx checksum: {e}");
+                }
+                fetched
+            }
+        };
+        let command = zmx_fetch_command(version, arch, pin.as_deref());
+        let output = match self.must_succeed(&self.remote(host, &command), None).await {
+            Ok(output) => output,
+            Err(e) => {
+                if let Some(pin) = &pin {
+                    return (
+                        ZmxInstall {
+                            pushed: false,
+                            version: None,
+                            note: "checksum mismatch".to_string(),
+                        },
+                        vec![format!(
+                            "{host}: the zmx tarball did not match the checksum {pin} this machine \
+                             accepted earlier; nothing was installed ({})",
+                            e.message()
+                        )],
+                    );
+                }
+                return self.copy_zmx_instead(host, arch, e.message()).await;
+            }
+        };
+        let (_, remote_version) = parse_zmx_fetch_output(&stdout_string(&output));
+        let mut warnings = Vec::new();
+        if let Some(remote_version) = &remote_version
+            && remote_version != version
+        {
+            warnings.push(format!(
+                "{host} reports zmx {remote_version} after installing {version}"
+            ));
+        }
+        (
+            ZmxInstall {
+                pushed: true,
+                version: remote_version,
+                note: format!("fetched {version} for {arch}"),
+            },
+            warnings,
+        )
+    }
+
+    async fn copy_zmx_instead(
+        &self,
+        host: &str,
+        arch: &str,
+        why: &str,
+    ) -> (ZmxInstall, Vec<String>) {
+        let missing = ZmxInstall {
+            pushed: false,
+            version: None,
+            note: "missing".to_string(),
+        };
+        match self.local_arch().await {
+            Some(local) if release_arch(&local) == Some(arch) => {
+                match self.copy_local_zmx(host).await {
+                    Ok(()) => (
+                        ZmxInstall {
+                            pushed: true,
+                            version: self.remote_zmx_version(host).await,
+                            note: "copied (the host could not download)".to_string(),
+                        },
+                        Vec::new(),
+                    ),
+                    Err(e) => (
+                        missing,
+                        vec![format!(
+                            "{host} could not download zmx and the copy failed: {e}"
+                        )],
+                    ),
+                }
+            }
+            _ => (
+                missing,
+                vec![format!(
+                    "{host} could not download zmx and its architecture differs from this machine, \
+                     so it cannot be copied either; sessions there will not survive your laptop \
+                     ({why})"
+                )],
+            ),
+        }
+    }
+
+    async fn local_zmx_version(&self) -> Option<String> {
+        let output = self
+            .runner
+            .run(
+                &[
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "zmx version".to_string(),
+                ],
+                None,
+            )
+            .await
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| parse_zmx_version(&stdout_string(&output)))
+            .flatten()
+    }
+
+    async fn remote_zmx_version(&self, host: &str) -> Option<String> {
+        let output = self
+            .must_succeed(&self.remote(host, &format!("{REMOTE_ZMX} version")), None)
+            .await
+            .ok()?;
+        parse_zmx_version(&stdout_string(&output))
+    }
+
+    async fn local_arch(&self) -> Option<String> {
+        let output = self
+            .runner
+            .run(&["uname".to_string(), "-m".to_string()], None)
+            .await
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| stdout_string(&output))
+            .filter(|a| !a.is_empty())
+    }
+
+    async fn local_zmx_path(&self) -> Option<String> {
+        let output = self
+            .runner
+            .run(
+                &[
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "command -v zmx".to_string(),
+                ],
+                None,
+            )
+            .await
+            .ok()?;
+        let path = stdout_string(&output);
+        (!path.is_empty()).then_some(path)
+    }
+
+    async fn copy_local_zmx(&self, host: &str) -> Result<(), String> {
+        let Some(path) = self.local_zmx_path().await else {
+            return Err("zmx is not installed locally".to_string());
+        };
+        self.copy_zmx(host, &path).await
+    }
+
+    async fn copy_zmx(&self, host: &str, path: &str) -> Result<(), String> {
+        self.must_succeed(&self.remote(host, "mkdir -p ~/.local/bin"), None)
+            .await
+            .map_err(|e| e.message().to_string())?;
+        self.scp_to_local_bin(host, Path::new(path), "zmx")
+            .await
+            .map_err(|e| e.message().to_string())?;
+        self.must_succeed(&self.remote(host, &format!("{REMOTE_ZMX} list")), None)
+            .await
+            .map_err(|e| e.message().to_string())?;
+        Ok(())
+    }
+
+    async fn scp_to_local_bin(
+        &self,
+        host: &str,
+        local: &Path,
+        name: &str,
+    ) -> Result<(), RemoteError> {
+        let mut scp = vec!["scp".to_string()];
+        scp.extend(ssh_opts());
+        scp.push("--".to_string());
+        scp.push(local.display().to_string());
+        scp.push(format!("{host}:~/.local/bin/{name}"));
+        self.must_succeed(&scp, None).await.map(|_| ())
+    }
+
+    /// The script goes over stdin and runs under `sh -s`, so the host's login
+    /// shell (fish, zsh) cannot change what it means.
+    async fn path_exists(&self, host: &str, paths: &[&str]) -> Vec<bool> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let mut script = String::new();
+        for path in paths {
+            script.push_str(&format!("if [ -e {path} ]; then echo 1; else echo 0; fi\n"));
+        }
+        match self
+            .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
+            .await
+        {
+            Ok(output) => {
+                let mut found: Vec<bool> = stdout_string(&output)
+                    .lines()
+                    .map(|l| l.trim() == "1")
+                    .collect();
+                found.resize(paths.len(), false);
+                found
+            }
+            Err(_) => vec![false; paths.len()],
+        }
+    }
+
+    async fn append_manifest(&self, host: &str, lines: &[String]) -> Result<String, String> {
+        let command =
+            format!("mkdir -p ~/.local/state/den && cat >> {HOST_MANIFEST} && cat {HOST_MANIFEST}");
+        let output = self
+            .must_succeed(
+                &self.remote(host, &command),
+                Some(lines.concat().into_bytes()),
+            )
+            .await
+            .map_err(|e| e.message().to_string())?;
+        Ok(stdout_string(&output))
+    }
+
+    async fn has_graphical_session(&self, host: &str) -> bool {
+        self.must_succeed(
+            &self.remote(host, "systemctl --user is-active graphical-session.target"),
+            None,
+        )
+        .await
+        .is_ok()
+    }
+
+    async fn local_den_path(&self) -> Option<PathBuf> {
+        let output = self
+            .runner
+            .run(
+                &[
+                    "sh".to_string(),
+                    "-c".to_string(),
+                    "command -v den".to_string(),
+                ],
+                None,
+            )
+            .await
+            .ok()?;
+        let path = stdout_string(&output);
+        (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
+    }
+
+    async fn remote_den_version(&self, host: &str) -> Option<String> {
+        let output = self
+            .must_succeed(
+                &self.remote(host, &den_remote_command(&["--version"])),
+                None,
+            )
+            .await
+            .ok()?;
+        parse_den_version(&stdout_string(&output))
+    }
+
+    async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> (bool, Vec<String>) {
+        let Some(name) = crate::terminal::current().terminfo() else {
+            return (false, Vec::new());
+        };
+        let terminfo = match self
+            .runner
+            .run(
+                &["infocmp".to_string(), "-x".to_string(), name.to_string()],
+                None,
+            )
+            .await
+        {
+            Ok(output) if output.status.success() => output.stdout,
+            _ => {
+                warnings.push(format!("{name} terminfo not found locally; skipped"));
+                return (false, Vec::new());
+            }
+        };
+        let _ = self
+            .must_succeed(
+                &self.remote(
+                    host,
+                    "mkdir -p ~/.terminfo ~/.cache/den && touch ~/.cache/den/tic-marker",
+                ),
+                None,
+            )
+            .await;
+        if let Err(e) = self
+            .must_succeed(&self.remote(host, "tic -x -"), Some(terminfo))
+            .await
+        {
+            warnings.push(format!("terminfo push failed: {}", e.message()));
+            return (false, Vec::new());
+        }
+        (true, self.written_terminfo(host).await)
+    }
+
+    /// `tic` reports nothing, so the marker file says which files are new.
+    async fn written_terminfo(&self, host: &str) -> Vec<String> {
+        let output = self
+            .must_succeed(
+                &self.remote(
+                    host,
+                    "find ~/.terminfo -type f -newer ~/.cache/den/tic-marker; rm -f ~/.cache/den/tic-marker",
+                ),
+                None,
+            )
+            .await;
+        let Ok(home) = self.remote_home(host).await else {
+            return Vec::new();
+        };
+        let Ok(output) = output else {
+            return Vec::new();
+        };
+        stdout_string(&output)
+            .lines()
+            .filter(|line| line.starts_with(&home))
+            .map(|line| format!("~{}", &line[home.len()..]))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::testkit::MockRunner;
+    use std::sync::{Arc, Mutex};
+
+    fn joined(argv: &[String]) -> String {
+        argv.join(" ")
+    }
+
+    #[test]
+    fn the_fetch_command_names_the_release_this_repo_publishes() {
+        let command = den_fetch_command("0.8.1", "amd64", None);
+        assert!(
+            command.contains("https://github.com/pandalec/den/releases/download/v0.8.1"),
+            "{command}"
+        );
+        assert!(
+            command.contains("den-v0.8.1-linux-amd64.tar.gz"),
+            "{command}"
+        );
+        assert!(command.contains("checksums.txt"), "{command}");
+        assert_eq!(den_asset("0.8.1", "arm64"), "den-v0.8.1-linux-arm64.tar.gz");
+        assert_eq!(den_release_arch("aarch64"), Some("arm64"));
+        assert_eq!(den_release_arch("x86_64"), Some("amd64"));
+        assert_eq!(den_release_arch("riscv64"), None);
+        let pinned = den_fetch_command("0.8.1", "amd64", Some("abc123"));
+        assert!(pinned.contains("abc123"), "{pinned}");
+        assert!(!pinned.contains("checksums.txt"), "{pinned}");
+    }
+
+    #[test]
+    fn release_arch_maps_what_zmx_publishes() {
+        assert_eq!(release_arch("x86_64"), Some("x86_64"));
+        assert_eq!(release_arch("amd64\n"), Some("x86_64"));
+        assert_eq!(release_arch("aarch64"), Some("aarch64"));
+        assert_eq!(release_arch("arm64"), Some("aarch64"));
+        assert_eq!(release_arch("riscv64"), None);
+    }
+
+    #[test]
+    fn zmx_version_comes_out_of_zmx_version() {
+        assert_eq!(parse_zmx_version("zmx\t\t1.0.2\n"), Some("1.0.2".into()));
+        assert_eq!(parse_zmx_version("zmx v0.9\n"), Some("0.9".into()));
+        assert_eq!(parse_zmx_version("socket_dir\t/run/user/1000/zmx\n"), None);
+        assert_eq!(parse_zmx_version("nothing here"), None);
+    }
+
+    #[test]
+    fn fetch_command_is_usable_shell_with_and_without_a_pin() {
+        let pin = "a".repeat(64);
+        for value in [None, Some(pin.as_str())] {
+            let command = zmx_fetch_command("1.0.2", "aarch64", value);
+            let out = std::process::Command::new("sh")
+                .args(["-n", "-c", &command])
+                .output()
+                .expect("sh");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                command.contains("zmx-1.0.2-linux-aarch64.tar.gz"),
+                "{command}"
+            );
+            assert!(command.contains("releases/download/v1.0.2"), "{command}");
+        }
+        let pinned = zmx_fetch_command("1.0.2", "aarch64", Some(&pin));
+        assert!(pinned.contains(&pin), "{pinned}");
+        assert!(pinned.contains("checksum mismatch"), "{pinned}");
+        let unpinned = zmx_fetch_command("1.0.2", "aarch64", None);
+        assert!(unpinned.contains("$f.sha256"), "{unpinned}");
+    }
+
+    #[test]
+    #[ignore]
+    fn zmx_fetch_installs_the_release_for_this_arch() {
+        let human = std::process::Command::new("uname")
+            .arg("-m")
+            .output()
+            .expect("uname");
+        let arch = release_arch(&String::from_utf8_lossy(&human.stdout)).expect("arch");
+        let home = crate::testutil::unique_dir("zmx-fetch");
+        std::fs::create_dir_all(&home).expect("home");
+        let command = zmx_fetch_command("1.0.2", arch, None);
+        let out = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let (sha, version) = parse_zmx_fetch_output(&String::from_utf8_lossy(&out.stdout));
+        let sha = sha.expect("tarball hash printed");
+        assert_eq!(version.as_deref(), Some("1.0.2"));
+        assert!(home.join(".local/bin/zmx").is_file());
+        assert!(!home.join("den").exists(), "left something behind");
+
+        let pinned = zmx_fetch_command("1.0.2", arch, Some(&sha));
+        let again = std::process::Command::new("sh")
+            .args(["-c", &pinned])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        assert!(
+            again.status.success(),
+            "{}",
+            String::from_utf8_lossy(&again.stderr)
+        );
+
+        let wrong = zmx_fetch_command("1.0.2", arch, Some(&"0".repeat(64)));
+        let refused = std::process::Command::new("sh")
+            .args(["-c", &wrong])
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .output()
+            .expect("sh");
+        assert_eq!(
+            refused.status.code(),
+            Some(3),
+            "a wrong pin must be refused"
+        );
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("checksum mismatch"));
+    }
+
+    #[test]
+    fn the_checksum_parser_reads_release_checksum_files() {
+        let hash = "a".repeat(64);
+        let zmx_sha = format!("{hash}  build/zmx-1.0.2-linux-x86_64.tar.gz\n");
+        assert_eq!(
+            checksum_for_asset(&zmx_sha, "zmx-1.0.2-linux-x86_64.tar.gz"),
+            Some(hash.clone())
+        );
+        let den_sums = format!(
+            "{}  den-0.9.0-linux-x86_64.tar.gz\n{}  den-0.9.0-linux-aarch64.tar.gz\n",
+            hash,
+            "b".repeat(64)
+        );
+        assert_eq!(
+            checksum_for_asset(&den_sums, "den-0.9.0-linux-aarch64.tar.gz"),
+            Some("b".repeat(64))
+        );
+        assert_eq!(
+            checksum_for_asset(&den_sums, "den-9.9.9-linux-x86_64.tar.gz"),
+            None
+        );
+        assert_eq!(
+            checksum_for_asset(&format!("not-a-hash  {hash}\n"), "x"),
+            None
+        );
+    }
+
+    #[test]
+    fn the_pin_lives_under_the_cache_for_version_and_arch() {
+        let path = zmx_pin_path_in(Path::new("/tmp/cache/den"), "1.0.2", "aarch64");
+        assert!(path.ends_with("den/zmx/1.0.2/aarch64.sha256"), "{path:?}");
+        assert_eq!(
+            parse_zmx_fetch_output(&format!("{}\nzmx\t\t1.0.2\n", "b".repeat(64))).0,
+            Some("b".repeat(64))
+        );
+        assert_eq!(
+            parse_zmx_fetch_output("zmx\t\t1.0.2\n").1,
+            Some("1.0.2".into())
+        );
+    }
+
+    #[test]
+    fn den_version_comes_out_of_den_version() {
+        assert_eq!(parse_den_version("den 0.8.0\n"), Some("0.8.0".into()));
+        assert_eq!(parse_den_version("den 0.9.1 (abc)\n"), Some("0.9.1".into()));
+        assert_eq!(parse_den_version("den: not found"), None);
+    }
+
+    #[tokio::test]
+    async fn host_facts_carry_the_on_host_manifest_block() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = argv.join(" ");
+                if line.contains("sh -s") {
+                    return Some((
+                        0,
+                        "arch x86_64\nden_present 1\n\
+                         host_manifest_begin\n\
+                         file\t~/.local/bin/den\t0\n\
+                         linger\tuser\t0\n\
+                         host_manifest_end\n"
+                            .to_string(),
+                    ));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("facts-manifest"),
+        );
+        let facts = remotes.facts("panda@server", None).await.unwrap();
+        let manifest = facts.manifest.expect("the manifest block");
+        assert_eq!(
+            parse_manifest(&manifest.join("\n")),
+            vec![
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.local/bin/den".into(),
+                    existed: false,
+                },
+                ManifestEntry {
+                    kind: "linger".into(),
+                    name: "user".into(),
+                    existed: false,
+                },
+            ]
+        );
+        assert_eq!(facts.arch.as_deref(), Some("x86_64"));
+        assert!(facts.den_present);
+
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = argv.join(" ");
+                if line.contains("sh -s") {
+                    return Some((0, "arch x86_64\nden_present 1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("facts-no-manifest"),
+        );
+        let facts = remotes.facts("panda@server", None).await.unwrap();
+        assert!(
+            facts.manifest.is_none(),
+            "an answer without the markers observes nothing"
+        );
+    }
+
+    #[test]
+    fn the_facts_probe_script_passes_sh_syntax_check() {
+        let dir = crate::testutil::unique_dir("facts-sh-n");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, terminfo) in [None, Some("xterm-ghostty")].into_iter().enumerate() {
+            let file = dir.join(format!("probe-{i}.sh"));
+            std::fs::write(&file, facts_script(terminfo)).unwrap();
+            let out = std::process::Command::new("sh")
+                .arg("-n")
+                .arg(&file)
+                .output()
+                .expect("sh must exist to syntax-check the facts probe");
+            assert!(
+                out.status.success(),
+                "sh -n rejected the facts probe (terminfo={terminfo:?}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn undo_takes_back_only_what_add_created() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let seen = calls.clone();
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                seen.lock().unwrap().push(line.clone());
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((
+                        0,
+                        "file\t~/.local/bin/den\t0\nfile\t~/.local/bin/dend\t1\n\
+                         linger\tuser\t0\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("sh -s") {
+                    let rounds = seen
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|l| l.contains("sh -s"))
+                        .count();
+                    return Some(if rounds == 1 {
+                        (0, String::new())
+                    } else {
+                        (0, "0\n1\n".to_string())
+                    });
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert_eq!(info.removed, vec!["~/.local/bin/den"]);
+        assert_eq!(info.kept, vec!["~/.local/bin/dend"]);
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+        let calls = calls.lock().unwrap().join("\n");
+        assert!(calls.contains("cat ~/.local/state/den/host-add"), "{calls}");
+        assert_eq!(calls.matches("sh -s").count(), 2, "{calls}");
+    }
+
+    #[tokio::test]
+    async fn undo_matches_files_by_name_when_linger_leads_the_manifest() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((
+                        0,
+                        "linger\tuser\t0\nfile\t~/.local/bin/den\t0\n\
+                         file\t~/.local/bin/dend\t1\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("sh -s") {
+                    return Some((0, "0\n1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-linger-first"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert_eq!(
+            info.removed,
+            vec!["~/.local/bin/den"],
+            "the linger entry must not shift the file results: {info:?}"
+        );
+        assert_eq!(info.kept, vec!["~/.local/bin/dend"], "{info:?}");
+        assert!(info.warnings.is_empty(), "{:?}", info.warnings);
+    }
+
+    #[tokio::test]
+    async fn undo_without_a_manifest_says_so() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let _ = argv;
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-none"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert!(info.removed.is_empty());
+        assert!(
+            info.warnings.iter().any(|w| w.contains("no record")),
+            "{:?}",
+            info.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_of_another_arch_gets_its_own_release() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, "aarch64".to_string()));
+                }
+                if line.contains("uname -m") {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("den-v0.") {
+                    return Some((
+                        0,
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n\
+                         den 0.8.1\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("is-active") {
+                    return Some((3, "inactive".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-arch"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.den_pushed);
+        assert_eq!(install.den_version.as_deref(), Some("0.8.1"));
+        assert!(install.note.contains("arm64"), "{}", install.note);
+        assert!(
+            manifest.concat().contains("file\t~/.local/bin/den\t0"),
+            "{manifest:?}"
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn a_host_of_another_arch_without_a_release_gets_nothing() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, "riscv64".to_string()));
+                }
+                if line.contains("uname -m") {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-arch-none"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(!install.den_pushed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("does not copy binaries")),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn provision_den_copies_the_binaries_and_starts_the_unit() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("den-v0.") {
+                    return Some((2, "curl: no route to host".to_string()));
+                }
+                if line.contains("--version") {
+                    return Some((0, "den 0.8.0".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, std::env::consts::ARCH.to_string()));
+                }
+                if line.contains("is-active") {
+                    return Some((3, "inactive".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-install"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.den_pushed);
+        assert_eq!(install.den_version.as_deref(), Some("0.8.0"));
+        assert!(install.service_installed);
+        assert!(install.service_started);
+        assert!(
+            install.note.contains("copied"),
+            "the fallback says it copied: {}",
+            install.note
+        );
+        assert!(
+            warnings.iter().any(|w| w.contains("could not fetch den")),
+            "the failed fetch is said out loud: {warnings:?}"
+        );
+        let manifest = manifest.concat();
+        assert!(manifest.contains("file\t~/.local/bin/den\t0"), "{manifest}");
+        assert!(
+            manifest.contains("file\t~/.config/systemd/user/den.service\t0"),
+            "{manifest}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_with_its_own_den_keeps_it() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("sh -s") {
+                    return Some((0, "1\n1\n1\n".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-present"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(!install.den_pushed);
+        assert!(!install.service_installed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("already had ~/.local/bin/den")),
+            "{warnings:?}"
+        );
+        assert!(
+            manifest.concat().contains("file\t~/.local/bin/den\t1"),
+            "{:?}",
+            manifest
+        );
+    }
+
+    #[tokio::test]
+    async fn half_an_install_is_put_back_whole() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("den-v0.") {
+                    return Some((2, "curl: no route to host".to_string()));
+                }
+                if line.contains("--version") {
+                    return Some((0, "den 0.8.1".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("sh -s") {
+                    return Some((0, "0\n1\n1\n".to_string()));
+                }
+                if line.contains("panda@server uname -m") {
+                    return Some((0, std::env::consts::ARCH.to_string()));
+                }
+                if line.contains("is-active") {
+                    return Some((3, "inactive".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-half"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.den_pushed, "the deleted binary comes back");
+        assert!(
+            warnings.iter().any(|w| w.contains("gets it replaced")),
+            "the replaced one is said out loud: {warnings:?}"
+        );
+        let manifest = manifest.concat();
+        assert!(
+            manifest.contains("file\t~/.local/bin/den\t0"),
+            "the new binary is den's to remove: {manifest}"
+        );
+        assert!(
+            manifest.contains("file\t~/.local/bin/dend\t1"),
+            "the replaced one is left to its owner: {manifest}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_compositor_session_keeps_its_own_unit_disabled() {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line == "uname -m" {
+                    return Some((0, "x86_64".to_string()));
+                }
+                if line.contains("command -v den") {
+                    return Some((0, "/usr/bin/den".to_string()));
+                }
+                if line.contains("for p in") {
+                    return Some((0, "0\n0\n0\n".to_string()));
+                }
+                if line.contains("is-active") {
+                    return Some((0, "active".to_string()));
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("den-graphical"),
+        );
+        let mut warnings = Vec::new();
+        let mut manifest = Vec::new();
+        let install = remotes
+            .provision_den("panda@server", &mut warnings, &mut manifest)
+            .await;
+        assert!(install.service_installed);
+        assert!(!install.service_started);
+        assert!(
+            warnings.iter().any(|w| w.contains("did not enable it")),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_that_has_zmx_keeps_it() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                (line.contains("version") || line.contains("sh -c zmx version"))
+                    .then(|| (0, "zmx\t\t1.0.2\n".to_string()))
+            }),
+            cache,
+        );
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
+        assert_eq!(install.note, "present");
+        assert!(!install.pushed);
+        assert_eq!(install.version.as_deref(), Some("1.0.2"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn no_zmx_anywhere_is_a_warning_not_an_error() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshTransport::with_runner_and_cache(MockRunner::with(|_| None), cache);
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
+        assert_eq!(install.note, "missing");
+        assert!(!install.pushed);
+        assert!(
+            warnings.iter().any(|w| w.contains("has no zmx")),
+            "{warnings:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_without_zmx_fetches_its_own_release() {
+        let sha = "c".repeat(64);
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with({
+                let sha = sha.clone();
+                move |argv| {
+                    let line = joined(argv);
+                    if line.contains("sh -c zmx version") {
+                        Some((0, "zmx\t\t1.0.2\n".to_string()))
+                    } else if line.contains("uname -s -m") {
+                        Some((0, "Linux aarch64".to_string()))
+                    } else if line.contains("releases/download") {
+                        Some((0, format!("{sha}\nzmx\t\t1.0.2\n")))
+                    } else {
+                        None
+                    }
+                }
+            }),
+            cache,
+        );
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
+        assert!(install.pushed);
+        assert_eq!(install.note, "fetched 1.0.2 for aarch64");
+        assert_eq!(install.version.as_deref(), Some("1.0.2"));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_fetch_on_another_arch_warns_instead_of_failing() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.contains("sh -c zmx version") {
+                    Some((0, "zmx\t\t1.0.2\n".to_string()))
+                } else if line.contains("uname -s -m") {
+                    Some((0, "Linux aarch64".to_string()))
+                } else if line.contains("releases/download") {
+                    Some((1, String::new()))
+                } else if line.starts_with("uname -m") {
+                    Some((0, "x86_64".to_string()))
+                } else {
+                    None
+                }
+            }),
+            cache,
+        );
+        let (install, warnings) = remotes.provision_zmx("panda@server", None).await;
+        assert!(!install.pushed);
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("architecture differs from this machine")),
+            "{warnings:?}"
+        );
+    }
+
+    async fn zmx_plan_of(
+        local: Option<&'static str>,
+        remote: Option<&'static str>,
+        arch: &'static str,
+        explicit: Option<&'static str>,
+    ) -> String {
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                if line.contains("uname -s -m") {
+                    return Some((0, arch.to_string()));
+                }
+                if line.contains("version") {
+                    return remote.map(|v| (0, format!("zmx\t\t{v}\n")));
+                }
+                None
+            }),
+            crate::testutil::unique_dir("zmx-cache"),
+        );
+        match remotes.zmx_plan("panda@server", explicit, local).await.0 {
+            ZmxPlan::Present { .. } => "present".to_string(),
+            ZmxPlan::Copy { .. } => "copy".to_string(),
+            ZmxPlan::Fetch { version, arch } => format!("fetch {version} {arch}"),
+            ZmxPlan::GiveUp { note, .. } => format!("give up: {note}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_zmx_plan_has_one_arm_per_case_in_fallback_order() {
+        assert_eq!(
+            zmx_plan_of(
+                Some("1.0.2"),
+                Some("1.0.2"),
+                "Linux aarch64",
+                Some("/opt/zmx")
+            )
+            .await,
+            "copy",
+            "an explicit binary wins over what the host already has"
+        );
+        assert_eq!(
+            zmx_plan_of(Some("1.0.2"), Some("1.0.2"), "Linux aarch64", None).await,
+            "present"
+        );
+        assert_eq!(
+            zmx_plan_of(None, None, "Linux aarch64", None).await,
+            "give up: missing"
+        );
+        assert_eq!(
+            zmx_plan_of(Some("1.0.2"), None, "Darwin arm64", None).await,
+            "give up: no release"
+        );
+        assert_eq!(
+            zmx_plan_of(Some("1.0.2"), None, "Linux aarch64", None).await,
+            "fetch 1.0.2 aarch64"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_explicit_zmx_binary_is_copied_instead() {
+        let cache = crate::testutil::unique_dir("zmx-cache");
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|argv| {
+                let line = joined(argv);
+                if line.starts_with("scp") || line.contains("mkdir -p") || line.contains(" list") {
+                    Some((0, String::new()))
+                } else if line.contains("version") {
+                    Some((0, "zmx\t\t1.0.2\n".to_string()))
+                } else {
+                    None
+                }
+            }),
+            cache,
+        );
+        let (install, warnings) = remotes
+            .provision_zmx("panda@server", Some("/opt/zmx"))
+            .await;
+        assert!(install.pushed);
+        assert!(install.note.contains("/opt/zmx"), "{}", install.note);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_shell_that_could_not_run_the_binary_is_not_a_version() {
+        let facts = HostFacts::parse(
+            "den_version sh: 1: /home/p/.local/bin/den: not found\ngraphical active\n",
+            false,
+        );
+        assert!(facts.den_version.is_some(), "the raw line is kept");
+        assert_eq!(facts.graphical, Some(true));
+        assert!(parse_den_version("sh: 1: den: not found").is_none());
+        assert_eq!(parse_den_version("den 0.8.1"), Some("0.8.1".to_string()));
+        assert_eq!(parse_den_version("dend 0.8.1"), Some("0.8.1".to_string()));
+    }
+
+    #[test]
+    fn host_facts_are_read_from_the_keys_the_probe_prints() {
+        let text = "\
+arch aarch64
+linger yes
+den_version den 0.8.1
+dend_version dend 0.8.1
+zmx_version zmx 0.4.0
+den_present 1
+dend_present 1
+zmx_present 1
+unit_present 1
+unit_active active
+terminfo 0
+";
+        let facts = HostFacts::parse(text, true);
+        assert_eq!(facts.arch.as_deref(), Some("aarch64"));
+        assert_eq!(facts.linger, Some(true));
+        assert_eq!(facts.den_version.as_deref(), Some("den 0.8.1"));
+        assert_eq!(facts.zmx_version.as_deref(), Some("zmx 0.4.0"));
+        assert!(facts.unit_present);
+        assert_eq!(facts.unit_active, Some(true));
+        assert_eq!(facts.terminfo, Some(false));
+        let quiet = HostFacts::parse("unit_active inactive\n", false);
+        assert_eq!(quiet.unit_active, Some(false));
+        assert_eq!(quiet.terminfo, None, "not asked, not answered");
+        assert!(!quiet.den_present);
+    }
+}
