@@ -54,7 +54,6 @@ pub struct IpcTailStream {
     buf: Vec<u8>,
     pending: VecDeque<Vec<u8>>,
     closed: bool,
-    scratch: Box<[u8]>,
     error: Option<io::Error>,
 }
 
@@ -65,7 +64,6 @@ impl IpcTailStream {
             buf: Vec::new(),
             pending: VecDeque::new(),
             closed: false,
-            scratch: vec![0u8; 32 * 1024].into_boxed_slice(),
             error: None,
         }
     }
@@ -100,15 +98,17 @@ impl AsyncRead for IpcTailStream {
                 });
             }
             let this = &mut *self;
-            let mut read_buf = ReadBuf::new(&mut this.scratch);
+            let old_len = this.buf.len();
+            this.buf.resize(old_len + 32 * 1024, 0);
+            let mut read_buf = ReadBuf::new(&mut this.buf[old_len..]);
             match Pin::new(&mut this.socket).poll_read(cx, &mut read_buf) {
                 Poll::Ready(Ok(())) => {
                     let n = read_buf.filled().len();
+                    this.buf.truncate(old_len + n);
                     if n == 0 {
                         this.closed = true;
                         continue;
                     }
-                    this.buf.extend_from_slice(&this.scratch[..n]);
                     let (frames, error) = decode_frames(&mut this.buf);
                     if error.is_some() {
                         this.error = error;
@@ -121,12 +121,16 @@ impl AsyncRead for IpcTailStream {
                     }
                 }
                 Poll::Pending => {
+                    this.buf.truncate(old_len);
                     if out.filled().len() > before {
                         return Poll::Ready(Ok(()));
                     }
                     return Poll::Pending;
                 }
-                other => return other,
+                other => {
+                    this.buf.truncate(old_len);
+                    return other;
+                }
             }
         }
     }

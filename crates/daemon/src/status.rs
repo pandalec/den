@@ -369,15 +369,17 @@ impl StatusTracker {
         id: u64,
     ) {
         use tokio::io::AsyncReadExt;
-        let mut raw = vec![0u8; READ_CHUNK];
         let mut buf: Vec<u8> = Vec::new();
         loop {
-            match stream.read(&mut raw).await {
+            let old_len = buf.len();
+            buf.resize(old_len + READ_CHUNK, 0);
+            match stream.read(&mut buf[old_len..]).await {
                 Ok(0) | Err(_) => {
+                    buf.truncate(old_len);
                     break;
                 }
                 Ok(n) => {
-                    buf.extend_from_slice(&raw[..n]);
+                    buf.truncate(old_len + n);
                     let found = extract_found(&mut buf);
                     for body in found.notifications {
                         inner.announce(session, body);
