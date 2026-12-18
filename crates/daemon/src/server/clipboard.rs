@@ -234,11 +234,10 @@ async fn ask_socket(sock: &str, request: &Request) -> Result<Reply, String> {
     wr.write_all(line.as_bytes())
         .await
         .map_err(|e| e.to_string())?;
-    let mut lines = BufReader::new(rd).lines();
-    match tokio::time::timeout(CLIPBOARD_REPLY_WITHIN, lines.next_line()).await {
-        Ok(Ok(Some(reply))) => serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string()),
-        Ok(Ok(None)) => Err("closed without a reply".to_string()),
-        Ok(Err(e)) => Err(e.to_string()),
+    let mut lines = BufReader::new(rd);
+    match tokio::time::timeout(CLIPBOARD_REPLY_WITHIN, super::socket::next_line(&mut lines)).await {
+        Ok(Some(reply)) => serde_json::from_str::<Reply>(&reply).map_err(|e| e.to_string()),
+        Ok(None) => Err("closed without a reply".to_string()),
         Err(_) => Err("no reply in time".to_string()),
     }
 }

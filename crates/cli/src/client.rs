@@ -1,8 +1,9 @@
 use den_protocol::{Reply, Request};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 
 const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(660);
+const MAX_REPLY_BYTES: usize = 16 << 20;
 
 #[derive(Debug)]
 pub struct DaemonDown {
@@ -83,7 +84,11 @@ fn request_within(
         .map_err(|e| DaemonDown::why(format!("cannot set a reply deadline: {e}")))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
-    match reader.read_line(&mut line) {
+    let read = {
+        let mut limited = BufReader::new(reader.by_ref().take(MAX_REPLY_BYTES as u64));
+        limited.read_line(&mut line)
+    };
+    match read {
         Ok(0) => {
             return Err(DaemonDown::why(
                 "dend closed the connection without answering - it may be restarting",
@@ -101,6 +106,9 @@ fn request_within(
             ));
         }
         Err(e) => return Err(lost(&e)),
+    }
+    if line.len() == MAX_REPLY_BYTES && !line.ends_with('\n') {
+        return Err(DaemonDown::why("dend sent a reply over the size limit"));
     }
     serde_json::from_str(&line)
         .map_err(|e| DaemonDown::why(format!("dend sent a reply den cannot read: {e}")))

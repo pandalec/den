@@ -1,6 +1,7 @@
 use crate::naming::SessionIdentity;
 use den_protocol::journal::{JournalRead, JournalReadError};
 use std::collections::BTreeSet;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -498,6 +499,7 @@ fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
+                .mode(0o600)
                 .open(path)?;
             write_header(&mut file)
         }

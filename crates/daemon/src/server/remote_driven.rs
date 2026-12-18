@@ -6,6 +6,7 @@ use super::support::{check_host, local_dir};
 use super::*;
 use crate::ssh::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;
+use std::os::unix::fs::FileTypeExt;
 
 const PROBE_TTL: Duration = Duration::from_secs(30);
 const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
@@ -239,13 +240,14 @@ async fn socket_state(path: &Path) -> SocketState {
         &path,
     ) {
         Ok(_) => SocketState::Live,
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-            ) =>
-        {
-            SocketState::Free
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SocketState::Free,
+        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            // A regular file refuses connects too; only a stale socket may be
+            // taken over, anything else stays unknown and is never unlinked.
+            match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.file_type().is_socket() => SocketState::Free,
+                _ => SocketState::Unknown,
+            }
         }
         Err(_) => SocketState::Unknown,
     });
@@ -1707,13 +1709,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         wr.write_all(line.as_bytes())
             .await
             .map_err(|e| RouteFail::Dropped(e.to_string()))?;
-        let mut lines = BufReader::new(rd).lines();
-        let reply = match tokio::time::timeout(reply_within, lines.next_line()).await {
-            Ok(Ok(Some(reply))) => reply,
-            Ok(Ok(None)) => return Err(RouteFail::Dropped("closed without a reply".to_string())),
-            Ok(Err(e)) => return Err(RouteFail::Dropped(e.to_string())),
-            Err(_) => return Err(RouteFail::NoReply("no reply in time".to_string())),
-        };
+        let mut lines = BufReader::new(rd);
+        let reply =
+            match tokio::time::timeout(reply_within, super::socket::next_line(&mut lines)).await {
+                Ok(Some(reply)) => reply,
+                Ok(None) => return Err(RouteFail::Dropped("closed without a reply".to_string())),
+                Err(_) => return Err(RouteFail::NoReply("no reply in time".to_string())),
+            };
         match serde_json::from_str::<Reply>(&reply) {
             Ok(Reply::Err(error)) => Err(RouteFail::Api(error)),
             Ok(reply) => Ok(reply),
@@ -2743,5 +2745,16 @@ mod tests {
         assert!(!comm.is_empty());
         assert_eq!(ppid, std::os::unix::process::parent_id());
         assert!(session > 0);
+    }
+
+    #[tokio::test]
+    async fn a_regular_file_at_a_socket_path_is_never_free() {
+        let dir = crate::testutil::unique_dir("socket-state-file");
+        let path = dir.join("route.sock");
+        std::fs::write(&path, b"not a socket").unwrap();
+        assert_eq!(socket_state(&path).await, SocketState::Unknown);
+        assert!(path.exists(), "the probe must not remove a regular file");
+        let missing = dir.join("missing.sock");
+        assert_eq!(socket_state(&missing).await, SocketState::Free);
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use std::os::unix::fs::MetadataExt;
 
 const MAX_REQUEST_LINE: usize = 24 << 20;
 
@@ -77,12 +78,22 @@ pub async fn serve<S: Sessions + 'static>(
 ) -> Result<(), ServeError> {
     let socket_path = &socket_path;
     if socket_path.exists() {
+        let probed = std::fs::symlink_metadata(socket_path)
+            .ok()
+            .map(|meta| meta.ino());
         match UnixStream::connect(socket_path).await {
             Ok(_) => {
                 return Err(ServeError::AlreadyServing(socket_path.to_path_buf()));
             }
             Err(_) => {
-                let _ = std::fs::remove_file(socket_path);
+                // Another dend may have replaced the socket while this one was
+                // probing: only unlink the very file that refused the connect.
+                let now = std::fs::symlink_metadata(socket_path)
+                    .ok()
+                    .map(|meta| meta.ino());
+                if probed.is_some() && probed == now {
+                    let _ = std::fs::remove_file(socket_path);
+                }
             }
         }
     }

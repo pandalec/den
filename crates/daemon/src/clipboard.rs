@@ -129,6 +129,7 @@ impl Clipboard for WlClipboard {
 }
 
 const WATCH_MARKER: &str = "den-clip-watch";
+const WATCH_SCRIPT_HEAD: &str = "t=$(wl-paste --list-types";
 
 const WATCH_SCRIPT: &str = "t=$(wl-paste --list-types 2>/dev/null | grep -m1 '^image/') || exit 0; \
      [ -n \"$t\" ] || exit 0; printf '%s ' \"$t\"; \
@@ -186,7 +187,8 @@ fn leftover_watchers_in(
         let Ok(cmdline) = std::fs::read(root.join(pid.to_string()).join("cmdline")) else {
             continue;
         };
-        if !String::from_utf8_lossy(&cmdline).contains(WATCH_MARKER) {
+        let text = String::from_utf8_lossy(&cmdline);
+        if !text.contains(WATCH_MARKER) || !text.contains(WATCH_SCRIPT_HEAD) {
             continue;
         }
         if parent_in(root, pid).is_some_and(|parent| dends.contains(&parent)) {
@@ -328,7 +330,7 @@ mod tests {
             42,
             "sh",
             1000,
-            "sh\0-c\0wl-paste --watch # den-clip-watch",
+            "wl-paste\0--watch\0sh\0-c\0t=$(wl-paste --list-types # den-clip-watch",
         );
         proc_entry(&root, 1000, "dend", 1, "/usr/bin/dend");
         let dends = dend_pids_in(&root);
@@ -344,7 +346,7 @@ mod tests {
             42,
             "sh",
             448,
-            "sh\0-c\0wl-paste --watch # den-clip-watch",
+            "wl-paste\0--watch\0sh\0-c\0t=$(wl-paste --list-types # den-clip-watch",
         );
         proc_entry(&root, 448, "systemd", 1, "/usr/lib/systemd/systemd --user");
         let dends = dend_pids_in(&root);
@@ -360,9 +362,17 @@ mod tests {
             42,
             "sh",
             1,
-            "sh\0-c\0wl-paste --watch # den-clip-watch",
+            "wl-paste\0--watch\0sh\0-c\0t=$(wl-paste --list-types # den-clip-watch",
         );
         assert_eq!(leftover_watchers_in(&root, &dend_pids_in(&root)), [42]);
+    }
+
+    #[test]
+    fn a_user_process_mentioning_the_marker_is_left_alone() {
+        let root = fake_proc("clip-watch-user");
+        proc_entry(&root, 42, "rg", 1000, "rg\0den-clip-watch");
+        proc_entry(&root, 43, "sh", 1000, "sh\0-c\0echo den-clip-watch");
+        assert!(leftover_watchers_in(&root, &dend_pids_in(&root)).is_empty());
     }
 
     #[test]
@@ -383,7 +393,7 @@ mod tests {
             42,
             "sh",
             1,
-            "sh\0-c\0wl-paste --watch # den-clip-watch",
+            "wl-paste\0--watch\0sh\0-c\0t=$(wl-paste --list-types # den-clip-watch",
         );
         std::fs::remove_file(root.join("42").join("stat")).unwrap();
         assert_eq!(leftover_watchers_in(&root, &dend_pids_in(&root)), [42]);
