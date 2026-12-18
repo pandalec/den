@@ -1,6 +1,5 @@
 use crate::server::*;
 use crate::testutil::*;
-use crate::token::title_for;
 
 const SESSION: &str = "abcd1234-den:vibe";
 const ROUTE: &str = "/run/x/one.sock";
@@ -105,13 +104,7 @@ async fn launch_bound(daemon: &Daemon<FakeSessions>) {
     let token = daemon.registry.launch(SESSION).await.unwrap();
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(5),
-            title: title_for(&token, "den"),
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, SESSION, ScreenId(5))
         .await;
     daemon.bind_route(SESSION, ROUTE.to_string()).await;
 }

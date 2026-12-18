@@ -24,6 +24,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{RwLock, watch};
 
 mod clipboard;
+mod correlate;
 mod handle;
 mod host_registry;
 mod mount_leases;

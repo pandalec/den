@@ -188,10 +188,6 @@ pub struct TabTitleConfig {
 }
 
 impl TabTitleConfig {
-    pub fn title_for(&self, tool: &str) -> Option<String> {
-        self.title_with_icon(tool, tool)
-    }
-
     pub fn title_with_icon(&self, icon_key: &str, text: &str) -> Option<String> {
         match self.mode {
             TabTitleMode::Keep => None,
@@ -444,11 +440,14 @@ mod tests {
         .unwrap();
         assert_eq!(config.tab_title.mode, TabTitleMode::Icon);
         assert_eq!(
-            config.tab_title.title_for("lazygit").as_deref(),
+            config
+                .tab_title
+                .title_with_icon("lazygit", "lazygit")
+                .as_deref(),
             Some("\u{e70b}  lazygit")
         );
         assert_eq!(
-            config.tab_title.title_for("unknown"),
+            config.tab_title.title_with_icon("unknown", "unknown"),
             Some("unknown".to_string())
         );
     }
@@ -457,14 +456,17 @@ mod tests {
     fn tab_title_keep_mode_omits_the_title() {
         let config = Config::parse("[tab_title]\nmode = \"keep\"\n").unwrap();
         assert_eq!(config.tab_title.mode, TabTitleMode::Keep);
-        assert_eq!(config.tab_title.title_for("lazygit"), None);
+        assert_eq!(config.tab_title.title_with_icon("lazygit", "lazygit"), None);
     }
 
     #[test]
     fn tab_title_default_mode_names_the_tab() {
         let config = Config::default();
         assert_eq!(
-            config.tab_title.title_for("lazygit").as_deref(),
+            config
+                .tab_title
+                .title_with_icon("lazygit", "lazygit")
+                .as_deref(),
             Some("lazygit")
         );
     }

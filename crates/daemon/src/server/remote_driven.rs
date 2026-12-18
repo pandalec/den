@@ -1034,7 +1034,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         // The host's poll lags: a tab opened now must not look detached.
         self.mark_spawned(&format!("{host}/{member}")).await;
+        let address = format!("{host}/{member}");
+        let token = crate::token::Token::generate();
         let wrapper = vec![
+            "env".to_string(),
+            format!("DEN_LAUNCH={token}"),
             "den".to_string(),
             "remote-attach".to_string(),
             host.to_string(),
@@ -1044,36 +1048,25 @@ impl<S: Sessions + 'static> Daemon<S> {
         let title = self
             .config()
             .tab_title
-            .title_for(&display)
+            .title_with_icon(&display, &display)
             .map(|t| crate::token::sanitize(&t));
-        match screen {
+        let launched = match screen {
             Some(screen) => {
                 let argv = terminal.new_tab_argv(screen, title.as_deref(), &wrapper);
                 // Two concurrent `+new-tab` calls race and one tab is lost.
                 let _serialized = self.tab_launcher.slot().await;
-                self.sessions
-                    .launch("", None, &[], &argv)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+                self.sessions.launch("", None, &[], &argv).await
             }
             None => {
-                let address = format!("{host}/{member}");
-                let token = self.registry.launch(&address).await?;
                 let tab = title.unwrap_or_else(|| display.clone());
-                let window_title = crate::token::title_for(&token, &tab);
-                let mut wrapper = wrapper.clone();
-                wrapper.insert(
-                    0,
-                    format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
-                );
-                wrapper.insert(0, "env".to_string());
+                let window_title = crate::token::sanitize(&tab);
                 let argv = terminal.new_screen_argv(Some(&window_title), None, &wrapper);
-                self.sessions
-                    .launch(&window_title, None, &[], &argv)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+                self.sessions.launch(&window_title, None, &[], &argv).await
             }
-        }
+        };
+        launched.map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        self.registry.register_launch(&address, token).await;
+        Ok(())
     }
 
     pub(super) async fn route_forward(&self, host: &str) -> Option<RouteForward> {
@@ -2153,7 +2146,7 @@ fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
     wrappers
 }
 
-fn env_value(raw: &[u8], key: &str) -> Option<String> {
+pub(crate) fn env_value(raw: &[u8], key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     raw.split(|b| *b == 0)
         .filter_map(|entry| std::str::from_utf8(entry).ok())
@@ -2230,7 +2223,7 @@ fn route_in_args(raw: &[u8]) -> Option<String> {
     })
 }
 
-fn ppid_in(root: &std::path::Path, pid: u32) -> Option<u32> {
+pub(crate) fn ppid_in(root: &std::path::Path, pid: u32) -> Option<u32> {
     let stat = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
     stat.rsplit_once(')')?
         .1

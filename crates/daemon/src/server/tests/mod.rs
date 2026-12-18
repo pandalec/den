@@ -1,5 +1,6 @@
 mod basic;
 mod clipboard;
+mod correlate;
 mod focus;
 mod headless;
 mod host;

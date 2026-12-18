@@ -1,6 +1,5 @@
 use crate::server::*;
 use crate::testutil::*;
-use crate::token::title_for;
 
 #[tokio::test]
 async fn a_binding_survives_a_restart_without_registry_json() {
@@ -9,13 +8,7 @@ async fn a_binding_survives_a_restart_without_registry_json() {
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(5),
-            title: title_for(&token, "den"),
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, "abcd1234-den", ScreenId(5))
         .await;
     daemon.registry.count().await;
     journal.flush().await.unwrap();
@@ -45,13 +38,7 @@ async fn screen_and_route_mutations_are_shadowed_to_the_journal() {
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(5),
-            title: title_for(&token, "den"),
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, "abcd1234-den", ScreenId(5))
         .await;
     daemon
         .registry

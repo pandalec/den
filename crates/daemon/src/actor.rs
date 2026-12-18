@@ -13,6 +13,18 @@ pub enum RegistryCmd {
         session: String,
         reply: oneshot::Sender<Token>,
     },
+    RegisterLaunch {
+        session: String,
+        token: Token,
+    },
+    BindLaunch {
+        token: Token,
+        session: String,
+        screen: ScreenId,
+    },
+    UnboundLaunches {
+        reply: oneshot::Sender<Vec<(Token, String)>>,
+    },
     Sweep,
     Reconcile(Vec<ScreenInfo>),
     FocusQuery {
@@ -113,62 +125,36 @@ impl RegistryActor {
                             let _ = focus_tx.send(registry.focused());
                         }
                         for core in cores {
-                            match core {
-                                CoreEvent::ScreenOpened { session, id } => {
-                                    let token = registry.entry(&session).map(|e| e.token);
-                                    journal.append(
-                                        "screen_bound",
-                                        serde_json::json!({
-                                            "session": session.clone(),
-                                            "screen": id,
-                                            "token": token,
-                                        }),
-                                    );
-                                    bus.publish(|seq| Event::ScreenOpened {
-                                        seq,
-                                        session: session.clone(),
-                                    });
-                                }
-                                CoreEvent::ScreenClosed { session } => {
-                                    journal.append(
-                                        "screen_unbound",
-                                        serde_json::json!({ "session": session.clone() }),
-                                    );
-                                    bus.publish(|seq| Event::ScreenClosed {
-                                        seq,
-                                        session: session.clone(),
-                                    });
-                                }
-                                CoreEvent::FocusChanged { id: Some(id) } => {
-                                    if let Some(session) = registry.session_by_screen(id) {
-                                        bus.publish(|seq| Event::FocusChanged {
-                                            seq,
-                                            session: Some(session.to_string()),
-                                        });
-                                    }
-                                }
-                                CoreEvent::FocusChanged { id: None } => {}
-                            }
+                            emit_core(&journal, &bus, &registry, core);
                         }
                     }
                     Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
-                        registry.register_launch(&session, token, now_unix_ms());
-                        let mut opened =
-                            serde_json::json!({ "session": session.clone(), "origin": "den" });
-                        if let Some((host, _)) = session.split_once('/')
-                            && !host.is_empty()
-                        {
-                            opened["host"] = host.into();
-                        }
-                        journal.append_batch(vec![
-                            (
-                                "launch_registered",
-                                serde_json::json!({ "session": session.clone(), "token": token }),
-                            ),
-                            ("session_opened", opened),
-                        ]);
+                        register_launch(&journal, &mut registry, &session, token);
                         let _ = reply.send(token);
+                    }
+                    Some(RegistryCmd::RegisterLaunch { session, token }) => {
+                        register_launch(&journal, &mut registry, &session, token);
+                    }
+                    Some(RegistryCmd::BindLaunch {
+                        token,
+                        session,
+                        screen,
+                    }) => {
+                        if let Some(bound) = registry.bind_launch(token, &session, screen) {
+                            emit_core(
+                                &journal,
+                                &bus,
+                                &registry,
+                                CoreEvent::ScreenOpened {
+                                    session: bound,
+                                    id: screen,
+                                },
+                            );
+                        }
+                    }
+                    Some(RegistryCmd::UnboundLaunches { reply }) => {
+                        let _ = reply.send(registry.unbound_launches());
                     }
                     Some(RegistryCmd::Sweep) => {
                         registry.sweep_expired(now_unix_ms());
@@ -248,6 +234,41 @@ impl RegistryActor {
         .await
     }
 
+    pub async fn register_launch(&self, session: &str, token: Token) {
+        if self
+            .cmd
+            .send(RegistryCmd::RegisterLaunch {
+                session: session.to_string(),
+                token,
+            })
+            .await
+            .is_err()
+        {
+            self.report_stopped("a launch registration");
+        }
+    }
+
+    pub async fn bind_launch(&self, token: Token, session: &str, screen: ScreenId) {
+        if self
+            .cmd
+            .send(RegistryCmd::BindLaunch {
+                token,
+                session: session.to_string(),
+                screen,
+            })
+            .await
+            .is_err()
+        {
+            self.report_stopped("a launch binding");
+        }
+    }
+
+    pub async fn unbound_launches(&self) -> Vec<(Token, String)> {
+        query(&self.cmd, |reply| RegistryCmd::UnboundLaunches { reply })
+            .await
+            .unwrap_or_default()
+    }
+
     pub async fn reconcile(&self, windows: Vec<ScreenInfo>) {
         if self
             .cmd
@@ -320,6 +341,72 @@ impl RegistryActor {
     }
 }
 
+fn register_launch(
+    journal: &crate::journal::Journal,
+    registry: &mut Registry,
+    session: &str,
+    token: Token,
+) {
+    registry.register_launch(session, token, now_unix_ms());
+    let mut opened = serde_json::json!({ "session": session, "origin": "den" });
+    if let Some((host, _)) = session.split_once('/')
+        && !host.is_empty()
+    {
+        opened["host"] = host.into();
+    }
+    journal.append_batch(vec![
+        (
+            "launch_registered",
+            serde_json::json!({ "session": session, "token": token }),
+        ),
+        ("session_opened", opened),
+    ]);
+}
+
+fn emit_core(
+    journal: &crate::journal::Journal,
+    bus: &EventBus,
+    registry: &Registry,
+    core: CoreEvent,
+) {
+    match core {
+        CoreEvent::ScreenOpened { session, id } => {
+            let token = registry.entry(&session).map(|e| e.token);
+            journal.append(
+                "screen_bound",
+                serde_json::json!({
+                    "session": session.clone(),
+                    "screen": id,
+                    "token": token,
+                }),
+            );
+            bus.publish(|seq| Event::ScreenOpened {
+                seq,
+                session: session.clone(),
+            });
+        }
+        CoreEvent::ScreenClosed { session } => {
+            journal.append(
+                "screen_unbound",
+                serde_json::json!({ "session": session.clone() }),
+            );
+            bus.publish(|seq| Event::ScreenClosed {
+                seq,
+                session: session.clone(),
+            });
+        }
+        CoreEvent::FocusChanged { id: Some(id) } => {
+            if let Some(session) = registry.session_by_screen(id) {
+                bus.publish(|seq| Event::FocusChanged {
+                    seq,
+                    session: Some(session.to_string()),
+                });
+            }
+        }
+        CoreEvent::FocusChanged { id: None } => {}
+    }
+}
+
 fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -383,7 +470,6 @@ async fn query<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::token::title_for;
 
     async fn actor_with(dir: &std::path::Path) -> (RegistryActor, crate::journal::Journal) {
         let journal = crate::journal::Journal::start(dir.join("journal.log"))
@@ -394,20 +480,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn launch_then_open_correlates_and_reaches_the_journal() {
+    async fn launch_then_bind_reaches_the_journal() {
         let dir = crate::testutil::unique_dir("actor");
         let (actor, journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
-        let title = title_for(&token, "den");
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(5),
-                title,
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(5)).await;
 
         assert_eq!(
             actor.focus_query("abcd1234-den").await.unwrap(),
@@ -447,16 +524,7 @@ mod tests {
             .expect("the journal starts");
         let actor = RegistryActor::start(journal, bus.clone()).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
-        let title = title_for(&token, "den");
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(11),
-                title,
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(11)).await;
         actor
             .screen_event(ScreenEvent::FocusChanged {
                 id: Some(ScreenId(11)),
@@ -525,16 +593,7 @@ mod tests {
         let dir = crate::testutil::unique_dir("actor");
         let (actor, journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
-        let title = title_for(&token, "den");
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(3),
-                title,
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(3)).await;
         actor.flush().await.unwrap();
         drop(actor);
         drop(journal);
@@ -564,15 +623,7 @@ mod tests {
         let dir = crate::testutil::unique_dir("actor");
         let (actor, journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(3),
-                title: title_for(&token, "den"),
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(3)).await;
         actor.flush().await.unwrap();
         let before = den_protocol::journal::read_journal(journal.path())
             .unwrap()
@@ -586,6 +637,7 @@ mod tests {
                     app_id: None,
                     workspace: None,
                     focused: false,
+                    pid: None,
                 }))
                 .await;
             actor
@@ -655,16 +707,7 @@ mod tests {
         let dir = crate::testutil::unique_dir("actor");
         let (actor, _journal) = actor_with(&dir).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
-        let title = title_for(&token, "den");
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(1),
-                title,
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(1)).await;
         actor.reconcile(vec![]).await;
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(false));
         assert_eq!(

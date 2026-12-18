@@ -87,7 +87,21 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
     assert_eq!(value["existing"], true);
     let attach = &value["attach"];
     assert_eq!(attach["session"].as_str().unwrap(), tool);
-    assert!(attach["title"].as_str().unwrap().starts_with("den:"));
+    assert!(
+        attach["title"].is_null(),
+        "the wire field stays but carries no token: {attach}"
+    );
+    let env = attach["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    assert!(
+        env.iter()
+            .any(|e| e.starts_with("DEN_LAUNCH=") && e.len() == "DEN_LAUNCH=".len() + 32),
+        "the attach env carries the launch marker: {env:?}"
+    );
     let labels = attach["labels"]
         .as_array()
         .unwrap()

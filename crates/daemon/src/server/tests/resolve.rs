@@ -138,13 +138,7 @@ async fn a_session_the_journal_knows_resolves_before_the_table_catches_up() {
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(5),
-            title: crate::token::title_for(&token, "den"),
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, "abcd1234-den", ScreenId(5))
         .await;
     let reply = ask(
         &daemon,

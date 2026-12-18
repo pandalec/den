@@ -118,7 +118,7 @@ mod tests {
 
     #[test]
     fn ghostty_argv_carries_title_and_command() {
-        let title = "den:0123456789abcdef0123456789abcdef proj";
+        let title = "proj";
         let argv = ghostty_argv(
             Some(title),
             Some(std::path::Path::new("/home/panda/Git/github.com/den")),

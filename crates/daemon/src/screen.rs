@@ -86,6 +86,7 @@ impl NiriState {
                 .workspace_id
                 .and_then(|id| self.workspaces.get(&id).cloned()),
             focused: window.is_focused,
+            pid: window.pid,
         }
     }
 }
@@ -241,6 +242,7 @@ impl NiriScreen {
                     .workspace_id
                     .and_then(|id| workspace_names.get(&id).cloned()),
                 focused: w.is_focused,
+                pid: w.pid,
             })
             .collect())
     }
@@ -432,16 +434,17 @@ mod tests {
     }
 
     #[test]
-    fn opened_event_translates_with_title() {
+    fn opened_event_translates_with_title_and_pid() {
         let mut state = NiriState::new();
         let event = Event::WindowOpenedOrChanged {
-            window: niri_window(7, Some("den:abcd proj"), Some(1)),
+            window: niri_window(7, Some("proj"), Some(1)),
         };
         match state.apply(&event) {
             Some(ScreenEvent::Opened(w)) => {
                 assert_eq!(w.id, ScreenId(7));
-                assert_eq!(w.title, "den:abcd proj");
+                assert_eq!(w.title, "proj");
                 assert_eq!(w.app_id.as_deref(), Some("ghostty"));
+                assert_eq!(w.pid, Some(1000));
             }
             other => panic!("expected Opened, got {other:?}"),
         }

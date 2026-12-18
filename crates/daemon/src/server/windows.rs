@@ -95,19 +95,19 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .unwrap_or_else(|| display.to_string()),
             None => display.to_string(),
         };
-        let title = crate::token::title_for(&token, &tab);
+        let title = crate::token::sanitize(&tab);
         let terminal = crate::terminal::current();
         let argv = match kind {
-            ScreenKind::Onto => terminal.new_screen_argv(Some(&title), dir, command),
+            ScreenKind::Onto => {
+                let mut wrapped = vec!["env".to_string(), format!("DEN_LAUNCH={token}")];
+                wrapped.extend(command.iter().cloned());
+                terminal.new_screen_argv(Some(&title), dir, &wrapped)
+            }
             ScreenKind::Own { .. } => {
-                let mut wrapped = vec![
-                    "env".to_string(),
-                    format!("DEN_TITLE={title}"),
-                    format!("DEN_TITLE_CLEAN={}", crate::token::sanitize(&tab)),
-                ];
+                let mut wrapped = vec!["env".to_string(), format!("DEN_LAUNCH={token}")];
                 wrapped.extend(env_args(env));
                 wrapped.extend(command.iter().cloned());
-                terminal.new_screen_argv(None, dir, &wrapped)
+                terminal.new_screen_argv(Some(&title), dir, &wrapped)
             }
         };
         self.sessions
@@ -581,22 +581,29 @@ impl<S: Sessions + 'static> Daemon<S> {
             ("project".to_string(), naming::slug(project_name)),
         ];
         labels.extend(extra_labels.iter().cloned());
+        let address = Target {
+            host: project.host.clone(),
+            session: tab_session.to_string(),
+        }
+        .address();
+        let token = crate::token::Token::generate();
         let mut wrapped = Vec::new();
         let dir = if project.host.is_none() { dir } else { None };
-        let den_env = env_for(tab_session, Some(project_name), SessionKind::Tab);
+        let mut den_env = env_for(tab_session, Some(project_name), SessionKind::Tab);
+        den_env.push(("DEN_LAUNCH".to_string(), token.to_string()));
         let local_env = project.host.is_none();
-        if dir.is_some() || !extra_env.is_empty() || local_env {
-            wrapped.push("env".to_string());
-            if let Some(dir) = dir {
-                wrapped.push("-C".to_string());
-                wrapped.push(dir.display().to_string());
-            }
-            if local_env {
-                wrapped.extend(env_args(&den_env));
-            }
-            for (key, value) in extra_env {
-                wrapped.push(format!("{key}={value}"));
-            }
+        wrapped.push("env".to_string());
+        if let Some(dir) = dir {
+            wrapped.push("-C".to_string());
+            wrapped.push(dir.display().to_string());
+        }
+        if local_env {
+            wrapped.extend(env_args(&den_env));
+        } else {
+            wrapped.push(format!("DEN_LAUNCH={token}"));
+        }
+        for (key, value) in extra_env {
+            wrapped.push(format!("{key}={value}"));
         }
         wrapped.extend(match &project.host {
             None => zmx_attach_argv(tab_session, &labels, command, true),
@@ -606,10 +613,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         let title = self
             .config()
             .tab_title
-            .title_for(display)
+            .title_with_icon(display, display)
             .map(|t| crate::token::sanitize(&t));
         let argv = crate::terminal::current().new_tab_argv(&screen, title.as_deref(), &attach);
-        let env = env_for(tab_session, Some(project_name), SessionKind::Tab);
+        let env = den_env;
         {
             // Only the launch itself is serialized: two concurrent `ghostty +new-tab`
             // calls race and one tab is lost.
@@ -619,6 +626,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .await
                 .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         }
+        self.registry.register_launch(&address, token).await;
         if project.host.is_none() {
             self.journal_append(
                 "session_opened",

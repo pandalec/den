@@ -41,20 +41,6 @@ impl fmt::Display for Token {
     }
 }
 
-pub const TITLE_PREFIX: &str = "den:";
-
-/// The display part is sanitized: it ends up inside an OSC 0 sequence, where
-/// a BEL or ESC from a name would end the sequence and inject terminal escapes.
-pub fn title_for(token: &Token, display: &str) -> String {
-    format!("{TITLE_PREFIX}{token} {}", sanitize(display))
-}
-
-pub fn token_from_title(title: &str) -> Option<Token> {
-    let rest = title.strip_prefix(TITLE_PREFIX)?;
-    let hex = rest.split_whitespace().next()?;
-    Token::from_hex(hex)
-}
-
 pub fn sanitize(display: &str) -> String {
     display
         .chars()
@@ -69,32 +55,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_round_trip() {
-        let t = Token(0xdead_beef);
-        let title = title_for(&t, "my proj");
-        assert_eq!(token_from_title(&title), Some(t));
-    }
-
-    #[test]
-    fn titles_never_carry_control_characters() {
-        let title = title_for(&Token(1), "x\x07\x1b]52;c;cHduZWQ=\x07\u{9b}y");
-        assert!(!title.chars().any(char::is_control), "{title:?}");
-        assert!(title.ends_with("y"));
-    }
-
-    #[test]
     fn token_is_hex_32() {
         assert_eq!(Token::generate().to_string().len(), 32);
-    }
-
-    #[test]
-    fn rejects_lookalikes() {
-        assert_eq!(token_from_title("den:xyz"), None);
-        assert_eq!(token_from_title("nvim: deadbeef"), None);
-        assert_eq!(
-            token_from_title("den:zzz45678901234567890123456789012 x"),
-            None
-        );
     }
 
     #[test]

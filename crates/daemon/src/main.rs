@@ -106,6 +106,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 tracing::warn!("zmx poll failed: {e}");
             }
             daemon_for_poll.reconcile_mounts().await;
+            daemon_for_poll.correlate_launches().await;
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                 _ = stop_polling.wait() => return,

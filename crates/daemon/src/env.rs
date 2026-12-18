@@ -12,11 +12,12 @@ pub fn hostname() -> &'static str {
 
 /// zmx records only these variables, and only when the spawning process
 /// carries this list; without it a new tab has no screen id to join.
-const TRACKED: [&str; 4] = [
+const TRACKED: [&str; 5] = [
     "GHOSTTY_SURFACE_ID",
     "WAYLAND_DISPLAY",
     "DISPLAY",
     "SSH_AUTH_SOCK",
+    "DEN_LAUNCH",
 ];
 
 fn track_env(inherited: Option<&str>) -> String {

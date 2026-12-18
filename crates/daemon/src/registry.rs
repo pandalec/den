@@ -1,4 +1,4 @@
-use crate::token::{Token, token_from_title};
+use crate::token::Token;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -16,6 +16,7 @@ pub struct ScreenInfo {
     pub app_id: Option<String>,
     pub workspace: Option<String>,
     pub focused: bool,
+    pub pid: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,9 +57,7 @@ pub enum FocusDecision {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ReconcileSummary {
-    pub correlated: usize,
     pub lost: usize,
-    pub late_matched: usize,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -218,10 +217,7 @@ impl Registry {
 
     pub fn on_event(&mut self, event: &ScreenEvent) -> Vec<CoreEvent> {
         match event {
-            ScreenEvent::Opened(w) => match self.correlate(w.id, &w.title) {
-                Some(session) => vec![CoreEvent::ScreenOpened { session, id: w.id }],
-                None => Vec::new(),
-            },
+            ScreenEvent::Opened(_) => Vec::new(),
             ScreenEvent::Closed(id) => {
                 let mut out = Vec::new();
                 for e in self.entries.values_mut() {
@@ -244,10 +240,8 @@ impl Registry {
             ScreenEvent::Snapshot(windows) => {
                 let summary = self.reconcile(windows);
                 tracing::info!(
-                    "reconciled against {} screens: {} correlated, {} late, {} lost",
+                    "reconciled against {} screens: {} lost",
                     windows.len(),
-                    summary.correlated,
-                    summary.late_matched,
                     summary.lost
                 );
                 self.focused = windows.iter().find(|w| w.focused).map(|w| w.id);
@@ -256,11 +250,20 @@ impl Registry {
         }
     }
 
-    fn correlate(&mut self, id: ScreenId, title: &str) -> Option<String> {
-        let token = token_from_title(title)?;
+    pub fn bind_launch(&mut self, token: Token, session: &str, id: ScreenId) -> Option<String> {
         if let Some(p) = self.pending.remove(&token)
+            && p.session == session
             && let Some(e) = self.entries.get_mut(&p.session)
             && e.token == token
+        {
+            e.screen = Some(id);
+            return Some(p.session);
+        }
+        if let Some(p) = self.expired.remove(&token)
+            && p.session == session
+            && let Some(e) = self.entries.get_mut(&p.session)
+            && e.token == token
+            && e.screen.is_none()
         {
             e.screen = Some(id);
             return Some(p.session);
@@ -268,12 +271,28 @@ impl Registry {
         if let Some(e) = self
             .entries
             .values_mut()
-            .find(|e| e.token == token && e.screen.is_none())
+            .find(|e| e.token == token && e.session == session && e.screen.is_none())
         {
             e.screen = Some(id);
             return Some(e.session.clone());
         }
         None
+    }
+
+    pub fn unbound_launches(&self) -> Vec<(Token, String)> {
+        let mut wanted: HashMap<Token, String> = HashMap::new();
+        for (token, p) in &self.pending {
+            wanted.insert(*token, p.session.clone());
+        }
+        for (token, p) in &self.expired {
+            wanted.insert(*token, p.session.clone());
+        }
+        for e in self.entries.values() {
+            if e.screen.is_none() {
+                wanted.insert(e.token, e.session.clone());
+            }
+        }
+        wanted.into_iter().collect()
     }
 
     pub fn sweep_expired(&mut self, now: u64) {
@@ -293,34 +312,12 @@ impl Registry {
 
     pub fn reconcile(&mut self, windows: &[ScreenInfo]) -> ReconcileSummary {
         let mut summary = ReconcileSummary::default();
-        let mut by_token: HashMap<Token, ScreenId> = HashMap::new();
-        for w in windows {
-            if let Some(t) = token_from_title(&w.title) {
-                by_token.insert(t, w.id);
-            }
-        }
-        let expired = std::mem::take(&mut self.expired);
-        for (token, p) in expired {
-            if let Some(&id) = by_token.get(&token)
-                && let Some(e) = self.entries.get_mut(&p.session)
-                && e.screen.is_none()
-            {
-                e.screen = Some(id);
-                summary.late_matched += 1;
-            }
-        }
         for e in self.entries.values_mut() {
             if let Some(id) = e.screen
                 && !windows.iter().any(|w| w.id == id)
             {
                 e.screen = None;
                 summary.lost += 1;
-            }
-            if e.screen.is_none()
-                && let Some(&id) = by_token.get(&e.token)
-            {
-                e.screen = Some(id);
-                summary.correlated += 1;
             }
         }
         self.focused = self
@@ -349,52 +346,80 @@ impl Registry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::token::title_for;
 
     const NOW: u64 = 1_000;
 
-    fn launched(registry: &mut Registry, session: &str) -> (Token, String) {
+    fn launched(registry: &mut Registry, session: &str) -> Token {
         let token = Token::generate();
-        let display = "proj";
         registry.register_launch(session, token, NOW);
-        (token, title_for(&token, display))
+        token
     }
 
-    fn screen(id: u64, title: &str) -> ScreenInfo {
+    fn screen(id: u64) -> ScreenInfo {
         ScreenInfo {
             id: ScreenId(id),
-            title: title.to_string(),
+            title: "proj".to_string(),
             app_id: None,
             workspace: None,
             focused: false,
+            pid: None,
         }
     }
 
     #[test]
-    fn correlation_via_opened_with_title() {
+    fn a_window_title_alone_never_binds() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&ScreenEvent::Opened(screen(7, &title)));
+        launched(&mut r, "abcd1234-proj");
+        let events = r.on_event(&ScreenEvent::Opened(screen(7)));
+        assert!(events.is_empty());
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
+        let mut lookalike = screen(8);
+        lookalike.title = "den:00000000000000000000000000000000 fake".to_string();
+        assert!(r.on_event(&ScreenEvent::Opened(lookalike)).is_empty());
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
+    }
+
+    #[test]
+    fn binding_happens_through_the_marker_token() {
+        let mut r = Registry::default();
+        let token = launched(&mut r, "abcd1234-proj");
+        let bound = r.bind_launch(token, "abcd1234-proj", ScreenId(7));
+        assert_eq!(bound.as_deref(), Some("abcd1234-proj"));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(7))
         );
-        assert_eq!(events.len(), 1);
+    }
+
+    #[test]
+    fn bind_rejects_a_token_whose_session_does_not_match() {
+        let mut r = Registry::default();
+        let token = launched(&mut r, "abcd1234-proj");
+        assert_eq!(r.bind_launch(token, "bbbb2222-two", ScreenId(7)), None);
+        assert_eq!(
+            r.focus_decision_for("abcd1234-proj"),
+            FocusDecision::Reattach
+        );
     }
 
     #[test]
     fn a_relaunch_keeps_the_screen_it_already_has() {
         let mut r = Registry::default();
-        let (_, first) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &first)));
-        let (_, second) = launched(&mut r, "abcd1234-proj");
+        let first = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(first, "abcd1234-proj", ScreenId(5));
+        let second = launched(&mut r, "abcd1234-proj");
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(5)),
             "a second launch must not forget the screen that is still open"
         );
-        let events = r.on_event(&ScreenEvent::Opened(screen(6, &second)));
-        assert_eq!(events.len(), 1);
+        r.bind_launch(second, "abcd1234-proj", ScreenId(6));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(6))
@@ -402,42 +427,18 @@ mod tests {
     }
 
     #[test]
-    fn correlation_via_title_changed_inside_grace() {
+    fn binding_after_grace_via_identity_not_deadline() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&ScreenEvent::Opened(screen(9, &title)));
-        assert_eq!(
-            r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusScreen(ScreenId(9))
-        );
-        assert_eq!(events.len(), 1);
-    }
-
-    #[test]
-    fn correlation_after_grace_via_identity_not_deadline() {
-        let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
+        let token = launched(&mut r, "abcd1234-proj");
         r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
         assert_eq!(r.expired.len(), 1);
-        let events = r.on_event(&ScreenEvent::Opened(screen(3, &title)));
-        assert_eq!(events.len(), 1);
+        let bound = r.bind_launch(token, "abcd1234-proj", ScreenId(3));
+        assert_eq!(bound.as_deref(), Some("abcd1234-proj"));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(3))
         );
-    }
-
-    #[test]
-    fn screen_after_grace_without_events_caught_by_snapshot_sweep() {
-        let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
-        let summary = r.reconcile(&[screen(3, &title)]);
-        assert_eq!(summary.late_matched, 1);
-        assert_eq!(
-            r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusScreen(ScreenId(3))
-        );
+        assert_eq!(r.expired.len(), 0, "a bound launch leaves the expired set");
     }
 
     #[test]
@@ -455,15 +456,18 @@ mod tests {
     #[test]
     fn relaunch_supersedes_the_abandoned_token() {
         let mut r = Registry::default();
-        let (_, stale_title) = launched(&mut r, "abcd1234-proj");
-        let (_, fresh_title) = launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&ScreenEvent::Opened(screen(4, &stale_title)));
-        assert!(events.is_empty(), "abandoned launch must not correlate");
+        let stale = launched(&mut r, "abcd1234-proj");
+        let fresh = launched(&mut r, "abcd1234-proj");
+        assert_eq!(
+            r.bind_launch(stale, "abcd1234-proj", ScreenId(4)),
+            None,
+            "abandoned launch must not bind"
+        );
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::Reattach
         );
-        r.on_event(&ScreenEvent::Opened(screen(5, &fresh_title)));
+        r.bind_launch(fresh, "abcd1234-proj", ScreenId(5));
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(5))
@@ -483,10 +487,39 @@ mod tests {
     }
 
     #[test]
+    fn unbound_launches_lists_pending_expired_and_unbound_entries() {
+        let mut r = Registry::default();
+        let expired = launched(&mut r, "bbbb2222-two");
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
+        let pending = launched(&mut r, "aaaa1111-one");
+        let bound = launched(&mut r, "cccc3333-three");
+        r.bind_launch(bound, "cccc3333-three", ScreenId(9));
+        let replayed = launched(&mut r, "dddd4444-four");
+        r.entries.get_mut("dddd4444-four").unwrap().screen = None;
+        r.pending.remove(&replayed);
+        let wanted: std::collections::HashMap<Token, String> =
+            r.unbound_launches().into_iter().collect();
+        assert_eq!(
+            wanted.get(&pending).map(String::as_str),
+            Some("aaaa1111-one")
+        );
+        assert_eq!(
+            wanted.get(&expired).map(String::as_str),
+            Some("bbbb2222-two")
+        );
+        assert_eq!(
+            wanted.get(&replayed).map(String::as_str),
+            Some("dddd4444-four"),
+            "an entry without a screen stays correlatable after a restart"
+        );
+        assert!(!wanted.contains_key(&bound));
+    }
+
+    #[test]
     fn closed_screen_means_reattach_not_loss() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        let token = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(token, "abcd1234-proj", ScreenId(5));
         let events = r.on_event(&ScreenEvent::Closed(ScreenId(5)));
         assert_eq!(
             events,
@@ -501,38 +534,19 @@ mod tests {
     }
 
     #[test]
-    fn title_change_after_correlation_updates_display_only() {
+    fn stream_death_reconcile_keeps_live_bindings_and_marks_lost_ones() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
-        r.on_event(&ScreenEvent::Opened(screen(5, "fish")));
-        assert_eq!(
-            r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::FocusScreen(ScreenId(5))
-        );
-    }
-
-    #[test]
-    fn stream_death_reconcile_recovers_all_mappings() {
-        let mut r = Registry::default();
-        let (_, t1) = launched(&mut r, "aaaa1111-one");
-        let (_, t2) = launched(&mut r, "bbbb2222-two");
-        r.on_event(&ScreenEvent::Opened(screen(1, &t1)));
-        r.on_event(&ScreenEvent::Opened(screen(2, &t2)));
-        let summary = r.reconcile(&[screen(1, &t1), screen(2, &t2)]);
-        assert_eq!(
-            summary,
-            ReconcileSummary {
-                correlated: 0,
-                lost: 0,
-                late_matched: 0
-            }
-        );
+        let t1 = launched(&mut r, "aaaa1111-one");
+        let t2 = launched(&mut r, "bbbb2222-two");
+        r.bind_launch(t1, "aaaa1111-one", ScreenId(1));
+        r.bind_launch(t2, "bbbb2222-two", ScreenId(2));
+        let summary = r.reconcile(&[screen(1), screen(2)]);
+        assert_eq!(summary, ReconcileSummary { lost: 0 });
         assert_eq!(
             r.focus_decision_for("aaaa1111-one"),
             FocusDecision::FocusScreen(ScreenId(1))
         );
-        let summary = r.reconcile(&[screen(2, &t2)]);
+        let summary = r.reconcile(&[screen(2)]);
         assert_eq!(summary.lost, 1);
         assert_eq!(
             r.focus_decision_for("aaaa1111-one"),
@@ -545,27 +559,13 @@ mod tests {
     }
 
     #[test]
-    fn unguessable_title_from_other_screen_is_ignored() {
-        let mut r = Registry::default();
-        launched(&mut r, "abcd1234-proj");
-        let events = r.on_event(&ScreenEvent::Opened(screen(
-            1,
-            "den:00000000000000000000000000000000 fake",
-        )));
-        assert!(events.is_empty());
-        assert_eq!(
-            r.focus_decision_for("abcd1234-proj"),
-            FocusDecision::Reattach
-        );
-    }
-
-    #[test]
     fn snapshot_event_reconciles_and_seeds_focus() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        let mut focused = screen(8, &title);
+        let token = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(token, "abcd1234-proj", ScreenId(8));
+        let mut focused = screen(8);
         focused.focused = true;
-        let events = r.on_event(&ScreenEvent::Snapshot(vec![screen(2, "other"), focused]));
+        let events = r.on_event(&ScreenEvent::Snapshot(vec![screen(2), focused]));
         assert_eq!(
             events,
             vec![CoreEvent::FocusChanged {
@@ -587,8 +587,8 @@ mod tests {
     #[test]
     fn focus_event_tracks_focus() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        let token = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(token, "abcd1234-proj", ScreenId(5));
         r.on_event(&ScreenEvent::FocusChanged {
             id: Some(ScreenId(5)),
         });
@@ -598,12 +598,13 @@ mod tests {
     }
 
     #[test]
-    fn opened_again_after_correlation_keeps_the_mapping() {
+    fn title_changes_after_binding_are_not_state() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
-        let new_title = format!("{title} [build]");
-        r.on_event(&ScreenEvent::Opened(screen(5, &new_title)));
+        let token = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(token, "abcd1234-proj", ScreenId(5));
+        let mut changed = screen(5);
+        changed.title = "fish".to_string();
+        assert!(r.on_event(&ScreenEvent::Opened(changed)).is_empty());
         assert_eq!(
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(5))
@@ -613,8 +614,8 @@ mod tests {
     #[test]
     fn persistence_round_trip_keeps_entries_not_pending() {
         let mut r = Registry::default();
-        let (_, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        let token = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(token, "abcd1234-proj", ScreenId(5));
         let json = serde_json::to_string(&r).unwrap();
         let back: Registry = serde_json::from_str(&json).unwrap();
         assert_eq!(
@@ -683,7 +684,7 @@ mod tests {
         let second = Token::generate();
         let mut captured = Registry::default();
         captured.register_launch("aaaa1111-one", second, 1_000);
-        captured.on_event(&ScreenEvent::Opened(screen(7, &title_for(&second, "den"))));
+        captured.bind_launch(second, "aaaa1111-one", ScreenId(7));
         let entries = vec![
             serde_json::json!({"type": "launch_registered", "session": "aaaa1111-one", "token": first.to_string()}),
             serde_json::json!({"type": "screen_bound", "session": "aaaa1111-one", "screen": 5, "token": first.to_string()}),
@@ -709,8 +710,8 @@ mod tests {
     #[test]
     fn snapshot_entries_round_trip_through_replay() {
         let mut r = Registry::default();
-        let (token, title) = launched(&mut r, "abcd1234-proj");
-        r.on_event(&ScreenEvent::Opened(screen(5, &title)));
+        let token = launched(&mut r, "abcd1234-proj");
+        r.bind_launch(token, "abcd1234-proj", ScreenId(5));
         let snapshot = serde_json::json!({
             "type": "snapshot",
             "entries": r.snapshot_entries(),

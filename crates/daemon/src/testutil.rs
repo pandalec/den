@@ -1457,7 +1457,7 @@ attach-session
       "DEN_WORKSPACE=abcd1234-den",
       "DEN_PROJECT=abcd1234-den",
       "DEN_KIND=tool",
-      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK,DEN_LAUNCH"
     ],
     "labels": [],
     "session": "abcd1234-den:yazi"
@@ -1476,7 +1476,7 @@ ssh-attach-existing
     "env": [
       "DEN_SESSION=ssh-otherhost",
       "DEN_KIND=ssh",
-      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK,DEN_LAUNCH"
     ],
     "labels": [],
     "session": "ssh-otherhost"
@@ -1496,7 +1496,7 @@ ssh-attach-new
     "env": [
       "DEN_SESSION=ssh-freshhost",
       "DEN_KIND=ssh",
-      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
+      "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK,DEN_LAUNCH"
     ],
     "labels": [
       "kind=ssh"

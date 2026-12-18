@@ -80,16 +80,9 @@ async fn focus_on_live_screen_focuses_via_screen_and_verifies() {
     ));
 
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
-    let title = crate::token::title_for(&token, "den");
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(42),
-            title,
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, "abcd1234-den", ScreenId(42))
         .await;
 
     let reply = ask(
@@ -110,16 +103,9 @@ async fn focus_on_live_screen_focuses_via_screen_and_verifies() {
 async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
     let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
-    let title = crate::token::title_for(&token, "den");
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(7),
-            title,
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, "abcd1234-den", ScreenId(7))
         .await;
 
     let reply = ask(
@@ -153,6 +139,7 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
             app_id: None,
             workspace: None,
             focused: true,
+            pid: None,
         }]),
         on_focus: Box::new(|_| {}),
     });
@@ -186,16 +173,9 @@ async fn focus_verification_falls_back_to_compositor_snapshot() {
         ),
     ));
     let token = daemon.registry.launch("abcd1234-den").await.unwrap();
-    let title = crate::token::title_for(&token, "den");
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(7),
-            title,
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, "abcd1234-den", ScreenId(7))
         .await;
 
     let reply = ask(
@@ -225,18 +205,24 @@ async fn focus_with_no_screen_reopens_via_ghostty() {
     assert_eq!(launches.len(), 1);
     assert_eq!(launches[0][0], "ghostty");
     assert_eq!(launches[0][1], "+new-window");
-    assert!(!launches[0].iter().any(|a| a.starts_with("--title")));
-    assert_eq!(launches[0][2], "-e");
-    assert_eq!(launches[0][3], "env");
-    assert!(launches[0][4].starts_with("DEN_TITLE=den:"));
-    assert_eq!(launches[0][5], "DEN_TITLE_CLEAN=den");
+    assert_eq!(launches[0][2], "--title=den");
+    assert!(
+        !launches[0].iter().any(|a| a.starts_with("den:")),
+        "no title carries a token: {launches:?}"
+    );
+    assert_eq!(launches[0][3], "-e");
+    assert_eq!(launches[0][4], "env");
+    let marker = launches[0][5].strip_prefix("DEN_LAUNCH=").unwrap();
+    assert_eq!(marker.len(), 32, "the launch token: {}", launches[0][5]);
+    assert!(marker.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(launches[0][6], "DEN_SESSION=abcd1234-den");
     assert_eq!(launches[0][7], "DEN_WORKSPACE=abcd1234-den");
     assert_eq!(launches[0][8], "DEN_PROJECT=abcd1234-den");
     assert_eq!(launches[0][9], "DEN_KIND=tool");
     assert!(
         launches[0][10].starts_with("ZMX_TRACK_ENV=")
-            && launches[0][10].contains("GHOSTTY_SURFACE_ID"),
+            && launches[0][10].contains("GHOSTTY_SURFACE_ID")
+            && launches[0][10].contains("DEN_LAUNCH"),
         "the tab process must carry the track list: {}",
         launches[0][10]
     );
@@ -355,16 +341,9 @@ async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
         ),
     ));
     let token = daemon.registry.launch(&project).await.unwrap();
-    let title = crate::token::title_for(&token, "proj");
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(42),
-            title,
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, &project, ScreenId(42))
         .await;
 
     let reply = ask(
@@ -488,16 +467,9 @@ async fn focus_attached_tab_presents_its_tab() {
         ),
     ));
     let token = daemon.registry.launch(&project).await.unwrap();
-    let title = crate::token::title_for(&token, "proj");
     daemon
         .registry
-        .screen_event(ScreenEvent::Opened(crate::registry::ScreenInfo {
-            id: ScreenId(42),
-            title,
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }))
+        .bind_launch(token, &project, ScreenId(42))
         .await;
 
     let reply = ask(

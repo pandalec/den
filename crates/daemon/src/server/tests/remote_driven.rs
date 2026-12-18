@@ -262,8 +262,12 @@ async fn client_open_workspace_asks_for_a_screen_when_the_asking_tab_is_unknown(
         .iter()
         .find(|a| a.starts_with("--title="))
         .expect("screen title");
-    assert!(title.starts_with("--title=den:"), "{title}");
+    assert!(!title.starts_with("--title=den:"), "{title}");
     assert!(title.contains("\u{e7b5}  neovim"), "{title}");
+    assert!(
+        launches[0].iter().any(|a| a.starts_with("DEN_LAUNCH=")),
+        "the launch carries the marker: {launches:?}"
+    );
 }
 
 #[tokio::test]

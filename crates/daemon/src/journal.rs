@@ -759,7 +759,7 @@ mod tests {
     use crate::actor::RegistryActor;
     use crate::bus::EventBus;
     use crate::registry::{FocusDecision, Registry, ScreenEvent, ScreenId, ScreenInfo};
-    use crate::token::{Token, title_for};
+    use crate::token::Token;
 
     #[tokio::test]
     async fn append_and_replay_round_trip() {
@@ -1322,15 +1322,7 @@ mod tests {
         let actor = RegistryActor::start(journal.clone(), EventBus::default()).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
         let token_hex = token.to_string();
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(5),
-                title: title_for(&token, "den"),
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(5)).await;
         actor.screen_event(ScreenEvent::Closed(ScreenId(5))).await;
         actor.drop_session("abcd1234-den").await;
         actor.count().await;
@@ -1373,16 +1365,7 @@ mod tests {
         let journal = Journal::start(path.clone()).await.unwrap();
         let actor = RegistryActor::start(journal.clone(), EventBus::default()).await;
         let token = actor.launch("abcd1234-den").await.unwrap();
-        let title = title_for(&token, "den");
-        actor
-            .screen_event(ScreenEvent::Opened(ScreenInfo {
-                id: ScreenId(5),
-                title: title.clone(),
-                app_id: None,
-                workspace: None,
-                focused: false,
-            }))
-            .await;
+        actor.bind_launch(token, "abcd1234-den", ScreenId(5)).await;
         actor.count().await;
         journal.flush().await.unwrap();
         let before = den_protocol::journal::read_journal(&path)
@@ -1393,10 +1376,11 @@ mod tests {
         actor
             .reconcile(vec![ScreenInfo {
                 id: ScreenId(5),
-                title: title.clone(),
+                title: "den".to_string(),
                 app_id: None,
                 workspace: None,
                 focused: false,
+                pid: None,
             }])
             .await;
         actor.count().await;
@@ -1419,12 +1403,23 @@ mod tests {
         actor
             .screen_event(ScreenEvent::Snapshot(vec![ScreenInfo {
                 id: ScreenId(5),
-                title,
+                title: "den".to_string(),
                 app_id: None,
                 workspace: None,
                 focused: false,
+                pid: None,
             }]))
             .await;
+        actor.count().await;
+        journal.flush().await.unwrap();
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(
+            read.entries.len(),
+            before + 1,
+            "a snapshot re-lists the screen but only the marker bind re-binds it"
+        );
+
+        actor.bind_launch(token, "abcd1234-den", ScreenId(5)).await;
         actor.count().await;
         journal.flush().await.unwrap();
         let read = den_protocol::journal::read_journal(&path).unwrap();
@@ -1439,13 +1434,7 @@ mod tests {
         let mut registry = Registry::default();
         let token = Token::generate();
         registry.register_launch("abcd1234-den", token, 1_000);
-        registry.on_event(&ScreenEvent::Opened(ScreenInfo {
-            id: ScreenId(5),
-            title: title_for(&token, "den"),
-            app_id: None,
-            workspace: None,
-            focused: false,
-        }));
+        registry.bind_launch(token, "abcd1234-den", ScreenId(5));
         registry.register_launch("bbbb2222-two", Token::generate(), 1_000);
         std::fs::write(&legacy, serde_json::to_vec_pretty(&registry).unwrap()).unwrap();
         (legacy, token)

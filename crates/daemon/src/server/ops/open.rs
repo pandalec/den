@@ -166,10 +166,6 @@ async fn attach_first_member<S: Sessions + 'static>(
     members: &[ZmxSession],
     argv: Vec<String>,
 ) -> Result<Reply, ApiError> {
-    let display = path
-        .file_name()
-        .map(|d| d.to_string_lossy().to_string())
-        .unwrap_or_else(|| name.to_string());
     let hash = naming::dir_hash(path);
     let identities = daemon.journal_identities().await;
     let first_tool = |first: &ZmxSession| {
@@ -211,24 +207,6 @@ async fn attach_first_member<S: Sessions + 'static>(
         },
     };
     let token = daemon.registry.launch(name).await?;
-    let icon = match members.first() {
-        Some(first) => first_tool(first).or_else(|| naming::program_of(&first.cmd)),
-        None => daemon
-            .config()
-            .workspace
-            .autostart
-            .first()
-            .map(|t| t.name.to_string()),
-    };
-    let tab = match icon {
-        Some(icon) => daemon
-            .config()
-            .tab_title
-            .title_with_icon(&icon, &display)
-            .unwrap_or_else(|| display.clone()),
-        None => display.clone(),
-    };
-    let title = crate::token::title_for(&token, &tab);
     Ok(Reply::ok(SessionAttach {
         session: session.clone(),
         existing: !members.is_empty(),
@@ -238,8 +216,8 @@ async fn attach_first_member<S: Sessions + 'static>(
             dir: Some(dir),
             labels: naming::both_label_spellings_str(&labels),
             argv,
-            env: None,
-            title: Some(title),
+            env: Some(vec![format!("DEN_LAUNCH={token}")]),
+            title: None,
         },
     }))
 }

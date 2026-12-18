@@ -557,7 +557,6 @@ fn send_request(session: &str, text: &[String]) -> Result<Request, String> {
 }
 
 fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
-    use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
     let session = &attach.session;
     if session.is_empty() {
@@ -565,16 +564,8 @@ fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
         return false;
     }
     let dir = attach.dir.as_deref();
-    let title = attach.title.as_deref();
     let labels: Vec<&str> = attach.labels.iter().map(String::as_str).collect();
     let argv = attach.argv.clone();
-    if let Some(title) = title
-        && std::io::stdout().is_terminal()
-    {
-        print!("{}", osc_title(title));
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-    }
     let mut cmd = std::process::Command::new("zmx");
     cmd.arg("attach");
     if !labels.is_empty() {
@@ -711,7 +702,6 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     let surface = std::env::var("GHOSTTY_SURFACE_ID")
         .ok()
         .filter(|s| !s.is_empty());
-    print_clean_title();
     let mut state = Reconnect::default();
     let mut code = std::process::ExitCode::SUCCESS;
     // A bad or missing den.toml only means no color: the tab must still work.
@@ -1660,37 +1650,9 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
             std::thread::sleep(std::time::Duration::from_millis(delay));
         }
     }
-    if let Ok(title) = std::env::var("DEN_TITLE")
-        && !title.is_empty()
-    {
-        use std::io::Write;
-        for _ in 0..5 {
-            print!("{}", osc_title(&title));
-            let _ = std::io::stdout().flush();
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        print_clean_title();
-    }
     let err = std::process::Command::new(&cmd[0]).args(&cmd[1..]).exec();
     eprintln!("den: gate: could not exec {}: {err}", cmd[0]);
     std::process::ExitCode::FAILURE
-}
-
-fn print_clean_title() {
-    use std::io::Write;
-    let Ok(clean) = std::env::var("DEN_TITLE_CLEAN") else {
-        return;
-    };
-    if clean.is_empty() {
-        return;
-    }
-    print!("{}", osc_title(&clean));
-    let _ = std::io::stdout().flush();
-}
-
-fn osc_title(title: &str) -> String {
-    let clean: String = title.chars().filter(|c| !c.is_control()).collect();
-    format!("\x1b]0;{clean}\x07")
 }
 
 fn session_has_client(session: &str) -> bool {
@@ -1945,7 +1907,7 @@ mod tests {
         assert_eq!(super::nested_ssh_error(Some("")), None);
     }
 
-    use super::{event_line, list_line, osc_title, resolve_dir};
+    use super::{event_line, list_line, resolve_dir};
 
     fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
         den_protocol::SessionInfo {
@@ -1976,14 +1938,6 @@ mod tests {
             remote.starts_with("tab      detached  ?    neovim"),
             "{remote}"
         );
-    }
-
-    #[test]
-    fn osc_title_cannot_be_escaped() {
-        let osc = osc_title("den:ab x\x07\x1b]52;c;cHduZWQ=\x07");
-        assert_eq!(osc, "\x1b]0;den:ab x]52;c;cHduZWQ=\x07");
-        assert_eq!(osc.matches('\x07').count(), 1);
-        assert_eq!(osc.matches('\x1b').count(), 1);
     }
 
     #[test]
