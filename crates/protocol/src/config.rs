@@ -110,20 +110,11 @@ pub struct HostConfig {
     pub root: MountRoot,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteConfig {
     pub colors: std::collections::BTreeMap<String, String>,
     pub clipboard: bool,
-}
-
-impl Default for RemoteConfig {
-    fn default() -> Self {
-        Self {
-            colors: std::collections::BTreeMap::new(),
-            clipboard: true,
-        }
-    }
 }
 
 impl Config {
@@ -332,6 +323,11 @@ fn config_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clipboard_bridge_is_opt_in() {
+        assert!(!RemoteConfig::default().clipboard);
+    }
 
     #[test]
     fn autostart_placeholders_never_split_arguments() {

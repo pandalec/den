@@ -373,8 +373,9 @@ Both sides then write what they received to their own clipboard. Rules:
 - Only `image/*` types, only payloads up to 16 MiB, base64 in one line.
 - The same image is not sent back where it came from (each side remembers the
   fingerprint of what it wrote or just sent), so nothing loops.
-- `[remote] clipboard = false` turns both directions off; `clipboard` is then
-  answered with `unsupported` and nothing is read from either clipboard.
+- The bridge is off by default; `[remote] clipboard = true` enables both
+  directions. With it off, `clipboard` is answered with `unsupported` and
+  nothing is read from either clipboard.
 - Both machines need wl-clipboard and a Wayland session. Without one the
   bridge logs why it is not running and does nothing else.
 

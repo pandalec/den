@@ -172,7 +172,7 @@ typos. Run `den config check` after every edit.
 | `[tab_title] mode`                                  | `"tab"`  | `keep`, `tab` or `icon` (the older `tool` is still read)     |
 | `[tab_title.icons]`                                 | empty    | map of tab name to icon text                                |
 | `[remote.colors]` `"user@host" = "#rrggbb"`         | none     | background color of that host's tabs (OSC 11), `#rgb` or `#rrggbb`; the bare host name works too |
-| `[remote] clipboard`                                | `true`   | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
+| `[remote] clipboard`                                | `false`  | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
 | `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened (the older `[[project.autostart]]` is still read) |
 
 `den config reload` applies everything except `[wm] backend`, which the daemon
@@ -489,8 +489,8 @@ Both machines need `wl-clipboard` (`wl-paste`, `wl-copy`) and a Wayland
 session: den reads its own clipboard and writes the image the other side
 sent. Only images cross (text already travels with the terminal's own
 selection), only up to 16 MiB, and the same image is never sent back where it
-came from. Turn it off with `[remote] clipboard = false` in `den.toml`; then
-nothing is read from either clipboard.
+came from. The bridge is off by default; turn it on with `[remote] clipboard =
+true` in `den.toml`. With it off, nothing is read from either clipboard.
 
 Mind what that means: while a tab of a host is open, **every image you copy
 here goes to that host**, and every image copied there lands here. Images

@@ -1,6 +1,12 @@
 use crate::server::*;
 use crate::testutil::*;
 
+fn bridge_config() -> Config {
+    let mut config = Config::default();
+    config.remote.clipboard = true;
+    config
+}
+
 #[tokio::test]
 async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
     let daemon = remote_daemon(vec![]).await;
@@ -19,7 +25,7 @@ async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let (sock, seen) = fake_route("clip-forward").await;
     daemon.clipboard.add_forward(sock);
     let png = image("image/png", b"\x89PNG not really");
@@ -39,7 +45,7 @@ async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_image_copied_here_goes_to_every_screen_that_views_a_session() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let (first, first_seen) = fake_route("clip-view-1").await;
     let (second, second_seen) = fake_route("clip-view-2").await;
     daemon.bind_route("abcd1234-den:vibe", first).await;
@@ -62,7 +68,7 @@ async fn an_image_copied_here_goes_to_every_screen_that_views_a_session() {
 #[tokio::test]
 async fn the_clipboard_watch_feeds_the_bridge() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let (sock, seen) = fake_route("clip-watch").await;
     daemon.clipboard.add_forward(sock);
     Daemon::spawn_clipboard(daemon.clone());
@@ -81,7 +87,7 @@ async fn the_clipboard_watch_feeds_the_bridge() {
 #[tokio::test]
 async fn a_hosts_image_lands_on_this_clipboard() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let data = crate::clipboard::encode_base64(b"\x89PNG host side");
     let reply = daemon
         .handle_client(
@@ -108,7 +114,7 @@ async fn a_hosts_image_lands_on_this_clipboard() {
 #[tokio::test]
 async fn a_clipboard_request_writes_the_image_here() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let reply = ask(
         &daemon,
         Request::Clipboard {
@@ -138,7 +144,7 @@ async fn a_clipboard_request_writes_the_image_here() {
 #[tokio::test]
 async fn the_same_image_copied_again_later_is_written_again() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let request = Request::Clipboard {
         mime: "image/png".to_string(),
         data: crate::clipboard::encode_base64(b"png"),
@@ -158,7 +164,7 @@ async fn an_image_whose_write_failed_is_taken_again() {
     clipboard
         .broken
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let request = Request::Clipboard {
         mime: "image/png".to_string(),
         data: crate::clipboard::encode_base64(b"png"),
@@ -174,7 +180,7 @@ async fn an_image_whose_write_failed_is_taken_again() {
 #[tokio::test]
 async fn the_forward_of_a_closed_tab_is_forgotten() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let (sock, _seen) = fake_route("clip-closed").await;
     daemon.clipboard.add_forward(sock.clone());
     assert_eq!(daemon.clipboard_forwards().len(), 1);
@@ -185,7 +191,7 @@ async fn the_forward_of_a_closed_tab_is_forgotten() {
 #[tokio::test]
 async fn only_carried_images_are_written_to_the_clipboard() {
     let clipboard = Arc::new(FakeClipboard::default());
-    let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
+    let daemon = clipboard_daemon(bridge_config(), clipboard.clone()).await;
     let huge = vec![b'x'; crate::clipboard::MAX_IMAGE_BYTES + 1];
     for (mime, data) in [
         ("text/plain", crate::clipboard::encode_base64(b"hi")),

@@ -336,9 +336,11 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             .await,
         ),
     ));
+    let mut clip_config = Config::default();
+    clip_config.remote.clipboard = true;
     let clip = remote_daemon_with_deps(
         vec![],
-        Config::default(),
+        clip_config,
         Some(Arc::new(FakeClipboard {
             writes: Mutex::new(vec![]),
             feed: Mutex::new(None),

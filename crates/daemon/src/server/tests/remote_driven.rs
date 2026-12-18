@@ -948,6 +948,9 @@ async fn a_route_of_a_tab_still_attached_survives_a_restart() {
 
     let (after, _journal) = remote_journaled_daemon_in(&state, vec![]).await;
     after.socket_dir.set(sockets.clone()).unwrap();
+    let mut config = Config::default();
+    config.remote.clipboard = true;
+    *after.config.write().unwrap() = std::sync::Arc::new(config);
     after.recover_routes().await;
     after.push_clipboard(&image("image/png", b"png")).await;
     crate::testutil::eventually("the image went over the recovered route", || {
