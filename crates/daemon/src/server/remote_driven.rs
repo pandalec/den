@@ -552,8 +552,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             return;
         }
+        let listed_at = std::time::Instant::now();
         match self.host_state.remotes.list(host).await {
-            Ok(sessions) => self.host_poll_ok(host, sessions).await,
+            Ok(sessions) => self.host_poll_ok(host, sessions, listed_at).await,
             Err(e) => tracing::debug!("list {host}: {}", e.message()),
         }
     }

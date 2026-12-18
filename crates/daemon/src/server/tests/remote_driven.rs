@@ -2,6 +2,11 @@ use super::*;
 use crate::server::*;
 use crate::testutil::*;
 
+/// These tests scan the real /proc and two spawn live wrapper processes;
+/// serialized so a foreign wrapper is never adopted mid-test.
+static WRAPPER_SCAN: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 #[tokio::test]
 async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() {
     let daemon = remote_daemon(vec![]).await;
@@ -285,6 +290,7 @@ async fn client_open_workspace_refuses_a_hostile_asking_tab() {
 #[tokio::test]
 async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions() {
     use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     // An unregistered host: nothing happens.
     let r = daemon
@@ -349,6 +355,7 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
 #[tokio::test]
 async fn a_tab_that_is_on_screen_reopens_its_workspace_after_a_dend_restart() {
     use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     // The upgrade restarts dend: the opened set and the tab table are empty
     // while the tabs are still there, and their wrappers do not ask again.
     let daemon = remote_daemon(vec![]).await;
@@ -373,6 +380,7 @@ async fn a_tab_that_is_on_screen_reopens_its_workspace_after_a_dend_restart() {
 #[tokio::test]
 async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
     use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
     let reply = daemon

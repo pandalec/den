@@ -221,8 +221,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         // workspace is idempotent, so what matters is that nothing is left:
         // look again before refusing.
         let _ = self.refresh_local().await;
+        let listed_at = std::time::Instant::now();
         if let Ok(sessions) = self.host_state.remotes.list(host).await {
-            self.host_poll_ok(host, sessions).await;
+            self.host_poll_ok(host, sessions, listed_at).await;
         }
         let (local_left, remote_left) = self.project_sessions(host, project).await;
         if local_left.is_empty() && remote_left.is_empty() {

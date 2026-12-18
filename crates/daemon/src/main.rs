@@ -162,8 +162,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 if !rx.borrow().contains(&host) {
                                     return;
                                 }
+                                let listed_at = std::time::Instant::now();
                                 match daemon.host_state.remotes.list(&host).await {
-                                    Ok(sessions) => daemon.host_poll_ok(&host, sessions).await,
+                                    Ok(sessions) => {
+                                        daemon.host_poll_ok(&host, sessions, listed_at).await
+                                    }
                                     Err(e) => daemon.host_poll_failed(&host, e.message()),
                                 }
                                 tokio::time::sleep(interval).await;

@@ -9,6 +9,7 @@ mod kill;
 mod list;
 mod notify;
 mod open;
+mod reconcile;
 mod remote_driven;
 mod resolve;
 mod restore;

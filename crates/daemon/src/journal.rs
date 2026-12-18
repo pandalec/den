@@ -1,6 +1,7 @@
 use den_protocol::journal::{JournalRead, JournalReadError};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 
 const COALESCE_MILLIS: u64 = 250;
 const QUEUE: usize = 256;
@@ -61,7 +62,12 @@ enum Msg {
         payload: serde_json::Value,
         at: u64,
     },
+    Batch {
+        entries: Vec<(String, serde_json::Value)>,
+        at: u64,
+    },
     Flush(oneshot::Sender<Result<(), JournalWriteFailed>>),
+    QuerySessions(oneshot::Sender<BTreeSet<String>>),
 }
 
 #[derive(Clone)]
@@ -70,6 +76,7 @@ pub struct Journal {
     boot: String,
     path: PathBuf,
     fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    durable: watch::Receiver<u64>,
 }
 
 impl Journal {
@@ -80,6 +87,9 @@ impl Journal {
             Err(source) => return Err(JournalStartError::Read { path, source }),
         };
         let seq = existing.as_ref().map_or(0, |read| read.seq_last);
+        let sessions = existing.as_ref().map_or_else(BTreeSet::new, |read| {
+            crate::server::replay_sessions(&read.entries)
+        });
         let boot = format!("{:016x}", rand::random::<u64>());
         let prepare_path = path.clone();
         let opened = tokio::task::spawn_blocking(move || {
@@ -101,11 +111,13 @@ impl Journal {
             }
         };
         let (tx, rx) = mpsc::channel(QUEUE);
+        let (durable_tx, durable_rx) = watch::channel(seq);
         let journal = Self {
             tx,
             boot,
             path,
             fail_writes: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            durable: durable_rx,
         };
         tokio::spawn(writer_loop(
             file,
@@ -113,6 +125,8 @@ impl Journal {
             seq,
             rx,
             journal.fail_writes.clone(),
+            durable_tx,
+            sessions,
         ));
         Ok(journal)
     }
@@ -169,6 +183,58 @@ impl Journal {
         wait.await
             .map_err(|_| JournalFlushError::Stopped)?
             .map_err(|_| JournalFlushError::WriteFailed)
+    }
+
+    pub fn append_batch(&self, entries: Vec<(&str, serde_json::Value)>) {
+        if entries.is_empty() {
+            return;
+        }
+        let count = entries.len();
+        let msg = Msg::Batch {
+            entries: entries
+                .into_iter()
+                .map(|(kind, payload)| (kind.to_string(), payload))
+                .collect(),
+            at: now_unix_ms(),
+        };
+        match self.tx.try_send(msg) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                tracing::warn!("the journal queue is full; a batch of {count} entries is dropped");
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                tracing::warn!("the journal writer is gone; a batch of {count} entries is dropped");
+            }
+        }
+    }
+
+    pub fn durable_seq(&self) -> u64 {
+        *self.durable.borrow()
+    }
+
+    pub async fn wait_for_seq(&self, seq: u64) -> Result<(), JournalFlushError> {
+        let mut durable = self.durable.clone();
+        loop {
+            let covered = { *durable.borrow_and_update() >= seq };
+            if covered {
+                return Ok(());
+            }
+            durable
+                .changed()
+                .await
+                .map_err(|_| JournalFlushError::Stopped)?;
+        }
+    }
+
+    /// The writer answers this, so everything queued before the query is
+    /// already folded in (FIFO); any other read would race the writer.
+    pub async fn query_sessions(&self) -> Result<BTreeSet<String>, JournalFlushError> {
+        let (reply, wait) = oneshot::channel();
+        self.tx
+            .send(Msg::QuerySessions(reply))
+            .await
+            .map_err(|_| JournalFlushError::Stopped)?;
+        wait.await.map_err(|_| JournalFlushError::Stopped)
     }
 
     #[cfg(test)]
@@ -300,6 +366,8 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     }
     let registry = crate::registry::Registry::replay(&read.entries);
     let routes = crate::server::replay_routes(&read.entries);
+    let sessions = crate::server::replay_sessions(&read.entries);
+    let observations = crate::server::replay_observations(&read.entries);
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
         "type": den_protocol::journal::HEADER_TYPE,
@@ -315,6 +383,8 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "type": SNAPSHOT_TYPE,
         "entries": registry.snapshot_entries(),
         "routes": crate::server::snapshot_routes(&routes),
+        "sessions": crate::server::snapshot_sessions(&sessions),
+        "observations": crate::server::snapshot_observations(&observations),
     });
     out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
     out.push(b'\n');
@@ -339,9 +409,13 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
 }
 
 /// The entry types a snapshot line captures: the registry's own folds plus
-/// the route folds, so compaction drops them once the snapshot is written.
+/// the route, session and observation folds, so compaction drops them once
+/// the snapshot is written.
 fn folds_entry(entry: &serde_json::Value) -> bool {
-    crate::registry::Registry::folds_entry(entry) || crate::server::folds_route_entry(entry)
+    crate::registry::Registry::folds_entry(entry)
+        || crate::server::folds_route_entry(entry)
+        || crate::server::folds_session_entry(entry)
+        || crate::server::folds_observation_entry(entry)
 }
 
 fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
@@ -392,46 +466,93 @@ fn write_header(file: &mut std::fs::File) -> std::io::Result<()> {
     file.sync_all()
 }
 
+enum Absorbed {
+    More,
+    Flush,
+    Closed,
+}
+
+fn absorb(
+    msg: Option<Msg>,
+    seq: &mut u64,
+    boot: &str,
+    pending: &mut Vec<u8>,
+    flushes: &mut Vec<oneshot::Sender<Result<(), JournalWriteFailed>>>,
+    sessions: &mut BTreeSet<String>,
+) -> Absorbed {
+    match msg {
+        Some(Msg::Entry { kind, payload, at }) => {
+            *seq += 1;
+            fold_session(sessions, &kind, &payload);
+            pending.extend_from_slice(&render(*seq, boot, at, &kind, payload));
+            Absorbed::More
+        }
+        Some(Msg::Batch { entries, at }) => {
+            for (kind, payload) in entries {
+                *seq += 1;
+                fold_session(sessions, &kind, &payload);
+                pending.extend_from_slice(&render(*seq, boot, at, &kind, payload));
+            }
+            Absorbed::More
+        }
+        Some(Msg::Flush(reply)) => {
+            flushes.push(reply);
+            Absorbed::Flush
+        }
+        Some(Msg::QuerySessions(reply)) => {
+            let _ = reply.send(sessions.clone());
+            Absorbed::More
+        }
+        None => Absorbed::Closed,
+    }
+}
+
+fn fold_session(sessions: &mut BTreeSet<String>, kind: &str, payload: &serde_json::Value) {
+    let Some(session) = payload["session"].as_str() else {
+        return;
+    };
+    if kind == "session_opened" {
+        sessions.insert(session.to_string());
+    } else if kind == "session_ended" {
+        sessions.remove(session);
+    }
+}
+
 async fn writer_loop(
     mut file: std::fs::File,
     boot: String,
     mut seq: u64,
     mut rx: mpsc::Receiver<Msg>,
     fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    durable: watch::Sender<u64>,
+    mut sessions: BTreeSet<String>,
 ) {
     // A batch stays pending until a write of it succeeded: dropping it after
     // a failed write would lose state the journal is now the truth for.
     let mut pending: Vec<u8> = Vec::new();
     loop {
         let mut flushes: Vec<oneshot::Sender<Result<(), JournalWriteFailed>>> = Vec::new();
-        let mut closed = match rx.recv().await {
-            Some(Msg::Entry { kind, payload, at }) => {
-                seq += 1;
-                pending.extend_from_slice(&render(seq, &boot, at, &kind, payload));
-                false
-            }
-            Some(Msg::Flush(reply)) => {
-                flushes.push(reply);
-                false
-            }
-            None => true,
-        };
+        let mut closed = matches!(
+            absorb(
+                rx.recv().await,
+                &mut seq,
+                &boot,
+                &mut pending,
+                &mut flushes,
+                &mut sessions,
+            ),
+            Absorbed::Closed
+        );
         if !closed && flushes.is_empty() {
             let window = tokio::time::sleep(std::time::Duration::from_millis(COALESCE_MILLIS));
             tokio::pin!(window);
             loop {
                 tokio::select! {
                     () = &mut window => break,
-                    msg = rx.recv() => match msg {
-                        Some(Msg::Entry { kind, payload, at }) => {
-                            seq += 1;
-                            pending.extend_from_slice(&render(seq, &boot, at, &kind, payload));
-                        }
-                        Some(Msg::Flush(reply)) => {
-                            flushes.push(reply);
-                            break;
-                        }
-                        None => {
+                    msg = rx.recv() => match absorb(msg, &mut seq, &boot, &mut pending, &mut flushes, &mut sessions) {
+                        Absorbed::More => {}
+                        Absorbed::Flush => break,
+                        Absorbed::Closed => {
                             closed = true;
                             break;
                         }
@@ -454,7 +575,10 @@ async fn writer_loop(
             })
             .await;
             match written {
-                Ok((returned, _, Ok(()))) => file = returned,
+                Ok((returned, _, Ok(()))) => {
+                    file = returned;
+                    durable.send_replace(seq);
+                }
                 Ok((returned, bytes, Err(e))) => {
                     file = returned;
                     pending = bytes;
@@ -554,6 +678,96 @@ mod tests {
         }
         assert_eq!(read.entries[1]["screen"], 5);
         assert_eq!(read.entries[2]["route"].as_str(), Some("/run/x/one.sock"));
+    }
+
+    #[tokio::test]
+    async fn a_batch_appends_contiguously_and_the_durable_seq_covers_it() {
+        let dir = crate::testutil::unique_dir("journal-batch");
+        let path = dir.join("journal.log");
+        let journal = Journal::start(path.clone()).await.unwrap();
+        let base = journal.durable_seq();
+        journal
+            .wait_for_seq(base)
+            .await
+            .expect("an already durable seq is covered at once");
+        journal.append_batch(vec![
+            (
+                "session_opened",
+                serde_json::json!({ "session": "aaaa1111-den", "origin": "observed" }),
+            ),
+            (
+                "session_opened",
+                serde_json::json!({ "session": "bbbb2222-den", "origin": "observed" }),
+            ),
+            (
+                "session_ended",
+                serde_json::json!({ "session": "aaaa1111-den", "origin": "observed-gone" }),
+            ),
+        ]);
+        journal
+            .wait_for_seq(base + 3)
+            .await
+            .expect("the batch becomes durable");
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(read.entries.len(), 3);
+        for (i, entry) in read.entries.iter().enumerate() {
+            assert_eq!(entry["seq"], base + (i as u64) + 1);
+            assert_eq!(entry["boot"].as_str(), Some(journal.boot()));
+        }
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["session_opened", "session_opened", "session_ended"]
+        );
+        assert_eq!(
+            journal.query_sessions().await.unwrap(),
+            BTreeSet::from(["bbbb2222-den".to_string()]),
+            "the writer folds the batch into the session set in seq order"
+        );
+        journal.append_batch(vec![]);
+        journal.flush().await.unwrap();
+        assert_eq!(
+            den_protocol::journal::read_journal(&path)
+                .unwrap()
+                .entries
+                .len(),
+            3,
+            "an empty batch appends nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_session_set_is_seeded_from_the_replayed_journal() {
+        let dir = crate::testutil::unique_dir("journal-sessions-restart");
+        let path = dir.join("journal.log");
+        let first = Journal::start(path.clone()).await.unwrap();
+        first.append_batch(vec![
+            (
+                "session_opened",
+                serde_json::json!({ "session": "aaaa1111-den", "origin": "observed" }),
+            ),
+            (
+                "session_opened",
+                serde_json::json!({ "session": "bbbb2222-den", "origin": "observed" }),
+            ),
+            (
+                "session_ended",
+                serde_json::json!({ "session": "bbbb2222-den", "origin": "observed-gone" }),
+            ),
+        ]);
+        first.flush().await.unwrap();
+        drop(first);
+
+        let second = Journal::start(path.clone()).await.unwrap();
+        assert_eq!(
+            second.query_sessions().await.unwrap(),
+            BTreeSet::from(["aaaa1111-den".to_string()]),
+            "the replayed journal seeds the expected session set"
+        );
     }
 
     #[tokio::test]
@@ -1097,7 +1311,13 @@ mod tests {
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_dropped\",\"session\":\"bbbb2222-two\",\"route\":\"/run/x/two.sock\"}".to_string());
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"cccc3333-three\",\"route\":\"/run/x/old.sock\"}".to_string());
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"cccc3333-three\",\"route\":\"/run/x/new.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"aaaa1111-one\",\"origin\":\"observed\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"eeee4444-five\",\"origin\":\"observed\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_ended\",\"session\":\"eeee4444-five\",\"origin\":\"observed-gone\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"testhost/ffff6666-six\",\"origin\":\"observed\"}".to_string());
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"screens\",\"diff\":7}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"testhost\",\"reachable\":false,\"error\":\"boom\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"screens\",\"diff\":9}".to_string());
         for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
             push(format!(
                 "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"ddd{i}\",\"screen\":{i}}}"
@@ -1111,19 +1331,29 @@ mod tests {
         let before = den_protocol::journal::read_journal(&path).unwrap();
         let state_before = Registry::replay(&before.entries);
         let routes_before = crate::server::replay_routes(&before.entries);
+        let sessions_before = crate::server::replay_sessions(&before.entries);
+        let observations_before = crate::server::replay_observations(&before.entries);
         assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
         assert_eq!(routes_before.len(), 2);
+        assert_eq!(
+            sessions_before,
+            std::collections::BTreeSet::from([
+                "aaaa1111-one".to_string(),
+                "testhost/ffff6666-six".to_string()
+            ])
+        );
+        assert_eq!(observations_before.len(), 2);
 
         assert!(compact_journal(&path).unwrap());
 
         let raw = std::fs::read_to_string(&path).unwrap();
         assert_eq!(
             raw.lines().count(),
-            3,
-            "header, one snapshot, one preserved observation: got {raw}"
+            2,
+            "header and one snapshot that folds everything: got {raw}"
         );
         let after = den_protocol::journal::read_journal(&path).unwrap();
-        assert_eq!(after.entries.len(), 2);
+        assert_eq!(after.entries.len(), 1);
         assert_eq!(after.entries[0]["type"].as_str(), Some(SNAPSHOT_TYPE));
         assert_eq!(after.entries[0]["seq"], 1);
         assert_eq!(
@@ -1134,14 +1364,33 @@ mod tests {
             }),
             "a dropped route and a superseded binding fold away"
         );
-        assert_eq!(after.entries[1]["type"].as_str(), Some("observation"));
-        assert_eq!(after.entries[1]["seq"], 2);
-        assert_eq!(after.entries[1]["channel"].as_str(), Some("screens"));
-        assert_eq!(after.entries[1]["diff"], 7);
+        assert_eq!(
+            after.entries[0]["sessions"],
+            serde_json::json!(["aaaa1111-one", "testhost/ffff6666-six"]),
+            "the opened set folds, the ended session drops out"
+        );
+        assert_eq!(
+            after.entries[0]["observations"],
+            serde_json::json!({
+                "screens": { "diff": 9 },
+                "testhost": { "reachable": false, "error": "boom" }
+            }),
+            "only the latest observation per channel survives"
+        );
 
         let state_after = Registry::replay(&after.entries);
         let routes_after = crate::server::replay_routes(&after.entries);
         assert_eq!(routes_after, routes_before);
+        assert_eq!(
+            crate::server::replay_sessions(&after.entries),
+            sessions_before,
+            "the compacted journal replays to the same session set"
+        );
+        assert_eq!(
+            crate::server::replay_observations(&after.entries),
+            observations_before,
+            "the compacted journal replays to the same observations"
+        );
         let bindings_of = |r: &Registry| {
             let mut out: Vec<_> = r
                 .entries()
@@ -1161,10 +1410,13 @@ mod tests {
         );
 
         let journal = Journal::start(path.clone()).await.unwrap();
-        journal.append("observation", serde_json::json!({ "after": "compaction" }));
+        journal.append(
+            "observation",
+            serde_json::json!({ "channel": "screens", "after": "compaction" }),
+        );
         journal.flush().await.unwrap();
         let read = den_protocol::journal::read_journal(&path).unwrap();
-        assert_eq!(read.entries.last().unwrap()["seq"], 3);
+        assert_eq!(read.entries.last().unwrap()["seq"], 2);
         assert_eq!(
             Registry::replay(&read.entries).entries().count(),
             state_before.entries().count()
@@ -1173,6 +1425,22 @@ mod tests {
             crate::server::replay_routes(&read.entries),
             routes_before,
             "appending after a compaction keeps the folded routes"
+        );
+        assert_eq!(
+            crate::server::replay_sessions(&read.entries),
+            sessions_before,
+            "appending after a compaction keeps the folded sessions"
+        );
+        let observations_after = crate::server::replay_observations(&read.entries);
+        assert_eq!(
+            observations_after.get("screens"),
+            Some(&serde_json::json!({ "after": "compaction" })),
+            "a new observation supersedes the folded one for its channel"
+        );
+        assert_eq!(
+            observations_after.get("testhost"),
+            observations_before.get("testhost"),
+            "other channels keep their folded observation"
         );
     }
 

@@ -29,6 +29,7 @@ mod host_registry;
 mod mount_leases;
 mod mounts;
 mod ops;
+mod reconcile;
 mod remote_driven;
 mod resolve;
 mod restore_queue;
@@ -41,6 +42,10 @@ mod tab_launcher;
 mod windows;
 
 pub use host_registry::HostRegistry;
+pub(crate) use reconcile::{
+    folds_observation_entry, folds_session_entry, replay_observations, replay_sessions,
+    snapshot_observations, snapshot_sessions,
+};
 pub(crate) use route_book::{folds_route_entry, replay_routes, snapshot_routes};
 pub use socket::serve;
 #[cfg(test)]
@@ -138,6 +143,7 @@ pub struct Daemon<S: Sessions> {
     started: std::time::Instant,
     /// The sessions den knows: local, and one listing per host.
     table: session_table::SessionTable,
+    reconciler: tokio::sync::Mutex<reconcile::Reconciler>,
     pub bus: EventBus,
     pub host_state: HostRegistry,
     pub status: StatusTracker,
@@ -237,6 +243,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             config_path,
             started: std::time::Instant::now(),
             table: session_table::SessionTable::new(table),
+            reconciler: tokio::sync::Mutex::new(reconcile::Reconciler::default()),
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
@@ -487,6 +494,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if changed {
             self.publish_table_diff(None, &old, &table);
         }
+        self.reconcile_observation(None, listed_at, &table).await;
         let tools: Vec<String> = table
             .iter()
             .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab)
@@ -528,11 +536,20 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// A successful poll of `host`.
-    pub async fn host_poll_ok(&self, host: &str, sessions: Vec<ZmxSession>) {
+    pub async fn host_poll_ok(
+        &self,
+        host: &str,
+        sessions: Vec<ZmxSession>,
+        listed_at: std::time::Instant,
+    ) {
         if self.host_state.poll_ok(host) {
             tracing::info!("host {host} is reachable again");
+            self.journal_append(
+                "observation",
+                serde_json::json!({ "channel": host, "reachable": true }),
+            );
         }
-        self.set_host_table(host, sessions).await;
+        self.set_host_table_at(host, sessions, listed_at).await;
     }
 
     /// A failed poll of `host`. The last known table stays: a network
@@ -541,12 +558,28 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub fn host_poll_failed(&self, host: &str, error: &str) {
         if self.host_state.poll_failed(host, error) {
             tracing::warn!("host {host} poll failed: {error}; keeping its last session list");
+            self.journal_append(
+                "observation",
+                serde_json::json!({ "channel": host, "reachable": false, "error": error }),
+            );
         } else {
             tracing::debug!("host {host} still unreachable: {error}");
         }
     }
 
     pub async fn set_host_table(&self, host: &str, sessions: Vec<ZmxSession>) {
+        self.set_host_table_at(host, sessions, std::time::Instant::now())
+            .await;
+    }
+
+    async fn set_host_table_at(
+        &self,
+        host: &str,
+        sessions: Vec<ZmxSession>,
+        listed_at: std::time::Instant,
+    ) {
+        self.reconcile_observation(Some(host), listed_at, &sessions)
+            .await;
         let Some(old) = self.table.replace_host(host, sessions.clone()).await else {
             return;
         };

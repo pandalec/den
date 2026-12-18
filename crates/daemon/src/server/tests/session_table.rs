@@ -5,7 +5,11 @@ use crate::testutil::*;
 async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
     let daemon = remote_daemon(vec![]).await;
     daemon
-        .host_poll_ok("testhost", vec![session("abcd1234-den", 1)])
+        .host_poll_ok(
+            "testhost",
+            vec![session("abcd1234-den", 1)],
+            std::time::Instant::now(),
+        )
         .await;
     daemon.host_poll_failed("testhost", "connection timed out");
     daemon.host_poll_failed("testhost", "connection timed out");
@@ -29,7 +33,9 @@ async fn failed_host_poll_keeps_the_table_and_reports_the_host() {
     assert!(!host.reachable);
     assert!(host.last_ok_unix.is_some());
     assert_eq!(host.error.as_deref(), Some("connection timed out"));
-    daemon.host_poll_ok("testhost", vec![]).await;
+    daemon
+        .host_poll_ok("testhost", vec![], std::time::Instant::now())
+        .await;
     let Reply::Ok(value) = ask(&daemon, Request::DaemonStatus).await else {
         panic!("expected ok");
     };

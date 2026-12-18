@@ -144,7 +144,6 @@ fn kinds(journal: &crate::journal::Journal) -> Vec<String> {
         .collect()
 }
 
-#[ignore]
 #[tokio::test]
 async fn hand_kill_journals_session_ended() {
     let rig = rig().await;
