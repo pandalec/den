@@ -490,9 +490,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         let deadline = std::time::Instant::now() + open_settle_timeout();
         let mut wait = Duration::from_millis(25);
         loop {
-            if self.open_listed_local(name).await {
-                return;
-            }
+            // Refresh first: the table can still hold the session a reopen
+            // just ended, and only a fresh listing tells them apart.
             let _ = tokio::time::timeout(REQUEST_RELIST_WITHIN, self.refresh_local()).await;
             if self.open_listed_local(name).await {
                 return;
@@ -522,12 +521,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         let deadline = std::time::Instant::now() + open_settle_timeout();
         let mut wait = Duration::from_millis(50);
         loop {
-            if self.open_listed_host(host, name).await {
-                return;
-            }
+            // Ask the host, never the table: after a reopen the table still
+            // holds the session the kill leg just ended.
+            let listed_at = std::time::Instant::now();
             if let Ok(sessions) = self.host_state.remotes.list(host).await
                 && sessions.iter().any(|s| crate::naming::is_member(s, name))
             {
+                // Apply only a listing that shows the awaited session: the
+                // answer then reads a fresh table, so a kill right after the
+                // open resolves instead of missing. Anything else (a stale or
+                // scripted listing) is left for the regular poll.
+                self.host_poll_ok(host, sessions, listed_at).await;
                 return;
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -540,16 +544,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             tokio::time::sleep(left.min(wait)).await;
             wait = (wait * 2).min(Duration::from_millis(400));
         }
-    }
-
-    async fn open_listed_host(&self, host: &str, name: &str) -> bool {
-        self.table
-            .with(|table| {
-                table.host_table(host).is_some_and(|sessions| {
-                    sessions.iter().any(|s| crate::naming::is_member(s, name))
-                })
-            })
-            .await
     }
 
     pub async fn refresh_local(&self) -> Result<(), crate::sessions::SessionError> {
