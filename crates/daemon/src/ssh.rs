@@ -507,6 +507,16 @@ pub fn write_zmx_pin(path: &Path, hash: &str) -> std::io::Result<()> {
     std::fs::write(path, format!("{hash}\n"))
 }
 
+fn checksum_for_asset(text: &str, asset: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let hash = fields.next()?;
+        let named = fields.any(|field| field.ends_with(asset));
+        (named && hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| hash.to_ascii_lowercase())
+    })
+}
+
 /// Installs zmx from the upstream release; the checksum is verified before the tarball is unpacked.
 pub fn zmx_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
     let asset = sh_quote(&zmx_asset(version, arch));
@@ -1461,9 +1471,46 @@ impl SshTransport {
         }
     }
 
+    // A pin must come from this machine's own fetch of the release checksums,
+    // never from a host's stdout: a hostile first host could otherwise poison
+    // the pin and refuse every later install.
+    async fn local_checksum_pin(&self, checksum_url: &str, asset: &str) -> Option<String> {
+        for (program, args) in [
+            ("curl", vec!["-fsSL", "--max-time", "30", checksum_url]),
+            ("wget", vec!["-qO-", checksum_url]),
+        ] {
+            let mut argv = vec![program.to_string()];
+            argv.extend(args.iter().map(|arg| arg.to_string()));
+            let Ok(output) = self.runner.run(&argv, None).await else {
+                continue;
+            };
+            if !output.status.success() {
+                continue;
+            }
+            if let Some(pin) = checksum_for_asset(&String::from_utf8_lossy(&output.stdout), asset) {
+                return Some(pin);
+            }
+        }
+        None
+    }
+
     async fn fetch_den(&self, host: &str, version: &str, arch: &str) -> Result<String, String> {
         let pin_path = den_pin_path_in(&self.cache, version, arch);
-        let pin = read_zmx_pin(&pin_path);
+        let pin = match read_zmx_pin(&pin_path) {
+            Some(pin) => Some(pin),
+            None => {
+                let url = format!("{}/checksums.txt", den_release_url(version));
+                let fetched = self
+                    .local_checksum_pin(&url, &den_asset(version, arch))
+                    .await;
+                if let Some(pin) = &fetched
+                    && let Err(e) = write_zmx_pin(&pin_path, pin)
+                {
+                    tracing::warn!("could not record the den checksum: {e}");
+                }
+                fetched
+            }
+        };
         let command = den_fetch_command(version, arch, pin.as_deref());
         let output = self
             .must_succeed(&self.remote(host, &command), None)
@@ -1480,12 +1527,7 @@ impl SshTransport {
                     e.message()
                 ),
             })?;
-        let (sha, remote_version) = parse_den_fetch_output(&stdout_string(&output));
-        if let Some(sha) = &sha
-            && let Err(e) = write_zmx_pin(&pin_path, sha)
-        {
-            tracing::warn!("could not record the den checksum: {e}");
-        }
+        let (_, remote_version) = parse_den_fetch_output(&stdout_string(&output));
         let remote_version = remote_version.unwrap_or_else(|| version.to_string());
         if remote_version != version {
             tracing::warn!("{host} reports den {remote_version} after installing {version}");
@@ -1809,7 +1851,20 @@ impl SshTransport {
 
     async fn fetch_zmx(&self, host: &str, version: &str, arch: &str) -> (ZmxInstall, Vec<String>) {
         let pin_path = zmx_pin_path_in(&self.cache, version, arch);
-        let pin = read_zmx_pin(&pin_path);
+        let pin = match read_zmx_pin(&pin_path) {
+            Some(pin) => Some(pin),
+            None => {
+                let asset = zmx_asset(version, arch);
+                let url = format!("{}/{asset}.sha256", zmx_release_url(version));
+                let fetched = self.local_checksum_pin(&url, &asset).await;
+                if let Some(pin) = &fetched
+                    && let Err(e) = write_zmx_pin(&pin_path, pin)
+                {
+                    tracing::warn!("could not record the zmx checksum: {e}");
+                }
+                fetched
+            }
+        };
         let command = zmx_fetch_command(version, arch, pin.as_deref());
         let output = match self.must_succeed(&self.remote(host, &command), None).await {
             Ok(output) => output,
@@ -1831,13 +1886,8 @@ impl SshTransport {
                 return self.copy_zmx_instead(host, arch, e.message()).await;
             }
         };
-        let (sha, remote_version) = parse_zmx_fetch_output(&stdout_string(&output));
+        let (_, remote_version) = parse_zmx_fetch_output(&stdout_string(&output));
         let mut warnings = Vec::new();
-        if let Some(sha) = &sha
-            && let Err(e) = write_zmx_pin(&pin_path, sha)
-        {
-            warnings.push(format!("could not record the zmx checksum: {e}"));
-        }
         if let Some(remote_version) = &remote_version
             && remote_version != version
         {
@@ -2352,6 +2402,33 @@ mod tests {
             "a wrong pin must be refused"
         );
         assert!(String::from_utf8_lossy(&refused.stderr).contains("checksum mismatch"));
+    }
+
+    #[test]
+    fn the_checksum_parser_reads_release_checksum_files() {
+        let hash = "a".repeat(64);
+        let zmx_sha = format!("{hash}  build/zmx-1.0.2-linux-x86_64.tar.gz\n");
+        assert_eq!(
+            checksum_for_asset(&zmx_sha, "zmx-1.0.2-linux-x86_64.tar.gz"),
+            Some(hash.clone())
+        );
+        let den_sums = format!(
+            "{}  den-0.9.0-linux-x86_64.tar.gz\n{}  den-0.9.0-linux-aarch64.tar.gz\n",
+            hash,
+            "b".repeat(64)
+        );
+        assert_eq!(
+            checksum_for_asset(&den_sums, "den-0.9.0-linux-aarch64.tar.gz"),
+            Some("b".repeat(64))
+        );
+        assert_eq!(
+            checksum_for_asset(&den_sums, "den-9.9.9-linux-x86_64.tar.gz"),
+            None
+        );
+        assert_eq!(
+            checksum_for_asset(&format!("not-a-hash  {hash}\n"), "x"),
+            None
+        );
     }
 
     #[test]
