@@ -42,7 +42,8 @@ def test_sta_02_status_relay(run):
     if not project:
         return
     emitter = "while :; do printf '\\033]7501;state=working;app=relay\\007'; sleep 2; done"
-    remote.shell(f"cd '{directory}' && den tab relay -- sh -c {json.dumps(emitter)}")
+    tabbed = remote.shell(f"cd '{directory}' && den tab relay -- sh -c {json.dumps(emitter)}")
+    run.check("the tab command succeeded on the host", tabbed.code == 0, tabbed.text[:200])
     tool = f"{project}:relay"
     run.check("the tab session is listed here", run.wait_listed(tool, timeout=20), tool)
     run.local.den("attach", f"{run.cfg.remote}/{tool}")

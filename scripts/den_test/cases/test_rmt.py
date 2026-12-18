@@ -223,25 +223,42 @@ def test_rmt_09_ssh_picker(run):
         return
     directory = remote_dir(run, "picker")
     run.host.shell(f"cd '{directory}' && den open .")
-    listing = run.host.den_json("list", "--kind", "workspace", "-j") or []
     pick = ""
-    for row in listing:
-        if row.get("name", "").endswith(f"picker-{run.cfg.stamp}"):
-            pick = row["name"]
-    run.check("the host lists the workspace for the picker", bool(pick), pick or "no row")
-    if not pick:
-        return
-    pid = run.spawn_detached(
-        f'FZF_DEFAULT_OPTS="--filter={pick}" script -qec "den ssh {run.cfg.remote}" /dev/null'
+    display = ""
+    for _ in range(60):
+        for row in run.local.den_list():
+            if row.get("host") == run.cfg.remote and row.get("name", "").endswith(
+                f"picker-{run.cfg.stamp}"
+            ):
+                pick = row["name"]
+                display = row.get("display") or ""
+                break
+        if pick:
+            break
+        time.sleep(0.25)
+    run.check(
+        "this machine's listing offers the host workspace to the picker",
+        bool(pick) and bool(display),
+        f"{pick} {display}",
     )
-    matched = run.local.wait(
+    if not pick or not display:
+        return
+    here = run.local.shell("hostname").out.strip()
+    pid = run.spawn_detached(
+        f'FZF_DEFAULT_OPTS="--filter={display}" script -qec "den ssh {run.cfg.remote}" /dev/null'
+    )
+    named = run.host.wait(
         lambda: any(
-            row.get("name") == pick and row.get("host") == run.cfg.remote
-            for row in run.local.den_list()
+            row.get("name") == pick and row.get("viewed_from") == here
+            for row in (run.host.den_json("list", "-j") or [])
         ),
         timeout=25,
     )
-    run.check("the picker matched it and opened it here", bool(matched), run.detached_output()[:160])
+    run.check(
+        "the picker matched it and attached it through this terminal",
+        bool(named),
+        run.detached_output()[:160],
+    )
     run.stop_detached(pid)
     run.kill_started()
     run.close_screens()
@@ -776,4 +793,87 @@ def test_rmt_16_attach_finds_the_tools_outside_the_ssh_path(run):
         f"pkill -f 'den gat[e].*{session}' 2>/dev/null; true"
     )
     run.local.den("kill", "--force", session)
+    run.close_screens()
+
+
+def test_rmt_17_ssh_reuses_the_current_window(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    local_project = run.open_workspace(run.workspace_dir("reuse"))
+    run.check(
+        "the local workspace is open",
+        bool(local_project) and run.wait_shown(local_project),
+        local_project or "no name",
+    )
+    if not local_project:
+        return
+    surface = ""
+    for _ in range(20):
+        surface = run.local.shell(
+            f"zmx print-env {local_project} GHOSTTY_SURFACE_ID 2>/dev/null"
+        ).out.strip()
+        if surface:
+            break
+        time.sleep(0.25)
+    run.check("the window carries a surface id", bool(surface), surface or "none")
+    if not surface:
+        run.kill_workspace(local_project)
+        return
+    directory = remote_dir(run, "reuse")
+    run.host.shell(f"cd '{directory}' && den open . >/dev/null 2>&1 || true")
+    pick = ""
+    display = ""
+    for _ in range(60):
+        for row in run.local.den_list():
+            if row.get("host") == run.cfg.remote and row.get("name", "").endswith(
+                f"reuse-{run.cfg.stamp}"
+            ):
+                pick = row["name"]
+                display = row.get("display") or ""
+                break
+        if pick:
+            break
+        time.sleep(0.25)
+    run.check(
+        "this machine's listing offers the host workspace to the picker",
+        bool(pick) and bool(display),
+        f"{pick} {display}",
+    )
+    if not pick or not display:
+        run.kill_workspace(local_project)
+        return
+    before = run.local.screen_count()
+    pid = run.spawn_detached(
+        f'GHOSTTY_SURFACE_ID={surface} FZF_DEFAULT_OPTS="--filter={display}" '
+        f'script -qec "den ssh {run.cfg.remote}" /dev/null'
+    )
+    here = run.local.shell("hostname").out.strip()
+    named = run.host.wait(
+        lambda: any(
+            row.get("name") == pick and row.get("viewed_from") == here
+            for row in (run.host.den_json("list", "-j") or [])
+        ),
+        timeout=25,
+    )
+    rows = [
+        (row.get("name"), row.get("viewed_from"), row.get("clients"))
+        for row in (run.host.den_json("list", "-j") or [])
+        if row.get("name") == pick
+    ]
+    run.check(
+        "the picker attached the remote workspace through this terminal",
+        bool(named),
+        f"want viewed_from={here}, rows={rows}, out={run.detached_output()[:120]}",
+    )
+    after = run.local.screen_count()
+    run.check(
+        "den ssh spawned no new window",
+        after == before,
+        f"{before} -> {after}",
+    )
+    run.stop_detached(pid)
+    run.local.den("kill", "--force", f"{run.cfg.remote}/{pick}")
+    run.host.shell(f"den kill --workspace --force '{pick}' >/dev/null 2>&1 || true")
+    run.kill_workspace(local_project)
     run.close_screens()
