@@ -233,8 +233,8 @@ async fn attach_session_refuses_a_session_the_journal_never_expected() {
 #[tokio::test]
 async fn attach_session_refuses_a_journaled_session_zmx_does_not_list() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
-    // The journal expects the session but zmx never lists it: the refresh
-    // reconciles it away and the attach fails with NoSession.
+    // The journal expects the session but zmx never lists it: the launch
+    // stays pending through the bounded wait and the attach fails with NoSession.
     let daemon = daemon_with_fake_table(vec![], vec![]).await;
     daemon.registry.launch(&project).await.unwrap();
     let Reply::Err(error) = ask(

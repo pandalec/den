@@ -645,7 +645,17 @@ def test_rmt_15_label_charset_hostility(run):
         bool(run.local.wait(mounted_row, timeout=15)),
         marker,
     )
-    hostile = run.open_tab("my tool@x", run.workspace_dir("hostile"))
+    root = run.workspace_dir("hostile")
+    project = run.open_workspace(root)
+    run.check(
+        "the scratch workspace is open, listed and shown",
+        bool(project) and run.wait_listed(project) and run.wait_shown(project),
+        project,
+    )
+    run.wait_screen_id(project, timeout=30)
+    if not project:
+        return
+    hostile = run.open_tab("my tool@x", root)
     run.check(
         "a tab whose name carries a space and an @ still opens",
         bool(hostile) and run.wait_listed(hostile, timeout=15),

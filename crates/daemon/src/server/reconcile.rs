@@ -73,6 +73,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         };
         for address in ended_names(host, &expected, listed) {
+            // A launch still inside its screen grace can still bind via the
+            // DEN_LAUNCH marker; ending now would drop it and orphan the window.
+            if self.can_draw() && self.registry.launch_pending(&address).await {
+                continue;
+            }
             self.end_session_locked(&address, "observed-gone", Some(&expected))
                 .await;
         }

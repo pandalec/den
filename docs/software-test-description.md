@@ -653,11 +653,14 @@ NOSUCHVAR`.
   the input carries - an `@`-host mount or a tab name with a space and an `@`.
 - Procedure:
   1. `den open --mode mount <user>@<host>:$HOME/<dir>` (the RMT-05 shape)
-  2. open a tab whose name carries a space and an `@`
-  3. `zmx get <session>` for every session the case created
-- Expected: the mount opens and lists; the hostile tab still opens (the #18
-  class cannot recur); every label value of every created session matches
-  `^[A-Za-z0-9._-]+$` - no user text, no `@`, no spaces.
+  2. `den open <scratch dir>` and wait for the workspace to be drawn
+  3. `den tab "my tool@x" <scratch dir>` - a tab whose name carries a space
+     and an `@`
+  4. `zmx get <session>` for every session the case created
+- Expected: the mount opens and lists; the scratch workspace is drawn; the
+  hostile tab still opens into it (the #18 class cannot recur); every label
+  value of every created session matches `^[A-Za-z0-9._-]+$` - no user text,
+  no `@`, no spaces.
 - Pass: the charset holds on every label of every created session.
 - Automated: `RMT-15` in `scripts/den_test/cases/test_rmt.py`, run with
   `--remote USER@HOST`. The Rust-level proofs are the charset assertions in

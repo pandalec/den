@@ -983,6 +983,36 @@ fn stderr_string(output: &std::process::Output) -> String {
     String::from_utf8_lossy(&output.stderr).trim().to_string()
 }
 
+fn facts_script(terminfo: Option<&str>) -> String {
+    let terminfo_line = match terminfo {
+        Some(name) => format!(
+            "if infocmp {} >/dev/null 2>&1; then echo terminfo 1; else echo terminfo 0; fi\n",
+            sh_quote(name)
+        ),
+        None => String::new(),
+    };
+    // Safety trap: the raw string must close with ""# - a lone "# eats the shell quote.
+    format!(
+        r#"echo "arch $(uname -m)"
+echo "linger $(loginctl show-user "$USER" --property=Linger 2>/dev/null | cut -d= -f2)"
+echo "den_version $({den} --version 2>&1 | head -1)"
+echo "dend_version $({dend} --version 2>&1 | head -1)"
+echo "zmx_version $({zmx} version 2>&1 | head -1)"
+if [ -x {den} ]; then echo "den_present 1"; else echo "den_present 0"; fi
+if [ -x {dend} ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
+if [ -x {zmx} ] || command -v zmx >/dev/null 2>&1; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
+if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
+echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
+echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/null | head -1)"
+{terminfo_line}echo "host_manifest_begin"
+cat "$HOME/.local/state/den/host-add" 2>/dev/null
+echo "host_manifest_end""#,
+        den = "$(command -v den || echo \"$HOME/.local/bin/den\")",
+        dend = "$(command -v dend || echo \"$HOME/.local/bin/dend\")",
+        zmx = "$(command -v zmx || echo \"$HOME/.local/bin/zmx\")",
+    )
+}
+
 #[derive(Clone)]
 pub struct SshTransport {
     runner: Arc<dyn CommandRunner>,
@@ -1504,32 +1534,7 @@ impl SshTransport {
         host: &str,
         terminfo: Option<&str>,
     ) -> Result<HostFacts, RemoteError> {
-        let terminfo_line = match terminfo {
-            Some(name) => format!(
-                "if infocmp {} >/dev/null 2>&1; then echo terminfo 1; else echo terminfo 0; fi\n",
-                sh_quote(name)
-            ),
-            None => String::new(),
-        };
-        let script = format!(
-            r#"echo "arch $(uname -m)"
-echo "linger $(loginctl show-user "$USER" --property=Linger 2>/dev/null | cut -d= -f2)"
-echo "den_version $({den} --version 2>&1 | head -1)"
-echo "dend_version $({dend} --version 2>&1 | head -1)"
-echo "zmx_version $({zmx} version 2>&1 | head -1)"
-if [ -x {den} ]; then echo "den_present 1"; else echo "den_present 0"; fi
-if [ -x {dend} ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
-if [ -x {zmx} ] || command -v zmx >/dev/null 2>&1; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
-if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
-echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
-echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/null | head -1)"
-{terminfo_line}echo "host_manifest_begin"
-cat "$HOME/.local/state/den/host-add" 2>/dev/null
-echo "host_manifest_end"#,
-            den = "$(command -v den || echo \"$HOME/.local/bin/den\")",
-            dend = "$(command -v dend || echo \"$HOME/.local/bin/dend\")",
-            zmx = "$(command -v zmx || echo \"$HOME/.local/bin/zmx\")",
-        );
+        let script = facts_script(terminfo);
         let output = self
             .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
             .await
@@ -2563,6 +2568,26 @@ mod tests {
             facts.manifest.is_none(),
             "an answer without the markers observes nothing"
         );
+    }
+
+    #[test]
+    fn the_facts_probe_script_passes_sh_syntax_check() {
+        let dir = crate::testutil::unique_dir("facts-sh-n");
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, terminfo) in [None, Some("xterm-ghostty")].into_iter().enumerate() {
+            let file = dir.join(format!("probe-{i}.sh"));
+            std::fs::write(&file, facts_script(terminfo)).unwrap();
+            let out = std::process::Command::new("sh")
+                .arg("-n")
+                .arg(&file)
+                .output()
+                .expect("sh must exist to syntax-check the facts probe");
+            assert!(
+                out.status.success(),
+                "sh -n rejected the facts probe (terminfo={terminfo:?}): {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     #[tokio::test]

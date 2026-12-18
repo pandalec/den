@@ -499,7 +499,7 @@ async fn a_restart_replays_a_den_launched_session_as_expected() {
 }
 
 #[tokio::test]
-async fn a_den_launched_session_killed_within_one_poll_is_ended() {
+async fn a_den_launched_session_survives_a_poll_before_zmx_lists_it() {
     let dir = crate::testutil::unique_dir("cascade-launch-gap");
     std::fs::create_dir_all(&dir).unwrap();
     let journal = crate::journal::Journal::start(dir.join("journal.log"))
@@ -507,7 +507,7 @@ async fn a_den_launched_session_killed_within_one_poll_is_ended() {
         .unwrap();
     let screen = close_log();
     let daemon = build(&dir, journal.clone(), screen.clone(), vec![]).await;
-    daemon.registry.launch(SESSION).await.unwrap();
+    let token = daemon.registry.launch(SESSION).await.unwrap();
     daemon.set_table(vec![]).await;
     journal.flush().await.unwrap();
     let all = entries(&journal);
@@ -521,10 +521,105 @@ async fn a_den_launched_session_killed_within_one_poll_is_ended() {
         kinds(&journal)
     );
     assert!(
-        all.iter().any(|e| {
+        !all.iter().any(|e| {
             e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
         }),
-        "the next poll ends the session the launch registered, with no listing in between: {:?}",
+        "the poll before zmx lists the session must not end it while its launch is in flight: {:?}",
+        kinds(&journal)
+    );
+    assert_eq!(
+        daemon.registry.count().await,
+        1,
+        "the launch entry survives the poll"
+    );
+    daemon
+        .registry
+        .bind_launch(token, SESSION, ScreenId(5))
+        .await;
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(5)),
+        "the correlator can still bind the launch after the poll"
+    );
+    daemon.set_table(vec![tab_session(SESSION)]).await;
+    journal.flush().await.unwrap();
+    assert!(
+        !entries(&journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        }),
+        "once zmx lists the session nothing ends it: {:?}",
+        kinds(&journal)
+    );
+}
+
+#[tokio::test]
+async fn a_hand_killed_drawn_session_is_ended_on_the_next_poll() {
+    let dir = crate::testutil::unique_dir("cascade-hand-kill");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION)],
+    )
+    .await;
+    let token = daemon.registry.launch(SESSION).await.unwrap();
+    daemon
+        .registry
+        .bind_launch(token, SESSION, ScreenId(5))
+        .await;
+    daemon.refresh_local().await.unwrap();
+    *daemon.sessions.gone_after_kill.lock().unwrap() = true;
+    daemon.refresh_local().await.unwrap();
+    journal.flush().await.unwrap();
+    assert!(
+        entries(&journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        }),
+        "the hand-killed drawn session is ended on the next poll; its launch is no longer pending: {:?}",
+        kinds(&journal)
+    );
+    assert_eq!(
+        screen.closes.lock().unwrap().as_slice(),
+        &[ScreenId(5)],
+        "the cascade still closes the orphaned screen"
+    );
+}
+
+#[tokio::test]
+async fn a_session_whose_launch_expired_without_binding_is_ended() {
+    let dir = crate::testutil::unique_dir("cascade-launch-expired");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(&dir, journal.clone(), screen.clone(), vec![]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+    daemon.set_table(vec![]).await;
+    journal.flush().await.unwrap();
+    assert!(
+        !entries(&journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        }),
+        "the launch is still in flight, so the poll does not end the session: {:?}",
+        kinds(&journal)
+    );
+    daemon
+        .registry
+        .sweep_at(crate::journal::now_unix_ms() + crate::registry::GRACE_SCREEN_MS + 1)
+        .await;
+    daemon.set_table(vec![]).await;
+    journal.flush().await.unwrap();
+    assert!(
+        entries(&journal).iter().any(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        }),
+        "once the launch grace passed without a binding, the next poll ends the session: {:?}",
         kinds(&journal)
     );
 }

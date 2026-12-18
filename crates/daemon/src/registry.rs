@@ -310,6 +310,12 @@ impl Registry {
         }
     }
 
+    pub fn launch_pending(&self, session: &str, now: u64) -> bool {
+        self.pending
+            .values()
+            .any(|p| p.session == session && p.expires_at_ms >= now)
+    }
+
     pub fn reconcile(&mut self, windows: &[ScreenInfo]) -> ReconcileSummary {
         let mut summary = ReconcileSummary::default();
         for e in self.entries.values_mut() {
@@ -484,6 +490,26 @@ mod tests {
         assert_eq!(r.expired.len(), 0);
         r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
         assert_eq!(r.expired.len(), 1);
+    }
+
+    #[test]
+    fn launch_pending_holds_only_inside_the_grace() {
+        let mut r = Registry::default();
+        let token = launched(&mut r, "abcd1234-proj");
+        assert!(r.launch_pending("abcd1234-proj", NOW));
+        assert!(!r.launch_pending("bbbb2222-two", NOW));
+        assert!(
+            r.launch_pending("abcd1234-proj", NOW + GRACE_SCREEN_MS),
+            "the grace boundary still holds, like the sweep"
+        );
+        assert!(!r.launch_pending("abcd1234-proj", NOW + GRACE_SCREEN_MS + 1));
+        r.sweep_expired(NOW + GRACE_SCREEN_MS + 1);
+        assert!(!r.launch_pending("abcd1234-proj", NOW));
+        assert!(
+            r.bind_launch(token, "abcd1234-proj", ScreenId(3)).is_some(),
+            "an expired launch can still bind while its entry lives"
+        );
+        assert!(!r.launch_pending("abcd1234-proj", NOW));
     }
 
     #[test]

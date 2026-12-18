@@ -38,9 +38,17 @@ pub enum RegistryCmd {
     AliveAll {
         reply: oneshot::Sender<std::collections::HashMap<String, bool>>,
     },
+    LaunchPending {
+        session: String,
+        reply: oneshot::Sender<bool>,
+    },
     #[cfg(test)]
     Count {
         reply: oneshot::Sender<usize>,
+    },
+    #[cfg(test)]
+    SweepAt {
+        now: u64,
     },
     Stats {
         reply: oneshot::Sender<RegistryStats>,
@@ -179,9 +187,16 @@ impl RegistryActor {
                                 .collect(),
                         );
                     }
+                    Some(RegistryCmd::LaunchPending { session, reply }) => {
+                        let _ = reply.send(registry.launch_pending(&session, now_unix_ms()));
+                    }
                     #[cfg(test)]
                     Some(RegistryCmd::Count { reply }) => {
                         let _ = reply.send(registry.entries().count());
+                    }
+                    #[cfg(test)]
+                    Some(RegistryCmd::SweepAt { now }) => {
+                        registry.sweep_expired(now);
                     }
                     Some(RegistryCmd::Stats { reply }) => {
                         let _ = reply.send(RegistryStats {
@@ -287,6 +302,13 @@ impl RegistryActor {
         }
     }
 
+    #[cfg(test)]
+    pub async fn sweep_at(&self, now: u64) {
+        if self.cmd.send(RegistryCmd::SweepAt { now }).await.is_err() {
+            self.report_stopped("a sweep");
+        }
+    }
+
     pub async fn focus_query(&self, session: &str) -> Result<FocusDecision, RegistryStopped> {
         query(&self.cmd, |reply| RegistryCmd::FocusQuery {
             session: session.to_string(),
@@ -309,6 +331,15 @@ impl RegistryActor {
         query(&self.cmd, |reply| RegistryCmd::AliveAll { reply })
             .await
             .unwrap_or_default()
+    }
+
+    pub async fn launch_pending(&self, session: &str) -> bool {
+        query(&self.cmd, |reply| RegistryCmd::LaunchPending {
+            session: session.to_string(),
+            reply,
+        })
+        .await
+        .unwrap_or(false)
     }
 
     #[cfg(test)]
