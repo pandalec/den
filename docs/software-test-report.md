@@ -10,8 +10,9 @@ Build under test: commit `bfbe01d`, working tree binaries `target/release/den`
 `target/release/dend` (sha256 3e71468044c855ab44d6d0a2b83d1e6c554f0ce7561c582bd665e462a530ff80),
 version 0.9.0, installed as `/usr/bin/den` and `/usr/bin/dend` on den-a and den-b with
 the daemon restarted after the install. No package was used. The commits after it
-(`475918a` and the report you are reading) change the harness and docs only; the
-sha256 of both release binaries is identical to the build under test.
+(`475918a`, the report you are reading, and the two release-workflow fixes `8786c98`
+and `b532e8d` that the tag `v0.9.0` points at) change the harness, docs and CI only;
+the sha256 of both release binaries is identical to the build under test.
 Harness: `scripts/den_test/run.py` (Python), run inside den-a's niri session through
 `scripts/vm-den-test.sh exec a`.
 Reviewer: run driven by Mistral Vibe at the maintainer's request.
@@ -92,6 +93,20 @@ agree, attach_session re-fetches on a Project-target miss) with the follow-ups
 `31c7736` and `f3bd61d` (window_alive binding, RMT-15, WIN-06, the host status probe
 of #50). This gate is the verification: the remote and restart passes run the routed
 open cases end to end and are green.
+
+### The first v0.9.0 release runs failed in the workflow, not in the build
+
+The first tag run failed after the assets were published: the attestation step added
+in `ab5d304` cannot work on a user-owned private repository (GitHub refuses
+attestations there), and it skipped the arch job behind it. The second run got past
+that (the step is now gated on the repository being public, `8786c98`) and failed in
+the arch job: `ab5d304` had also moved the arch repo token from the clone URL into an
+`Authorization: Bearer` extraheader, and github.com's git over HTTPS does not accept
+bearer tokens, so the clone got a 401 (reproduced locally: bearer fails with "could
+not read Username", basic with x-access-token succeeds). Status: fixed in `b532e8d`
+(basic auth extraheader, token still out of the clone URL); the third run is green on
+every job, checks, both builds, the GitHub release and the arch packages, and
+pandalec/arch-repo carries the `den v0.9.0` packages.
 
 ## Known deviations
 
