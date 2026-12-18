@@ -85,6 +85,7 @@ jobs:
           gh release upload "$TAG" dist/*
           gh api --method PATCH "/repos/{owner}/{repo}/releases/$release_id" -F draft=false
       - name: Attest release assets
+        if: ${{ github.event.repository.private == false }}
         uses: actions/attest-build-provenance@96b4a1ef7235a096b17240c259729fdd70c83d45
         with:
           subject-path: dist/**
