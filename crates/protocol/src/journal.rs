@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const JOURNAL_VERSION: u64 = 1;
@@ -127,6 +128,38 @@ fn parse_entry(line: &[u8]) -> Result<Value, String> {
         return Err("the entry carries no type".to_string());
     }
     Ok(value)
+}
+
+pub fn fold_observations(entries: &[Value]) -> BTreeMap<String, Value> {
+    let mut observations = BTreeMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("observation") => {
+                let Some(channel) = entry["channel"].as_str() else {
+                    continue;
+                };
+                observations.insert(channel.to_string(), observation_payload(entry));
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["observations"].as_object() {
+                    observations = carried
+                        .iter()
+                        .map(|(channel, payload)| (channel.clone(), payload.clone()))
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    observations
+}
+
+fn observation_payload(entry: &Value) -> Value {
+    let mut map = entry.as_object().cloned().unwrap_or_default();
+    for key in ["seq", "boot", "at", "type", "channel"] {
+        map.remove(key);
+    }
+    Value::Object(map)
 }
 
 #[cfg(test)]
@@ -261,5 +294,43 @@ mod tests {
             read_journal(&path),
             Err(JournalReadError::BadHeader(_))
         ));
+    }
+
+    #[test]
+    fn observations_fold_to_the_latest_per_channel() {
+        let entries = vec![
+            serde_json::json!({"type": "observation", "channel": "testhost", "reachable": false, "error": "boom", "seq": 1, "boot": "aa", "at": 1}),
+            serde_json::json!({"type": "observation", "channel": "testhost", "reachable": true, "seq": 2, "boot": "aa", "at": 2}),
+            serde_json::json!({"type": "observation", "channel": "other", "reachable": false, "seq": 3, "boot": "aa", "at": 3}),
+            serde_json::json!({"type": "session_opened", "session": "x", "seq": 4, "boot": "aa", "at": 4}),
+        ];
+        let folded = fold_observations(&entries);
+        assert_eq!(
+            folded,
+            BTreeMap::from([
+                ("other".to_string(), serde_json::json!({"reachable": false})),
+                (
+                    "testhost".to_string(),
+                    serde_json::json!({"reachable": true})
+                ),
+            ])
+        );
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "observations": { "carried": { "reachable": true } }
+        });
+        let mut compacted = vec![snapshot];
+        compacted.push(entries[2].clone());
+        let folded = fold_observations(&compacted);
+        assert_eq!(
+            folded.get("carried"),
+            Some(&serde_json::json!({"reachable": true})),
+            "the snapshot carries its channels"
+        );
+        assert_eq!(
+            folded.get("other"),
+            Some(&serde_json::json!({"reachable": false})),
+            "a later observation supersedes the snapshot's"
+        );
     }
 }

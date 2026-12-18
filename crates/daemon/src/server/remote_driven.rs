@@ -93,12 +93,74 @@ pub(super) struct LocalTabScreen {
 
 /// What the next `attach-session` of a name starts: the host's own answer
 /// to a routed `den tab` / `den open`, so only the name crosses the route.
-pub(super) struct NextAttach {
-    dir: Option<PathBuf>,
-    argv: Vec<String>,
-    labels: Vec<String>,
-    env: Vec<(String, String)>,
-    pub(super) at: std::time::Instant,
+/// `expires_at` is wall-clock ms, not an Instant: a pending attach must
+/// outlive a restart of this dend for the rest of its TTL.
+pub(crate) struct NextAttach {
+    pub(crate) dir: Option<PathBuf>,
+    pub(crate) argv: Vec<String>,
+    pub(crate) labels: Vec<String>,
+    pub(crate) env: Vec<(String, String)>,
+    pub(crate) expires_at: u64,
+}
+
+impl NextAttach {
+    pub(super) fn new(
+        dir: Option<PathBuf>,
+        argv: Vec<String>,
+        labels: Vec<String>,
+        env: Vec<(String, String)>,
+    ) -> Self {
+        Self {
+            dir,
+            argv,
+            labels,
+            env,
+            expires_at: crate::journal::now_unix_ms() + PENDING_TTL.as_millis() as u64,
+        }
+    }
+
+    pub(super) fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "dir": self.dir.as_ref().map(|d| d.display().to_string()),
+            "argv": self.argv,
+            "labels": self.labels,
+            "env": self.env.iter().map(|(k, v)| [k, v]).collect::<Vec<_>>(),
+            "expires_at": self.expires_at,
+        })
+    }
+
+    pub(super) fn from_json(entry: &serde_json::Value) -> Option<Self> {
+        let dir = match &entry["dir"] {
+            serde_json::Value::String(dir) => Some(PathBuf::from(dir)),
+            serde_json::Value::Null => None,
+            _ => return None,
+        };
+        let strings = |key: &str| -> Option<Vec<String>> {
+            entry[key]
+                .as_array()?
+                .iter()
+                .map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
+        let env = entry["env"]
+            .as_array()?
+            .iter()
+            .map(|pair| {
+                let pair = pair.as_array()?;
+                Some((
+                    pair.first()?.as_str()?.to_string(),
+                    pair.get(1)?.as_str()?.to_string(),
+                ))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            dir,
+            argv: strings("argv")?,
+            labels: strings("labels")?,
+            env,
+            expires_at: entry["expires_at"].as_u64()?,
+        })
+    }
 }
 
 /// Why a routed action could not be drawn on the client screen.
@@ -1919,17 +1981,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 );
                 self.add_pending(
                     &session,
-                    NextAttach {
-                        dir: Some(path),
-                        argv: command,
-                        labels: vec![
+                    NextAttach::new(
+                        Some(path),
+                        command,
+                        vec![
                             "kind=tool".to_string(),
                             format!("tool={}", naming::slug(&name)),
                             format!("project={}", naming::slug(&project)),
                         ],
-                        env: vars,
-                        at: std::time::Instant::now(),
-                    },
+                        vars,
+                    ),
                 );
             }
             self.send_route(
@@ -2056,13 +2117,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             };
             self.add_pending(
                 &session,
-                NextAttach {
-                    dir: Some(path.to_path_buf()),
+                NextAttach::new(
+                    Some(path.to_path_buf()),
                     argv,
                     labels,
-                    env: env_for(&session, Some(project), kind),
-                    at: std::time::Instant::now(),
-                },
+                    env_for(&session, Some(project), kind),
+                ),
             );
             names.push(session);
         }

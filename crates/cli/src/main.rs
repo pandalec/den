@@ -1384,9 +1384,10 @@ fn run_doctor(json: bool) -> std::process::ExitCode {
                 false,
             ),
         };
+        let observations = den_protocol::journal::fold_observations(&entries);
         let dump = serde_json::json!({
             "journal": entries,
-            "observations": [],
+            "observations": observations,
             "path": path.display().to_string(),
             "seq_last": seq_last,
             "version": version,

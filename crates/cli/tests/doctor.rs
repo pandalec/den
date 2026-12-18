@@ -53,7 +53,7 @@ fn a_missing_journal_is_reported_gracefully() {
     assert_eq!(dump["journal"], serde_json::json!([]));
     assert_eq!(dump["seq_last"], 0);
     assert_eq!(dump["present"], false);
-    assert_eq!(dump["observations"], serde_json::json!([]));
+    assert_eq!(dump["observations"], serde_json::json!({}));
     let _ = std::fs::remove_dir_all(&state);
 }
 
@@ -158,5 +158,37 @@ fn an_unknown_journal_version_exits_nonzero() {
     let (_, stderr, code) = run(&state, &["doctor"]);
     assert_ne!(code, 0);
     assert!(stderr.contains("version"), "got {stderr}");
+    let _ = std::fs::remove_dir_all(&state);
+}
+
+#[test]
+fn observations_are_folded_from_the_journal() {
+    let state = state_home("observations");
+    let observation = |seq: u64, channel: &str, extra: &str| {
+        format!(
+            "{{\"seq\":{seq},\"boot\":\"abc123\",\"at\":1700000000000,\"type\":\"observation\",\"channel\":\"{channel}\"{extra}}}\n"
+        )
+    };
+    std::fs::write(
+        journal_file(&state),
+        format!(
+            "{HEADER}{}{}{}",
+            observation(1, "testhost", ",\"reachable\":false,\"error\":\"boom\""),
+            observation(2, "testhost", ",\"reachable\":true"),
+            observation(3, "screens", ",\"diff\":7")
+        ),
+    )
+    .unwrap();
+    let (stdout, _, code) = run(&state, &["doctor", "--json"]);
+    assert_eq!(code, 0, "got {stdout}");
+    let dump: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        dump["observations"],
+        serde_json::json!({
+            "screens": { "diff": 7 },
+            "testhost": { "reachable": true }
+        }),
+        "the latest observation per channel, read locally from the journal"
+    );
     let _ = std::fs::remove_dir_all(&state);
 }

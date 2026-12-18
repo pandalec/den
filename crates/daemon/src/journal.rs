@@ -404,6 +404,9 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     let observations = crate::server::replay_observations(&read.entries);
     let pending_closes = crate::server::replay_pending_closes(&read.entries);
     let spawned = crate::server::replay_spawned(&read.entries);
+    let claims = crate::server::replay_claims(&read.entries);
+    let pending = crate::server::replay_pending(&read.entries, now_unix_ms());
+    let restoring = crate::server::replay_restoring(&read.entries);
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
         "type": den_protocol::journal::HEADER_TYPE,
@@ -423,6 +426,9 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "observations": crate::server::snapshot_observations(&observations),
         "closes": crate::server::snapshot_pending_closes(&pending_closes),
         "spawned": crate::server::snapshot_spawned(&spawned),
+        "claims": crate::server::snapshot_claims(&claims),
+        "pending": crate::server::snapshot_pending(&pending),
+        "restoring": crate::server::snapshot_restoring(&restoring),
     });
     out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
     out.push(b'\n');
@@ -447,14 +453,17 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
 }
 
 /// The entry types a snapshot line captures: the registry's own folds plus
-/// the route, session, observation and spawn folds, so compaction drops them
-/// once the snapshot is written.
+/// the route, session, observation, spawn, claim, pending-attach and
+/// restore folds, so compaction drops them once the snapshot is written.
 fn folds_entry(entry: &serde_json::Value) -> bool {
     crate::registry::Registry::folds_entry(entry)
         || crate::server::folds_route_entry(entry)
         || crate::server::folds_session_entry(entry)
         || crate::server::folds_observation_entry(entry)
         || crate::server::folds_spawn_entry(entry)
+        || crate::server::folds_claim_entry(entry)
+        || crate::server::folds_pending_entry(entry)
+        || crate::server::folds_restore_entry(entry)
 }
 
 fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
@@ -852,6 +861,88 @@ mod tests {
                 .filter(|e| e["type"].as_str() == Some("tab_spawned"))
                 .count(),
             3
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_carries_claims_pending_and_restoring() {
+        let dir = crate::testutil::unique_dir("journal-compact-claims");
+        let path = dir.join("journal.log");
+        let now = now_unix_ms();
+        let mut lines = String::from("{\"type\":\"journal_header\",\"version\":1}\n");
+        let mut seq = 0u64;
+        let mut push = |line: String| {
+            seq += 1;
+            lines.push_str(&line.replace("\"seq\":0", &format!("\"seq\":{seq}")));
+            lines.push('\n');
+        };
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"claim_placed\",\"workspace\":\"aaaa1111-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"claim_placed\",\"workspace\":\"bbbb2222-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"claim_lifted\",\"workspace\":\"aaaa1111-den\"}".to_string());
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"bbbb2222-den:vibe\",\"dir\":\"/home/p/x\",\"argv\":[\"lazygit\"],\"labels\":[\"kind=tool\"],\"env\":[],\"expires_at\":{}}}",
+            now + 600_000
+        ));
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"cccc3333-den:vibe\",\"dir\":null,\"argv\":[],\"labels\":[],\"env\":[],\"expires_at\":{}}}",
+            now.saturating_sub(1000)
+        ));
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"restore_started\",\"workspace\":\"dddd4444-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"restore_started\",\"workspace\":\"eeee5555-den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"restore_finished\",\"workspace\":\"dddd4444-den\"}".to_string());
+        for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"c\",\"i\":{i}}}"
+            ));
+        }
+        std::fs::write(&path, &lines).unwrap();
+
+        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let claims_before = crate::server::replay_claims(&before.entries);
+        let pending_before = crate::server::replay_pending(&before.entries, now);
+        let restoring_before = crate::server::replay_restoring(&before.entries);
+        assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
+        assert_eq!(pending_before.len(), 1, "the expired attach is already out");
+
+        assert!(compact_journal(&path).unwrap());
+
+        let after = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(
+            after.entries[0]["claims"],
+            serde_json::json!(["bbbb2222-den"]),
+            "the snapshot carries the folded claims"
+        );
+        assert_eq!(
+            after.entries[0]["restoring"],
+            serde_json::json!(["eeee5555-den"]),
+            "the snapshot carries the folded restoring set"
+        );
+        let carried = after.entries[0]["pending"].as_object().unwrap();
+        assert_eq!(
+            carried.len(),
+            1,
+            "the snapshot carries only the live pending attach"
+        );
+        assert!(carried.contains_key("bbbb2222-den:vibe"));
+        assert_eq!(
+            crate::server::replay_claims(&after.entries),
+            claims_before,
+            "the compacted journal replays to the same claims"
+        );
+        assert_eq!(
+            crate::server::replay_restoring(&after.entries),
+            restoring_before,
+            "the compacted journal replays to the same restoring set"
+        );
+        let pending_after = crate::server::replay_pending(&after.entries, now);
+        assert_eq!(pending_after.len(), pending_before.len());
+        assert_eq!(
+            pending_after.get("bbbb2222-den:vibe").map(|s| s.expires_at),
+            pending_before
+                .get("bbbb2222-den:vibe")
+                .map(|s| s.expires_at),
+            "the compacted journal replays to the same pending attaches"
         );
     }
 

@@ -111,7 +111,7 @@ async fn set_table_publishes_session_lifecycle_events() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn host_table_cannot_queue_unbounded_auto_restores() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
-    let mut rx = daemon.restores.take_worker().expect("worker not started");
+    let mut rx = daemon.take_restore_worker().expect("worker not started");
     let hostile: Vec<ZmxSession> = (0..50)
         .map(|i| {
             let mut s = session(&format!("abcd{i:04}-den"), 1);

@@ -254,3 +254,138 @@ async fn a_tab_spawn_emits_session_opened_before_settle() {
         read.entries
     );
 }
+
+#[tokio::test]
+async fn a_claim_survives_a_restart() {
+    let dir = crate::testutil::unique_dir("journal-claim-restart");
+    let (daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
+    daemon.session_routes.mark_claimed("abcd1234-den").await;
+    journal.flush().await.unwrap();
+    drop(daemon);
+    drop(journal);
+
+    let (daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
+    assert!(
+        daemon.session_routes.is_claimed("abcd1234-den").await,
+        "the claim is rebuilt from the journal, not lost on the restart"
+    );
+    assert!(daemon.session_routes.lift_claim("abcd1234-den").await);
+    journal.flush().await.unwrap();
+    drop(daemon);
+    drop(journal);
+
+    let (daemon, _journal) = journaled_daemon_in(&dir, vec![]).await;
+    assert!(
+        !daemon.session_routes.is_claimed("abcd1234-den").await,
+        "the lifted claim stays lifted across a restart"
+    );
+}
+
+#[tokio::test]
+async fn a_pending_next_attach_survives_a_restart() {
+    let dir = crate::testutil::unique_dir("journal-pending-restart");
+    std::fs::create_dir_all(&dir).unwrap();
+    let expires_at = crate::journal::now_unix_ms() + 600_000;
+    std::fs::write(
+        dir.join("journal.log"),
+        format!(
+            "{{\"type\":\"journal_header\",\"version\":1}}\n{{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"abcd1234-den:vibe\",\"dir\":\"/home/p/x\",\"argv\":[\"lazygit\"],\"labels\":[\"kind=tool\"],\"env\":[[\"DEN_WORKSPACE\",\"abcd1234-den\"]],\"expires_at\":{expires_at}}}\n"
+        ),
+    )
+    .unwrap();
+    let (daemon, _journal) = journaled_daemon_in(&dir, vec![]).await;
+    let reply = daemon
+        .attach_session("abcd1234-den:vibe", None, None, None)
+        .await
+        .expect("the attach is answered");
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(
+        value["existing"],
+        serde_json::json!(false),
+        "the rebuilt pending attach answers the attach-session"
+    );
+    assert_eq!(value["attach"]["argv"], serde_json::json!(["lazygit"]));
+    assert_eq!(value["attach"]["dir"], serde_json::json!("/home/p/x"));
+}
+
+#[tokio::test]
+async fn a_crash_mid_restore_is_cleared_at_startup() {
+    let dir = crate::testutil::unique_dir("journal-restore-crash");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("journal.log"),
+        "{\"type\":\"journal_header\",\"version\":1}\n{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"restore_started\",\"workspace\":\"abcd1234-den\"}\n",
+    )
+    .unwrap();
+    let (daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let finished: Vec<&serde_json::Value> = read
+        .entries
+        .iter()
+        .filter(|e| e["type"].as_str() == Some("restore_finished"))
+        .collect();
+    assert_eq!(
+        finished.len(),
+        1,
+        "the dangling mark is cleared with an entry: {:?}",
+        read.entries
+    );
+    assert_eq!(finished[0]["workspace"].as_str(), Some("abcd1234-den"));
+    assert_eq!(finished[0]["origin"].as_str(), Some("startup"));
+    assert!(
+        daemon.mark_restoring("abcd1234-den").is_some(),
+        "the cleared workspace can be restored again"
+    );
+}
+
+#[tokio::test]
+async fn a_finished_restore_leaves_nothing_to_clear() {
+    let dir = crate::testutil::unique_dir("journal-restore-finished");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("journal.log"),
+        "{\"type\":\"journal_header\",\"version\":1}\n{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"restore_started\",\"workspace\":\"abcd1234-den\"}\n{\"seq\":2,\"boot\":\"aa\",\"at\":2,\"type\":\"restore_finished\",\"workspace\":\"abcd1234-den\"}\n",
+    )
+    .unwrap();
+    let (_daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert_eq!(
+        read.entries
+            .iter()
+            .filter(|e| e["type"].as_str() == Some("restore_finished"))
+            .count(),
+        1,
+        "a finished restore is not cleared again: {:?}",
+        read.entries
+    );
+}
+
+#[tokio::test]
+async fn restore_marks_are_journaled() {
+    let (daemon, journal) = journaled_daemon(vec![]).await;
+    {
+        let _guard = daemon.mark_restoring("abcd1234-den").expect("free");
+        assert!(
+            daemon.mark_restoring("abcd1234-den").is_none(),
+            "one restore per workspace in flight"
+        );
+    }
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let kinds: Vec<&str> = read
+        .entries
+        .iter()
+        .filter(|e| {
+            e["type"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("restore_"))
+        })
+        .map(|e| e["type"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(kinds, vec!["restore_started", "restore_finished"]);
+    assert_eq!(read.entries[0]["workspace"].as_str(), Some("abcd1234-den"));
+}

@@ -1,5 +1,5 @@
 use super::remote_driven::{
-    CLIENT_BUDGET, ClientAttach, LocalTabScreen, MAX_VIEWERS, NextAttach, PENDING_TTL, member_name,
+    CLIENT_BUDGET, ClientAttach, LocalTabScreen, MAX_VIEWERS, NextAttach, member_name,
 };
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 pub struct RouteBook {
     session_routes: tokio::sync::Mutex<HashMap<String, String>>,
     tab_viewers: tokio::sync::Mutex<HashMap<String, ClientAttach>>,
-    claimed: tokio::sync::Mutex<HashSet<String>>,
+    claimed: std::sync::Mutex<HashSet<String>>,
     pending: std::sync::Mutex<HashMap<String, NextAttach>>,
     opened: std::sync::Mutex<HashSet<(String, String)>>,
     host_tab_screens: std::sync::Mutex<HashMap<(String, String), LocalTabScreen>>,
@@ -33,7 +33,7 @@ impl RouteBook {
         Self {
             session_routes: tokio::sync::Mutex::new(HashMap::new()),
             tab_viewers: tokio::sync::Mutex::new(HashMap::new()),
-            claimed: tokio::sync::Mutex::new(HashSet::new()),
+            claimed: std::sync::Mutex::new(HashSet::new()),
             pending: std::sync::Mutex::new(HashMap::new()),
             opened: std::sync::Mutex::new(HashSet::new()),
             host_tab_screens: std::sync::Mutex::new(HashMap::new()),
@@ -45,6 +45,11 @@ impl RouteBook {
     }
 
     pub fn set_journal(&self, journal: crate::journal::Journal) {
+        if let Ok(read) = den_protocol::journal::read_journal(journal.path()) {
+            *self.claimed.lock_or_recover() = replay_claims(&read.entries);
+            *self.pending.lock_or_recover() =
+                replay_pending(&read.entries, crate::journal::now_unix_ms());
+        }
         *self.journal.lock_or_recover() = Some(journal);
     }
 
@@ -266,33 +271,48 @@ impl RouteBook {
     /// The workspace is claimed on this machine: a tab of it that attaches
     /// from a client screen is refused.
     pub async fn mark_claimed(&self, project: &str) {
-        self.claimed.lock().await.insert(project.to_string());
+        let inserted = self.claimed.lock_or_recover().insert(project.to_string());
+        if inserted {
+            self.shadow("claim_placed", serde_json::json!({ "workspace": project }));
+        }
     }
 
     pub async fn is_claimed(&self, project: &str) -> bool {
-        self.claimed.lock().await.contains(project)
+        self.claimed.lock_or_recover().contains(project)
     }
 
     /// Lifts the claim mark; `false` when there was none.
     pub async fn lift_claim(&self, project: &str) -> bool {
-        self.claimed.lock().await.remove(project)
+        let lifted = self.claimed.lock_or_recover().remove(project);
+        if lifted {
+            self.shadow("claim_lifted", serde_json::json!({ "workspace": project }));
+        }
+        lifted
     }
 
     #[cfg(test)]
     pub async fn claimed_empty(&self) -> bool {
-        self.claimed.lock().await.is_empty()
+        self.claimed.lock_or_recover().is_empty()
     }
 
     pub fn add_pending(&self, session: &str, spec: NextAttach) {
-        let mut pending = self.pending.lock_or_recover();
-        pending.retain(|_, p| p.at.elapsed() < PENDING_TTL);
-        pending.insert(session.to_string(), spec);
+        let mut payload = spec.to_json();
+        payload["session"] = serde_json::Value::String(session.to_string());
+        self.pending
+            .lock_or_recover()
+            .insert(session.to_string(), spec);
+        self.shadow("next_attach_recorded", payload);
     }
 
+    /// Expiry is answered per key at the take, against the journal-recorded
+    /// `expires_at`: an expired entry lingers in the map but is never taken.
     pub fn take_pending(&self, session: &str) -> Option<NextAttach> {
-        let mut pending = self.pending.lock_or_recover();
-        pending.retain(|_, p| p.at.elapsed() < PENDING_TTL);
-        pending.remove(session)
+        let spec = self.pending.lock_or_recover().remove(session)?;
+        self.shadow(
+            "next_attach_taken",
+            serde_json::json!({ "session": session }),
+        );
+        (spec.expires_at > crate::journal::now_unix_ms()).then_some(spec)
     }
 
     pub fn mark_opened(&self, host: &str, project: &str) {
@@ -485,6 +505,107 @@ pub fn snapshot_routes(routes: &HashMap<String, String>) -> serde_json::Value {
     let mut carried = serde_json::Map::new();
     for (session, route) in sorted {
         carried.insert(session.clone(), serde_json::Value::String(route.clone()));
+    }
+    serde_json::Value::Object(carried)
+}
+
+pub fn folds_claim_entry(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry["type"].as_str(),
+        Some("claim_placed" | "claim_lifted")
+    )
+}
+
+pub fn replay_claims(entries: &[serde_json::Value]) -> HashSet<String> {
+    let mut claims = HashSet::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("claim_placed") => {
+                if let Some(workspace) = entry["workspace"].as_str() {
+                    claims.insert(workspace.to_string());
+                }
+            }
+            Some("claim_lifted") => {
+                if let Some(workspace) = entry["workspace"].as_str() {
+                    claims.remove(workspace);
+                }
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["claims"].as_array() {
+                    claims = carried
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    claims
+}
+
+pub fn snapshot_claims(claims: &HashSet<String>) -> serde_json::Value {
+    let mut sorted: Vec<&String> = claims.iter().collect();
+    sorted.sort();
+    serde_json::Value::Array(
+        sorted
+            .into_iter()
+            .map(|w| serde_json::Value::String(w.clone()))
+            .collect(),
+    )
+}
+
+pub fn folds_pending_entry(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry["type"].as_str(),
+        Some("next_attach_recorded" | "next_attach_taken")
+    )
+}
+
+/// Recorded but not taken, and not past `expires_at` at `now` (wall-clock
+/// ms): expiry is a journal-time query, so a restart keeps the rest of the
+/// TTL instead of losing the attach.
+pub fn replay_pending(entries: &[serde_json::Value], now: u64) -> HashMap<String, NextAttach> {
+    let mut pending = HashMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("next_attach_recorded") => {
+                let Some(session) = entry["session"].as_str() else {
+                    continue;
+                };
+                let Some(spec) = NextAttach::from_json(entry) else {
+                    continue;
+                };
+                pending.insert(session.to_string(), spec);
+            }
+            Some("next_attach_taken") => {
+                if let Some(session) = entry["session"].as_str() {
+                    pending.remove(session);
+                }
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["pending"].as_object() {
+                    pending = carried
+                        .iter()
+                        .filter_map(|(session, spec)| {
+                            Some((session.clone(), NextAttach::from_json(spec)?))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    pending.retain(|_, spec| spec.expires_at > now);
+    pending
+}
+
+pub fn snapshot_pending(pending: &HashMap<String, NextAttach>) -> serde_json::Value {
+    let mut sorted: Vec<(&String, &NextAttach)> = pending.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut carried = serde_json::Map::new();
+    for (session, spec) in sorted {
+        carried.insert(session.clone(), spec.to_json());
     }
     serde_json::Value::Object(carried)
 }
@@ -687,5 +808,211 @@ mod tests {
         assert!(!folds_route_entry(
             &serde_json::json!({"type": "observation"})
         ));
+    }
+
+    #[test]
+    fn claims_fold_and_round_trip() {
+        let entries = vec![
+            serde_json::json!({"type": "claim_placed", "workspace": "aaaa1111-den"}),
+            serde_json::json!({"type": "claim_placed", "workspace": "bbbb2222-den"}),
+            serde_json::json!({"type": "claim_lifted", "workspace": "aaaa1111-den"}),
+            serde_json::json!({"type": "claim_lifted", "workspace": "cccc3333-den"}),
+        ];
+        let claims = replay_claims(&entries);
+        assert_eq!(claims, HashSet::from(["bbbb2222-den".to_string()]));
+
+        let carried = snapshot_claims(&claims);
+        assert_eq!(carried, serde_json::json!(["bbbb2222-den"]));
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "claims": carried
+        });
+        let mut compacted = vec![snapshot];
+        compacted.push(serde_json::json!({"type": "claim_placed", "workspace": "dddd4444-den"}));
+        compacted.push(serde_json::json!({"type": "claim_lifted", "workspace": "bbbb2222-den"}));
+        assert_eq!(
+            replay_claims(&compacted),
+            HashSet::from(["dddd4444-den".to_string()]),
+            "the snapshot carries the folded claims and later entries apply on top"
+        );
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        assert_eq!(
+            replay_claims(&[slice2_snapshot, entries[0].clone()]),
+            HashSet::from(["aaaa1111-den".to_string()]),
+            "a snapshot without claims leaves the fold to the entries after it"
+        );
+        assert!(folds_claim_entry(&entries[0]));
+        assert!(folds_claim_entry(&entries[2]));
+        assert!(!folds_claim_entry(
+            &serde_json::json!({"type": "observation"})
+        ));
+        assert!(!folds_claim_entry(&serde_json::json!({"type": "snapshot"})));
+    }
+
+    fn recorded(session: &str, expires_at: u64) -> serde_json::Value {
+        serde_json::json!({
+            "type": "next_attach_recorded",
+            "session": session,
+            "dir": "/home/p/x",
+            "argv": ["lazygit"],
+            "labels": ["kind=tool", "tool=lazygit"],
+            "env": [["DEN_WORKSPACE", "abcd1234-den"]],
+            "expires_at": expires_at,
+        })
+    }
+
+    #[test]
+    fn pending_attaches_fold_take_and_expire() {
+        let now = 1_000u64;
+        let entries = vec![
+            recorded("aaaa1111-den:vibe", now + 100),
+            recorded("bbbb2222-den:vibe", now + 100),
+            serde_json::json!({"type": "next_attach_taken", "session": "aaaa1111-den:vibe"}),
+            recorded("cccc3333-den:vibe", now - 1),
+            recorded("bbbb2222-den:vibe", now + 200),
+        ];
+        let pending = replay_pending(&entries, now);
+        assert_eq!(pending.len(), 1, "taken and expired attaches drop out");
+        let spec = pending.get("bbbb2222-den:vibe").expect("the live one");
+        assert_eq!(spec.argv, vec!["lazygit".to_string()]);
+        assert_eq!(spec.dir, Some(PathBuf::from("/home/p/x")));
+        assert_eq!(
+            spec.labels,
+            vec!["kind=tool".to_string(), "tool=lazygit".to_string()]
+        );
+        assert_eq!(
+            spec.env,
+            vec![("DEN_WORKSPACE".to_string(), "abcd1234-den".to_string())]
+        );
+        assert_eq!(spec.expires_at, now + 200, "the latest recording wins");
+
+        let carried = snapshot_pending(&pending);
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "pending": carried
+        });
+        let mut compacted = vec![snapshot];
+        compacted.push(recorded("dddd4444-den:vibe", now + 300));
+        let after = replay_pending(&compacted, now);
+        assert_eq!(after.len(), 2);
+        assert_eq!(
+            after.get("bbbb2222-den:vibe").map(|s| s.expires_at),
+            Some(now + 200),
+            "the snapshot carries the folded pending attaches"
+        );
+        assert_eq!(
+            replay_pending(&compacted, now + 250).len(),
+            1,
+            "expiry is answered against journal time at the replay"
+        );
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        assert_eq!(
+            replay_pending(&[slice2_snapshot, entries[0].clone()], now).len(),
+            1,
+            "a snapshot without pending leaves the fold to the entries after it"
+        );
+        assert!(folds_pending_entry(&entries[0]));
+        assert!(folds_pending_entry(&entries[2]));
+        assert!(!folds_pending_entry(
+            &serde_json::json!({"type": "observation"})
+        ));
+    }
+
+    #[tokio::test]
+    async fn claims_and_pending_attaches_are_shadowed_and_survive_a_restart() {
+        let dir = crate::testutil::unique_dir("route-book-claim-restart");
+        let path = dir.join("journal.log");
+        let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
+        let book = RouteBook::new();
+        book.set_journal(journal.clone());
+        book.mark_claimed("aaaa1111-den").await;
+        book.mark_claimed("bbbb2222-den").await;
+        assert!(book.lift_claim("aaaa1111-den").await);
+        assert!(!book.lift_claim("cccc3333-den").await);
+        book.add_pending(
+            "bbbb2222-den:vibe",
+            NextAttach::new(
+                Some(PathBuf::from("/home/p/x")),
+                vec!["lazygit".to_string()],
+                vec!["kind=tool".to_string()],
+                vec![("DEN_WORKSPACE".to_string(), "bbbb2222-den".to_string())],
+            ),
+        );
+        assert!(book.take_pending("bbbb2222-den:vibe").is_some());
+        book.add_pending(
+            "bbbb2222-den:vibe",
+            NextAttach::new(
+                Some(PathBuf::from("/home/p/x")),
+                vec!["lazygit".to_string()],
+                vec!["kind=tool".to_string()],
+                Vec::new(),
+            ),
+        );
+        journal.flush().await.unwrap();
+
+        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let kinds: Vec<&str> = read
+            .entries
+            .iter()
+            .map(|e| e["type"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "claim_placed",
+                "claim_placed",
+                "claim_lifted",
+                "next_attach_recorded",
+                "next_attach_taken",
+                "next_attach_recorded"
+            ],
+            "a lift of nothing and a duplicate mark emit nothing"
+        );
+        assert_eq!(read.entries[0]["workspace"].as_str(), Some("aaaa1111-den"));
+        let recorded = &read.entries[3];
+        assert_eq!(recorded["session"].as_str(), Some("bbbb2222-den:vibe"));
+        assert!(recorded["expires_at"].as_u64().is_some());
+        assert_eq!(recorded["argv"], serde_json::json!(["lazygit"]));
+        drop(book);
+        drop(journal);
+
+        let journal = crate::journal::Journal::start(path.clone()).await.unwrap();
+        let book = RouteBook::new();
+        book.set_journal(journal.clone());
+        assert!(
+            !book.is_claimed("aaaa1111-den").await,
+            "the lifted claim stays lifted"
+        );
+        assert!(
+            book.is_claimed("bbbb2222-den").await,
+            "the claim survives the restart"
+        );
+        let spec = book
+            .take_pending("bbbb2222-den:vibe")
+            .expect("the pending attach was rebuilt from the journal");
+        assert_eq!(spec.argv, vec!["lazygit".to_string()]);
+        assert_eq!(spec.dir, Some(PathBuf::from("/home/p/x")));
+        assert!(book.take_pending("bbbb2222-den:vibe").is_none());
+    }
+
+    #[test]
+    fn an_expired_pending_attach_is_not_taken() {
+        let book = RouteBook::new();
+        let mut spec = NextAttach::new(
+            Some(PathBuf::from("/home/p/x")),
+            vec!["lazygit".to_string()],
+            Vec::new(),
+            Vec::new(),
+        );
+        spec.expires_at = 1;
+        book.add_pending("abcd1234-den:vibe", spec);
+        assert!(
+            book.take_pending("abcd1234-den:vibe").is_none(),
+            "an attach past its expires_at is answered as absent"
+        );
     }
 }

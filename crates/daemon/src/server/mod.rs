@@ -32,7 +32,6 @@ mod ops;
 mod reconcile;
 mod remote_driven;
 mod resolve;
-mod restore_queue;
 mod route_book;
 mod session_table;
 mod shutdown;
@@ -43,11 +42,15 @@ mod windows;
 
 pub use host_registry::HostRegistry;
 pub(crate) use reconcile::{
-    folds_observation_entry, folds_session_entry, folds_spawn_entry, replay_observations,
-    replay_pending_closes, replay_sessions, replay_spawned, snapshot_observations,
-    snapshot_pending_closes, snapshot_sessions, snapshot_spawned,
+    folds_observation_entry, folds_restore_entry, folds_session_entry, folds_spawn_entry,
+    replay_observations, replay_pending_closes, replay_restoring, replay_sessions, replay_spawned,
+    snapshot_observations, snapshot_pending_closes, snapshot_restoring, snapshot_sessions,
+    snapshot_spawned,
 };
-pub(crate) use route_book::{folds_route_entry, replay_routes, snapshot_routes};
+pub(crate) use route_book::{
+    folds_claim_entry, folds_pending_entry, folds_route_entry, replay_claims, replay_pending,
+    replay_routes, snapshot_claims, snapshot_pending, snapshot_routes,
+};
 pub use socket::serve;
 #[cfg(test)]
 use socket::*;
@@ -160,7 +163,10 @@ pub struct Daemon<S: Sessions> {
     /// The terminal's tab slot, and the names whose tab is being created.
     tab_launcher: tab_launcher::TabLauncher,
     /// Automatic restores: one worker, one restore per workspace.
-    restores: restore_queue::RestoreQueue,
+    restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
+    restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
+    /// Workspace addresses with a member restore in flight.
+    restoring: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The screens at both ends of every route (see `route_book`).
     session_routes: route_book::RouteBook,
     /// Tells every long-lived task, and the accept loops, to stop.
@@ -233,6 +239,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         host_state: HostRegistry,
     ) -> Self {
         let (client_tx, client_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
         let ConfigSource {
             config,
             path: config_path,
@@ -255,7 +262,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             clipboard: clipboard::ClipboardBridge::new(Arc::new(crate::clipboard::WlClipboard)),
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
-            restores: restore_queue::RestoreQueue::default(),
+            restore_tx,
+            restore_rx: std::sync::Mutex::new(Some(restore_rx)),
+            restoring: std::sync::Mutex::new(std::collections::HashSet::new()),
             session_routes: route_book::RouteBook::new(),
             shutdown: shutdown::Shutdown::new(),
             notifier: Arc::new(crate::notify::DesktopNotifier),
@@ -307,42 +316,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
             });
         }
-        let Some(mut rx) = self.restores.take_worker() else {
-            return;
-        };
-        let daemon = Arc::clone(self);
-        let mut stopping = self.shutdown.stopping();
-        tokio::spawn(async move {
-            loop {
-                let first = tokio::select! {
-                    first = rx.recv() => first,
-                    _ = stopping.wait() => return,
-                };
-                let Some(first) = first else {
-                    return;
-                };
-                let mut batch = vec![first];
-                while let Ok(more) = rx.try_recv() {
-                    if !batch.contains(&more) {
-                        batch.push(more);
-                    }
-                }
-                for target in batch {
-                    let address = target.address();
-                    tracing::info!("auto-restoring members of {address}");
-                    let (_, errors) = daemon
-                        .restore_members(target.host.as_deref(), &target.session)
-                        .await;
-                    for error in errors {
-                        tracing::warn!("auto-restore {address}: {error}");
-                    }
-                }
-            }
-        });
+        self.start_restore_worker();
     }
 
     fn queue_restore(&self, target: Target) {
-        self.restores.queue(target);
+        let _ = self.restore_tx.send(target);
+    }
+
+    #[cfg(test)]
+    pub fn take_restore_worker(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Target>> {
+        self.restore_rx.lock_or_recover().take()
     }
 
     async fn mark_spawned(&self, address: &str) {
@@ -413,8 +396,24 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub fn with_journal(mut self, journal: crate::journal::Journal) -> Self {
         self.session_routes.set_journal(journal.clone());
+        self.clear_dangling_restores(&journal);
         self.journal = Some(journal);
         self
+    }
+
+    /// A crash mid-restore leaves a `restore_started` without its finish.
+    /// Nothing is in flight after a restart (the queue never survived one),
+    /// so each dangling mark is cleared, not resumed.
+    fn clear_dangling_restores(&self, journal: &crate::journal::Journal) {
+        let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
+            return;
+        };
+        for workspace in replay_restoring(&read.entries) {
+            journal.append(
+                "restore_finished",
+                serde_json::json!({ "workspace": workspace, "origin": "startup" }),
+            );
+        }
     }
 
     pub(crate) fn journal_append(&self, kind: &str, payload: serde_json::Value) {
@@ -511,9 +510,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|s| s.name.clone())
             .collect();
         match self.apply_listing(None, listed_at, &table).await {
-            reconcile::Applied::Changed(old) => {
+            reconcile::Applied::Changed(_) => {
                 self.status.update_table(tools).await;
-                self.auto_restore_attached(None, &old, &table);
             }
             reconcile::Applied::Unchanged => {
                 self.status.update_table(tools).await;
@@ -568,7 +566,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let reconcile::Applied::Changed(old) =
             self.apply_listing(Some(host), listed_at, &sessions).await
         {
-            self.auto_restore_attached(Some(host), &old, &sessions);
             for gone in &old {
                 if !sessions.iter().any(|s| s.name == gone.name) {
                     self.status.forget(&format!("{host}/{}", gone.name));

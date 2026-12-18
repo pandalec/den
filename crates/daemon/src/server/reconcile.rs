@@ -56,6 +56,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         self.publish_listing_updated(host, &old, listed);
         self.reconcile_journal(host, listed).await;
+        self.auto_restore_attached(host, &old, listed);
         Applied::Changed(old)
     }
 
@@ -220,6 +221,101 @@ impl<S: Sessions + 'static> Daemon<S> {
     #[cfg(test)]
     pub(super) async fn discarded_observations(&self) -> u64 {
         self.reconciler.lock().await.discarded
+    }
+
+    pub(super) fn mark_restoring(&self, workspace: &str) -> Option<Restoring<'_>> {
+        {
+            let mut set = self.restoring.lock_or_recover();
+            if !set.insert(workspace.to_string()) {
+                return None;
+            }
+        }
+        if let Some(journal) = &self.journal {
+            journal.append(
+                "restore_started",
+                serde_json::json!({ "workspace": workspace }),
+            );
+        }
+        Some(Restoring {
+            set: &self.restoring,
+            journal: self.journal.as_ref(),
+            workspace: workspace.to_string(),
+        })
+    }
+
+    pub(super) fn start_restore_worker(self: &Arc<Self>) {
+        let Some(mut rx) = self.restore_rx.lock_or_recover().take() else {
+            return;
+        };
+        let daemon = Arc::clone(self);
+        let mut stopping = self.shutdown.stopping();
+        tokio::spawn(async move {
+            loop {
+                let first = tokio::select! {
+                    first = rx.recv() => first,
+                    _ = stopping.wait() => return,
+                };
+                let Some(first) = first else {
+                    return;
+                };
+                let mut batch = vec![first];
+                while let Ok(more) = rx.try_recv() {
+                    if !batch.contains(&more) {
+                        batch.push(more);
+                    }
+                }
+                for target in batch {
+                    let address = target.address();
+                    tracing::info!("auto-restoring members of {address}");
+                    let (_, errors) = daemon
+                        .restore_members(target.host.as_deref(), &target.session)
+                        .await;
+                    for error in errors {
+                        tracing::warn!("auto-restore {address}: {error}");
+                    }
+                }
+            }
+        });
+    }
+
+    /// Queues a member restore for every workspace that just became attached.
+    pub(super) fn auto_restore_attached(
+        &self,
+        host: Option<&str>,
+        old: &[ZmxSession],
+        new: &[ZmxSession],
+    ) {
+        let mut queued = 0;
+        for session in new {
+            if naming::classify(&session.name, &session.labels, &session.cmd)
+                != SessionKind::Workspace
+            {
+                continue;
+            }
+            if !self.is_attached(session) {
+                continue;
+            }
+            let was_attached = old
+                .iter()
+                .find(|s| s.name == session.name)
+                .is_some_and(|s| self.is_attached(s));
+            if was_attached {
+                continue;
+            }
+            // A host that reports many workspaces as newly attached must not
+            // make den open that many local tabs in one poll.
+            if queued >= MAX_AUTO_RESTORES_PER_POLL {
+                tracing::warn!(
+                    "auto-restore: more than {MAX_AUTO_RESTORES_PER_POLL} newly attached workspaces at once; skipping the rest"
+                );
+                break;
+            }
+            queued += 1;
+            self.queue_restore(Target {
+                host: host.map(str::to_string),
+                session: session.name.clone(),
+            });
+        }
     }
 }
 
@@ -398,35 +494,7 @@ pub fn folds_observation_entry(entry: &serde_json::Value) -> bool {
 }
 
 pub fn replay_observations(entries: &[serde_json::Value]) -> BTreeMap<String, serde_json::Value> {
-    let mut observations = BTreeMap::new();
-    for entry in entries {
-        match entry["type"].as_str() {
-            Some("observation") => {
-                let Some(channel) = entry["channel"].as_str() else {
-                    continue;
-                };
-                observations.insert(channel.to_string(), observation_payload(entry));
-            }
-            Some("snapshot") => {
-                if let Some(carried) = entry["observations"].as_object() {
-                    observations = carried
-                        .iter()
-                        .map(|(channel, payload)| (channel.clone(), payload.clone()))
-                        .collect();
-                }
-            }
-            _ => {}
-        }
-    }
-    observations
-}
-
-fn observation_payload(entry: &serde_json::Value) -> serde_json::Value {
-    let mut map = entry.as_object().cloned().unwrap_or_default();
-    for key in ["seq", "boot", "at", "type", "channel"] {
-        map.remove(key);
-    }
-    serde_json::Value::Object(map)
+    den_protocol::journal::fold_observations(entries)
 }
 
 pub fn snapshot_observations(
@@ -474,6 +542,75 @@ pub fn snapshot_spawned(spawned: &BTreeMap<String, u64>) -> serde_json::Value {
         carried.insert(session.clone(), (*at).into());
     }
     serde_json::Value::Object(carried)
+}
+
+pub fn folds_restore_entry(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry["type"].as_str(),
+        Some("restore_started" | "restore_finished")
+    )
+}
+
+/// A crash mid-restore leaves a `restore_started` without its finish;
+/// startup clears each dangling mark with its own `restore_finished`.
+pub fn replay_restoring(entries: &[serde_json::Value]) -> HashSet<String> {
+    let mut restoring = HashSet::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("restore_started") => {
+                if let Some(workspace) = entry["workspace"].as_str() {
+                    restoring.insert(workspace.to_string());
+                }
+            }
+            Some("restore_finished") => {
+                if let Some(workspace) = entry["workspace"].as_str() {
+                    restoring.remove(workspace);
+                }
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["restoring"].as_array() {
+                    restoring = carried
+                        .iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    restoring
+}
+
+pub fn snapshot_restoring(restoring: &HashSet<String>) -> serde_json::Value {
+    let mut sorted: Vec<&String> = restoring.iter().collect();
+    sorted.sort();
+    serde_json::Value::Array(
+        sorted
+            .into_iter()
+            .map(|w| serde_json::Value::String(w.clone()))
+            .collect(),
+    )
+}
+
+/// Held for the length of a restore: the drop unmarks the workspace and
+/// records the finish, so a dropped restore future never leaves its
+/// workspace marked.
+pub(super) struct Restoring<'a> {
+    set: &'a std::sync::Mutex<HashSet<String>>,
+    journal: Option<&'a crate::journal::Journal>,
+    workspace: String,
+}
+
+impl Drop for Restoring<'_> {
+    fn drop(&mut self) {
+        self.set.lock_or_recover().remove(&self.workspace);
+        if let Some(journal) = self.journal {
+            journal.append(
+                "restore_finished",
+                serde_json::json!({ "workspace": self.workspace }),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -722,6 +859,54 @@ mod tests {
         );
         assert!(reconciler.accept(LOCAL_CHANNEL, newer));
         assert_eq!(reconciler.discarded, 1);
+    }
+
+    #[test]
+    fn restoring_folds_and_round_trips() {
+        let entries = vec![
+            serde_json::json!({"type": "restore_started", "workspace": "aaaa1111-den"}),
+            serde_json::json!({"type": "restore_started", "workspace": "testhost/bbbb2222-den"}),
+            serde_json::json!({"type": "restore_finished", "workspace": "aaaa1111-den"}),
+            serde_json::json!({"type": "restore_finished", "workspace": "cccc3333-den"}),
+        ];
+        let restoring = replay_restoring(&entries);
+        assert_eq!(
+            restoring,
+            HashSet::from(["testhost/bbbb2222-den".to_string()])
+        );
+
+        let carried = snapshot_restoring(&restoring);
+        assert_eq!(carried, serde_json::json!(["testhost/bbbb2222-den"]));
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "restoring": carried
+        });
+        let mut compacted = vec![snapshot];
+        compacted.push(serde_json::json!({"type": "restore_started", "workspace": "dddd4444-den"}));
+        compacted.push(
+            serde_json::json!({"type": "restore_finished", "workspace": "testhost/bbbb2222-den"}),
+        );
+        assert_eq!(
+            replay_restoring(&compacted),
+            HashSet::from(["dddd4444-den".to_string()]),
+            "the snapshot carries the folded set and later entries apply on top"
+        );
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        assert_eq!(
+            replay_restoring(&[slice2_snapshot, entries[0].clone()]),
+            HashSet::from(["aaaa1111-den".to_string()]),
+            "a snapshot without restoring leaves the fold to the entries after it"
+        );
+        assert!(folds_restore_entry(&entries[0]));
+        assert!(folds_restore_entry(&entries[2]));
+        assert!(!folds_restore_entry(
+            &serde_json::json!({"type": "observation"})
+        ));
+        assert!(!folds_restore_entry(
+            &serde_json::json!({"type": "snapshot"})
+        ));
     }
 
     #[test]

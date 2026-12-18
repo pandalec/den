@@ -641,7 +641,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             tracing::debug!("restore of {project} skipped: it lives on another screen");
             return (Vec::new(), Vec::new());
         }
-        let Some(_restoring) = self.restores.mark(&project) else {
+        let Some(_restoring) = self.mark_restoring(&project) else {
             tracing::debug!("restore of {project} already in flight");
             return (Vec::new(), Vec::new());
         };
@@ -708,46 +708,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         (members, errors)
-    }
-
-    /// Queues a member restore for every workspace that just became attached.
-    pub(super) fn auto_restore_attached(
-        &self,
-        host: Option<&str>,
-        old: &[ZmxSession],
-        new: &[ZmxSession],
-    ) {
-        let mut queued = 0;
-        for session in new {
-            if naming::classify(&session.name, &session.labels, &session.cmd)
-                != SessionKind::Workspace
-            {
-                continue;
-            }
-            if !self.is_attached(session) {
-                continue;
-            }
-            let was_attached = old
-                .iter()
-                .find(|s| s.name == session.name)
-                .is_some_and(|s| self.is_attached(s));
-            if was_attached {
-                continue;
-            }
-            // A host that reports many workspaces as newly attached must not
-            // make den open that many local tabs in one poll.
-            if queued >= MAX_AUTO_RESTORES_PER_POLL {
-                tracing::warn!(
-                    "auto-restore: more than {MAX_AUTO_RESTORES_PER_POLL} newly attached workspaces at once; skipping the rest"
-                );
-                break;
-            }
-            queued += 1;
-            self.queue_restore(Target {
-                host: host.map(str::to_string),
-                session: session.name.clone(),
-            });
-        }
     }
 
     pub(super) async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
