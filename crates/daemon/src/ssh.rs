@@ -1069,6 +1069,11 @@ impl SshTransport {
             .await
             .map_err(RemoteError::Unreachable)?;
         if !output.status.success() {
+            // ssh itself exits 255 when the connection fails; a dead host must
+            // surface as unreachable (exit 2), not as a generic failure (exit 1).
+            if output.status.code() == Some(255) {
+                return Err(RemoteError::Unreachable(stderr_string(&output)));
+            }
             return Err(RemoteError::Failed(stderr_string(&output)));
         }
         Ok(output)
@@ -2617,6 +2622,30 @@ mod tests {
         assert!(!folds_host_install_entry(
             &serde_json::json!({"type": "snapshot"})
         ));
+    }
+
+    #[tokio::test]
+    async fn ssh_exit_255_is_unreachable_but_other_failures_are_failed() {
+        let argv = || vec!["ssh".to_string(), "panda@server".to_string()];
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|_| Some((255, "Connection refused".to_string()))),
+            crate::testutil::unique_dir("exit-255"),
+        );
+        let err = remotes.must_succeed(&argv(), None).await.unwrap_err();
+        assert!(
+            matches!(err, RemoteError::Unreachable(_)),
+            "ssh 255 means the host is unreachable: {err:?}"
+        );
+
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(|_| Some((1, "boom".to_string()))),
+            crate::testutil::unique_dir("exit-1"),
+        );
+        let err = remotes.must_succeed(&argv(), None).await.unwrap_err();
+        assert!(
+            matches!(err, RemoteError::Failed(_)),
+            "a remote command failure stays a failure: {err:?}"
+        );
     }
 
     #[tokio::test]

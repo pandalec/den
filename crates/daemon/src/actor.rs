@@ -78,6 +78,14 @@ pub struct RegistryActor {
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
+struct StoppedOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StoppedOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl RegistryActor {
     pub async fn start(journal: crate::journal::Journal, bus: EventBus) -> Self {
         let registry = match den_protocol::journal::read_journal(journal.path()) {
@@ -102,9 +110,11 @@ impl RegistryActor {
             focus_watch: focus_rx,
             stopped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
+        let stopped = actor.stopped.clone();
         let mut registry = registry;
         let mut last_reconcile: Option<u64> = None;
         tokio::spawn(async move {
+            let _stopped_guard = StoppedOnDrop(stopped);
             let mut ticker =
                 tokio::time::interval(std::time::Duration::from_millis(GRACE_SCREEN_MS / 2));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -222,6 +232,10 @@ impl RegistryActor {
 
     pub fn focus_watch(&self) -> watch::Receiver<Option<ScreenId>> {
         self.focus_watch.clone()
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn report_stopped(&self, what: &str) {

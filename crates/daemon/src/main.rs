@@ -102,6 +102,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut stop_polling = daemon.shutdown.stopping();
     tokio::spawn(async move {
         loop {
+            if !daemon_for_poll.shutdown.stopped() && !daemon_for_poll.critical_tasks_alive() {
+                tracing::error!(
+                    "a critical daemon task died; stopping so the service manager can restart it"
+                );
+                daemon_for_poll.shutdown.stop();
+                return;
+            }
             if let Err(e) = daemon_for_poll.refresh_local().await {
                 tracing::warn!("zmx poll failed: {e}");
             }

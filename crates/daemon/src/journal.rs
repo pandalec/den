@@ -85,6 +85,7 @@ pub struct Journal {
     fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
     durable: watch::Receiver<u64>,
     pending_closes: std::collections::BTreeMap<u64, String>,
+    writer_dead: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Journal {
@@ -142,21 +143,33 @@ impl Journal {
             fail_writes: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             durable: durable_rx,
             pending_closes,
+            writer_dead: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
-        tokio::spawn(writer_loop(
-            file,
-            journal.boot.clone(),
-            seq,
-            rx,
-            journal.fail_writes.clone(),
-            durable_tx,
-            Folded {
-                sessions,
-                spawned,
-                identities,
-            },
-        ));
+        let boot = journal.boot.clone();
+        let fail_writes = journal.fail_writes.clone();
+        let writer_dead = journal.writer_dead.clone();
+        tokio::spawn(async move {
+            writer_loop(
+                file,
+                boot,
+                seq,
+                rx,
+                fail_writes,
+                durable_tx,
+                Folded {
+                    sessions,
+                    spawned,
+                    identities,
+                },
+            )
+            .await;
+            writer_dead.store(true, std::sync::atomic::Ordering::Relaxed);
+        });
         Ok(journal)
+    }
+
+    pub fn writer_dead(&self) -> bool {
+        self.writer_dead.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn boot(&self) -> &str {

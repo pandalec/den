@@ -424,6 +424,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    pub fn critical_tasks_alive(&self) -> bool {
+        if self.registry.is_stopped() {
+            return false;
+        }
+        !self
+            .journal
+            .as_ref()
+            .is_some_and(|journal| journal.writer_dead())
+    }
+
     /// Tests use a zero timeout: their session fake never gains the session,
     /// so waiting would only slow them down.
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {

@@ -702,7 +702,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             SessionTarget::Ssh => Ok(landing_attach_reply(session, vec![shell_program()])),
             SessionTarget::NewProject(_) => Ok(landing_attach_reply(
                 session,
-                vec!["den".to_string(), "pick-dir".to_string()],
+                vec!["den".to_string(), "pick-workspace".to_string()],
             )),
             SessionTarget::Tool { project, tool } => {
                 self.new_tool_attach_reply(session, &project, &tool).await
