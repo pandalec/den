@@ -980,22 +980,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                 );
                 // Two concurrent `+new-tab` calls race and one tab is lost.
                 let _serialized = self.tab_launcher.slot().await;
-                self.sessions.launch("", None, &[], &argv).await
+                self.sessions
+                    .launch("", None, &[], &argv)
+                    .await
+                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
             }
             None => {
                 let tab = title.unwrap_or_else(|| display.clone());
                 let window_title = crate::token::sanitize(&tab);
                 let class = crate::naming::screen_class(&address);
-                let spawned_owner = self.ensure_screen_owner(&class).await?;
                 let argv = terminal.new_screen_argv(&class, Some(&window_title), None, &wrapper);
-                let result = self.sessions.launch(&window_title, None, &[], &argv).await;
-                if result.is_err() && spawned_owner {
-                    self.quit_screen_owner(&class).await;
-                }
-                result
+                self.launch_owned_screen(&class, &window_title, None, &[], &argv)
+                    .await
             }
         };
-        launched.map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        launched?;
         self.registry.register_launch(&address, token).await;
         Ok(())
     }

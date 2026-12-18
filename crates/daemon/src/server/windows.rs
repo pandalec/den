@@ -98,7 +98,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         let title = crate::token::sanitize(&tab);
         let terminal = crate::terminal::current();
         let class = crate::naming::screen_class(address);
-        let spawned_owner = self.ensure_screen_owner(&class).await?;
         let argv = match kind {
             ScreenKind::Onto => {
                 let mut wrapped = vec!["env".to_string(), format!("DEN_LAUNCH={token}")];
@@ -112,12 +111,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                 terminal.new_screen_argv(&class, Some(&title), dir, &wrapped)
             }
         };
-        if let Err(e) = self.sessions.launch(&title, dir, env, &argv).await {
-            if spawned_owner {
-                self.quit_screen_owner(&class).await;
-            }
-            return Err(ApiError::new(ErrorCode::SpawnFailed, e.to_string()));
-        }
+        self.launch_owned_screen(&class, &title, dir, env, &argv)
+            .await?;
         if let ScreenKind::Own { session } = kind {
             let identity = identity.unwrap_or(ScreenIdentity {
                 host: None,
@@ -291,6 +286,39 @@ impl<S: Sessions + 'static> Daemon<S> {
             return;
         };
         let _ = self.sessions.run_capture(&argv).await;
+    }
+
+    pub(super) async fn launch_owned_screen(
+        &self,
+        class: &str,
+        title: &str,
+        dir: Option<&Path>,
+        env: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), ApiError> {
+        let spawned = self.ensure_screen_owner(class).await?;
+        let first = self.sessions.launch(title, dir, env, argv).await;
+        if first.is_ok() {
+            return Ok(());
+        }
+        // A reopen races the previous owner's exit: the probe still saw the dying
+        // owner, so no fresh one was started and the handoff hit an unowned name.
+        self.wait_screen_name_free(class).await;
+        let respawned = self.ensure_screen_owner(class).await?;
+        let retry = self.sessions.launch(title, dir, env, argv).await;
+        if retry.is_err() && (spawned || respawned) {
+            self.quit_screen_owner(class).await;
+        }
+        retry.map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+    }
+
+    async fn wait_screen_name_free(&self, class: &str) {
+        for _ in 0..20 {
+            if self.screen_name_owned(class).await == Some(false) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     async fn screen_name_owned(&self, class: &str) -> Option<bool> {
