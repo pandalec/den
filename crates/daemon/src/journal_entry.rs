@@ -38,6 +38,35 @@ pub enum JournalEntry {
         session: String,
         route: String,
     },
+    RouteBound {
+        session: String,
+        route: String,
+    },
+    ClaimPlaced {
+        workspace: String,
+    },
+    ClaimLifted {
+        workspace: String,
+    },
+    NextAttachRecorded {
+        session: String,
+        dir: Option<String>,
+        argv: Vec<String>,
+        labels: Vec<String>,
+        env: Vec<(String, String)>,
+        expires_at: u64,
+    },
+    NextAttachTaken {
+        session: String,
+    },
+    WorkspaceOpened {
+        host: String,
+        workspace: String,
+    },
+    WorkspaceForgotten {
+        host: String,
+        workspace: String,
+    },
     ViewerDetached {
         session: String,
         client: Option<String>,
@@ -182,6 +211,85 @@ mod tests {
     }
 
     #[test]
+    fn route_book_entries_match_the_handwritten_payloads() {
+        let bound = JournalEntry::RouteBound {
+            session: "abcd1234-den".to_string(),
+            route: "r1".to_string(),
+        };
+        let (kind, payload) = bound.parts();
+        assert_eq!(kind, "route_bound");
+        assert_eq!(
+            payload,
+            serde_json::json!({"session": "abcd1234-den", "route": "r1"})
+        );
+
+        let claimed = JournalEntry::ClaimPlaced {
+            workspace: "proj".to_string(),
+        };
+        let (kind, payload) = claimed.parts();
+        assert_eq!(kind, "claim_placed");
+        assert_eq!(payload, serde_json::json!({"workspace": "proj"}));
+
+        let lifted = JournalEntry::ClaimLifted {
+            workspace: "proj".to_string(),
+        };
+        let (kind, payload) = lifted.parts();
+        assert_eq!(kind, "claim_lifted");
+        assert_eq!(payload, serde_json::json!({"workspace": "proj"}));
+
+        let recorded = JournalEntry::NextAttachRecorded {
+            session: "abcd1234-den".to_string(),
+            dir: None,
+            argv: vec!["sh".to_string()],
+            labels: vec!["l".to_string()],
+            env: vec![("A".to_string(), "B".to_string())],
+            expires_at: 7,
+        };
+        let (kind, payload) = recorded.parts();
+        assert_eq!(kind, "next_attach_recorded");
+        assert_eq!(
+            payload,
+            serde_json::json!({
+                "session": "abcd1234-den",
+                "dir": null,
+                "argv": ["sh"],
+                "labels": ["l"],
+                "env": [["A", "B"]],
+                "expires_at": 7,
+            })
+        );
+
+        let taken = JournalEntry::NextAttachTaken {
+            session: "abcd1234-den".to_string(),
+        };
+        let (kind, payload) = taken.parts();
+        assert_eq!(kind, "next_attach_taken");
+        assert_eq!(payload, serde_json::json!({"session": "abcd1234-den"}));
+
+        let opened = JournalEntry::WorkspaceOpened {
+            host: "panda@den-b".to_string(),
+            workspace: "proj".to_string(),
+        };
+        let (kind, payload) = opened.parts();
+        assert_eq!(kind, "workspace_opened");
+        assert_eq!(
+            payload,
+            serde_json::json!({"host": "panda@den-b", "workspace": "proj"})
+        );
+
+        let forgotten = JournalEntry::WorkspaceForgotten {
+            host: "panda@den-b".to_string(),
+            workspace: "proj".to_string(),
+        };
+        let (kind, payload) = forgotten.parts();
+        assert_eq!(kind, "workspace_forgotten");
+        assert_eq!(
+            payload,
+            serde_json::json!({"host": "panda@den-b", "workspace": "proj"})
+        );
+    }
+
+    #[test]
     fn round_trip_preserves_every_variant() {
         let token = Token::from_hex("0b944c9c81f47971c489d3af86820d9c").unwrap();
         let entries = vec![
@@ -212,6 +320,35 @@ mod tests {
             JournalEntry::RouteDropped {
                 session: "s".to_string(),
                 route: "r".to_string(),
+            },
+            JournalEntry::RouteBound {
+                session: "s".to_string(),
+                route: "r".to_string(),
+            },
+            JournalEntry::ClaimPlaced {
+                workspace: "w".to_string(),
+            },
+            JournalEntry::ClaimLifted {
+                workspace: "w".to_string(),
+            },
+            JournalEntry::NextAttachRecorded {
+                session: "s".to_string(),
+                dir: Some("/tmp".to_string()),
+                argv: vec!["sh".to_string()],
+                labels: vec![],
+                env: vec![("A".to_string(), "B".to_string())],
+                expires_at: 7,
+            },
+            JournalEntry::NextAttachTaken {
+                session: "s".to_string(),
+            },
+            JournalEntry::WorkspaceOpened {
+                host: "h".to_string(),
+                workspace: "w".to_string(),
+            },
+            JournalEntry::WorkspaceForgotten {
+                host: "h".to_string(),
+                workspace: "w".to_string(),
             },
             JournalEntry::ViewerDetached {
                 session: "s".to_string(),

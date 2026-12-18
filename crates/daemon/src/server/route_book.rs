@@ -3,6 +3,7 @@ use super::remote_driven::{
     member_name,
 };
 use super::*;
+use crate::journal_entry::JournalEntry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Lock order: `tab_viewers` before `session_routes`, never the other way round.
@@ -53,9 +54,9 @@ impl RouteBook {
         *self.journal.lock_or_recover() = Some(journal);
     }
 
-    fn shadow(&self, kind: &str, payload: serde_json::Value) {
+    fn shadow_entry(&self, entry: &JournalEntry) {
         if let Some(journal) = self.journal.lock_or_recover().as_ref() {
-            journal.append(kind, payload);
+            journal.append_entry(entry);
         }
     }
 
@@ -71,10 +72,10 @@ impl RouteBook {
         let mut routes = self.session_routes.lock().await;
         routes.insert(session.to_string(), route.clone());
         drop(routes);
-        self.shadow(
-            "route_bound",
-            serde_json::json!({ "session": session, "route": route }),
-        );
+        self.shadow_entry(&JournalEntry::RouteBound {
+            session: session.to_string(),
+            route,
+        });
     }
 
     pub async fn drop_route(&self, route: &str) {
@@ -87,10 +88,10 @@ impl RouteBook {
         routes.retain(|_, r| r != route);
         drop(routes);
         for session in dropped {
-            self.shadow(
-                "route_dropped",
-                serde_json::json!({ "session": session, "route": route }),
-            );
+            self.shadow_entry(&JournalEntry::RouteDropped {
+                session,
+                route: route.to_string(),
+            });
         }
     }
 
@@ -101,19 +102,19 @@ impl RouteBook {
         }
         drop(routes);
         for (session, route) in kept {
-            self.shadow(
-                "route_bound",
-                serde_json::json!({ "session": session, "route": route }),
-            );
+            self.shadow_entry(&JournalEntry::RouteBound {
+                session: session.clone(),
+                route: route.clone(),
+            });
         }
     }
 
     pub async fn journal_dropped_routes(&self, dropped: &[(String, String)]) {
         for (session, route) in dropped {
-            self.shadow(
-                "route_dropped",
-                serde_json::json!({ "session": session, "route": route }),
-            );
+            self.shadow_entry(&JournalEntry::RouteDropped {
+                session: session.clone(),
+                route: route.clone(),
+            });
         }
     }
 
@@ -208,10 +209,10 @@ impl RouteBook {
             }
         }
         for (session, route) in dropped {
-            self.shadow(
-                "route_dropped",
-                serde_json::json!({ "session": session, "route": route }),
-            );
+            self.shadow_entry(&JournalEntry::RouteDropped {
+                session: session.clone(),
+                route: route.clone(),
+            });
         }
     }
 
@@ -235,10 +236,7 @@ impl RouteBook {
             }
         }
         for (session, route) in bound {
-            self.shadow(
-                "route_bound",
-                serde_json::json!({ "session": session, "route": route }),
-            );
+            self.shadow_entry(&JournalEntry::RouteBound { session, route });
         }
     }
 
@@ -257,7 +255,9 @@ impl RouteBook {
     pub async fn mark_claimed(&self, project: &str) {
         let inserted = self.claimed.lock_or_recover().insert(project.to_string());
         if inserted {
-            self.shadow("claim_placed", serde_json::json!({ "workspace": project }));
+            self.shadow_entry(&JournalEntry::ClaimPlaced {
+                workspace: project.to_string(),
+            });
         }
     }
 
@@ -268,7 +268,9 @@ impl RouteBook {
     pub async fn lift_claim(&self, project: &str) -> bool {
         let lifted = self.claimed.lock_or_recover().remove(project);
         if lifted {
-            self.shadow("claim_lifted", serde_json::json!({ "workspace": project }));
+            self.shadow_entry(&JournalEntry::ClaimLifted {
+                workspace: project.to_string(),
+            });
         }
         lifted
     }
@@ -279,22 +281,25 @@ impl RouteBook {
     }
 
     pub fn add_pending(&self, session: &str, spec: NextAttach) {
-        let mut payload = spec.to_json();
-        payload["session"] = serde_json::Value::String(session.to_string());
+        let entry = JournalEntry::NextAttachRecorded {
+            session: session.to_string(),
+            dir: spec.dir.as_ref().map(|d| d.display().to_string()),
+            argv: spec.argv.clone(),
+            labels: spec.labels.clone(),
+            env: spec.env.clone(),
+            expires_at: spec.expires_at,
+        };
         self.pending
             .lock_or_recover()
             .insert(session.to_string(), spec);
-        self.shadow("next_attach_recorded", payload);
+        self.shadow_entry(&entry);
     }
 
-    /// Expiry is answered per key at the take, against the journal-recorded
-    /// `expires_at`: an expired entry lingers in the map but is never taken.
     pub fn take_pending(&self, session: &str) -> Option<NextAttach> {
         let spec = self.pending.lock_or_recover().remove(session)?;
-        self.shadow(
-            "next_attach_taken",
-            serde_json::json!({ "session": session }),
-        );
+        self.shadow_entry(&JournalEntry::NextAttachTaken {
+            session: session.to_string(),
+        });
         (spec.expires_at > crate::journal::now_unix_ms()).then_some(spec)
     }
 
@@ -304,10 +309,10 @@ impl RouteBook {
             .lock_or_recover()
             .insert((host.to_string(), project.to_string()));
         if inserted {
-            self.shadow(
-                "workspace_opened",
-                serde_json::json!({ "host": host, "workspace": project }),
-            );
+            self.shadow_entry(&JournalEntry::WorkspaceOpened {
+                host: host.to_string(),
+                workspace: project.to_string(),
+            });
         }
     }
 
@@ -323,10 +328,10 @@ impl RouteBook {
             .lock_or_recover()
             .remove(&(host.to_string(), project.to_string()));
         if removed {
-            self.shadow(
-                "workspace_forgotten",
-                serde_json::json!({ "host": host, "workspace": project }),
-            );
+            self.shadow_entry(&JournalEntry::WorkspaceForgotten {
+                host: host.to_string(),
+                workspace: project.to_string(),
+            });
         }
     }
 
