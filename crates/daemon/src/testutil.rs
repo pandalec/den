@@ -1157,9 +1157,16 @@ pub(crate) fn fake_client_tab(session: &str, client: &str, route: &str) -> std::
         .spawn()
         .unwrap();
     let cmdline = format!("/proc/{}/cmdline", child.id());
+    let environ = format!("/proc/{}/environ", child.id());
     for _ in 0..200 {
+        // DEN_ROUTE only reaches the environment once the inner `zmx attach`
+        // has exec'd; the outer `sh -c` merely carries it in its command text.
+        let routed = std::fs::read(&environ)
+            .map(|e| e.windows(b"DEN_ROUTE=".len()).any(|w| w == b"DEN_ROUTE="))
+            .unwrap_or(false);
         let raw = std::fs::read(&cmdline).unwrap_or_default();
-        if raw.windows(session.len()).any(|w| w == session.as_bytes()) {
+        let named = raw.windows(session.len()).any(|w| w == session.as_bytes());
+        if routed && named {
             return child;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
