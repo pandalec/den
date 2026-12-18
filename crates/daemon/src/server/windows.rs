@@ -51,6 +51,14 @@ struct ScreenSpawn<'a> {
     env: &'a [(String, String)],
     command: &'a [String],
     kind: ScreenKind<'a>,
+    identity: Option<ScreenIdentity<'a>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ScreenIdentity<'a> {
+    pub host: Option<&'a str>,
+    pub display: Option<&'a str>,
+    pub mode: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -76,6 +84,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             env,
             command,
             kind,
+            identity,
         } = spawn;
         let token = self.registry.launch(address).await?;
         let tab = match icon {
@@ -106,10 +115,22 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
             .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         if let ScreenKind::Own { session } = kind {
-            self.journal_append(
-                "session_opened",
-                serde_json::json!({ "session": session, "origin": "den" }),
-            );
+            let mut opened = serde_json::json!({ "session": session, "origin": "den" });
+            let identity = identity.unwrap_or(ScreenIdentity {
+                host: None,
+                display: Some(display),
+                mode: None,
+            });
+            if let Some(host) = identity.host {
+                opened["host"] = host.into();
+            }
+            if let Some(display) = identity.display {
+                opened["display"] = display.into();
+            }
+            if let Some(mode) = identity.mode {
+                opened["mode"] = mode.into();
+            }
+            self.journal_append("session_opened", opened);
             if !self.settle_local(&[(session.to_string(), true)]).await {
                 tracing::warn!(
                     "session {session} is not listed yet; the next command may not see it"
@@ -160,6 +181,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             env: &[],
             command: &command,
             kind: ScreenKind::Onto,
+            identity: None,
         })
         .await
     }
@@ -182,6 +204,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             env: &[],
             command: &command,
             kind: ScreenKind::Onto,
+            identity: None,
         })
         .await
     }
@@ -256,14 +279,16 @@ impl<S: Sessions + 'static> Daemon<S> {
             dir,
             argv,
             extra,
+            host,
+            mode,
         } = *spawn;
         ensure_socket_parents(argv);
         let display = naming::project_display(project).to_string();
         let mut labels = Vec::new();
-        if let Some(tool) = tool_name {
+        if tool_name.is_some() {
             labels.push(("kind".to_string(), "tool".to_string()));
-            labels.push(("tool".to_string(), tool.to_string()));
-            labels.push(("project".to_string(), project.to_string()));
+            labels.push(("tool".to_string(), naming::argv_hash(argv)));
+            labels.push(("project".to_string(), naming::slug(project)));
         }
         labels.extend(extra.labels.iter().cloned());
         let attach = zmx_attach_argv(session, &labels, argv, true);
@@ -285,6 +310,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             env: &env,
             command: &command,
             kind: ScreenKind::Own { session },
+            identity: Some(ScreenIdentity {
+                host,
+                display: Some(tool_name.unwrap_or(display.as_str())),
+                mode,
+            }),
         })
         .await
     }
@@ -353,7 +383,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(first) = members.first() else {
             return errors;
         };
-        let tool = naming::label_tab(&first.labels).map(str::to_string);
+        let identities = self.journal_identities().await;
+        let first_identity = identities.get(&first.name);
+        let tool = (naming::classify(&first.name, &first.labels, &first.cmd) == SessionKind::Tab)
+            .then(|| naming::tab_display(&first.name, &first.labels, first_identity))
+            .flatten();
         let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
         let argv = match &tool {
             Some(t) => Self::tool_argv(t),
@@ -363,22 +397,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|d| d.to_path_buf())
             .or_else(|| crate::sessions::table_cwd_path(first));
         let cwd = cwd_buf.as_deref().map(Path::new);
-        // A restored mount workspace must keep naming its host, or it
-        // would look local and lose its mount on the next reconcile.
         let extra = TabExtras {
             env: Vec::new(),
-            labels: first
-                .labels
-                .get("host")
-                .filter(|_| first.labels.get("mode").map(String::as_str) == Some("mount"))
-                .map(|host| {
-                    vec![
-                        ("host".to_string(), host.clone()),
-                        ("mode".to_string(), "mount".to_string()),
-                    ]
-                })
-                .unwrap_or_default(),
+            labels: Vec::new(),
         };
+        let host = first_identity.and_then(|i| i.host.as_deref());
+        let mode = first_identity.and_then(|i| i.mode.as_deref());
         if let Err(e) = self
             .spawn_project_window(
                 project,
@@ -389,6 +413,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     dir: cwd,
                     argv: &argv,
                     extra: &extra,
+                    host,
+                    mode,
                 },
             )
             .await
@@ -399,9 +425,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             if self.is_attached(member) {
                 continue;
             }
-            let display = naming::label_tab(&member.labels)
-                .map(str::to_string)
-                .unwrap_or_else(|| member.name.clone());
+            let display =
+                naming::tab_display(&member.name, &member.labels, identities.get(&member.name))
+                    .unwrap_or_else(|| member.name.clone());
             let command = Self::tool_argv(&display);
             if let Err(e) = self
                 .create_tab(
@@ -439,6 +465,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                 dir: Some(dir),
                 argv: &argv,
                 extra: &TabExtras::default(),
+                host: None,
+                mode: None,
             },
         )
         .await?;
@@ -475,6 +503,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             &[("kind".to_string(), "project".to_string())],
             env,
             &command,
+            None,
         )
         .await
     }
@@ -548,7 +577,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         // otherwise: a tab name with a space would kill the tab instead of drawing it.
         let mut labels = vec![
             ("kind".to_string(), "tool".to_string()),
-            ("tool".to_string(), naming::slug(display)),
+            ("tool".to_string(), naming::argv_hash(command)),
             ("project".to_string(), naming::slug(project_name)),
         ];
         labels.extend(extra_labels.iter().cloned());
@@ -593,7 +622,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if project.host.is_none() {
             self.journal_append(
                 "session_opened",
-                serde_json::json!({ "session": tab_session, "origin": "den" }),
+                serde_json::json!({ "session": tab_session, "origin": "den", "display": display }),
             );
             if !self.settle_local(&[(tab_session.to_string(), true)]).await {
                 tracing::warn!("tab {tab_session} is not listed yet");
@@ -860,6 +889,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.snapshot_focus(id).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn launch_session(
         &self,
         session: &str,
@@ -868,6 +898,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         labels: &[(String, String)],
         env: Vec<(String, String)>,
         argv: &[String],
+        identity: Option<ScreenIdentity<'_>>,
     ) -> Result<(), ApiError> {
         let program = argv
             .first()
@@ -887,6 +918,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             env: &env,
             command: &command,
             kind: ScreenKind::Own { session },
+            identity,
         })
         .await
     }

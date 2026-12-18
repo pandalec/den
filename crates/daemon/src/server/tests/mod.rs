@@ -7,6 +7,7 @@ mod journal;
 mod journal_cascade;
 mod kill;
 mod list;
+mod mounts;
 mod notify;
 mod open;
 mod reconcile;

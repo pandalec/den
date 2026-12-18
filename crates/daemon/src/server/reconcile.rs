@@ -352,15 +352,20 @@ pub fn opened_entries(
     opened
         .iter()
         .map(|session| {
-            (
-                "session_opened",
-                serde_json::json!({
-                    "session": address(&session.name),
-                    "origin": "observed",
-                    "kind": naming::classify(&session.name, &session.labels, &session.cmd).as_str(),
-                    "labels": session.labels,
-                }),
-            )
+            let mut payload = serde_json::json!({
+                "session": address(&session.name),
+                "origin": "observed",
+                "kind": naming::classify(&session.name, &session.labels, &session.cmd).as_str(),
+                "labels": session.labels,
+                "display": naming::observed_display(&session.name, &session.labels, &session.cmd),
+            });
+            if let Some(host) = host {
+                payload["host"] = host.into();
+            }
+            if let Some(mode) = session.labels.get("mode") {
+                payload["mode"] = mode.clone().into();
+            }
+            ("session_opened", payload)
         })
         .collect()
 }
@@ -416,6 +421,77 @@ pub fn snapshot_sessions(sessions: &BTreeSet<String>) -> serde_json::Value {
             .map(|s| serde_json::Value::String(s.clone()))
             .collect(),
     )
+}
+
+pub fn replay_identities(
+    entries: &[serde_json::Value],
+) -> BTreeMap<String, crate::naming::SessionIdentity> {
+    let mut identities = BTreeMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("session_opened") => {
+                let Some(session) = entry["session"].as_str() else {
+                    continue;
+                };
+                let identity = identities
+                    .entry(session.to_string())
+                    .or_insert_with(crate::naming::SessionIdentity::default);
+                if let Some(host) = entry["host"].as_str() {
+                    identity.host = Some(host.to_string());
+                }
+                if let Some(display) = entry["display"].as_str() {
+                    identity.display = Some(display.to_string());
+                }
+                if let Some(mode) = entry["mode"].as_str() {
+                    identity.mode = Some(mode.to_string());
+                }
+            }
+            Some("session_ended") => {
+                if let Some(session) = entry["session"].as_str() {
+                    identities.remove(session);
+                }
+            }
+            Some("snapshot") => {
+                if let Some(carried) = entry["identities"].as_object() {
+                    identities = carried
+                        .iter()
+                        .map(|(session, value)| {
+                            (
+                                session.clone(),
+                                crate::naming::SessionIdentity {
+                                    host: value["host"].as_str().map(str::to_string),
+                                    display: value["display"].as_str().map(str::to_string),
+                                    mode: value["mode"].as_str().map(str::to_string),
+                                },
+                            )
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    identities
+}
+
+pub fn snapshot_identities(
+    identities: &BTreeMap<String, crate::naming::SessionIdentity>,
+) -> serde_json::Value {
+    let mut carried = serde_json::Map::new();
+    for (session, identity) in identities {
+        let mut value = serde_json::Map::new();
+        if let Some(host) = &identity.host {
+            value.insert("host".to_string(), host.clone().into());
+        }
+        if let Some(display) = &identity.display {
+            value.insert("display".to_string(), display.clone().into());
+        }
+        if let Some(mode) = &identity.mode {
+            value.insert("mode".to_string(), mode.clone().into());
+        }
+        carried.insert(session.clone(), serde_json::Value::Object(value));
+    }
+    serde_json::Value::Object(carried)
 }
 
 pub fn replay_pending_closes(entries: &[serde_json::Value]) -> BTreeMap<u64, String> {
@@ -893,6 +969,59 @@ mod tests {
         assert!(!folds_restore_entry(
             &serde_json::json!({"type": "snapshot"})
         ));
+    }
+
+    #[test]
+    fn identities_fold_opens_ends_and_snapshots() {
+        let entries = vec![
+            serde_json::json!({"type": "session_opened", "session": "abcd1234-proj", "origin": "den", "host": "panda@den-b", "display": "proj", "mode": "mount"}),
+            serde_json::json!({"type": "session_opened", "session": "abcd1234-proj:vibe", "origin": "den", "display": "vibe"}),
+            serde_json::json!({"type": "session_opened", "session": "testhost/bbbb2222-den", "origin": "observed", "host": "testhost"}),
+            serde_json::json!({"type": "session_ended", "session": "abcd1234-proj:vibe", "origin": "observed-gone"}),
+        ];
+        let identities = replay_identities(&entries);
+        assert_eq!(identities.len(), 2);
+        let mount = &identities["abcd1234-proj"];
+        assert_eq!(mount.host.as_deref(), Some("panda@den-b"));
+        assert_eq!(mount.display.as_deref(), Some("proj"));
+        assert_eq!(mount.mode.as_deref(), Some("mount"));
+        assert_eq!(
+            identities["testhost/bbbb2222-den"].host.as_deref(),
+            Some("testhost")
+        );
+        assert!(
+            !identities.contains_key("abcd1234-proj:vibe"),
+            "an ended session loses its identity"
+        );
+
+        let carried = snapshot_identities(&identities);
+        let snapshot = serde_json::json!({"type": "snapshot", "identities": carried});
+        let mut compacted = vec![snapshot];
+        compacted.push(serde_json::json!({"type": "session_opened", "session": "eeee5555-den", "origin": "den", "display": "den"}));
+        let after = replay_identities(&compacted);
+        assert_eq!(after.len(), 3);
+        assert_eq!(after["abcd1234-proj"].host.as_deref(), Some("panda@den-b"));
+        assert_eq!(after["eeee5555-den"].display.as_deref(), Some("den"));
+
+        let bare = serde_json::json!({"type": "snapshot", "entries": []});
+        assert!(
+            replay_identities(&[bare]).is_empty(),
+            "a snapshot without identities leaves the fold empty"
+        );
+    }
+
+    #[test]
+    fn a_later_open_merges_identity_fields_without_wiping_them() {
+        let entries = vec![
+            serde_json::json!({"type": "session_opened", "session": "abcd1234-proj", "origin": "den", "host": "panda@den-b", "mode": "mount"}),
+            serde_json::json!({"type": "session_opened", "session": "abcd1234-proj", "origin": "den"}),
+            serde_json::json!({"type": "session_opened", "session": "abcd1234-proj", "origin": "den", "display": "proj"}),
+        ];
+        let identities = replay_identities(&entries);
+        let identity = &identities["abcd1234-proj"];
+        assert_eq!(identity.host.as_deref(), Some("panda@den-b"));
+        assert_eq!(identity.mode.as_deref(), Some("mount"));
+        assert_eq!(identity.display.as_deref(), Some("proj"));
     }
 
     #[test]

@@ -154,15 +154,19 @@ impl RegistryActor {
                     Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
                         registry.register_launch(&session, token, now_unix_ms());
+                        let mut opened =
+                            serde_json::json!({ "session": session.clone(), "origin": "den" });
+                        if let Some((host, _)) = session.split_once('/')
+                            && !host.is_empty()
+                        {
+                            opened["host"] = host.into();
+                        }
                         journal.append_batch(vec![
                             (
                                 "launch_registered",
                                 serde_json::json!({ "session": session.clone(), "token": token }),
                             ),
-                            (
-                                "session_opened",
-                                serde_json::json!({ "session": session.clone(), "origin": "den" }),
-                            ),
+                            ("session_opened", opened),
                         ]);
                         let _ = reply.send(token);
                     }

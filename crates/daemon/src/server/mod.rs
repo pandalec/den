@@ -43,9 +43,9 @@ mod windows;
 pub use host_registry::HostRegistry;
 pub(crate) use reconcile::{
     folds_observation_entry, folds_restore_entry, folds_session_entry, folds_spawn_entry,
-    replay_observations, replay_pending_closes, replay_restoring, replay_sessions, replay_spawned,
-    snapshot_observations, snapshot_pending_closes, snapshot_restoring, snapshot_sessions,
-    snapshot_spawned,
+    replay_identities, replay_observations, replay_pending_closes, replay_restoring,
+    replay_sessions, replay_spawned, snapshot_identities, snapshot_observations,
+    snapshot_pending_closes, snapshot_restoring, snapshot_sessions, snapshot_spawned,
 };
 pub(crate) use route_book::{
     folds_claim_entry, folds_opened_entry, folds_pending_entry, folds_route_entry, replay_claims,
@@ -184,6 +184,8 @@ struct ProjectSpawn<'a> {
     dir: Option<&'a Path>,
     argv: &'a [String],
     extra: &'a TabExtras,
+    host: Option<&'a str>,
+    mode: Option<&'a str>,
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -392,6 +394,13 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(crate) fn journal_append(&self, kind: &str, payload: serde_json::Value) {
         if let Some(journal) = &self.journal {
             journal.append(kind, payload);
+        }
+    }
+
+    pub(super) async fn journal_identities(&self) -> BTreeMap<String, naming::SessionIdentity> {
+        match &self.journal {
+            Some(journal) => journal.query_identities().await.unwrap_or_default(),
+            None => BTreeMap::new(),
         }
     }
 

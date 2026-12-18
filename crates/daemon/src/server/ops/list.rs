@@ -19,6 +19,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         .await;
     let viewed_from = daemon.viewed_from(&attached_local).await;
     let windows = daemon.alive_all().await;
+    let identities = daemon.journal_identities().await;
     let filtered: Vec<SessionInfo> = daemon
         .table
         .with(|table| {
@@ -36,7 +37,16 @@ pub(super) async fn run<S: Sessions + 'static>(
                     None => windows.get(&session.name),
                 }
                 .copied();
-                let mut info = naming::session_info(session, alive, host_key.map(str::to_string));
+                let address = match host_key {
+                    Some(host) => format!("{host}/{}", session.name),
+                    None => session.name.clone(),
+                };
+                let mut info = naming::session_info(
+                    session,
+                    alive,
+                    host_key.map(str::to_string),
+                    identities.get(&address),
+                );
                 if host_key.is_none() {
                     info.viewed_from = viewed_from.get(&session.name).cloned();
                 }
@@ -82,7 +92,8 @@ fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
     let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
         if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab
-            && let Some(project) = naming::label_workspace(&s.labels)
+            && let Some(project) =
+                naming::project_of_tool(&s.name).or_else(|| naming::label_workspace(&s.labels))
             && !tool_projects.contains(&(host_key, project))
         {
             tool_projects.push((host_key, project));

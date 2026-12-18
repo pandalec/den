@@ -15,18 +15,11 @@ pub fn slug(s: &str) -> String {
         .collect()
 }
 
-/// zmx refuses a session whose label value carries anything but `[A-Za-z0-9-_.]`,
-/// so everything else is written as `_xx` (hex) to survive the round trip.
-pub fn label_value(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for byte in s.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("_{byte:02x}"));
-        }
-    }
-    out
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SessionIdentity {
+    pub host: Option<String>,
+    pub display: Option<String>,
+    pub mode: Option<String>,
 }
 
 pub fn label_text(value: &str) -> Option<String> {
@@ -44,6 +37,14 @@ pub fn label_text(value: &str) -> Option<String> {
         index += 1;
     }
     String::from_utf8(out).ok()
+}
+
+// Legacy reader for pre-slice host= labels (the label_value escrow). It mis-decodes
+// literal _xx in slugged values, so it is gated on the mode=mount label the old writer set.
+pub fn legacy_host(labels: &BTreeMap<String, String>) -> Option<String> {
+    (labels.get("mode").map(String::as_str) == Some("mount"))
+        .then(|| labels.get("host").and_then(|value| label_text(value)))
+        .flatten()
 }
 
 /// `/etc/machine-id`, else the hostname, read once; `ssh::remote_path_command`
@@ -227,29 +228,64 @@ pub fn is_member(session: &crate::sessions::ZmxSession, project: &str) -> bool {
         || label_workspace(&session.labels) == Some(project)
 }
 
+pub fn tab_display(
+    name: &str,
+    labels: &BTreeMap<String, String>,
+    identity: Option<&SessionIdentity>,
+) -> Option<String> {
+    identity
+        .and_then(|i| i.display.clone())
+        .or_else(|| name.rsplit_once(':').map(|(_, t)| t.to_string()))
+        .or_else(|| label_tab(labels).map(str::to_string))
+}
+
+pub fn ssh_display(name: &str, identity: Option<&SessionIdentity>) -> String {
+    identity
+        .and_then(|i| i.display.clone())
+        .or_else(|| name.strip_prefix("ssh-").map(str::to_string))
+        .unwrap_or_else(|| name.to_string())
+}
+
+pub fn observed_display(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> String {
+    match classify(name, labels, cmd) {
+        SessionKind::Workspace => project_display(name).to_string(),
+        SessionKind::Tab => tab_display(name, labels, None).unwrap_or_else(|| name.to_string()),
+        SessionKind::Ssh => ssh_display(name, None),
+        SessionKind::Other => name.to_string(),
+    }
+}
+
+pub fn mount_host(
+    identities: &BTreeMap<String, SessionIdentity>,
+    session: &crate::sessions::ZmxSession,
+) -> Option<String> {
+    if let Some(identity) = identities.get(&session.name) {
+        if identity.mode.as_deref() == Some("mount") {
+            return identity
+                .host
+                .clone()
+                .or_else(|| legacy_host(&session.labels));
+        }
+        if identity.host.is_some() {
+            return None;
+        }
+    }
+    legacy_host(&session.labels)
+}
+
 pub fn session_info(
     session: &crate::sessions::ZmxSession,
     screen_alive: Option<bool>,
     host: Option<String>,
+    identity: Option<&SessionIdentity>,
 ) -> SessionInfo {
     let name = session.name.as_str();
     let labels = &session.labels;
     let kind = classify(name, labels, &session.cmd);
     let display = match &kind {
         SessionKind::Workspace => project_display(name).to_string(),
-        SessionKind::Tab => label_tab(labels)
-            .map(str::to_string)
-            .or_else(|| name.rsplit_once(':').map(|(_, t)| t.to_string()))
-            .unwrap_or_else(|| {
-                project_of_tool(name)
-                    .map(|p| project_display(p).to_string())
-                    .unwrap_or_else(|| name.to_string())
-            }),
-        SessionKind::Ssh => labels
-            .get("host")
-            .cloned()
-            .or_else(|| name.strip_prefix("ssh-").map(|s| s.to_string()))
-            .unwrap_or_else(|| name.to_string()),
+        SessionKind::Tab => tab_display(name, labels, identity).unwrap_or_else(|| name.to_string()),
+        SessionKind::Ssh => ssh_display(name, identity),
         SessionKind::Other => name.to_string(),
     };
     SessionInfo {
@@ -267,43 +303,19 @@ pub fn session_info(
         }),
         screen_alive,
         labels: labels.clone(),
-        mode: labels.get("mode").and_then(|m| m.parse().ok()),
-        host: host.or_else(|| {
-            (labels.get("mode").map(String::as_str) == Some("mount"))
-                .then(|| labels.get("host").cloned())
-                .flatten()
-        }),
+        mode: identity
+            .and_then(|i| i.mode.clone())
+            .and_then(|m| m.parse().ok())
+            .or_else(|| labels.get("mode").and_then(|m| m.parse().ok())),
+        host: host
+            .or_else(|| identity.and_then(|i| i.host.clone()))
+            .or_else(|| legacy_host(labels)),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_label_carries_any_text_zmx_accepts() {
-        for text in [
-            "panda@den-b",
-            "root@10.20.30.0",
-            "a_b.c-d",
-            "",
-            "u:/x y",
-            "\u{fc}n\u{ef}code",
-        ] {
-            let value = label_value(text);
-            assert!(
-                value
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')),
-                "{text:?} became {value:?}"
-            );
-            assert_eq!(label_text(&value).as_deref(), Some(text), "{value:?}");
-        }
-        assert_eq!(label_value("panda@den-b"), "panda_40den-b");
-        assert_eq!(label_text("plain"), Some("plain".into()));
-        assert_eq!(label_text("half_2"), None);
-        assert_eq!(label_text("bad_zz"), None);
-    }
 
     #[test]
     fn membership_and_display() {
@@ -470,9 +482,112 @@ mod tests {
             args: String::new(),
             labels,
         };
-        let info = session_info(&session, Some(false), None);
+        let info = session_info(&session, Some(false), None, None);
         assert_eq!(info.workspace.as_deref(), Some("abcd1234-proj"));
         assert_eq!(info.display_name, "vibe");
         assert!(!info.attached);
+    }
+
+    #[test]
+    fn info_reads_identity_from_the_journal_not_the_labels() {
+        let mut labels = BTreeMap::new();
+        labels.insert("kind".to_string(), "ssh".to_string());
+        labels.insert("host".to_string(), "panda_40den-b".to_string());
+        let session = crate::sessions::ZmxSession {
+            name: "ssh-panda_den-b".to_string(),
+            clients: 1,
+            created: 0,
+            cwd: None,
+            cmd: String::new(),
+            args: String::new(),
+            labels,
+        };
+        let identity = SessionIdentity {
+            host: Some("panda@den-b".to_string()),
+            display: Some("panda@den-b".to_string()),
+            mode: None,
+        };
+        let info = session_info(&session, None, None, Some(&identity));
+        assert_eq!(info.display_name, "panda@den-b");
+        assert_eq!(info.host.as_deref(), Some("panda@den-b"));
+
+        let mounted = crate::sessions::ZmxSession {
+            name: "abcd1234-proj".to_string(),
+            clients: 0,
+            created: 0,
+            cwd: None,
+            cmd: String::new(),
+            args: String::new(),
+            labels: BTreeMap::new(),
+        };
+        let identity = SessionIdentity {
+            host: Some("panda@den-b".to_string()),
+            display: Some("proj".to_string()),
+            mode: Some("mount".to_string()),
+        };
+        let info = session_info(&mounted, None, None, Some(&identity));
+        assert_eq!(info.host.as_deref(), Some("panda@den-b"));
+        assert_eq!(info.mode, Some(den_protocol::config::HostMode::Mount));
+
+        let identities = BTreeMap::from([("abcd1234-proj".to_string(), identity)]);
+        assert_eq!(
+            mount_host(&identities, &mounted).as_deref(),
+            Some("panda@den-b")
+        );
+        let other = crate::sessions::ZmxSession {
+            name: "abcd1234-other".to_string(),
+            clients: 0,
+            created: 0,
+            cwd: None,
+            cmd: String::new(),
+            args: String::new(),
+            labels: BTreeMap::new(),
+        };
+        assert_eq!(mount_host(&identities, &other), None);
+    }
+
+    #[test]
+    fn the_legacy_host_decoder_reads_the_old_escrow_and_not_slugged_values() {
+        assert_eq!(label_text("panda_40den-b").as_deref(), Some("panda@den-b"));
+        let mut mount_labels = BTreeMap::new();
+        mount_labels.insert("mode".to_string(), "mount".to_string());
+        mount_labels.insert("host".to_string(), "panda_40den-b".to_string());
+        assert_eq!(legacy_host(&mount_labels).as_deref(), Some("panda@den-b"));
+
+        let mut slugged = BTreeMap::new();
+        slugged.insert("host".to_string(), "a_40b".to_string());
+        assert_eq!(
+            legacy_host(&slugged),
+            None,
+            "a slug-written host label without the mode=mount marker is not decoded"
+        );
+
+        let mut legacy_mount = crate::sessions::ZmxSession {
+            name: "abcd1234-proj".to_string(),
+            clients: 0,
+            created: 0,
+            cwd: None,
+            cmd: String::new(),
+            args: String::new(),
+            labels: mount_labels,
+        };
+        let info = session_info(&legacy_mount, None, None, None);
+        assert_eq!(
+            info.host.as_deref(),
+            Some("panda@den-b"),
+            "a legacy mount session shows the decoded host, not the escaped label"
+        );
+        assert_eq!(
+            mount_host(&BTreeMap::new(), &legacy_mount).as_deref(),
+            Some("panda@den-b")
+        );
+        legacy_mount
+            .labels
+            .insert("mode".to_string(), "ssh".to_string());
+        assert_eq!(
+            mount_host(&BTreeMap::new(), &legacy_mount),
+            None,
+            "the legacy fallback only applies to the mode=mount escrow"
+        );
     }
 }

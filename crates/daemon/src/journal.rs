@@ -1,3 +1,4 @@
+use crate::naming::SessionIdentity;
 use den_protocol::journal::{JournalRead, JournalReadError};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -68,6 +69,7 @@ enum Msg {
     },
     Flush(oneshot::Sender<Result<(), JournalWriteFailed>>),
     QuerySessions(oneshot::Sender<BTreeSet<String>>),
+    QueryIdentities(oneshot::Sender<std::collections::BTreeMap<String, SessionIdentity>>),
     QuerySpawned {
         address: String,
         reply: oneshot::Sender<Option<u64>>,
@@ -104,6 +106,11 @@ impl Journal {
             .as_ref()
             .map_or_else(std::collections::BTreeMap::new, |read| {
                 crate::server::replay_spawned(&read.entries)
+            });
+        let identities = existing
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |read| {
+                crate::server::replay_identities(&read.entries)
             });
         let boot = format!("{:016x}", rand::random::<u64>());
         let prepare_path = path.clone();
@@ -142,7 +149,11 @@ impl Journal {
             rx,
             journal.fail_writes.clone(),
             durable_tx,
-            Folded { sessions, spawned },
+            Folded {
+                sessions,
+                spawned,
+                identities,
+            },
         ));
         Ok(journal)
     }
@@ -266,6 +277,17 @@ impl Journal {
                 address: address.to_string(),
                 reply,
             })
+            .await
+            .map_err(|_| JournalFlushError::Stopped)?;
+        wait.await.map_err(|_| JournalFlushError::Stopped)
+    }
+
+    pub async fn query_identities(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, SessionIdentity>, JournalFlushError> {
+        let (reply, wait) = oneshot::channel();
+        self.tx
+            .send(Msg::QueryIdentities(reply))
             .await
             .map_err(|_| JournalFlushError::Stopped)?;
         wait.await.map_err(|_| JournalFlushError::Stopped)
@@ -400,6 +422,7 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     let observations = crate::server::replay_observations(&read.entries);
     let pending_closes = crate::server::replay_pending_closes(&read.entries);
     let spawned = crate::server::replay_spawned(&read.entries);
+    let identities = crate::server::replay_identities(&read.entries);
     let claims = crate::server::replay_claims(&read.entries);
     let pending = crate::server::replay_pending(&read.entries, now_unix_ms());
     let restoring = crate::server::replay_restoring(&read.entries);
@@ -424,6 +447,7 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "observations": crate::server::snapshot_observations(&observations),
         "closes": crate::server::snapshot_pending_closes(&pending_closes),
         "spawned": crate::server::snapshot_spawned(&spawned),
+        "identities": crate::server::snapshot_identities(&identities),
         "claims": crate::server::snapshot_claims(&claims),
         "pending": crate::server::snapshot_pending(&pending),
         "restoring": crate::server::snapshot_restoring(&restoring),
@@ -522,6 +546,7 @@ enum Absorbed {
 struct Folded {
     sessions: BTreeSet<String>,
     spawned: std::collections::BTreeMap<String, u64>,
+    identities: std::collections::BTreeMap<String, SessionIdentity>,
 }
 
 fn absorb(
@@ -535,7 +560,12 @@ fn absorb(
     match msg {
         Some(Msg::Entry { kind, payload, at }) => {
             *seq += 1;
-            fold_session(&mut folded.sessions, &kind, &payload);
+            fold_session(
+                &mut folded.sessions,
+                &mut folded.identities,
+                &kind,
+                &payload,
+            );
             fold_spawned(&mut folded.spawned, &kind, &payload, at);
             pending.extend_from_slice(&render(*seq, boot, at, &kind, payload));
             Absorbed::More
@@ -543,7 +573,12 @@ fn absorb(
         Some(Msg::Batch { entries, at }) => {
             for (kind, payload) in entries {
                 *seq += 1;
-                fold_session(&mut folded.sessions, &kind, &payload);
+                fold_session(
+                    &mut folded.sessions,
+                    &mut folded.identities,
+                    &kind,
+                    &payload,
+                );
                 fold_spawned(&mut folded.spawned, &kind, &payload, at);
                 pending.extend_from_slice(&render(*seq, boot, at, &kind, payload));
             }
@@ -561,18 +596,38 @@ fn absorb(
             let _ = reply.send(folded.spawned.get(&address).copied());
             Absorbed::More
         }
+        Some(Msg::QueryIdentities(reply)) => {
+            let _ = reply.send(folded.identities.clone());
+            Absorbed::More
+        }
         None => Absorbed::Closed,
     }
 }
 
-fn fold_session(sessions: &mut BTreeSet<String>, kind: &str, payload: &serde_json::Value) {
+fn fold_session(
+    sessions: &mut BTreeSet<String>,
+    identities: &mut std::collections::BTreeMap<String, SessionIdentity>,
+    kind: &str,
+    payload: &serde_json::Value,
+) {
     let Some(session) = payload["session"].as_str() else {
         return;
     };
     if kind == "session_opened" {
         sessions.insert(session.to_string());
+        let identity = identities.entry(session.to_string()).or_default();
+        if let Some(host) = payload["host"].as_str() {
+            identity.host = Some(host.to_string());
+        }
+        if let Some(display) = payload["display"].as_str() {
+            identity.display = Some(display.to_string());
+        }
+        if let Some(mode) = payload["mode"].as_str() {
+            identity.mode = Some(mode.to_string());
+        }
     } else if kind == "session_ended" {
         sessions.remove(session);
+        identities.remove(session);
     }
 }
 
@@ -1044,6 +1099,56 @@ mod tests {
             crate::server::replay_spawned(&after.entries),
             spawned_before,
             "the compacted journal replays to the same spawns"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_carries_session_identities() {
+        let dir = crate::testutil::unique_dir("journal-compact-identities");
+        let path = dir.join("journal.log");
+        let mut lines = String::from("{\"type\":\"journal_header\",\"version\":1}\n");
+        let mut seq = 0u64;
+        let mut push = |line: String| {
+            seq += 1;
+            lines.push_str(&line.replace("\"seq\":0", &format!("\"seq\":{seq}")));
+            lines.push('\n');
+        };
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"abcd1234-proj\",\"origin\":\"den\",\"host\":\"panda@den-b\",\"display\":\"proj\",\"mode\":\"mount\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"abcd1234-proj:vibe\",\"origin\":\"den\",\"display\":\"vibe\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_ended\",\"session\":\"abcd1234-proj:vibe\",\"origin\":\"observed-gone\"}".to_string());
+        for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"observation\",\"channel\":\"c\",\"i\":{i}}}"
+            ));
+        }
+        std::fs::write(&path, &lines).unwrap();
+
+        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let identities_before = crate::server::replay_identities(&before.entries);
+        assert_eq!(identities_before.len(), 1);
+        assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
+
+        assert!(compact_journal(&path).unwrap());
+
+        let after = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(
+            after.entries[0]["identities"]["abcd1234-proj"]["host"].as_str(),
+            Some("panda@den-b"),
+            "the snapshot carries the journaled host: {}",
+            after.entries[0]
+        );
+        assert_eq!(
+            crate::server::replay_identities(&after.entries),
+            identities_before,
+            "the compacted journal replays to the same identities"
+        );
+
+        let restarted = Journal::start(path.clone()).await.unwrap();
+        assert_eq!(
+            restarted.query_identities().await.unwrap(),
+            identities_before,
+            "a restart seeds the identities from the compacted journal"
         );
     }
 

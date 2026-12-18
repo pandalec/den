@@ -150,6 +150,11 @@ async fn ssh_creates_session_with_labels_and_env() {
     assert!(argv.contains(&"--labels".to_string()));
     let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
     assert!(argv[labels_idx + 1].starts_with("kind=ssh"));
+    assert!(
+        !argv[labels_idx + 1].contains("host="),
+        "no host label is written any more: {}",
+        argv[labels_idx + 1]
+    );
     assert!(argv.contains(&"ssh-pandale.de".to_string()));
 }
 
@@ -244,6 +249,7 @@ async fn ssh_to_an_unregistered_host_attaches_in_the_callers_terminal() {
     );
     let labels = value["attach"]["labels"].to_string();
     assert!(labels.contains("kind=ssh"), "{labels}");
+    assert!(!labels.contains("host="), "{labels}");
     let hint = value["hint"].as_str().unwrap();
     assert!(hint.contains("den host add otherhost"), "{hint}");
     assert!(hint.contains("den open otherhost:<path>"), "{hint}");

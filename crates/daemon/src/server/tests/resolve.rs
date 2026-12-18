@@ -60,11 +60,8 @@ async fn ambiguous_suffix_is_exit_three_error_with_matches() {
 
 #[tokio::test]
 async fn a_mount_session_is_addressed_by_its_host() {
-    let daemon = test_daemon(
-        vec![mount_session("abcd1234-proj", "fremd.example")],
-        Box::new(|_| {}),
-    )
-    .await;
+    let (daemon, _journal) = journaled_daemon(vec![mount_session("abcd1234-proj")]).await;
+    seed_mount_identity(&daemon, "abcd1234-proj", "fremd.example");
     for address in ["fremd.example/abcd1234-proj", "fremd.example/proj"] {
         let reply = ask(
             &daemon,
@@ -78,12 +75,25 @@ async fn a_mount_session_is_addressed_by_its_host() {
 }
 
 #[tokio::test]
+async fn an_at_host_mount_session_is_addressed_by_its_host() {
+    let (daemon, _journal) = journaled_daemon(vec![mount_session("abcd1234-proj")]).await;
+    seed_mount_identity(&daemon, "abcd1234-proj", "panda@den-b");
+    for address in ["panda@den-b/abcd1234-proj", "panda@den-b/proj"] {
+        let reply = ask(
+            &daemon,
+            Request::Focus {
+                session: address.to_string(),
+            },
+        )
+        .await;
+        assert!(matches!(reply, Reply::Ok(_)), "{address}: {reply:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_unknown_mount_workspace_names_the_unregistered_host() {
-    let daemon = test_daemon(
-        vec![mount_session("abcd1234-proj", "fremd.example")],
-        Box::new(|_| {}),
-    )
-    .await;
+    let (daemon, _journal) = journaled_daemon(vec![mount_session("abcd1234-proj")]).await;
+    seed_mount_identity(&daemon, "abcd1234-proj", "fremd.example");
     let Reply::Err(error) = ask(
         &daemon,
         Request::Focus {
@@ -104,11 +114,8 @@ async fn an_unknown_mount_workspace_names_the_unregistered_host() {
 
 #[tokio::test]
 async fn a_filesystem_path_is_not_read_as_a_host_address() {
-    let daemon = test_daemon(
-        vec![mount_session("abcd1234-proj", "fremd.example")],
-        Box::new(|_| {}),
-    )
-    .await;
+    let (daemon, _journal) = journaled_daemon(vec![mount_session("abcd1234-proj")]).await;
+    seed_mount_identity(&daemon, "abcd1234-proj", "fremd.example");
     for wanted in ["/tmp/d1x", "/tmp/d1x/sub"] {
         let Reply::Err(error) = ask(
             &daemon,

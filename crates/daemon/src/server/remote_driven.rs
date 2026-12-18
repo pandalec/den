@@ -506,9 +506,9 @@ pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
 }
 
 pub(super) fn project_of(session: &ZmxSession) -> String {
-    naming::label_workspace(&session.labels)
+    naming::project_of_tool(&session.name)
         .map(str::to_string)
-        .or_else(|| naming::project_of_tool(&session.name).map(str::to_string))
+        .or_else(|| naming::label_workspace(&session.labels).map(str::to_string))
         .unwrap_or_else(|| session.name.clone())
 }
 
@@ -765,7 +765,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         ensure_socket_parents(&argv);
         let labels = naming::both_label_spellings_str(&[
             "kind=tool".to_string(),
-            format!("tool={}", naming::slug(tool)),
+            format!("tool={}", naming::argv_hash(&argv)),
             format!("project={}", naming::slug(&project)),
         ]);
         let env = env_for(session, Some(&project), SessionKind::Tab);
@@ -1806,6 +1806,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     argv
                 };
                 ensure_socket_parents(&command);
+                let tool_hash = naming::argv_hash(&command);
                 let mut vars = env_for(&session, Some(&project), SessionKind::Tab);
                 vars.extend(
                     env.iter()
@@ -1819,7 +1820,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         command,
                         vec![
                             "kind=tool".to_string(),
-                            format!("tool={}", naming::slug(&name)),
+                            format!("tool={tool_hash}"),
                             format!("project={}", naming::slug(&project)),
                         ],
                         vars,
@@ -1914,7 +1915,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         ))
     }
 
-    fn plan_new_project(&self, project: &str, path: &Path, cmd: &[String]) -> Vec<String> {
+    pub(super) fn plan_new_project(
+        &self,
+        project: &str,
+        path: &Path,
+        cmd: &[String],
+    ) -> Vec<String> {
         let config = self.config();
         let hash = naming::dir_hash(path);
         let mut plan: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
@@ -1935,12 +1941,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         for (session, tool, argv) in plan {
             ensure_socket_parents(&argv);
             let (kind, labels) = match &tool {
-                Some(tool) => (
+                Some(_tool) => (
                     SessionKind::Tab,
                     vec![
                         "kind=tool".to_string(),
-                        format!("tool={tool}"),
-                        format!("project={project}"),
+                        format!("tool={}", naming::argv_hash(&argv)),
+                        format!("project={}", naming::slug(project)),
                     ],
                 ),
                 None => (SessionKind::Workspace, vec!["kind=project".to_string()]),

@@ -46,6 +46,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn resolve_from_table(&self, wanted: &str) -> Result<Target, ApiError> {
+        let identities = self.journal_identities().await;
         let table = self.table.copy().await;
         if let Some((host, name)) = wanted.split_once('/')
             && !host.is_empty()
@@ -56,10 +57,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             let mounted: Vec<String> = table
                 .local
                 .iter()
-                .filter(|s| {
-                    s.labels.get("mode").map(String::as_str) == Some("mount")
-                        && s.labels.get("host").map(String::as_str) == Some(host)
-                })
+                .filter(|s| naming::mount_host(&identities, s).as_deref() == Some(host))
                 .map(|s| s.name.clone())
                 .collect();
             let mut candidates: Vec<Target> = Vec::new();

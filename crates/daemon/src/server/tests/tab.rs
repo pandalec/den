@@ -656,5 +656,10 @@ async fn every_label_den_writes_survives_zmx_validation() {
                 "{name:?} left {value:?} in the labels"
             );
         }
+        assert!(
+            fake_zmx_label_check(&argv[at + 1]),
+            "{name:?}: zmx would refuse {}",
+            argv[at + 1]
+        );
     }
 }

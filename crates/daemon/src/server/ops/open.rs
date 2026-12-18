@@ -145,6 +145,7 @@ async fn open_here<S: Sessions + 'static>(
                 &[("kind".to_string(), "project".to_string())],
                 env,
                 &argv,
+                None,
             )
             .await?;
         return Ok(Reply::ok(SessionOpened::new(&name, false)));
@@ -170,39 +171,48 @@ async fn attach_first_member<S: Sessions + 'static>(
         .map(|d| d.to_string_lossy().to_string())
         .unwrap_or_else(|| name.to_string());
     let hash = naming::dir_hash(path);
+    let identities = daemon.journal_identities().await;
+    let first_tool = |first: &ZmxSession| {
+        (naming::classify(&first.name, &first.labels, &first.cmd) == SessionKind::Tab)
+            .then(|| naming::tab_display(&first.name, &first.labels, identities.get(&first.name)))
+            .flatten()
+    };
     let (session, labels, argv) = match members.first() {
         Some(first) => {
-            let argv = naming::label_tab(&first.labels)
-                .map(|t| Daemon::<S>::tool_argv(t))
+            let tool = first_tool(first);
+            let argv = tool
+                .as_deref()
+                .map(Daemon::<S>::tool_argv)
                 .unwrap_or_default();
             let mut labels = vec!["kind=project".to_string()];
-            if let Some(tool) = naming::label_tab(&first.labels) {
+            if tool.is_some() {
                 labels = vec![
                     "kind=tool".to_string(),
-                    format!("tool={}", naming::slug(tool)),
+                    format!("tool={}", naming::argv_hash(&argv)),
                     format!("project={}", naming::slug(name)),
                 ];
             }
             (first.name.to_string(), labels, argv)
         }
         None => match daemon.config().workspace.autostart.first() {
-            Some(tool) => (
-                naming::tool_name(name, &tool.name),
-                vec![
-                    "kind=tool".to_string(),
-                    format!("tool={}", naming::slug(&tool.name)),
-                    format!("project={}", naming::slug(name)),
-                ],
-                tool.argv_for(path, &hash, &crate::config::runtime_dir()),
-            ),
+            Some(tool) => {
+                let argv = tool.argv_for(path, &hash, &crate::config::runtime_dir());
+                (
+                    naming::tool_name(name, &tool.name),
+                    vec![
+                        "kind=tool".to_string(),
+                        format!("tool={}", naming::argv_hash(&argv)),
+                        format!("project={}", naming::slug(name)),
+                    ],
+                    argv,
+                )
+            }
             None => (name.to_string(), vec!["kind=project".to_string()], argv),
         },
     };
     let token = daemon.registry.launch(name).await?;
     let icon = match members.first() {
-        Some(first) => naming::label_tab(&first.labels)
-            .map(str::to_string)
-            .or_else(|| naming::program_of(&first.cmd)),
+        Some(first) => first_tool(first).or_else(|| naming::program_of(&first.cmd)),
         None => daemon
             .config()
             .workspace

@@ -38,8 +38,22 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
         "hash and runtime substituted: {argv:?}"
     );
     let labels_idx = argv.iter().position(|a| *a == "--labels").unwrap();
-    assert!(argv[labels_idx + 1].contains("tool=neovim"));
-    assert!(argv[labels_idx + 1].contains(&format!("project={project}")));
+    let labels = &argv[labels_idx + 1];
+    assert!(labels.contains("kind=tool"));
+    assert!(labels.contains(&format!("project={project}")));
+    for pair in labels.split(' ') {
+        let (_, value) = pair.split_once('=').expect("k=v");
+        assert!(
+            value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+            "a label value outside the zmx charset: {value:?}"
+        );
+    }
+    assert!(
+        fake_zmx_label_check(labels),
+        "zmx would refuse the labels: {labels}"
+    );
 }
 
 #[tokio::test]
@@ -359,11 +373,7 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
-    let mut local = session(&project, 1);
-    local
-        .labels
-        .insert("host".to_string(), naming::label_value("testhost"));
-    local.labels.insert("mode".to_string(), "mount".to_string());
+    let local = session(&project, 1);
     let daemon = remote_daemon_with_sessions(
         vec![
             (
@@ -405,10 +415,7 @@ async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
-    let mut local = session(&project, 1);
-    local
-        .labels
-        .insert("host".to_string(), naming::label_value("testhost"));
+    let local = session(&project, 1);
     let daemon = remote_daemon_with_sessions(
         vec![
             (
@@ -436,4 +443,152 @@ async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
         panic!("a workspace that is still listed must not be reported as ended: {reply:?}");
     };
     assert!(error.message.contains("could not end"), "{error:?}");
+}
+
+fn assert_labels_clean(argv: &[String]) {
+    let Some(at) = argv.iter().position(|a| a == "--labels") else {
+        return;
+    };
+    let labels = &argv[at + 1];
+    for pair in labels.split(' ') {
+        let (_, value) = pair.split_once('=').expect("k=v");
+        assert!(
+            value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+            "a label value outside the zmx charset: {value:?} in {labels:?}"
+        );
+    }
+    assert!(
+        fake_zmx_label_check(labels),
+        "zmx would refuse the labels: {labels}"
+    );
+}
+
+#[tokio::test]
+async fn no_label_writer_emits_user_text() {
+    let dir = "/home/p/x y";
+    let project = naming::project_name(Path::new(dir));
+    let mut config = Config::default();
+    config.workspace.autostart = vec![crate::config::AutostartTab {
+        name: "my tool@x".to_string(),
+        cmd: "nvim --listen {runtime}/nvim/{hash}.sock".into(),
+    }];
+
+    let daemon = tab_daemon_with_config(vec![], &project, config.clone()).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: None,
+            reopen: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    for argv in daemon.sessions.launches.lock().unwrap().iter() {
+        assert_labels_clean(argv);
+    }
+
+    let tab_session = naming::tool_name(&project, "my tool@x");
+    let argv = vec![
+        "nvim".to_string(),
+        "--listen".to_string(),
+        "/tmp/x y.sock".to_string(),
+    ];
+    daemon
+        .spawn_project_window(
+            &project,
+            &ProjectSpawn {
+                session: &tab_session,
+                tool_name: Some("my tool@x"),
+                icon: None,
+                dir: Some(Path::new(dir)),
+                argv: &argv,
+                extra: &TabExtras::default(),
+                host: Some("panda@den-b"),
+                mode: Some("mount"),
+            },
+        )
+        .await
+        .expect("the spawn succeeds");
+    for argv in daemon.sessions.launches.lock().unwrap().iter() {
+        assert_labels_clean(argv);
+    }
+
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let reply = ask(
+        &daemon,
+        Request::Ssh {
+            host: "panda@den-b".to_string(),
+            args: vec![],
+            plain: false,
+            attach: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    for argv in daemon.sessions.launches.lock().unwrap().iter() {
+        assert_labels_clean(argv);
+    }
+
+    let (daemon, journal) = journaled_daemon_with_config(vec![], config).await;
+    daemon.plan_new_project(&project, Path::new(dir), &[]);
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let recorded: Vec<&serde_json::Value> = read
+        .entries
+        .iter()
+        .filter(|e| e["type"].as_str() == Some("next_attach_recorded"))
+        .collect();
+    assert!(!recorded.is_empty(), "the pending plan is journaled");
+    for entry in recorded {
+        for label in entry["labels"].as_array().unwrap() {
+            let label = label.as_str().unwrap();
+            let (_, value) = label.split_once('=').expect("k=v");
+            assert!(
+                value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+                "a pending label outside the zmx charset: {label:?}"
+            );
+            assert!(fake_zmx_label_check(label), "zmx would refuse: {label}");
+        }
+    }
+
+    let mut master = session(&project, 1);
+    master.cwd = Some(format!("file://{dir}"));
+    let (daemon, _journal) = journaled_daemon(vec![master]).await;
+    let hostile = format!("{project}:my tool@x");
+    let reply = ask(
+        &daemon,
+        Request::AttachSession {
+            session: hostile.clone(),
+            route: None,
+            client: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let labels = value["attach"]["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l.as_str().unwrap_or_default())
+        .collect::<Vec<_>>()
+        .join(" ");
+    for pair in labels.split(' ') {
+        let (_, value) = pair.split_once('=').expect("k=v");
+        assert!(
+            value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+            "an attach label outside the zmx charset: {value:?}"
+        );
+    }
+    assert!(fake_zmx_label_check(&labels), "zmx would refuse: {labels}");
 }

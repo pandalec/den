@@ -72,10 +72,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     argv.extend(args);
     let env = env_for(&name, None, SessionKind::Ssh);
     let host_label = naming::slug(&host);
-    let labels = vec![
-        ("kind".to_string(), "ssh".to_string()),
-        ("host".to_string(), host_label.clone()),
-    ];
+    let labels = vec![("kind".to_string(), "ssh".to_string())];
     let hint = shell_only.clone().unwrap_or_else(|| {
         format!(
             "{host} is not registered: a plain `ssh` inside a zmx session, so it \
@@ -87,7 +84,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         let attach_labels = if existing {
             Vec::new()
         } else {
-            vec!["kind=ssh".to_string(), format!("host={host_label}")]
+            vec!["kind=ssh".to_string()]
         };
         let attach_argv = if existing { Vec::new() } else { argv };
         return Ok(Reply::ok(SessionAttach {
@@ -104,7 +101,19 @@ pub(super) async fn run<S: Sessions + 'static>(
         }));
     }
     daemon
-        .launch_session(&name, &host_label, None, &labels, env, &argv)
+        .launch_session(
+            &name,
+            &host_label,
+            None,
+            &labels,
+            env,
+            &argv,
+            Some(super::super::windows::ScreenIdentity {
+                host: Some(&host),
+                display: Some(&host),
+                mode: None,
+            }),
+        )
         .await?;
     Ok(Reply::ok(SessionOpened::new(&name, false).with_hint(hint)))
 }

@@ -350,7 +350,8 @@ pub(crate) async fn journaled_daemon_in(
         snap: Mutex::new(vec![]),
         on_focus: Box::new(|_| {}),
     });
-    let (daemon, journal) = daemon_in_dir(dir, table, screen, Some(journal)).await;
+    let (daemon, journal) =
+        daemon_in_dir(dir, table, screen, Some(journal), Config::default()).await;
     (daemon, journal.expect("the journal was passed in"))
 }
 
@@ -360,7 +361,7 @@ async fn daemon_with_optional_journal(
     journal: Option<crate::journal::Journal>,
 ) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     let dir = crate::testutil::unique_dir("server");
-    daemon_in_dir(&dir, table, screen, journal).await
+    daemon_in_dir(&dir, table, screen, journal, Config::default()).await
 }
 
 async fn daemon_in_dir(
@@ -368,6 +369,7 @@ async fn daemon_in_dir(
     table: Vec<ZmxSession>,
     screen: Arc<dyn Screen>,
     journal: Option<crate::journal::Journal>,
+    config: Config,
 ) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     std::fs::create_dir_all(dir).unwrap();
     let registry_journal = match &journal {
@@ -394,7 +396,7 @@ async fn daemon_in_dir(
         }),
         registry,
         ConfigSource {
-            config: Config::default(),
+            config,
             path: crate::testutil::unique_dir("config").join("den.toml"),
         },
         table,
@@ -413,6 +415,24 @@ async fn daemon_in_dir(
         None => daemon,
     };
     (Arc::new(daemon), journal)
+}
+
+pub(crate) async fn journaled_daemon_with_config(
+    table: Vec<ZmxSession>,
+    config: Config,
+) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
+    let dir = crate::testutil::unique_dir("journaled-config");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (daemon, journal) = daemon_in_dir(&dir, table, screen, Some(journal), config).await;
+    (daemon, journal.expect("the journal was passed in"))
 }
 
 pub(crate) async fn ask(daemon: &Daemon<FakeSessions>, request: Request) -> Reply {
@@ -829,13 +849,27 @@ pub(crate) async fn tailed_daemon(
     (daemon, spawner)
 }
 
-pub(crate) fn mount_session(name: &str, host: &str) -> ZmxSession {
+pub(crate) fn mount_session(name: &str) -> ZmxSession {
     let mut session = session(name, 0);
     session.labels = BTreeMap::from([
         ("kind".to_string(), "project".to_string()),
         ("mode".to_string(), "mount".to_string()),
-        ("host".to_string(), host.to_string()),
     ]);
+    session
+}
+
+pub(crate) fn seed_mount_identity(daemon: &Daemon<FakeSessions>, name: &str, host: &str) {
+    daemon.journal_append(
+        "session_opened",
+        serde_json::json!({ "session": name, "origin": "den", "host": host, "mode": "mount" }),
+    );
+}
+
+pub(crate) fn legacy_mount_session(name: &str, escaped_host: &str) -> ZmxSession {
+    let mut session = mount_session(name);
+    session
+        .labels
+        .insert("host".to_string(), escaped_host.to_string());
     session
 }
 
@@ -1026,11 +1060,57 @@ pub(crate) async fn routed_tab_request(
     .await
 }
 
+const FAKE_ZMX_SCRIPT: &str = r#"#!/bin/sh
+set -f
+check=0
+if [ "${1:-}" = "check" ]; then
+    check=1
+    shift
+fi
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --labels)
+            shift
+            if [ $# -eq 0 ]; then
+                exit 3
+            fi
+            for pair in $1; do
+                case "$pair" in
+                    *=*) value=${pair#*=} ;;
+                    *) exit 3 ;;
+                esac
+                case "$value" in
+                    *[!A-Za-z0-9._-]*) exit 3 ;;
+                esac
+            done
+            ;;
+    esac
+    shift
+done
+if [ "$check" = 1 ]; then
+    exit 0
+fi
+while :; do sleep 1; done
+"#;
+
+pub(crate) fn fake_zmx_label_check(labels: &str) -> bool {
+    let dir = crate::testutil::unique_dir("fake-zmx-check");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("zmx");
+    std::fs::write(&script, FAKE_ZMX_SCRIPT).unwrap();
+    std::process::Command::new("sh")
+        .arg(&script)
+        .args(["check", "attach", "--labels", labels, "session"])
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 pub(crate) fn fake_zmx_attach(session: &str) -> std::process::Child {
     let dir = crate::testutil::unique_dir("fake-zmx");
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("zmx");
-    std::fs::write(&script, "#!/bin/sh\nwhile :; do sleep 1; done\n").unwrap();
+    std::fs::write(&script, FAKE_ZMX_SCRIPT).unwrap();
     let mut child = std::process::Command::new("sh")
         .arg(&script)
         .args(["attach", session, "den", "gate", "--", "x"])
@@ -1419,8 +1499,7 @@ ssh-attach-new
       "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK"
     ],
     "labels": [
-      "kind=ssh",
-      "host=freshhost"
+      "kind=ssh"
     ],
     "session": "ssh-freshhost"
   },

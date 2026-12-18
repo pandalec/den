@@ -4,6 +4,22 @@ use den_protocol::MountState;
 use den_protocol::config::{HostMode, MountRoot};
 use std::path::PathBuf;
 
+pub(super) fn session_here(
+    identities: &std::collections::BTreeMap<String, naming::SessionIdentity>,
+    local: &[crate::sessions::ZmxSession],
+    host: &str,
+) -> bool {
+    local.iter().any(|s| {
+        match identities
+            .get(&s.name)
+            .and_then(|identity| identity.host.as_deref())
+        {
+            Some(journaled) => journaled == host,
+            None => naming::legacy_host(&s.labels).as_deref() == Some(host),
+        }
+    })
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn mode_for(&self, host: &str, requested: Option<HostMode>) -> HostMode {
         let chosen = requested.unwrap_or_else(|| self.config().host_config(host).mode);
@@ -53,6 +69,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let root = mount::mount_root();
         let leases = self.mount_leases.snapshot();
+        let identities = self.journal_identities().await;
         let mut busy: Vec<(PathBuf, String, bool)> = Vec::new();
         self.table
             .with(|table| {
@@ -60,21 +77,11 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let Some(host) = mount::host_of(entry) else {
                         continue;
                     };
-                    let session_here = table.local.iter().any(|s| {
-                        s.labels
-                            .get("host")
-                            .and_then(|value| naming::label_text(value))
-                            .as_deref()
-                            == Some(host.as_str())
-                    });
+                    let here = session_here(&identities, &table.local, &host);
                     let session_there = table
                         .host_table(&host)
                         .is_some_and(|sessions| !sessions.is_empty());
-                    busy.push((
-                        entry.mountpoint.clone(),
-                        host,
-                        session_here || session_there,
-                    ));
+                    busy.push((entry.mountpoint.clone(), host, here || session_there));
                 }
             })
             .await;
@@ -267,10 +274,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         let extras = TabExtras {
             env: Vec::new(),
-            labels: vec![
-                ("host".to_string(), naming::label_value(host)),
-                ("mode".to_string(), "mount".to_string()),
-            ],
+            labels: vec![("mode".to_string(), "mount".to_string())],
         };
         self.spawn_project_window(
             name,
@@ -281,6 +285,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                 dir: Some(&point),
                 argv: &argv,
                 extra: &extras,
+                host: Some(host),
+                mode: Some("mount"),
             },
         )
         .await?;
@@ -293,6 +299,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn remount_project(&self, project: &str) {
+        let identities = self.journal_identities().await;
         let host = self
             .table
             .with(|table| {
@@ -300,11 +307,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .local
                     .iter()
                     .filter(|s| naming::is_member(s, project))
-                    .find_map(|s| {
-                        (s.labels.get("mode").map(String::as_str) == Some("mount"))
-                            .then(|| s.labels.get("host").and_then(|v| naming::label_text(v)))
-                            .flatten()
-                    })
+                    .find_map(|s| naming::mount_host(&identities, s))
             })
             .await;
         let Some(host) = host else {
