@@ -7,6 +7,7 @@ mod env;
 pub mod fsutil;
 pub mod hosts;
 pub mod journal;
+pub mod journal_entry;
 pub mod mount;
 mod naming;
 pub mod notify;

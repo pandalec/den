@@ -410,6 +410,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    pub(crate) fn journal_append_entry(&self, entry: &crate::journal_entry::JournalEntry) {
+        if let Some(journal) = &self.journal {
+            journal.append_entry(entry);
+        }
+    }
+
     pub(super) async fn journal_identities(&self) -> BTreeMap<String, naming::SessionIdentity> {
         match &self.journal {
             Some(journal) => journal.query_identities().await.unwrap_or_default(),

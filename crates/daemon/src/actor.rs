@@ -393,18 +393,23 @@ fn register_launch(
     token: Token,
 ) {
     registry.register_launch(session, token, now_unix_ms());
-    let mut opened = serde_json::json!({ "session": session, "origin": "den" });
-    if let Some((host, _)) = session.split_once('/')
-        && !host.is_empty()
-    {
-        opened["host"] = host.into();
-    }
-    journal.append_batch(vec![
-        (
-            "launch_registered",
-            serde_json::json!({ "session": session, "token": token }),
-        ),
-        ("session_opened", opened),
+    let host = session
+        .split_once('/')
+        .map(|(host, _)| host)
+        .filter(|host| !host.is_empty())
+        .map(str::to_string);
+    journal.append_entry_batch(&[
+        crate::journal_entry::JournalEntry::LaunchRegistered {
+            session: session.to_string(),
+            token,
+        },
+        crate::journal_entry::JournalEntry::SessionOpened {
+            session: session.to_string(),
+            origin: "den".to_string(),
+            host,
+            display: None,
+            mode: None,
+        },
     ]);
 }
 
@@ -417,24 +422,21 @@ fn emit_core(
     match core {
         CoreEvent::ScreenOpened { session, id } => {
             let token = registry.entry(&session).map(|e| e.token);
-            journal.append(
-                "screen_bound",
-                serde_json::json!({
-                    "session": session.clone(),
-                    "screen": id,
-                    "token": token,
-                }),
-            );
+            journal.append_entry(&crate::journal_entry::JournalEntry::ScreenBound {
+                session: session.clone(),
+                screen: id.0,
+                token,
+            });
             bus.publish(|seq| Event::ScreenOpened {
                 seq,
                 session: session.clone(),
             });
         }
         CoreEvent::ScreenClosed { session } => {
-            journal.append(
-                "screen_unbound",
-                serde_json::json!({ "session": session.clone() }),
-            );
+            journal.append_entry(&crate::journal_entry::JournalEntry::ScreenUnbound {
+                session: session.clone(),
+                screen: None,
+            });
             bus.publish(|seq| Event::ScreenClosed {
                 seq,
                 session: session.clone(),
@@ -479,18 +481,15 @@ fn emit_binding_diff(
             continue;
         }
         match entry.screen {
-            Some(id) => journal.append(
-                "screen_bound",
-                serde_json::json!({
-                    "session": entry.session.clone(),
-                    "screen": id,
-                    "token": entry.token,
-                }),
-            ),
-            None => journal.append(
-                "screen_unbound",
-                serde_json::json!({ "session": entry.session.clone() }),
-            ),
+            Some(id) => journal.append_entry(&crate::journal_entry::JournalEntry::ScreenBound {
+                session: entry.session.clone(),
+                screen: id.0,
+                token: Some(entry.token),
+            }),
+            None => journal.append_entry(&crate::journal_entry::JournalEntry::ScreenUnbound {
+                session: entry.session.clone(),
+                screen: None,
+            }),
         }
     }
 }

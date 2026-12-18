@@ -249,6 +249,20 @@ impl Journal {
         }
     }
 
+    pub fn append_entry(&self, entry: &crate::journal_entry::JournalEntry) {
+        let (kind, payload) = entry.parts();
+        self.append(&kind, payload);
+    }
+
+    pub fn append_entry_batch(&self, entries: &[crate::journal_entry::JournalEntry]) {
+        let parts: Vec<(String, serde_json::Value)> = entries.iter().map(|e| e.parts()).collect();
+        let refs: Vec<(&str, serde_json::Value)> = parts
+            .iter()
+            .map(|(kind, payload)| (kind.as_str(), payload.clone()))
+            .collect();
+        self.append_batch(refs);
+    }
+
     pub fn durable_seq(&self) -> u64 {
         *self.durable.borrow()
     }

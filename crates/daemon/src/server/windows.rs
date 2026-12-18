@@ -119,22 +119,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Err(ApiError::new(ErrorCode::SpawnFailed, e.to_string()));
         }
         if let ScreenKind::Own { session } = kind {
-            let mut opened = serde_json::json!({ "session": session, "origin": "den" });
             let identity = identity.unwrap_or(ScreenIdentity {
                 host: None,
                 display: Some(display),
                 mode: None,
             });
-            if let Some(host) = identity.host {
-                opened["host"] = host.into();
-            }
-            if let Some(display) = identity.display {
-                opened["display"] = display.into();
-            }
-            if let Some(mode) = identity.mode {
-                opened["mode"] = mode.into();
-            }
-            self.journal_append("session_opened", opened);
+            self.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
+                session: session.to_string(),
+                origin: "den".to_string(),
+                host: identity.host.map(str::to_string),
+                display: identity.display.map(str::to_string),
+                mode: identity.mode.map(str::to_string),
+            });
             if !self.settle_local(&[(session.to_string(), true)]).await {
                 tracing::warn!(
                     "session {session} is not listed yet; the next command may not see it"
@@ -712,10 +708,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         self.registry.register_launch(&address, token).await;
         if project.host.is_none() {
-            self.journal_append(
-                "session_opened",
-                serde_json::json!({ "session": tab_session, "origin": "den", "display": display }),
-            );
+            self.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
+                session: tab_session.to_string(),
+                origin: "den".to_string(),
+                host: None,
+                display: Some(display.to_string()),
+                mode: None,
+            });
             if !self.settle_local(&[(tab_session.to_string(), true)]).await {
                 tracing::warn!("tab {tab_session} is not listed yet");
             }
