@@ -12,6 +12,14 @@ fi
 keyid="${5:-}"
 pkgver="${tag#v}"
 
+pass_file=""
+if [[ -n "${seckey}" && -n "${SIGN_PASS:-}" ]]; then
+  pass_file="$(mktemp)"
+  chmod 600 "${pass_file}"
+  printf '%s' "${SIGN_PASS}" > "${pass_file}"
+  trap 'rm -f "${pass_file}"' EXIT
+fi
+
 build_arch() {
   local arch="$1" binarch="$2"
   local dir="${out}/${arch}"
@@ -62,7 +70,6 @@ HOST_UID='$(id -u)'
 HOST_GID='$(id -g)'
 SIGN_KEY='${seckey:+/seckey.asc}'
 SIGN_KEYID='${keyid}'
-SIGN_PASS='${SIGN_PASS:-}'
 EOF
   cat >> "${dir}/.build.sh" <<'EOF'
 useradd -m builder
@@ -105,10 +112,10 @@ if [[ -n "${SIGN_KEY}" ]]; then
   if [[ -n "${SIGN_KEYID}" ]]; then
     sign+=(--local-user "${SIGN_KEYID}")
   fi
-  if [[ -n "${SIGN_PASS}" ]]; then
+  if [[ -f /run/secret/pass ]]; then
     # Loopback also leaves the key unlocked in the agent so repo-add's
     # gpgme signing succeeds.
-    sign+=(--pinentry-mode loopback --passphrase "${SIGN_PASS}")
+    sign+=(--pinentry-mode loopback --passphrase-file /run/secret/pass)
   fi
   for pkg in den-*.pkg.tar.zst; do
     gpg "${sign[@]}" --output "${pkg}.sig" "${pkg}"
@@ -139,9 +146,14 @@ EOF
 
   local -a run_args=(--rm -v "${dir}":/work -w /work)
   if [[ -n "${seckey}" ]]; then
-    run_args+=(-v "${seckey}":/seckey.asc:ro -e SIGN_PASS="${SIGN_PASS:-}")
+    run_args+=(-v "${seckey}":/seckey.asc:ro)
+    if [[ -n "${pass_file}" ]]; then
+      run_args+=(-v "${pass_file}":/run/secret/pass:ro)
+    fi
   fi
-  docker run "${run_args[@]}" archlinux:base-devel bash /work/.build.sh
+  docker run "${run_args[@]}" \
+    archlinux:base-devel@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a \
+    bash /work/.build.sh
 }
 
 build_arch x86_64 amd64
