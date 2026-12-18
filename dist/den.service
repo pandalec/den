@@ -11,6 +11,8 @@ After=graphical-session.target
 ExecStart=%h/.local/bin/dend
 Restart=on-failure
 RestartSec=2
+# The ghostty owners are dend children; a restart must not kill the windows.
+KillMode=process
 
 [Install]
 WantedBy=graphical-session.target

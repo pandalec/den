@@ -329,6 +329,8 @@ Description=den session daemon (dend)
 ExecStart=%h/.local/bin/dend
 Restart=on-failure
 RestartSec=2
+# Child processes must survive a daemon restart.
+KillMode=process
 
 [Install]
 WantedBy=default.target
