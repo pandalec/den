@@ -224,6 +224,10 @@ pub(crate) struct FakeSessions {
 
 #[async_trait]
 impl Sessions for FakeSessions {
+    async fn run_capture(&self, _argv: &[String]) -> Result<String, crate::sessions::SessionError> {
+        Ok("(true,)".to_string())
+    }
+
     async fn list(&self) -> Result<Vec<ZmxSession>, crate::sessions::SessionError> {
         if *self.gone_after_kill.lock().unwrap() {
             return Ok(vec![]);

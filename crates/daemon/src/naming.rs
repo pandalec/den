@@ -179,6 +179,22 @@ pub fn project_of_tool(name: &str) -> Option<&str> {
     (!tool.is_empty() && !project.is_empty()).then_some(project)
 }
 
+/// D-Bus name elements must not start with a digit (hence `s`); a colon
+/// whose suffix contains a slash is a port or IPv6 host, not a tool suffix.
+pub fn screen_class(address: &str) -> String {
+    let root = match address.rsplit_once(':') {
+        Some((prefix, suffix))
+            if !prefix.is_empty() && !suffix.is_empty() && !suffix.contains('/') =>
+        {
+            prefix
+        }
+        _ => address,
+    };
+    let digest = Sha256::digest(root.as_bytes());
+    let hex: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("den.s{hex}")
+}
+
 pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> SessionKind {
     if let Some(kind) = labels.get("kind") {
         match kind.as_str() {
@@ -435,6 +451,25 @@ mod tests {
             "abcd1234-proj:lazygit"
         );
         assert_eq!(ssh_name("panda@pandale.de"), "ssh-panda_pandale.de");
+    }
+
+    #[test]
+    fn screen_classes_are_dbus_valid_and_group_tabs_with_their_workspace() {
+        let workspace = screen_class("abcd1234-proj");
+        assert!(workspace.starts_with("den.s"));
+        assert_eq!(workspace.len(), "den.s".len() + 12);
+        assert!(workspace[5..].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(screen_class("abcd1234-proj:lazygit"), workspace);
+        assert_eq!(
+            screen_class("panda@den-b/abcd1234-proj:nvim"),
+            screen_class("panda@den-b/abcd1234-proj")
+        );
+        assert_ne!(
+            screen_class("abcd1234-proj"),
+            screen_class("bbbb2222-other")
+        );
+        assert_ne!(screen_class("host:22/proj"), screen_class("host:23/proj"));
+        assert_ne!(screen_class("host:22/proj"), screen_class("host"));
     }
 
     #[test]

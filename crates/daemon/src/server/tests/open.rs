@@ -27,7 +27,7 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     assert_eq!(launches.len(), 1, "one screen spawn");
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
-    assert_eq!(argv[1], "+new-window");
+    assert_eq!(argv[2], "+new-window");
     let session = format!("{project}:neovim");
     let idx = argv.iter().position(|a| *a == session).unwrap();
     assert!(argv[idx + 1..idx + 4].contains(&"den".to_string()));

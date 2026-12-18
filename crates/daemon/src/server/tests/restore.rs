@@ -24,8 +24,8 @@ async fn restore_reopens_workspace_and_its_tabs() {
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 3, "screen + two tabs");
-    assert_eq!(launches[0][1], "+new-window");
-    assert!(launches[1][1] == "+new-tab" && launches[2][1] == "+new-tab");
+    assert_eq!(launches[0][2], "+new-window");
+    assert!(launches[1][2] == "+new-tab" && launches[2][2] == "+new-tab");
     assert!(launches[1].contains(&"abcd1234-den:lazygit".to_string()));
     assert!(launches[2].contains(&"abcd1234-den:vibe".to_string()));
 }
@@ -54,12 +54,12 @@ async fn a_restore_of_members_puts_the_first_in_a_screen_and_the_rest_in_tabs() 
     assert!(errors.is_empty(), "{errors:?}");
     let launches = daemon.sessions.launches.lock().unwrap().clone();
     assert_eq!(launches.len(), 2, "{launches:?}");
-    assert_eq!(launches[0][1], "+new-window");
+    assert_eq!(launches[0][2], "+new-window");
     assert!(
         launches[0].contains(&"abcd1234-den".to_string()),
         "{launches:?}"
     );
-    assert_eq!(launches[1][1], "+new-tab");
+    assert_eq!(launches[1][2], "+new-tab");
     assert!(
         launches[1].contains(&"abcd1234-den:lazygit".to_string()),
         "{launches:?}"
@@ -84,7 +84,7 @@ async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
     assert!(errors.is_empty(), "{errors:?}");
     let launches = daemon.sessions.launches.lock().unwrap().clone();
     assert_eq!(launches.len(), 1, "{launches:?}");
-    assert_eq!(launches[0][1], "+new-window");
+    assert_eq!(launches[0][2], "+new-window");
     assert!(
         launches[0].contains(&format!("{project}:editor")),
         "{launches:?}"
@@ -106,7 +106,7 @@ async fn a_restore_without_members_or_autostart_opens_the_workspace_itself() {
     assert!(errors.is_empty(), "{errors:?}");
     let launches = daemon.sessions.launches.lock().unwrap().clone();
     assert_eq!(launches.len(), 1, "{launches:?}");
-    assert_eq!(launches[0][1], "+new-window");
+    assert_eq!(launches[0][2], "+new-window");
     assert!(launches[0].contains(&project.to_string()), "{launches:?}");
     assert!(launches[0].contains(&"nvim".to_string()), "{launches:?}");
     assert!(starts_in(&launches[0], dir), "{launches:?}");
@@ -143,7 +143,7 @@ async fn set_table_auto_restores_detached_tabs_when_workspace_attaches() {
     {
         let launches = daemon.sessions.launches.lock().unwrap();
         assert_eq!(launches.len(), 1, "one tab for the detached member");
-        assert_eq!(launches[0][1], "+new-tab");
+        assert_eq!(launches[0][2], "+new-tab");
         assert!(launches[0].contains(&"abcd1234-den:lazygit".to_string()));
     }
     daemon

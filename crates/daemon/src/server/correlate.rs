@@ -56,10 +56,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.can_draw() {
             return 0;
         }
-        let wanted: HashMap<Token, String> =
+        let mut wanted: HashMap<Token, String> =
             self.registry.unbound_launches().await.into_iter().collect();
         if wanted.is_empty() {
             return 0;
+        }
+        let appid_bound = self.correlate_by_app_id(&wanted).await;
+        if appid_bound > 0 {
+            wanted = self.registry.unbound_launches().await.into_iter().collect();
+            if wanted.is_empty() {
+                return appid_bound;
+            }
         }
         let wanted_set: std::collections::HashSet<Token> = wanted.keys().copied().collect();
         {
@@ -72,7 +79,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Duration::from_secs(2) * (1 << (level - 1))
             };
             if !changed && state.0.elapsed() < delay {
-                return 0;
+                return appid_bound;
             }
         }
         let scan_root = root.to_path_buf();
@@ -91,22 +98,61 @@ impl<S: Sessions + 'static> Daemon<S> {
             state.2 = wanted_set;
         }
         if hits.is_empty() {
-            return 0;
+            return appid_bound;
         }
         let Ok(windows) = self.screen.snapshot().await else {
-            return 0;
+            return appid_bound;
         };
         let by_pid: HashMap<i32, ScreenId> = windows
             .iter()
             .filter_map(|w| w.pid.map(|pid| (pid, w.id)))
             .collect();
-        let mut bound = 0;
+        let mut bound = appid_bound;
         for (token, pid) in hits {
             let Some(session) = wanted.get(&token) else {
                 continue;
             };
             if let Some(id) = screen_of(root, pid, &by_pid) {
                 self.registry.bind_launch(token, session, id).await;
+                bound += 1;
+            }
+        }
+        bound
+    }
+
+    async fn correlate_by_app_id(&self, wanted: &HashMap<Token, String>) -> usize {
+        let Ok(windows) = self.screen.snapshot().await else {
+            return 0;
+        };
+        let mut by_class: HashMap<&str, ScreenId> = HashMap::new();
+        for w in &windows {
+            if let Some(app_id) = w.app_id.as_deref() {
+                by_class.entry(app_id).or_insert(w.id);
+            }
+        }
+        // Binding an unlisted session lifts launch_pending while the reconcile
+        // still sees it as gone: the cascade would end it and close the window.
+        let listed = self
+            .table
+            .with(|table| {
+                let mut names: std::collections::HashSet<String> =
+                    table.local.iter().map(|s| s.name.clone()).collect();
+                for (host, sessions) in &table.hosts {
+                    for s in sessions {
+                        names.insert(format!("{host}/{}", s.name));
+                    }
+                }
+                names
+            })
+            .await;
+        let mut bound = 0;
+        for (token, session) in wanted {
+            if !listed.contains(session) {
+                continue;
+            }
+            let class = crate::naming::screen_class(session);
+            if let Some(id) = by_class.get(class.as_str()) {
+                self.registry.bind_launch(*token, session, *id).await;
                 bound += 1;
             }
         }

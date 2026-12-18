@@ -660,8 +660,8 @@ async fn tab_creates_tab_in_workspace_screen() {
     assert_eq!(launches.len(), 1);
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
-    assert_eq!(argv[1], "+new-tab");
-    assert_eq!(argv[2], "--surface-id=0x1234");
+    assert_eq!(argv[2], "+new-tab");
+    assert_eq!(argv[3], "--surface-id=0x1234");
     assert!(
         argv.contains(&format!("{project}:lazygit")),
         "attach target"

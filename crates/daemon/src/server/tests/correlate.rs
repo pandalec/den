@@ -24,6 +24,14 @@ async fn daemon_in(
     dir: &Path,
     screen: Arc<FakeScreen>,
 ) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
+    daemon_in_listed(dir, screen, vec![]).await
+}
+
+async fn daemon_in_listed(
+    dir: &Path,
+    screen: Arc<FakeScreen>,
+    table: Vec<ZmxSession>,
+) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
     std::fs::create_dir_all(dir).unwrap();
     let journal = crate::journal::Journal::start(dir.join("journal.log"))
         .await
@@ -33,7 +41,7 @@ async fn daemon_in(
     let daemon = Arc::new(Daemon::new(
         screen,
         Arc::new(FakeSessions {
-            table: vec![],
+            table: table.clone(),
             launches: Mutex::new(vec![]),
             launch_envs: Mutex::new(vec![]),
             kills: Mutex::new(vec![]),
@@ -49,7 +57,7 @@ async fn daemon_in(
             config: Config::default(),
             path: dir.join("den.toml"),
         },
-        vec![],
+        table,
         EventBus::default(),
         HostRegistry::new(
             SshTransport::with_runner(Arc::new(FakeRunner)),
@@ -235,5 +243,130 @@ async fn empty_scans_back_off_until_the_wanted_set_changes() {
         daemon.correlate_launches_in(&proc).await,
         2,
         "a changed wanted set scans at once"
+    );
+}
+
+fn screen_with_class(id: u64, pid: i32, class: &str) -> Arc<FakeScreen> {
+    Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![crate::registry::ScreenInfo {
+            id: ScreenId(id),
+            title: "proj".to_string(),
+            app_id: Some(class.to_string()),
+            workspace: None,
+            focused: false,
+            pid: Some(pid),
+        }]),
+        on_focus: Box::new(|_| {}),
+    })
+}
+
+#[tokio::test]
+async fn the_class_app_id_binds_without_any_marker() {
+    let dir = crate::testutil::unique_dir("correlate-appid");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = screen_with_class(9, 100, &crate::naming::screen_class(SESSION));
+    let (daemon, journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        1,
+        "the app id alone binds, no marker process exists"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(9))
+    );
+    journal.flush().await.unwrap();
+    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    assert!(
+        read.entries
+            .iter()
+            .any(|e| e["type"].as_str() == Some("screen_bound") && e["screen"].as_u64() == Some(9)),
+        "the bind reached the journal: {read:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_app_id_never_binds() {
+    let dir = crate::testutil::unique_dir("correlate-foreign");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = screen_with(100, 7);
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+
+    assert_eq!(daemon.correlate_launches_in(&proc).await, 0);
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::Reattach
+    );
+}
+
+#[tokio::test]
+async fn two_workspaces_sharing_one_pid_bind_to_their_own_windows() {
+    let dir = crate::testutil::unique_dir("correlate-shared-pid");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let other = "bbbb2222-other";
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![
+            crate::registry::ScreenInfo {
+                id: ScreenId(7),
+                title: "a".to_string(),
+                app_id: Some(crate::naming::screen_class(SESSION)),
+                workspace: None,
+                focused: false,
+                pid: Some(100),
+            },
+            crate::registry::ScreenInfo {
+                id: ScreenId(8),
+                title: "b".to_string(),
+                app_id: Some(crate::naming::screen_class(other)),
+                workspace: None,
+                focused: false,
+                pid: Some(100),
+            },
+        ]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (daemon, _journal) =
+        daemon_in_listed(&dir, screen, vec![session(SESSION, 1), session(other, 1)]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+    daemon.registry.launch(other).await.unwrap();
+
+    assert_eq!(daemon.correlate_launches_in(&proc).await, 2);
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(7)),
+        "the first workspace keeps its own window despite the shared pid"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(other).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(8)),
+        "the second workspace binds its own window, not the first one's"
+    );
+}
+
+#[tokio::test]
+async fn an_unlisted_session_never_binds_even_with_a_matching_app_id() {
+    let dir = crate::testutil::unique_dir("correlate-unlisted");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = screen_with_class(9, 100, &crate::naming::screen_class(SESSION));
+    let (daemon, _journal) = daemon_in(&dir, screen).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        0,
+        "the window exists but the session is not listed yet"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::Reattach
     );
 }

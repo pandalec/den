@@ -97,23 +97,27 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         let title = crate::token::sanitize(&tab);
         let terminal = crate::terminal::current();
+        let class = crate::naming::screen_class(address);
+        let spawned_owner = self.ensure_screen_owner(&class).await?;
         let argv = match kind {
             ScreenKind::Onto => {
                 let mut wrapped = vec!["env".to_string(), format!("DEN_LAUNCH={token}")];
                 wrapped.extend(command.iter().cloned());
-                terminal.new_screen_argv(Some(&title), dir, &wrapped)
+                terminal.new_screen_argv(&class, Some(&title), dir, &wrapped)
             }
             ScreenKind::Own { .. } => {
                 let mut wrapped = vec!["env".to_string(), format!("DEN_LAUNCH={token}")];
                 wrapped.extend(env_args(env));
                 wrapped.extend(command.iter().cloned());
-                terminal.new_screen_argv(Some(&title), dir, &wrapped)
+                terminal.new_screen_argv(&class, Some(&title), dir, &wrapped)
             }
         };
-        self.sessions
-            .launch(&title, dir, env, &argv)
-            .await
-            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        if let Err(e) = self.sessions.launch(&title, dir, env, &argv).await {
+            if spawned_owner {
+                self.quit_screen_owner(&class).await;
+            }
+            return Err(ApiError::new(ErrorCode::SpawnFailed, e.to_string()));
+        }
         if let ScreenKind::Own { session } = kind {
             let mut opened = serde_json::json!({ "session": session, "origin": "den" });
             let identity = identity.unwrap_or(ScreenIdentity {
@@ -213,6 +217,33 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.can_draw() {
             return false;
         }
+        let raised = self.raise_session_screen(session).await;
+        self.select_session_tab(session).await;
+        raised
+    }
+
+    async fn raise_session_screen(&self, session: &str) -> bool {
+        let class = crate::naming::screen_class(session);
+        if let Ok(windows) = self.screen.snapshot().await
+            && let Some(id) = windows
+                .iter()
+                .find(|w| w.app_id.as_deref() == Some(class.as_str()))
+                .map(|w| w.id)
+            && self.screen.focus(id).await.is_ok()
+            && self.wait_focus_verified(id).await
+        {
+            return true;
+        }
+        if let Ok(FocusDecision::FocusScreen(id)) = self.registry.focus_query(session).await
+            && self.screen.focus(id).await.is_ok()
+            && self.wait_focus_verified(id).await
+        {
+            return true;
+        }
+        false
+    }
+
+    async fn select_session_tab(&self, session: &str) -> bool {
         let terminal = crate::terminal::current();
         let Ok(Some(screen)) = self
             .sessions
@@ -224,10 +255,55 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !crate::terminal::is_screen_id(&screen) {
             return false;
         }
-        let Some(argv) = terminal.present_argv(&screen) else {
+        let class = crate::naming::screen_class(session);
+        if self.screen_name_owned(&class).await != Some(true) {
+            return false;
+        }
+        let Some(argv) = terminal.present_argv(&class, &screen) else {
             return false;
         };
         self.sessions.launch("", None, &[], &argv).await.is_ok()
+    }
+
+    /// Returns true when this call spawned the owner, so a failed launch can
+    /// quit it again instead of leaving a headless process behind.
+    pub(super) async fn ensure_screen_owner(&self, class: &str) -> Result<bool, ApiError> {
+        if self.screen_name_owned(class).await == Some(true) {
+            return Ok(false);
+        }
+        let terminal = crate::terminal::current();
+        let Some(owner) = terminal.owner_argv(class) else {
+            return Ok(false);
+        };
+        self.sessions
+            .launch_detached(&owner)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        for _ in 0..30 {
+            match self.screen_name_owned(class).await {
+                Some(true) => return Ok(true),
+                Some(false) => tokio::time::sleep(Duration::from_millis(100)).await,
+                None => return Ok(true),
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) async fn quit_screen_owner(&self, class: &str) {
+        let terminal = crate::terminal::current();
+        let Some(argv) = terminal.quit_argv(class) else {
+            return;
+        };
+        let _ = self.sessions.run_capture(&argv).await;
+    }
+
+    async fn screen_name_owned(&self, class: &str) -> Option<bool> {
+        let terminal = crate::terminal::current();
+        let probe = terminal.name_owner_probe_argv(class)?;
+        match self.sessions.run_capture(&probe).await {
+            Ok(out) => Some(out.contains("true")),
+            Err(_) => None,
+        }
     }
 
     pub(super) fn is_attached(&self, session: &ZmxSession) -> bool {
@@ -618,7 +694,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .title_with_icon(display, display)
             .map(|t| crate::token::sanitize(&t));
-        let argv = crate::terminal::current().new_tab_argv(&screen, title.as_deref(), &attach);
+        let argv = crate::terminal::current().new_tab_argv(
+            &crate::naming::screen_class(&address),
+            &screen,
+            title.as_deref(),
+            &attach,
+        );
         let env = den_env;
         {
             // Only the launch itself is serialized: two concurrent `ghostty +new-tab`

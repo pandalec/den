@@ -144,6 +144,24 @@ pub trait Sessions: Send + Sync {
         env: &[(String, String)],
         argv: &[String],
     ) -> Result<(), SessionError>;
+
+    /// Fire-and-forget spawn of a long-running helper; the default no-op
+    /// keeps test fakes from spawning real processes.
+    async fn launch_detached(&self, argv: &[String]) -> Result<(), SessionError> {
+        let _ = argv;
+        Ok(())
+    }
+
+    /// Run argv and capture stdout; the default refuses so callers can tell
+    /// an unverifiable probe from a real answer.
+    async fn run_capture(&self, argv: &[String]) -> Result<String, SessionError> {
+        let _ = argv;
+        Err(SessionError::Failed {
+            command: String::new(),
+            status: "unsupported".to_string(),
+            stderr: "this backend cannot capture command output".to_string(),
+        })
+    }
 }
 
 pub fn local_path_from_cwd(uri: &str, hostname: &str) -> Option<std::path::PathBuf> {
@@ -291,6 +309,27 @@ impl Sessions for ZmxCli {
             return Err(SessionError::failed(argv, &output));
         }
         Ok(())
+    }
+
+    async fn launch_detached(&self, argv: &[String]) -> Result<(), SessionError> {
+        let program = argv.first().cloned().unwrap_or_default();
+        let mut command = crate::process::command(argv)?;
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command.spawn().map_err(|e| {
+            SessionError::Run(crate::process::ProcessError::Spawn {
+                program,
+                message: e.to_string(),
+            })
+        })?;
+        Ok(())
+    }
+
+    async fn run_capture(&self, argv: &[String]) -> Result<String, SessionError> {
+        let output = self.run(argv).await?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 }
 

@@ -1011,7 +1011,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         let shown = self.session_routes.is_opened(host, project);
         if shown
             && let Some(screen) = self.remote_project_screen(host, project)
-            && let Some(argv) = crate::terminal::current().present_argv(&screen)
+            && let Some(argv) = crate::terminal::current().present_argv(
+                &crate::naming::screen_class(&format!("{host}/{project}")),
+                &screen,
+            )
         {
             if let Err(e) = self.host_state.remotes.claim(host, project).await {
                 tracing::warn!("claim {project} on {host}: {}", e.message());
@@ -1095,7 +1098,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             .map(|t| crate::token::sanitize(&t));
         let launched = match screen {
             Some(screen) => {
-                let argv = terminal.new_tab_argv(screen, title.as_deref(), &wrapper);
+                let argv = terminal.new_tab_argv(
+                    &crate::naming::screen_class(&address),
+                    screen,
+                    title.as_deref(),
+                    &wrapper,
+                );
                 // Two concurrent `+new-tab` calls race and one tab is lost.
                 let _serialized = self.tab_launcher.slot().await;
                 self.sessions.launch("", None, &[], &argv).await
@@ -1103,8 +1111,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => {
                 let tab = title.unwrap_or_else(|| display.clone());
                 let window_title = crate::token::sanitize(&tab);
-                let argv = terminal.new_screen_argv(Some(&window_title), None, &wrapper);
-                self.sessions.launch(&window_title, None, &[], &argv).await
+                let class = crate::naming::screen_class(&address);
+                let spawned_owner = self.ensure_screen_owner(&class).await?;
+                let argv = terminal.new_screen_argv(&class, Some(&window_title), None, &wrapper);
+                let result = self.sessions.launch(&window_title, None, &[], &argv).await;
+                if result.is_err() && spawned_owner {
+                    self.quit_screen_owner(&class).await;
+                }
+                result
             }
         };
         launched.map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
@@ -1384,7 +1398,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 if known {
                     if let Some(screen) = self.remote_session_screen(host, &session)
-                        && let Some(argv) = crate::terminal::current().present_argv(&screen)
+                        && let Some(argv) = crate::terminal::current().present_argv(
+                            &crate::naming::screen_class(&format!("{host}/{session}")),
+                            &screen,
+                        )
                     {
                         let _ = self.sessions.launch("", None, &[], &argv).await;
                     }
@@ -1403,7 +1420,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                         format!("no tab of {session} here"),
                     ));
                 };
-                let Some(argv) = crate::terminal::current().present_argv(&screen) else {
+                let Some(argv) = crate::terminal::current().present_argv(
+                    &crate::naming::screen_class(&format!("{host}/{session}")),
+                    &screen,
+                ) else {
                     return Err(ApiError::new(
                         ErrorCode::Unsupported,
                         "this terminal cannot bring a tab forward",

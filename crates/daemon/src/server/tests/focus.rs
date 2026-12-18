@@ -204,32 +204,32 @@ async fn focus_with_no_screen_reopens_via_ghostty() {
     let launches = sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);
     assert_eq!(launches[0][0], "ghostty");
-    assert_eq!(launches[0][1], "+new-window");
-    assert_eq!(launches[0][2], "--title=den");
+    assert_eq!(launches[0][2], "+new-window");
+    assert_eq!(launches[0][3], "--title=den");
     assert!(
         !launches[0].iter().any(|a| a.starts_with("den:")),
         "no title carries a token: {launches:?}"
     );
-    assert_eq!(launches[0][3], "-e");
-    assert_eq!(launches[0][4], "env");
-    let marker = launches[0][5].strip_prefix("DEN_LAUNCH=").unwrap();
-    assert_eq!(marker.len(), 32, "the launch token: {}", launches[0][5]);
+    assert_eq!(launches[0][4], "-e");
+    assert_eq!(launches[0][5], "env");
+    let marker = launches[0][6].strip_prefix("DEN_LAUNCH=").unwrap();
+    assert_eq!(marker.len(), 32, "the launch token: {}", launches[0][6]);
     assert!(marker.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(launches[0][6], "DEN_SESSION=abcd1234-den");
-    assert_eq!(launches[0][7], "DEN_WORKSPACE=abcd1234-den");
-    assert_eq!(launches[0][8], "DEN_PROJECT=abcd1234-den");
-    assert_eq!(launches[0][9], "DEN_KIND=tool");
+    assert_eq!(launches[0][7], "DEN_SESSION=abcd1234-den");
+    assert_eq!(launches[0][8], "DEN_WORKSPACE=abcd1234-den");
+    assert_eq!(launches[0][9], "DEN_PROJECT=abcd1234-den");
+    assert_eq!(launches[0][10], "DEN_KIND=tool");
     assert!(
-        launches[0][10].starts_with("ZMX_TRACK_ENV=")
-            && launches[0][10].contains("GHOSTTY_SURFACE_ID")
-            && launches[0][10].contains("DEN_LAUNCH"),
+        launches[0][11].starts_with("ZMX_TRACK_ENV=")
+            && launches[0][11].contains("GHOSTTY_SURFACE_ID")
+            && launches[0][11].contains("DEN_LAUNCH"),
         "the tab process must carry the track list: {}",
-        launches[0][10]
+        launches[0][11]
     );
-    assert_eq!(launches[0][11], "den");
-    assert_eq!(launches[0][12], "gate");
-    assert_eq!(launches[0][14], "zmx");
-    assert_eq!(launches[0][16], "abcd1234-den");
+    assert_eq!(launches[0][12], "den");
+    assert_eq!(launches[0][13], "gate");
+    assert_eq!(launches[0][15], "zmx");
+    assert_eq!(launches[0][17], "abcd1234-den");
 }
 
 #[tokio::test]
@@ -282,7 +282,7 @@ async fn focus_tailed_but_detached_tab_reattaches_as_a_tab() {
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1, "reattach launch");
     assert_eq!(
-        launches[0][1], "+new-tab",
+        launches[0][2], "+new-tab",
         "a tail-only client is not a live tab - must reattach"
     );
 }
@@ -382,7 +382,7 @@ async fn focus_detached_tab_reattaches_as_a_tab_not_a_screen() {
     assert_eq!(launches.len(), 1, "one reattach launch");
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
-    assert_eq!(argv[1], "+new-tab", "reattach lands as a tab");
+    assert_eq!(argv[2], "+new-tab", "reattach lands as a tab");
     assert!(argv.contains(&tool), "attach target");
 }
 
@@ -391,7 +391,69 @@ async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
     let dir = "/home/p/x";
     let project = naming::project_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
-    let daemon = tab_daemon(vec![session(&project, 1), session(&tool, 1)], &project).await;
+    let sdir = crate::testutil::unique_dir("focus-present");
+    std::fs::create_dir_all(&sdir).unwrap();
+    let journal = crate::journal::Journal::start(sdir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal.clone(), EventBus::default()).await;
+    let registry_cb = registry.clone();
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![crate::registry::ScreenInfo {
+            id: ScreenId(7),
+            title: "x".to_string(),
+            app_id: Some(naming::screen_class(&project)),
+            workspace: None,
+            focused: false,
+            pid: None,
+        }]),
+        on_focus: Box::new(move |id| {
+            let reg = registry_cb.clone();
+            tokio::spawn(async move {
+                reg.screen_event(ScreenEvent::FocusChanged { id: Some(id) })
+                    .await;
+            });
+        }),
+    });
+    let table = vec![session(&project, 1), session(&tool, 1)];
+    let sessions = Arc::new(FakeSessions {
+        table: table.clone(),
+        launches: Mutex::new(vec![]),
+        launch_envs: Mutex::new(vec![]),
+        kills: Mutex::new(vec![]),
+        screen: Mutex::new(
+            [(project.clone(), "0x1234".to_string())]
+                .into_iter()
+                .collect(),
+        ),
+        env_var_errors: Mutex::new(vec![]),
+        detach_after: Mutex::new(None),
+        lists: Mutex::new(0),
+        fail_kill_once: Mutex::new(false),
+        gone_after_kill: Mutex::new(false),
+    });
+    let (host_tx, _) = watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(
+        Daemon::new(
+            screen,
+            sessions,
+            registry,
+            ConfigSource {
+                config: Config::default(),
+                path: sdir.join("den.toml"),
+            },
+            table,
+            EventBus::default(),
+            HostRegistry::new(
+                SshTransport::with_runner(Arc::new(FakeRunner)),
+                RwLock::new(Hosts::default()),
+                sdir.join("hosts.toml"),
+                host_tx,
+            ),
+        )
+        .with_journal(journal),
+    );
     let reply = ask(
         &daemon,
         Request::Focus {
