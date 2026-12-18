@@ -12,6 +12,8 @@ const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
 pub(super) const PENDING_TTL: Duration = Duration::from_secs(60);
 const MAX_MEMBERS: usize = 32;
 pub(super) const CLIENT_BUDGET: usize = 60;
+pub(super) const CLIENT_OP_BUDGET: usize = 600;
+const CLIENT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const ANCESTOR_DEPTH: usize = 4;
 
 fn attach_miss_timeout() -> Duration {
@@ -1327,6 +1329,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         request: ClientRequest,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
+        self.session_routes.charge_host_op_budget(host, 1)?;
         match request {
             ClientRequest::OpenWorkspace {
                 workspace: project,
@@ -2344,7 +2347,12 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
             let _serving = permit;
             let (rd, mut wr) = stream.into_split();
             let mut lines = BufReader::new(rd);
-            while let Some(line) = socket::next_line(&mut lines).await {
+            loop {
+                let line =
+                    tokio::time::timeout(CLIENT_IDLE_TIMEOUT, socket::next_line(&mut lines)).await;
+                let Ok(Some(line)) = line else {
+                    break;
+                };
                 let reply = match serde_json::from_str::<ClientRequest>(&line) {
                     Ok(request) => match daemon.handle_client(&host, request).await {
                         Ok(reply) => reply,

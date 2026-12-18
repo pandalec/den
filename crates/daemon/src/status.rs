@@ -11,6 +11,7 @@ use tokio::task::JoinHandle;
 const OSC_START: &[u8] = b"\x1b]";
 const MAX_PAYLOAD: usize = 4096;
 const READ_CHUNK: usize = 32 * 1024;
+const MAX_REMOTE_STATUSES: usize = 256;
 
 pub const STATUS_BLOCKED: &str = "blocked";
 
@@ -231,6 +232,14 @@ impl StatusState {
             if statuses.get(session) == Some(&status) {
                 false
             } else {
+                if !statuses.contains_key(session) && session.contains('/') {
+                    let remote = statuses.keys().filter(|k| k.contains('/')).count();
+                    if remote >= MAX_REMOTE_STATUSES
+                        && let Some(victim) = statuses.keys().find(|k| k.contains('/')).cloned()
+                    {
+                        statuses.remove(&victim);
+                    }
+                }
                 statuses.insert(session.to_string(), status.clone());
                 true
             }
@@ -774,5 +783,23 @@ mod tests {
         tracker.update_table(vec![]).await;
         assert!(tracker.get("abcd1234-den:vibe").is_none());
         assert!(tracker.inner.tails.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn remote_status_entries_stay_bounded() {
+        let spawner = FakeSpawner {
+            calls: Mutex::new(vec![]),
+            scripts: Mutex::new(VecDeque::new()),
+        };
+        let (tracker, _fake) = tracker_with(spawner);
+        for i in 0..MAX_REMOTE_STATUSES * 3 {
+            tracker.relay(&format!("panda@host/session-{i}"), "working");
+        }
+        let all = tracker.all();
+        let remote = all.keys().filter(|k| k.contains('/')).count();
+        assert!(
+            remote <= MAX_REMOTE_STATUSES,
+            "remote statuses grew to {remote}"
+        );
     }
 }

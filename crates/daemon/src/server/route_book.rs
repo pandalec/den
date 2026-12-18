@@ -1,5 +1,6 @@
 use super::remote_driven::{
-    CLIENT_BUDGET, ClientAttach, LocalTabScreen, MAX_VIEWERS, NextAttach, member_name,
+    CLIENT_BUDGET, CLIENT_OP_BUDGET, ClientAttach, LocalTabScreen, MAX_VIEWERS, NextAttach,
+    member_name,
 };
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -15,6 +16,7 @@ pub struct RouteBook {
     client_sockets: std::sync::Mutex<HashMap<String, PathBuf>>,
     client_bind: tokio::sync::Mutex<()>,
     client_budget: std::sync::Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
+    client_op_budget: std::sync::Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
     journal: std::sync::Mutex<Option<crate::journal::Journal>>,
 }
 
@@ -36,6 +38,7 @@ impl RouteBook {
             client_sockets: std::sync::Mutex::new(HashMap::new()),
             client_bind: tokio::sync::Mutex::new(()),
             client_budget: std::sync::Mutex::new(HashMap::new()),
+            client_op_budget: std::sync::Mutex::new(HashMap::new()),
             journal: std::sync::Mutex::new(None),
         }
     }
@@ -416,24 +419,38 @@ impl RouteBook {
 
     pub fn charge_host_screen_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
         let mut budgets = self.client_budget.lock_or_recover();
-        let spent = budgets.entry(host.to_string()).or_default();
-        let now = std::time::Instant::now();
-        while spent
-            .front()
-            .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
-        {
-            spent.pop_front();
-        }
-        if spent.len() + cost > CLIENT_BUDGET {
-            return Err(ApiError::new(
-                ErrorCode::Io,
-                format!("{host} asked for too many screens; try again in a minute"),
-            ));
-        }
-        spent.extend(std::iter::repeat_n(now, cost));
-        drop(budgets);
-        Ok(())
+        charge_window(&mut budgets, host, cost, CLIENT_BUDGET, "screens")
     }
+
+    pub fn charge_host_op_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
+        let mut budgets = self.client_op_budget.lock_or_recover();
+        charge_window(&mut budgets, host, cost, CLIENT_OP_BUDGET, "requests")
+    }
+}
+
+fn charge_window(
+    budgets: &mut HashMap<String, VecDeque<std::time::Instant>>,
+    host: &str,
+    cost: usize,
+    limit: usize,
+    what: &str,
+) -> Result<(), ApiError> {
+    let spent = budgets.entry(host.to_string()).or_default();
+    let now = std::time::Instant::now();
+    while spent
+        .front()
+        .is_some_and(|at| now.duration_since(*at) > Duration::from_secs(60))
+    {
+        spent.pop_front();
+    }
+    if spent.len() + cost > limit {
+        return Err(ApiError::new(
+            ErrorCode::Io,
+            format!("{host} asked for too many {what}; try again in a minute"),
+        ));
+    }
+    spent.extend(std::iter::repeat_n(now, cost));
+    Ok(())
 }
 
 pub fn folds_route_entry(entry: &serde_json::Value) -> bool {
@@ -1157,6 +1174,29 @@ mod tests {
         assert!(
             book.take_pending("abcd1234-den:vibe").is_none(),
             "an attach past its expires_at is answered as absent"
+        );
+    }
+
+    #[test]
+    fn the_op_budget_is_separate_from_the_screen_budget() {
+        let book = RouteBook::new();
+        for _ in 0..CLIENT_BUDGET {
+            book.charge_host_screen_budget("panda@host", 1).unwrap();
+        }
+        assert!(
+            book.charge_host_screen_budget("panda@host", 1).is_err(),
+            "the screen budget is exhausted"
+        );
+        for _ in 0..CLIENT_OP_BUDGET {
+            book.charge_host_op_budget("panda@host", 1).unwrap();
+        }
+        assert!(
+            book.charge_host_op_budget("panda@host", 1).is_err(),
+            "the op budget is exhausted"
+        );
+        assert!(
+            book.charge_host_op_budget("panda@other", 1).is_ok(),
+            "budgets are per host"
         );
     }
 }
