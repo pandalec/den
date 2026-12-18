@@ -4,6 +4,7 @@ mod focus;
 mod headless;
 mod host;
 mod journal;
+mod journal_cascade;
 mod kill;
 mod list;
 mod notify;
