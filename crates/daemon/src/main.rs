@@ -84,6 +84,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     )
     .with_journal(journal);
     let daemon: Arc<Daemon<ZmxCli>> = Arc::new(daemon);
+    daemon.reclose_ended_screens().await;
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);
     let screen_for_loop = screen.clone();

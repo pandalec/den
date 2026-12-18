@@ -48,11 +48,11 @@ pub(super) async fn run<S: Sessions + 'static>(
         daemon.host_state.remotes.kill(host, names).await?;
     }
     for target in &targets {
-        daemon.registry.drop_session(&target.address()).await;
+        daemon.end_session(&target.address(), "den-kill").await;
     }
     if workspace {
         for root in &roots {
-            daemon.registry.drop_session(&root.address()).await;
+            daemon.end_session(&root.address(), "den-kill").await;
         }
     }
     let killed: Vec<String> = targets.iter().map(Target::address).collect();

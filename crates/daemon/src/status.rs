@@ -356,6 +356,15 @@ impl StatusTracker {
         self.inner.statuses.lock_or_recover().remove(address);
     }
 
+    /// Ends status tracking for `address`: its tail (a local tool session)
+    /// stops and any recorded status is forgotten.
+    pub fn end(&self, address: &str) {
+        if let Some(tail) = self.inner.tails.lock_or_recover().remove(address) {
+            tail.handle.abort();
+        }
+        self.forget(address);
+    }
+
     pub fn get(&self, session: &str) -> Option<String> {
         self.inner.statuses.lock_or_recover().get(session).cloned()
     }

@@ -210,8 +210,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             problems.push(format!("{host}: {}", e.message()));
         }
         for name in local.iter().chain(remote.iter()) {
-            self.registry.drop_session(&format!("{host}/{name}")).await;
-            self.registry.drop_session(name).await;
+            self.end_session(&format!("{host}/{name}"), "den-kill")
+                .await;
+            self.end_session(name, "den-kill").await;
         }
         if problems.is_empty() {
             return Ok(());

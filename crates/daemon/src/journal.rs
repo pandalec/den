@@ -77,6 +77,7 @@ pub struct Journal {
     path: PathBuf,
     fail_writes: std::sync::Arc<std::sync::atomic::AtomicBool>,
     durable: watch::Receiver<u64>,
+    pending_closes: std::collections::BTreeMap<u64, String>,
 }
 
 impl Journal {
@@ -90,6 +91,11 @@ impl Journal {
         let sessions = existing.as_ref().map_or_else(BTreeSet::new, |read| {
             crate::server::replay_sessions(&read.entries)
         });
+        let pending_closes = existing
+            .as_ref()
+            .map_or_else(std::collections::BTreeMap::new, |read| {
+                crate::server::replay_pending_closes(&read.entries)
+            });
         let boot = format!("{:016x}", rand::random::<u64>());
         let prepare_path = path.clone();
         let opened = tokio::task::spawn_blocking(move || {
@@ -118,6 +124,7 @@ impl Journal {
             path,
             fail_writes: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             durable: durable_rx,
+            pending_closes,
         };
         tokio::spawn(writer_loop(
             file,
@@ -210,6 +217,12 @@ impl Journal {
 
     pub fn durable_seq(&self) -> u64 {
         *self.durable.borrow()
+    }
+
+    /// The screens whose close a crash may have skipped (replayed ended
+    /// batches); startup re-issues them, which is always safe.
+    pub fn pending_closes(&self) -> &std::collections::BTreeMap<u64, String> {
+        &self.pending_closes
     }
 
     pub async fn wait_for_seq(&self, seq: u64) -> Result<(), JournalFlushError> {
@@ -368,6 +381,7 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     let routes = crate::server::replay_routes(&read.entries);
     let sessions = crate::server::replay_sessions(&read.entries);
     let observations = crate::server::replay_observations(&read.entries);
+    let pending_closes = crate::server::replay_pending_closes(&read.entries);
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
         "type": den_protocol::journal::HEADER_TYPE,
@@ -385,6 +399,7 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         "routes": crate::server::snapshot_routes(&routes),
         "sessions": crate::server::snapshot_sessions(&sessions),
         "observations": crate::server::snapshot_observations(&observations),
+        "closes": crate::server::snapshot_pending_closes(&pending_closes),
     });
     out.extend_from_slice(&serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?);
     out.push(b'\n');
@@ -934,17 +949,18 @@ mod tests {
             kinds,
             vec![
                 "launch_registered",
+                "session_opened",
                 "screen_bound",
-                "screen_unbound",
-                "session_ended"
+                "screen_unbound"
             ]
         );
         assert_eq!(read.entries[0]["session"].as_str(), Some("abcd1234-den"));
         assert_eq!(read.entries[0]["token"].as_str(), Some(token_hex.as_str()));
         assert_eq!(read.entries[1]["session"].as_str(), Some("abcd1234-den"));
-        assert_eq!(read.entries[1]["screen"], 5);
-        assert_eq!(read.entries[1]["token"].as_str(), Some(token_hex.as_str()));
+        assert_eq!(read.entries[1]["origin"].as_str(), Some("den"));
         assert_eq!(read.entries[2]["session"].as_str(), Some("abcd1234-den"));
+        assert_eq!(read.entries[2]["screen"], 5);
+        assert_eq!(read.entries[2]["token"].as_str(), Some(token_hex.as_str()));
         assert_eq!(read.entries[3]["session"].as_str(), Some("abcd1234-den"));
         assert!(
             read.entries
@@ -1441,6 +1457,89 @@ mod tests {
             observations_after.get("testhost"),
             observations_before.get("testhost"),
             "other channels keep their folded observation"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_carries_the_closes_a_crash_may_have_skipped() {
+        let dir = crate::testutil::unique_dir("journal-compact-closes");
+        let path = dir.join("journal.log");
+        let token = Token::generate();
+        let mut lines = String::from("{\"type\":\"journal_header\",\"version\":1}\n");
+        let mut seq = 0u64;
+        let mut push = |line: String| {
+            seq += 1;
+            lines.push_str(&line.replace("\"seq\":0", &format!("\"seq\":{seq}")));
+            lines.push('\n');
+        };
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"launch_registered\",\"session\":\"aaaa1111-one\",\"token\":\"{token}\"}}"
+        ));
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"aaaa1111-one\",\"screen\":5,\"token\":\"{token}\"}}"
+        ));
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"aaaa1111-one\",\"origin\":\"den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_ended\",\"session\":\"aaaa1111-one\",\"origin\":\"observed-gone\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"aaaa1111-one\",\"screen\":5}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_bound\",\"session\":\"aaaa1111-one\",\"route\":\"/run/x/one.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"route_dropped\",\"session\":\"aaaa1111-one\",\"route\":\"/run/x/one.sock\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"bbbb2222-two\",\"origin\":\"observed\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_ended\",\"session\":\"bbbb2222-two\",\"origin\":\"observed-gone\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"bbbb2222-two\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"cccc3333-three\",\"origin\":\"den\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_ended\",\"session\":\"cccc3333-three\",\"origin\":\"den-kill\"}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"cccc3333-three\",\"screen\":7}".to_string());
+        push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"session_opened\",\"session\":\"cccc3333-three\",\"origin\":\"den\"}".to_string());
+        push(format!(
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"cccc3333-three\",\"screen\":7,\"token\":\"{token}\"}}"
+        ));
+        for i in 0..(COMPACT_AFTER_ENTRIES + 10) {
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_bound\",\"session\":\"ddd{i}\",\"screen\":{}}}",
+                100_000 + i
+            ));
+            push(format!(
+                "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"screen_unbound\",\"session\":\"ddd{i}\"}}"
+            ));
+        }
+        std::fs::write(&path, &lines).unwrap();
+
+        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let pending_before = crate::server::replay_pending_closes(&before.entries);
+        assert_eq!(
+            pending_before,
+            std::collections::BTreeMap::from([(5u64, "aaaa1111-one".to_string())]),
+            "only the cascade-shaped unbind of an ended session is pending: {pending_before:?}"
+        );
+
+        assert!(compact_journal(&path).unwrap());
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(raw.lines().count(), 2, "got {raw}");
+        let after = den_protocol::journal::read_journal(&path).unwrap();
+        assert_eq!(after.entries.len(), 1);
+        assert_eq!(
+            after.entries[0]["closes"],
+            serde_json::json!([{ "screen": 5, "session": "aaaa1111-one" }]),
+            "the snapshot carries the pending close: {}",
+            after.entries[0]
+        );
+        assert_eq!(
+            after.entries[0]["sessions"],
+            serde_json::json!(["cccc3333-three"]),
+            "den-origin opens and ends fold into the snapshot session set"
+        );
+        assert_eq!(
+            crate::server::replay_pending_closes(&after.entries),
+            pending_before,
+            "the compacted journal replays to the same pending closes"
+        );
+
+        let journal = Journal::start(path.clone()).await.unwrap();
+        assert_eq!(
+            journal.pending_closes(),
+            &std::collections::BTreeMap::from([(5u64, "aaaa1111-one".to_string())]),
+            "a started journal hands the startup re-close its screens"
         );
     }
 

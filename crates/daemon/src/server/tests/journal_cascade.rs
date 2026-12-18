@@ -45,59 +45,63 @@ struct Rig {
     screen: Arc<CloseLog>,
 }
 
-async fn rig() -> Rig {
-    let dir = crate::testutil::unique_dir("cascade");
-    std::fs::create_dir_all(&dir).unwrap();
-    let journal = crate::journal::Journal::start(dir.join("journal.log"))
-        .await
-        .expect("the journal starts");
-    let registry = RegistryActor::start(journal.clone(), EventBus::default()).await;
-    let screen = Arc::new(CloseLog {
+fn close_log() -> Arc<CloseLog> {
+    Arc::new(CloseLog {
         inner: Arc::new(FakeScreen {
             focused: Mutex::new(vec![]),
             snap: Mutex::new(vec![]),
             on_focus: Box::new(|_| {}),
         }),
         closes: Mutex::new(vec![]),
-    });
+    })
+}
+
+async fn build(
+    dir: &std::path::Path,
+    journal: crate::journal::Journal,
+    screen: Arc<CloseLog>,
+    table: Vec<ZmxSession>,
+) -> Arc<Daemon<FakeSessions>> {
+    let registry = RegistryActor::start(journal.clone(), EventBus::default()).await;
     let spawner = Arc::new(HeldSpawner {
         calls: Mutex::new(vec![]),
     });
     let tracker = StatusTracker::new(EventBus::default(), spawner);
-    let table = vec![tab_session(SESSION)];
     let (host_tx, _) = watch::channel(Vec::<String>::new());
-    let daemon = Arc::new(
-        Daemon::new(
-            screen.clone(),
-            Arc::new(FakeSessions {
-                table: table.clone(),
-                launches: Mutex::new(vec![]),
-                launch_envs: Mutex::new(vec![]),
-                kills: Mutex::new(vec![]),
-                screen: Mutex::new(std::collections::HashMap::new()),
-                env_var_errors: Mutex::new(vec![]),
-                detach_after: Mutex::new(None),
-                lists: Mutex::new(0),
-                fail_kill_once: Mutex::new(false),
-                gone_after_kill: Mutex::new(false),
-            }),
-            registry,
-            ConfigSource {
-                config: Config::default(),
-                path: dir.join("den.toml"),
-            },
-            table,
-            EventBus::default(),
-            HostRegistry::new(
-                SshTransport::with_runner(Arc::new(FakeRunner)),
-                RwLock::new(Hosts::default()),
-                dir.join("hosts.toml"),
-                host_tx,
-            ),
-        )
-        .with_status_tracker(tracker)
-        .with_journal(journal.clone()),
-    );
+    let daemon = Daemon::new(
+        screen,
+        Arc::new(FakeSessions {
+            table: table.clone(),
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            screen: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
+        }),
+        registry,
+        ConfigSource {
+            config: Config::default(),
+            path: dir.join("den.toml"),
+        },
+        table,
+        EventBus::default(),
+        HostRegistry::new(
+            SshTransport::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts::default()),
+            dir.join("hosts.toml"),
+            host_tx,
+        ),
+    )
+    .with_status_tracker(tracker)
+    .with_journal(journal);
+    Arc::new(daemon)
+}
+
+async fn launch_bound(daemon: &Daemon<FakeSessions>) {
     let token = daemon.registry.launch(SESSION).await.unwrap();
     daemon
         .registry
@@ -110,6 +114,23 @@ async fn rig() -> Rig {
         }))
         .await;
     daemon.bind_route(SESSION, ROUTE.to_string()).await;
+}
+
+async fn rig() -> Rig {
+    let dir = crate::testutil::unique_dir("cascade");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let screen = close_log();
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION)],
+    )
+    .await;
+    launch_bound(&daemon).await;
     daemon.refresh_local().await.unwrap();
     daemon.registry.count().await;
     assert_eq!(
@@ -144,6 +165,16 @@ fn kinds(journal: &crate::journal::Journal) -> Vec<String> {
         .collect()
 }
 
+fn client_attach() -> crate::server::remote_driven::ClientAttach {
+    crate::server::remote_driven::ClientAttach {
+        route: ROUTE.to_string(),
+        client: Some("laptop".to_string()),
+        pid: Some(4242),
+        since: std::time::Instant::now(),
+        start: None,
+    }
+}
+
 #[tokio::test]
 async fn hand_kill_journals_session_ended() {
     let rig = rig().await;
@@ -157,7 +188,6 @@ async fn hand_kill_journals_session_ended() {
     );
 }
 
-#[ignore]
 #[tokio::test]
 async fn hand_kill_unbinds_the_screen() {
     let rig = rig().await;
@@ -176,7 +206,6 @@ async fn hand_kill_unbinds_the_screen() {
     );
 }
 
-#[ignore]
 #[tokio::test]
 async fn hand_kill_drops_the_route() {
     let rig = rig().await;
@@ -195,7 +224,6 @@ async fn hand_kill_drops_the_route() {
     );
 }
 
-#[ignore]
 #[tokio::test]
 async fn hand_kill_issues_the_screen_close() {
     let rig = rig().await;
@@ -231,5 +259,279 @@ async fn hand_kill_publishes_session_ended() {
         )),
         "the bus hears of the ended session; replay: {:?}",
         events.replay
+    );
+}
+
+#[tokio::test]
+async fn the_cascade_appends_one_seq_contiguous_batch() {
+    let rig = rig().await;
+    rig.daemon
+        .session_routes
+        .add_viewer(SESSION, client_attach())
+        .await;
+    hand_kill(&rig).await;
+    let all = entries(&rig.journal);
+    let start = all
+        .iter()
+        .position(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        })
+        .expect("the cascade batch is in the journal");
+    let batch = all
+        .get(start..start + 4)
+        .expect("the whole cascade batch is in the journal");
+    let batch_kinds: Vec<&str> = batch
+        .iter()
+        .map(|e| e["type"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        batch_kinds,
+        vec![
+            "session_ended",
+            "screen_unbound",
+            "route_dropped",
+            "viewer_detached"
+        ],
+        "one batch, ended first: {:?}",
+        kinds(&rig.journal)
+    );
+    let first_seq = batch[0]["seq"].as_u64().unwrap();
+    for (i, entry) in batch.iter().enumerate() {
+        assert_eq!(
+            entry["seq"].as_u64(),
+            Some(first_seq + i as u64),
+            "the batch is seq-contiguous (one write)"
+        );
+    }
+    assert_eq!(batch[0]["origin"].as_str(), Some("observed-gone"));
+    assert_eq!(batch[1]["screen"], 5);
+    assert_eq!(batch[2]["route"].as_str(), Some(ROUTE));
+    assert_eq!(batch[3]["client"].as_str(), Some("laptop"));
+    assert_eq!(batch[3]["route"].as_str(), Some(ROUTE));
+    assert_eq!(batch[3]["pid"], 4242);
+}
+
+#[tokio::test]
+async fn a_crash_between_the_batch_and_the_close_is_reclosed_at_startup() {
+    let dir = crate::testutil::unique_dir("cascade-crash");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION)],
+    )
+    .await;
+    launch_bound(&daemon).await;
+    daemon.refresh_local().await.unwrap();
+    daemon.set_crash_before_close(true);
+    *daemon.sessions.gone_after_kill.lock().unwrap() = true;
+    daemon.refresh_local().await.unwrap();
+    journal.flush().await.unwrap();
+    assert!(
+        screen.closes.lock().unwrap().is_empty(),
+        "the crash window skipped the close"
+    );
+    assert!(
+        entries(&journal).iter().any(|e| {
+            e["type"].as_str() == Some("screen_unbound") && e["screen"].as_u64() == Some(5)
+        }),
+        "the batch itself landed: {:?}",
+        kinds(&journal)
+    );
+    drop(daemon);
+    drop(journal);
+
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(&dir, journal.clone(), screen.clone(), vec![]).await;
+    daemon.reclose_ended_screens().await;
+    assert_eq!(
+        screen.closes.lock().unwrap().as_slice(),
+        &[ScreenId(5)],
+        "startup re-issues the close the crash skipped"
+    );
+}
+
+#[tokio::test]
+async fn den_kill_appends_the_same_cascade_with_origin_den_kill() {
+    let dir = crate::testutil::unique_dir("cascade-kill");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION)],
+    )
+    .await;
+    launch_bound(&daemon).await;
+    daemon.refresh_local().await.unwrap();
+
+    let reply = ask(
+        &daemon,
+        Request::Kill {
+            sessions: vec![SESSION.to_string()],
+            workspace: false,
+            force: true,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    assert_eq!(
+        value["killed"],
+        serde_json::json!([SESSION]),
+        "the user-visible reply is unchanged"
+    );
+    journal.flush().await.unwrap();
+
+    let all = entries(&journal);
+    let start = all
+        .iter()
+        .position(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        })
+        .expect("den kill cascades through the journal");
+    let batch = all
+        .get(start..start + 3)
+        .expect("the whole cascade batch is in the journal");
+    let batch_kinds: Vec<&str> = batch
+        .iter()
+        .map(|e| e["type"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        batch_kinds,
+        vec!["session_ended", "screen_unbound", "route_dropped"],
+        "the same cascade shape as the reconciler: {:?}",
+        kinds(&journal)
+    );
+    assert_eq!(batch[0]["origin"].as_str(), Some("den-kill"));
+    assert_eq!(batch[1]["screen"], 5);
+    assert_eq!(batch[2]["route"].as_str(), Some(ROUTE));
+    assert_eq!(
+        screen.closes.lock().unwrap().as_slice(),
+        &[ScreenId(5)],
+        "den kill issues the close after the batch is durable"
+    );
+    assert_ne!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(5)),
+        "no screen binding remains"
+    );
+    assert_eq!(
+        daemon.session_routes.route(SESSION).await,
+        None,
+        "no route remains"
+    );
+}
+
+#[tokio::test]
+async fn a_kill_racing_a_reconcile_appends_one_session_ended() {
+    let rig = rig().await;
+    *rig.daemon.sessions.gone_after_kill.lock().unwrap() = true;
+    let killer = {
+        let daemon = rig.daemon.clone();
+        tokio::spawn(async move {
+            ask(
+                &daemon,
+                Request::Kill {
+                    sessions: vec![SESSION.to_string()],
+                    workspace: false,
+                    force: true,
+                },
+            )
+            .await
+        })
+    };
+    eventually("the kill is past resolve and reached zmx", || {
+        !rig.daemon.sessions.kills.lock().unwrap().is_empty()
+    })
+    .await;
+    let poller = {
+        let daemon = rig.daemon.clone();
+        tokio::spawn(async move { daemon.refresh_local().await })
+    };
+    let (reply, polled) = tokio::join!(killer, poller);
+    assert!(matches!(reply.unwrap(), Reply::Ok(_)));
+    polled.unwrap().unwrap();
+    rig.journal.flush().await.unwrap();
+    let all = entries(&rig.journal);
+    let ended: Vec<&serde_json::Value> = all
+        .iter()
+        .filter(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        })
+        .collect();
+    assert_eq!(
+        ended.len(),
+        1,
+        "exactly one session_ended however the race lands: {:?}",
+        kinds(&rig.journal)
+    );
+}
+
+#[tokio::test]
+async fn a_restart_replays_a_den_launched_session_as_expected() {
+    let dir = crate::testutil::unique_dir("cascade-launch-replay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(&dir, journal.clone(), screen.clone(), vec![]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+    journal.flush().await.unwrap();
+    drop(daemon);
+    drop(journal);
+
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    assert_eq!(
+        journal.query_sessions().await.unwrap(),
+        std::collections::BTreeSet::from([SESSION.to_string()]),
+        "the replayed den launch is journal-expected, so a hand kill after the restart still gets a session_ended"
+    );
+}
+
+#[tokio::test]
+async fn a_den_launched_session_killed_within_one_poll_is_ended() {
+    let dir = crate::testutil::unique_dir("cascade-launch-gap");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let daemon = build(&dir, journal.clone(), screen.clone(), vec![]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+    daemon.set_table(vec![]).await;
+    journal.flush().await.unwrap();
+    let all = entries(&journal);
+    assert!(
+        all.iter().any(|e| {
+            e["type"].as_str() == Some("session_opened")
+                && e["session"].as_str() == Some(SESSION)
+                && e["origin"].as_str() == Some("den")
+        }),
+        "the launch registers the session as den-opened: {:?}",
+        kinds(&journal)
+    );
+    assert!(
+        all.iter().any(|e| {
+            e["type"].as_str() == Some("session_ended") && e["session"].as_str() == Some(SESSION)
+        }),
+        "the next poll ends the session the launch registered, with no listing in between: {:?}",
+        kinds(&journal)
     );
 }

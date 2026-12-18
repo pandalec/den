@@ -22,7 +22,7 @@ impl Reconciler {
     }
 }
 
-impl<S: Sessions> Daemon<S> {
+impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn reconcile_observation(
         &self,
         host: Option<&str>,
@@ -41,6 +41,7 @@ impl<S: Sessions> Daemon<S> {
             tracing::debug!("discarding an out-of-order observation of {channel}");
             return;
         }
+        let _cascade = self.cascade.lock().await;
         let expected = match journal.query_sessions().await {
             Ok(expected) => expected,
             Err(e) => {
@@ -48,9 +49,128 @@ impl<S: Sessions> Daemon<S> {
                 return;
             }
         };
-        let entries = diff_listing(host, &expected, listed);
-        if !entries.is_empty() {
-            journal.append_batch(entries);
+        for address in ended_names(host, &expected, listed) {
+            self.end_session_locked(&address, "observed-gone", Some(&expected))
+                .await;
+        }
+        let opened = opened_entries(host, &expected, listed);
+        if !opened.is_empty() {
+            journal.append_batch(opened);
+        }
+    }
+
+    /// The single append path for every session end (reconciler and `den
+    /// kill`), so a kill racing a poll never appends two session_ended.
+    pub(super) async fn end_session(&self, address: &str, origin: &str) {
+        let _cascade = self.cascade.lock().await;
+        let expected = match &self.journal {
+            Some(journal) => journal.query_sessions().await.ok(),
+            None => None,
+        };
+        self.end_session_locked(address, origin, expected.as_ref())
+            .await;
+    }
+
+    /// Caller holds the cascade lock. One seq-contiguous batch, then the
+    /// in-memory removal, then - only once durable - the close and tail
+    /// stop; a session nothing knows is left alone (the race dedupe).
+    async fn end_session_locked(
+        &self,
+        address: &str,
+        origin: &str,
+        expected: Option<&BTreeSet<String>>,
+    ) {
+        let focus = self
+            .registry
+            .focus_query(address)
+            .await
+            .unwrap_or(FocusDecision::Unknown);
+        let (route, viewer) = self.session_routes.take_end_state(address).await;
+        let screen = match focus {
+            FocusDecision::FocusScreen(id) => Some(id),
+            _ => None,
+        };
+        let known = expected.is_some_and(|set| set.contains(address))
+            || !matches!(focus, FocusDecision::Unknown)
+            || route.is_some()
+            || viewer.is_some();
+        if !known {
+            return;
+        }
+        if let Some(journal) = &self.journal {
+            let mut batch: Vec<(&str, serde_json::Value)> = vec![(
+                "session_ended",
+                serde_json::json!({ "session": address, "origin": origin }),
+            )];
+            if let Some(id) = screen {
+                batch.push((
+                    "screen_unbound",
+                    serde_json::json!({ "session": address, "screen": id }),
+                ));
+            }
+            if let Some(route) = &route {
+                batch.push((
+                    "route_dropped",
+                    serde_json::json!({ "session": address, "route": route }),
+                ));
+            }
+            if let Some(viewer) = &viewer {
+                batch.push((
+                    "viewer_detached",
+                    serde_json::json!({
+                        "session": address,
+                        "client": viewer.client,
+                        "route": viewer.route,
+                        "pid": viewer.pid,
+                    }),
+                ));
+            }
+            journal.append_batch(batch);
+        }
+        self.registry.drop_session(address).await;
+        if let Some(journal) = &self.journal
+            && let Err(e) = journal.flush().await
+        {
+            tracing::warn!(
+                "the cascade for {address} is not durable ({e}); the close waits for the next start"
+            );
+            return;
+        }
+        #[cfg(test)]
+        let crashed = self
+            .crash_before_close
+            .load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        let crashed = false;
+        if !crashed
+            && self.can_draw()
+            && let Some(id) = screen
+        {
+            match self.screen.close(id).await {
+                Ok(()) => tracing::info!("closed the orphaned screen of {address}"),
+                Err(e) => tracing::warn!("cannot close the screen of {address}: {e}"),
+            }
+        }
+        self.status.end(address);
+    }
+
+    /// Startup re-close for screens a crash left orphaned between the batch
+    /// and the close; re-issuing is safe (a closed screen is a no-op or a
+    /// typed error).
+    pub async fn reclose_ended_screens(&self) {
+        let Some(journal) = &self.journal else {
+            return;
+        };
+        if !self.can_draw() {
+            return;
+        }
+        for (id, session) in journal.pending_closes() {
+            match self.screen.close(ScreenId(*id)).await {
+                Ok(()) => tracing::info!("re-closed the orphaned screen of {session}"),
+                Err(e) => {
+                    tracing::debug!("the orphaned screen of {session} is already gone: {e}")
+                }
+            }
         }
     }
 
@@ -60,7 +180,28 @@ impl<S: Sessions> Daemon<S> {
     }
 }
 
-pub fn diff_listing(
+/// The addresses a listing ends: journal-expected but no longer listed.
+pub fn ended_names(
+    host: Option<&str>,
+    expected: &BTreeSet<String>,
+    listed: &[ZmxSession],
+) -> Vec<String> {
+    let address = |name: &str| match host {
+        Some(host) => format!("{host}/{name}"),
+        None => name.to_string(),
+    };
+    let expected_names: HashSet<&str> = expected
+        .iter()
+        .filter_map(|member| member_name(member, host))
+        .collect();
+    let listed_names: HashSet<&str> = listed.iter().map(|s| s.name.as_str()).collect();
+    let mut ended: Vec<&str> = expected_names.difference(&listed_names).copied().collect();
+    ended.sort_unstable();
+    ended.iter().map(|name| address(name)).collect()
+}
+
+/// The entries a listing opens: listed but not journal-expected.
+pub fn opened_entries(
     host: Option<&str>,
     expected: &BTreeSet<String>,
     listed: &[ZmxSession],
@@ -73,33 +214,25 @@ pub fn diff_listing(
         .iter()
         .filter_map(|member| member_name(member, host))
         .collect();
-    let listed_names: HashSet<&str> = listed.iter().map(|s| s.name.as_str()).collect();
-    let mut entries: Vec<(&'static str, serde_json::Value)> = Vec::new();
-    let mut ended: Vec<&str> = expected_names.difference(&listed_names).copied().collect();
-    ended.sort_unstable();
-    for name in ended {
-        entries.push((
-            "session_ended",
-            serde_json::json!({ "session": address(name), "origin": "observed-gone" }),
-        ));
-    }
     let mut opened: Vec<&ZmxSession> = listed
         .iter()
         .filter(|s| !expected_names.contains(s.name.as_str()))
         .collect();
     opened.sort_by(|a, b| a.name.cmp(&b.name));
-    for session in opened {
-        entries.push((
-            "session_opened",
-            serde_json::json!({
-                "session": address(&session.name),
-                "origin": "observed",
-                "kind": naming::classify(&session.name, &session.labels, &session.cmd).as_str(),
-                "labels": session.labels,
-            }),
-        ));
-    }
-    entries
+    opened
+        .iter()
+        .map(|session| {
+            (
+                "session_opened",
+                serde_json::json!({
+                    "session": address(&session.name),
+                    "origin": "observed",
+                    "kind": naming::classify(&session.name, &session.labels, &session.cmd).as_str(),
+                    "labels": session.labels,
+                }),
+            )
+        })
+        .collect()
 }
 
 fn member_name<'a>(address: &'a str, host: Option<&str>) -> Option<&'a str> {
@@ -151,6 +284,68 @@ pub fn snapshot_sessions(sessions: &BTreeSet<String>) -> serde_json::Value {
         sessions
             .iter()
             .map(|s| serde_json::Value::String(s.clone()))
+            .collect(),
+    )
+}
+
+/// The screens a crash may have left open (a cascade batch whose close
+/// never ran); a reopen or an id-reusing screen_bound clears each.
+pub fn replay_pending_closes(entries: &[serde_json::Value]) -> BTreeMap<u64, String> {
+    let mut ended: BTreeSet<String> = BTreeSet::new();
+    let mut pending: BTreeMap<u64, String> = BTreeMap::new();
+    for entry in entries {
+        match entry["type"].as_str() {
+            Some("session_opened") => {
+                if let Some(session) = entry["session"].as_str() {
+                    ended.remove(session);
+                    pending.retain(|_, owner| owner != session);
+                }
+            }
+            Some("session_ended") => {
+                if let Some(session) = entry["session"].as_str() {
+                    ended.insert(session.to_string());
+                }
+            }
+            Some("screen_unbound") => {
+                let (Some(session), Some(screen)) =
+                    (entry["session"].as_str(), entry["screen"].as_u64())
+                else {
+                    continue;
+                };
+                if ended.contains(session) {
+                    pending.insert(screen, session.to_string());
+                }
+            }
+            Some("screen_bound") => {
+                if let Some(screen) = entry["screen"].as_u64() {
+                    pending.remove(&screen);
+                }
+            }
+            Some("snapshot") => {
+                ended.clear();
+                if let Some(carried) = entry["closes"].as_array() {
+                    pending = carried
+                        .iter()
+                        .filter_map(|close| {
+                            Some((
+                                close["screen"].as_u64()?,
+                                close["session"].as_str()?.to_string(),
+                            ))
+                        })
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+    pending
+}
+
+pub fn snapshot_pending_closes(pending: &BTreeMap<u64, String>) -> serde_json::Value {
+    serde_json::Value::Array(
+        pending
+            .iter()
+            .map(|(screen, session)| serde_json::json!({ "screen": screen, "session": session }))
             .collect(),
     )
 }
@@ -280,6 +475,63 @@ mod tests {
     }
 
     #[test]
+    fn pending_closes_fold_cascades_reopens_and_snapshots() {
+        let cascade = |session: &str, screen: u64| {
+            vec![
+                serde_json::json!({"type": "session_ended", "session": session, "origin": "observed-gone"}),
+                serde_json::json!({"type": "screen_unbound", "session": session, "screen": screen}),
+            ]
+        };
+        let mut entries = vec![
+            serde_json::json!({"type": "session_opened", "session": "aaaa1111-den", "origin": "den"}),
+            serde_json::json!({"type": "screen_bound", "session": "aaaa1111-den", "screen": 5}),
+        ];
+        entries.extend(cascade("aaaa1111-den", 5));
+        entries.extend(cascade("bbbb2222-den", 6));
+        entries.push(serde_json::json!({"type": "screen_unbound", "session": "bbbb2222-den"}));
+        entries.push(serde_json::json!({"type": "session_opened", "session": "bbbb2222-den", "origin": "den"}));
+        entries.push(
+            serde_json::json!({"type": "screen_bound", "session": "bbbb2222-den", "screen": 6}),
+        );
+        entries.extend(cascade("cccc3333-den", 7));
+        entries.push(
+            serde_json::json!({"type": "screen_bound", "session": "dddd4444-den", "screen": 7}),
+        );
+        let pending = replay_pending_closes(&entries);
+        assert_eq!(
+            pending,
+            BTreeMap::from([(5u64, "aaaa1111-den".to_string())]),
+            "a reopen and an id-reusing bound clear their closes; an unbind without a screen never pends: {pending:?}"
+        );
+
+        let carried = snapshot_pending_closes(&pending);
+        let snapshot = serde_json::json!({
+            "type": "snapshot",
+            "entries": [],
+            "closes": carried
+        });
+        let mut compacted = vec![snapshot];
+        compacted.extend(cascade("eeee5555-den", 8));
+        assert_eq!(
+            replay_pending_closes(&compacted),
+            BTreeMap::from([
+                (5u64, "aaaa1111-den".to_string()),
+                (8u64, "eeee5555-den".to_string()),
+            ]),
+            "the snapshot carries the pending closes and later cascades add to them"
+        );
+
+        let slice2_snapshot = serde_json::json!({"type": "snapshot", "entries": []});
+        let mut old = vec![slice2_snapshot];
+        old.extend(cascade("eeee5555-den", 8));
+        assert_eq!(
+            replay_pending_closes(&old),
+            BTreeMap::from([(8u64, "eeee5555-den".to_string())]),
+            "a snapshot without closes leaves the fold to the entries after it"
+        );
+    }
+
+    #[test]
     fn observations_fold_to_the_latest_per_channel() {
         let entries = vec![
             serde_json::json!({"type": "observation", "channel": "testhost", "reachable": false, "error": "boom", "seq": 1, "boot": "aa", "at": 1}),
@@ -338,43 +590,42 @@ mod tests {
             crate::testutil::tab_session("aaaa1111-den:vibe"),
             crate::testutil::session("dddd4444-den", 1),
         ];
-        let local = diff_listing(None, &expected, &listed);
-        let kinds: Vec<&str> = local.iter().map(|(kind, _)| *kind).collect();
-        assert_eq!(
-            kinds,
-            vec!["session_ended", "session_opened", "session_opened"]
-        );
-        assert_eq!(local[0].1["session"].as_str(), Some("aaaa1111-den"));
-        assert_eq!(local[0].1["origin"].as_str(), Some("observed-gone"));
-        assert_eq!(local[1].1["session"].as_str(), Some("aaaa1111-den:vibe"));
-        assert_eq!(local[1].1["origin"].as_str(), Some("observed"));
-        assert_eq!(local[1].1["kind"].as_str(), Some("tool"));
-        assert_eq!(local[2].1["session"].as_str(), Some("dddd4444-den"));
+        let ended = ended_names(None, &expected, &listed);
+        assert_eq!(ended, vec!["aaaa1111-den".to_string()]);
+        let opened = opened_entries(None, &expected, &listed);
+        let kinds: Vec<&str> = opened.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(kinds, vec!["session_opened", "session_opened"]);
+        assert_eq!(opened[0].1["session"].as_str(), Some("aaaa1111-den:vibe"));
+        assert_eq!(opened[0].1["origin"].as_str(), Some("observed"));
+        assert_eq!(opened[0].1["kind"].as_str(), Some("tool"));
+        assert_eq!(opened[1].1["session"].as_str(), Some("dddd4444-den"));
 
-        let host = diff_listing(Some("testhost"), &expected, &listed);
-        let kinds: Vec<&str> = host.iter().map(|(kind, _)| *kind).collect();
+        let ended = ended_names(Some("testhost"), &expected, &listed);
         assert_eq!(
-            kinds,
+            ended,
             vec![
-                "session_ended",
-                "session_ended",
-                "session_opened",
-                "session_opened"
+                "testhost/bbbb2222-den".to_string(),
+                "testhost/cccc3333-den".to_string()
             ]
         );
-        assert_eq!(host[0].1["session"].as_str(), Some("testhost/bbbb2222-den"));
-        assert_eq!(host[1].1["session"].as_str(), Some("testhost/cccc3333-den"));
+        let opened = opened_entries(Some("testhost"), &expected, &listed);
+        assert_eq!(opened.len(), 2);
         assert_eq!(
-            host[2].1["session"].as_str(),
+            opened[0].1["session"].as_str(),
             Some("testhost/aaaa1111-den:vibe")
         );
-        assert_eq!(host[3].1["session"].as_str(), Some("testhost/dddd4444-den"));
+        assert_eq!(
+            opened[1].1["session"].as_str(),
+            Some("testhost/dddd4444-den")
+        );
 
         let same = vec![crate::testutil::session("aaaa1111-den", 1)];
         let expected = BTreeSet::from(["aaaa1111-den".to_string()]);
-        assert!(diff_listing(None, &expected, &same).is_empty());
+        assert!(ended_names(None, &expected, &same).is_empty());
+        assert!(opened_entries(None, &expected, &same).is_empty());
         let host_expected = BTreeSet::from(["testhost/aaaa1111-den".to_string()]);
-        assert!(diff_listing(Some("testhost"), &host_expected, &same).is_empty());
+        assert!(ended_names(Some("testhost"), &host_expected, &same).is_empty());
+        assert!(opened_entries(Some("testhost"), &host_expected, &same).is_empty());
     }
 
     #[test]

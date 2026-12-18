@@ -43,8 +43,8 @@ mod windows;
 
 pub use host_registry::HostRegistry;
 pub(crate) use reconcile::{
-    folds_observation_entry, folds_session_entry, replay_observations, replay_sessions,
-    snapshot_observations, snapshot_sessions,
+    folds_observation_entry, folds_session_entry, replay_observations, replay_pending_closes,
+    replay_sessions, snapshot_observations, snapshot_pending_closes, snapshot_sessions,
 };
 pub(crate) use route_book::{folds_route_entry, replay_routes, snapshot_routes};
 pub use socket::serve;
@@ -144,6 +144,11 @@ pub struct Daemon<S: Sessions> {
     /// The sessions den knows: local, and one listing per host.
     table: session_table::SessionTable,
     reconciler: tokio::sync::Mutex<reconcile::Reconciler>,
+    /// Serializes every session end (poll reconciler and `den kill`) so
+    /// the single cascade append path cannot interleave two of them.
+    cascade: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    crash_before_close: std::sync::atomic::AtomicBool,
     pub bus: EventBus,
     pub host_state: HostRegistry,
     pub status: StatusTracker,
@@ -244,6 +249,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             started: std::time::Instant::now(),
             table: session_table::SessionTable::new(table),
             reconciler: tokio::sync::Mutex::new(reconcile::Reconciler::default()),
+            cascade: tokio::sync::Mutex::new(()),
+            #[cfg(test)]
+            crash_before_close: std::sync::atomic::AtomicBool::new(false),
             bus: bus.clone(),
             host_state,
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
@@ -385,6 +393,14 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub fn with_status_tracker(mut self, status: StatusTracker) -> Self {
         self.status = status;
         self
+    }
+
+    /// Test handle for the crash window between the cascade batch and the
+    /// compositor close: the batch lands, the close does not.
+    #[cfg(test)]
+    pub fn set_crash_before_close(&self, crashed: bool) {
+        self.crash_before_close
+            .store(crashed, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[cfg(test)]

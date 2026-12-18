@@ -160,10 +160,16 @@ impl RegistryActor {
                     Some(RegistryCmd::Launch { session, reply }) => {
                         let token = Token::generate();
                         registry.register_launch(&session, token, now_unix_ms());
-                        journal.append(
-                            "launch_registered",
-                            serde_json::json!({ "session": session.clone(), "token": token }),
-                        );
+                        journal.append_batch(vec![
+                            (
+                                "launch_registered",
+                                serde_json::json!({ "session": session.clone(), "token": token }),
+                            ),
+                            (
+                                "session_opened",
+                                serde_json::json!({ "session": session.clone(), "origin": "den" }),
+                            ),
+                        ]);
                         let _ = reply.send(token);
                     }
                     Some(RegistryCmd::Sweep) => {
@@ -201,11 +207,9 @@ impl RegistryActor {
                         });
                     }
                     Some(RegistryCmd::Drop { session }) => {
+                        // The cascade owns the session_ended entry; a drop
+                        // here must never append a second one.
                         registry.retain_sessions(&|name| name != session);
-                        journal.append(
-                            "session_ended",
-                            serde_json::json!({ "session": session.clone() }),
-                        );
                     }
                     Some(RegistryCmd::Flush { reply }) => {
                         let result = journal.flush().await.map_err(|_| PersistFailed);
@@ -430,11 +434,16 @@ mod tests {
             .iter()
             .map(|e| e["type"].as_str().unwrap_or(""))
             .collect();
-        assert_eq!(kinds, vec!["launch_registered", "screen_bound"]);
+        assert_eq!(
+            kinds,
+            vec!["launch_registered", "session_opened", "screen_bound"]
+        );
         let token_hex = token.to_string();
         assert_eq!(read.entries[0]["session"].as_str(), Some("abcd1234-den"));
         assert_eq!(read.entries[0]["token"].as_str(), Some(token_hex.as_str()));
-        assert_eq!(read.entries[1]["screen"], 5);
+        assert_eq!(read.entries[1]["session"].as_str(), Some("abcd1234-den"));
+        assert_eq!(read.entries[1]["origin"].as_str(), Some("den"));
+        assert_eq!(read.entries[2]["screen"], 5);
         assert!(
             !dir.join("registry.json").exists(),
             "the journal replaced the registry.json write target"

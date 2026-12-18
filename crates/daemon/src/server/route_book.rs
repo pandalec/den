@@ -187,6 +187,16 @@ impl RouteBook {
         }
     }
 
+    /// Takes the route and the viewer of an ending session out of the book; the
+    /// cascade appends their journal entries itself, so this shadows nothing.
+    pub async fn take_end_state(&self, session: &str) -> (Option<String>, Option<ClientAttach>) {
+        let mut viewers = self.tab_viewers.lock().await;
+        let mut routes = self.session_routes.lock().await;
+        let viewer = viewers.remove(session);
+        let route = routes.remove(session);
+        (route, viewer)
+    }
+
     /// Forgets viewers whose attach is gone, and their routes.
     pub async fn forget_gone(&self, gone: &[(String, String)]) {
         let mut dropped: Vec<(String, String)> = Vec::new();

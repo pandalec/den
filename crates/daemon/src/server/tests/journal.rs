@@ -73,6 +73,7 @@ async fn screen_and_route_mutations_are_shadowed_to_the_journal() {
         kinds,
         vec![
             "launch_registered",
+            "session_opened",
             "screen_bound",
             "screen_unbound",
             "route_bound"
@@ -80,10 +81,12 @@ async fn screen_and_route_mutations_are_shadowed_to_the_journal() {
     );
     assert_eq!(read.entries[0]["session"].as_str(), Some("abcd1234-den"));
     assert_eq!(read.entries[1]["session"].as_str(), Some("abcd1234-den"));
-    assert_eq!(read.entries[1]["screen"], 5);
+    assert_eq!(read.entries[1]["origin"].as_str(), Some("den"));
     assert_eq!(read.entries[2]["session"].as_str(), Some("abcd1234-den"));
+    assert_eq!(read.entries[2]["screen"], 5);
     assert_eq!(read.entries[3]["session"].as_str(), Some("abcd1234-den"));
-    assert_eq!(read.entries[3]["route"].as_str(), Some("/run/x/one.sock"));
+    assert_eq!(read.entries[4]["session"].as_str(), Some("abcd1234-den"));
+    assert_eq!(read.entries[4]["route"].as_str(), Some("/run/x/one.sock"));
 }
 
 #[tokio::test]
