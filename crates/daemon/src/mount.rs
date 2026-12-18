@@ -246,9 +246,13 @@ pub async fn ensure(
     }
     std::fs::create_dir_all(&point).map_err(|e| format!("{}: {e}", point.display()))?;
     let argv = sshfs_argv(host, &point, &source);
-    let mut command = std::process::Command::new(&argv[0]);
-    command.args(&argv[1..]);
-    match command.output() {
+    let mounted = crate::process::output(
+        crate::process::command(&argv).map_err(|e| e.to_string())?,
+        None,
+        crate::process::REMOTE_TIMEOUT,
+    )
+    .await;
+    match mounted {
         Ok(output) if output.status.success() => {}
         Ok(output) => {
             let _ = std::fs::remove_dir(&point);
@@ -269,7 +273,13 @@ pub async fn ensure(
         }
         Err(e) => {
             let _ = std::fs::remove_dir(&point);
-            return Err(format!("sshfs is not installed here: {e}"));
+            let message = match &e {
+                crate::process::ProcessError::Spawn { .. } => {
+                    format!("sshfs is not installed here: {e}")
+                }
+                _ => format!("sshfs could not mount {host}:{source}: {e}"),
+            };
+            return Err(message);
         }
     }
     // sshfs daemonises; the mount appears only once the kernel lists it.

@@ -200,3 +200,40 @@ async fn headless_correlates_nothing() {
         FocusDecision::Reattach
     );
 }
+
+#[tokio::test]
+async fn empty_scans_back_off_until_the_wanted_set_changes() {
+    let dir = crate::testutil::unique_dir("correlate-backoff");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = screen_with(100, 7);
+    let (daemon, _journal) = daemon_in(&dir, screen).await;
+    let token = daemon.registry.launch(SESSION).await.unwrap();
+    proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
+
+    assert_eq!(daemon.correlate_launches_in(&proc).await, 0);
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        0,
+        "the second empty scan starts the backoff"
+    );
+    marker(&proc, 101, 100, &token);
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        0,
+        "the empty scan backs off: the fresh marker is not seen yet"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::Reattach,
+        "the skipped scan bound nothing"
+    );
+
+    let other = daemon.registry.launch("abcd1234-den:other").await.unwrap();
+    marker(&proc, 102, 100, &other);
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        2,
+        "a changed wanted set scans at once"
+    );
+}

@@ -172,10 +172,15 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn retire_mirror(&self, host: &str, remote_path: &str, home: Option<&str>) {
         for point in mount::mirrors_of(host, remote_path, home) {
-            if mount::is_mounted(&point)
-                && let Err(message) = mount::unmount(&point)
-            {
-                tracing::warn!("{}: {message}", point.display());
+            if mount::is_mounted(&point) {
+                let unmounted = blocking({
+                    let point = point.clone();
+                    move || mount::unmount(&point)
+                })
+                .await;
+                if let Some(Err(message)) = unmounted {
+                    tracing::warn!("{}: {message}", point.display());
+                }
             }
         }
         self.mount_leases.release(host);
@@ -363,5 +368,9 @@ impl<S: Sessions + 'static> Daemon<S> {
 }
 
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(work).await.ok()
+    let handle = tokio::task::spawn_blocking(work);
+    tokio::time::timeout(Duration::from_secs(10), handle)
+        .await
+        .ok()?
+        .ok()
 }

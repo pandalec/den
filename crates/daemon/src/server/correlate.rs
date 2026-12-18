@@ -61,11 +61,35 @@ impl<S: Sessions + 'static> Daemon<S> {
         if wanted.is_empty() {
             return 0;
         }
+        let wanted_set: std::collections::HashSet<Token> = wanted.keys().copied().collect();
+        {
+            let state = self.correlate_scan.lock_or_recover();
+            let changed = state.2 != wanted_set;
+            let level = state.1.min(3);
+            let delay = if level == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(2) * (1 << (level - 1))
+            };
+            if !changed && state.0.elapsed() < delay {
+                return 0;
+            }
+        }
         let scan_root = root.to_path_buf();
         let scan_wanted = wanted.clone();
         let hits = tokio::task::spawn_blocking(move || marker_processes(&scan_root, &scan_wanted))
             .await
             .unwrap_or_default();
+        {
+            let mut state = self.correlate_scan.lock_or_recover();
+            if hits.is_empty() && state.2 == wanted_set {
+                state.1 = (state.1 + 1).min(3);
+            } else {
+                state.1 = 0;
+            }
+            state.0 = std::time::Instant::now();
+            state.2 = wanted_set;
+        }
         if hits.is_empty() {
             return 0;
         }

@@ -949,10 +949,7 @@ impl CommandRunner for ProcessRunner {
         argv: &[String],
         stdin: Option<Vec<u8>>,
     ) -> Result<std::process::Output, String> {
-        let transfers = argv.first().is_some_and(|p| p == "scp")
-            || argv
-                .iter()
-                .any(|a| a.contains("github.com/neurosnap/zmx/releases"));
+        let transfers = is_transfer_argv(argv);
         let timeout = if transfers {
             crate::process::TRANSFER_TIMEOUT
         } else {
@@ -983,6 +980,13 @@ fn pin_host_key(target: &SshTarget, key: &HostKey) -> std::io::Result<()> {
         .open(&target.known_hosts)?;
     writeln!(file, "{}", key.known_hosts_line)?;
     file.sync_all()
+}
+
+fn is_transfer_argv(argv: &[String]) -> bool {
+    argv.first().is_some_and(|p| p == "scp")
+        || argv
+            .iter()
+            .any(|a| a.contains("github.com") && a.contains("/releases/download/"))
 }
 
 fn stdout_string(output: &std::process::Output) -> String {
@@ -2402,6 +2406,28 @@ mod tests {
             "a wrong pin must be refused"
         );
         assert!(String::from_utf8_lossy(&refused.stderr).contains("checksum mismatch"));
+    }
+
+    #[test]
+    fn release_downloads_get_the_transfer_timeout() {
+        let argv = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert!(is_transfer_argv(&argv(&["scp", "-r", "a", "b: c"])));
+        assert!(is_transfer_argv(&argv(&[
+            "ssh",
+            "host",
+            "curl -fsSL https://github.com/pandalec/den/releases/download/v0.9.0/den.tar.gz"
+        ])));
+        assert!(is_transfer_argv(&argv(&[
+            "ssh",
+            "host",
+            "curl -fsSL https://github.com/neurosnap/zmx/releases/download/v1.0.2/zmx.tar.gz"
+        ])));
+        assert!(!is_transfer_argv(&argv(&["ssh", "host", "true"])));
+        assert!(!is_transfer_argv(&argv(&[
+            "curl",
+            "-fsSL",
+            "https://example.com/not-a-release"
+        ])));
     }
 
     #[test]

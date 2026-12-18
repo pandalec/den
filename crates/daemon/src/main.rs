@@ -157,7 +157,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     pollers.insert(
                         host.clone(),
                         tokio::spawn(async move {
-                            let interval = poll_interval(&host);
+                            let base = poll_interval(&host);
+                            let mut interval = base;
                             loop {
                                 if !rx.borrow().contains(&host) {
                                     return;
@@ -165,9 +166,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                                 let listed_at = std::time::Instant::now();
                                 match daemon.host_state.remotes.list(&host).await {
                                     Ok(sessions) => {
-                                        daemon.host_poll_ok(&host, sessions, listed_at).await
+                                        daemon.host_poll_ok(&host, sessions, listed_at).await;
+                                        interval = base;
                                     }
-                                    Err(e) => daemon.host_poll_failed(&host, e.message()),
+                                    Err(e) => {
+                                        daemon.host_poll_failed(&host, e.message());
+                                        interval = (interval * 2).min(Duration::from_secs(60));
+                                    }
                                 }
                                 tokio::time::sleep(interval).await;
                             }

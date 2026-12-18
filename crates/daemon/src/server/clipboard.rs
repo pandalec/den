@@ -112,7 +112,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.config().remote.clipboard || !Image::is_bridgeable(&image.mime, &image.data) {
             return;
         }
-        if !self.clipboard.claim(image.fingerprint()) {
+        // A 16 MiB image is hashed and base64-encoded off the runtime threads.
+        let Ok(fingerprint) = tokio::task::spawn_blocking({
+            let image = image.clone();
+            move || image.fingerprint()
+        })
+        .await
+        else {
+            return;
+        };
+        if !self.clipboard.claim(fingerprint) {
             return;
         }
         tracing::debug!(
@@ -120,7 +129,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             image.mime,
             image.data.len()
         );
-        let encoded = encode_base64(&image.data);
+        let Ok(encoded) = tokio::task::spawn_blocking({
+            let data = image.data.clone();
+            move || encode_base64(&data)
+        })
+        .await
+        else {
+            return;
+        };
         let to_client = den_protocol::ClientRequest::Clipboard {
             mime: image.mime.clone(),
             data: encoded.clone(),
@@ -157,12 +173,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                 format!("not an image type: {mime:?}"),
             ));
         }
-        let bytes = decode_base64(data).ok_or_else(|| {
-            ApiError::new(
-                ErrorCode::InvalidArgument,
-                "clipboard data is not base64 of an image den carries",
-            )
-        })?;
+        let decoded = tokio::task::spawn_blocking({
+            let data = data.to_string();
+            move || decode_base64(&data)
+        })
+        .await;
+        let bytes = match decoded {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                return Err(ApiError::new(
+                    ErrorCode::InvalidArgument,
+                    "clipboard data is not base64 of an image den carries",
+                ));
+            }
+            Err(e) => return Err(ApiError::new(ErrorCode::Io, e.to_string())),
+        };
         if !Image::is_bridgeable(mime, &bytes) {
             return Err(ApiError::new(
                 ErrorCode::InvalidArgument,
@@ -175,7 +200,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         // Claimed before the write, so this machine's own watch of the result
         // does not send it back; a failed write forgets it again.
-        if !self.clipboard.claim(image.fingerprint()) {
+        let Ok(fingerprint) = tokio::task::spawn_blocking({
+            let image = image.clone();
+            move || image.fingerprint()
+        })
+        .await
+        else {
+            return Err(ApiError::new(ErrorCode::Io, "clipboard fingerprint failed"));
+        };
+        if !self.clipboard.claim(fingerprint) {
             return Ok(image.data.len());
         }
         if let Err(e) = self.clipboard.local().write(&image).await {
