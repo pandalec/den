@@ -1,0 +1,293 @@
+use crate::args::{Command, ConfigCommand};
+use crate::client::print_reply;
+use den_protocol::Reply;
+
+pub(crate) fn list_kind_wire(kind: &str) -> String {
+    match kind {
+        "workspace" => "project".to_string(),
+        "tab" => "tool".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn kind_display(kind: den_protocol::SessionKind) -> &'static str {
+    match kind {
+        den_protocol::SessionKind::Workspace => "workspace",
+        den_protocol::SessionKind::Tab => "tab",
+        den_protocol::SessionKind::Ssh => "ssh",
+        den_protocol::SessionKind::Other => "other",
+    }
+}
+
+pub(crate) fn view_state(info: &den_protocol::SessionInfo) -> String {
+    match &info.viewed_from {
+        Some(client) => format!("on {client}"),
+        None if info.attached => "attached".to_string(),
+        None => "detached".to_string(),
+    }
+}
+
+pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool) {
+    if json || matches!(reply, Reply::Err(_)) {
+        print_reply(reply, json);
+        return;
+    }
+    let Reply::Ok(value) = reply else {
+        return;
+    };
+    use den_protocol::reply::{
+        CaptureReply, ConfigReloadReply, DirsReply, MountReply, PingReply, RestoreReply,
+        SessionFocus, SessionOpened, SessionStatus,
+    };
+    match command {
+        Command::Mount { .. } => match serde_json::from_value::<MountReply>(value.clone()).ok() {
+            Some(reply) => println!("{}", reply.path),
+            None => println!("{value}"),
+        },
+        Command::Config {
+            command: ConfigCommand::Reload,
+        } => match serde_json::from_value::<ConfigReloadReply>(value.clone()).ok() {
+            Some(reply) => {
+                println!("reloaded {}", reply.path);
+                for note in &reply.notes {
+                    eprintln!("  note: {note}");
+                }
+            }
+            None => print_reply(reply, json),
+        },
+        Command::List { .. } => {
+            let infos: Vec<den_protocol::SessionInfo> =
+                serde_json::from_value(value.clone()).unwrap_or_default();
+            for info in &infos {
+                println!("{}", list_line(info));
+            }
+        }
+        Command::Dirs { .. } => {
+            let dirs = serde_json::from_value::<DirsReply>(value.clone())
+                .ok()
+                .map(|reply| reply.dirs);
+            for dir in dirs.iter().flatten() {
+                println!("{dir}");
+            }
+        }
+        Command::Capture { .. } => {
+            if let Ok(reply) = serde_json::from_value::<CaptureReply>(value.clone()) {
+                print!("{}", reply.capture);
+            }
+        }
+        Command::Open { .. } | Command::Ssh { .. } | Command::Tab { .. } => {
+            let Some(opened) = serde_json::from_value::<SessionOpened>(value.clone()).ok() else {
+                print_reply(reply, json);
+                return;
+            };
+            if let Some(hint) = &opened.hint {
+                eprintln!("den: {hint}");
+            }
+            if opened.existing {
+                println!("{} already open", opened.session);
+            } else {
+                println!("opened {}", opened.session);
+            }
+        }
+        Command::Ping { .. } => match serde_json::from_value::<PingReply>(value.clone()).ok() {
+            Some(reply) => {
+                let caps = reply
+                    .capabilities
+                    .map(|caps| caps.names().join(", "))
+                    .unwrap_or_else(|| "unknown (older den)".to_string());
+                println!(
+                    "protocol {} - den {} - compositor {} - caps {}{}",
+                    reply.protocol_version,
+                    reply.version,
+                    if reply.compositor { "yes" } else { "no" },
+                    if caps.is_empty() { "none" } else { &caps },
+                    reply
+                        .arch
+                        .as_deref()
+                        .map(|arch| format!(" - {arch}"))
+                        .unwrap_or_default()
+                )
+            }
+            None => print_reply(reply, json),
+        },
+        Command::Focus { .. } | Command::Attach { .. } => {
+            match serde_json::from_value::<SessionFocus>(value.clone()).ok() {
+                Some(reply) => println!("focused {}", reply.session),
+                None => print_reply(reply, json),
+            }
+        }
+        Command::Restore { .. } => match serde_json::from_value::<RestoreReply>(value.clone()).ok()
+        {
+            Some(reply) => {
+                for name in &reply.restored {
+                    println!("restored {name}");
+                }
+                for error in &reply.errors {
+                    eprintln!("den: {error}");
+                }
+            }
+            None => print_reply(reply, json),
+        },
+        Command::Status { session, .. } => {
+            if session.is_none() {
+                let statuses =
+                    serde_json::from_value::<std::collections::BTreeMap<String, String>>(
+                        value.clone(),
+                    )
+                    .unwrap_or_default();
+                if statuses.is_empty() {
+                    eprintln!("den: {NO_STATUS_HINT}");
+                }
+                for (name, status) in &statuses {
+                    println!("{:<32} {}", name, status);
+                }
+            } else if let Ok(reply) = serde_json::from_value::<SessionStatus>(value.clone()) {
+                match reply.status {
+                    Some(status) => println!("{status}"),
+                    None => eprintln!("den: {NO_STATUS_HINT}"),
+                }
+            } else {
+                eprintln!("den: {NO_STATUS_HINT}");
+            }
+        }
+        _ => print_reply(reply, json),
+    }
+}
+
+const NO_STATUS_HINT: &str = "no status reported yet - tab sessions report one by emitting \
+     OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tab that \
+     is idle since dend started shows nothing)";
+
+fn list_line(info: &den_protocol::SessionInfo) -> String {
+    let screen = match info.screen_alive {
+        Some(true) => "win",
+        Some(false) => "-",
+        None => "?",
+    };
+    let address = match &info.host {
+        Some(host) => format!("{host}/{}", info.name),
+        None => info.name.clone(),
+    };
+    let mode = match info.mode {
+        Some(mode) => format!(" ({})", mode.as_str()),
+        None => String::new(),
+    };
+    format!(
+        "{:<8} {:<9} {:<4} {:<24} {}{mode}",
+        kind_display(info.kind),
+        view_state(info),
+        screen,
+        info.display_name,
+        address
+    )
+}
+
+pub(crate) fn event_line(raw: &str) -> String {
+    let event: Result<den_protocol::Event, _> = serde_json::from_str(raw);
+    let Ok(event) = event else {
+        return raw.to_string();
+    };
+    let (kind, detail) = match &event {
+        den_protocol::Event::Unknown => return raw.to_string(),
+        den_protocol::Event::DaemonStarted { .. } => ("daemon-started", None),
+        den_protocol::Event::SessionUpdated { session, .. } => {
+            ("session-updated", Some(session.clone()))
+        }
+        den_protocol::Event::SessionEnded { session, .. } => {
+            ("session-ended", Some(session.clone()))
+        }
+        den_protocol::Event::ScreenOpened { session, .. } => {
+            ("screen-opened", Some(session.clone()))
+        }
+        den_protocol::Event::ScreenClosed { session, .. } => {
+            ("screen-closed", Some(session.clone()))
+        }
+        den_protocol::Event::FocusChanged { session, .. } => ("focus-changed", session.clone()),
+        den_protocol::Event::StatusChanged {
+            session, status, ..
+        } => ("status-changed", Some(format!("{session} {status}"))),
+        den_protocol::Event::Notification { session, body, .. } => {
+            ("notification", Some(format!("{session} {body}")))
+        }
+        den_protocol::Event::Gap {
+            last_contiguous, ..
+        } => (
+            "gap",
+            Some(format!(
+                "resync via `den list`; you have through {last_contiguous}"
+            )),
+        ),
+    };
+    match detail {
+        Some(detail) => format!("{:>6}  {kind:<16} {detail}", event.seq()),
+        None => format!("{:>6}  {kind}", event.seq()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{event_line, list_line};
+
+    fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
+        den_protocol::SessionInfo {
+            name: name.to_string(),
+            kind: den_protocol::SessionKind::Tab,
+            attached: false,
+            viewed_from: None,
+            created: 0,
+            cwd: None,
+            host: host.map(str::to_string),
+            mode: None,
+            display_name: "neovim".to_string(),
+            workspace: None,
+            screen_alive: None,
+            labels: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn list_rows_carry_the_host_in_the_address_form() {
+        assert!(list_line(&info("abcd1234-den:neovim", None)).ends_with("abcd1234-den:neovim"));
+        let remote = list_line(&info("39b0b07f-den-sessions:neovim", Some("desktop")));
+        assert!(
+            remote.ends_with("desktop/39b0b07f-den-sessions:neovim"),
+            "{remote}"
+        );
+        assert!(
+            remote.starts_with("tab      detached  ?    neovim"),
+            "{remote}"
+        );
+    }
+
+    #[test]
+    fn event_line_shows_unknown_events_raw() {
+        let raw = r#"{"type":"future-thing","seq":9}"#;
+        assert_eq!(event_line(raw), raw);
+    }
+
+    #[test]
+    fn event_line_renders_kind_and_detail() {
+        let raw = r#"{"type":"session-updated","seq":12,"session":"abcd1234-den"}"#;
+        assert_eq!(event_line(raw), "    12  session-updated  abcd1234-den");
+        let raw = r#"{"type":"gap","seq":42,"last_contiguous":41}"#;
+        assert!(event_line(raw).contains("gap"));
+        assert!(event_line(raw).contains("den list"));
+        assert_eq!(event_line("not json"), "not json");
+    }
+
+    #[test]
+    fn window_events_display_as_screen_events() {
+        let raw = r#"{"type":"window-opened","seq":3,"session":"abcd1234-den"}"#;
+        assert_eq!(event_line(raw), "     3  screen-opened    abcd1234-den");
+        let raw = r#"{"type":"window-closed","seq":4,"session":"abcd1234-den"}"#;
+        assert_eq!(event_line(raw), "     4  screen-closed    abcd1234-den");
+    }
+
+    #[test]
+    fn list_kind_words_map_to_the_wire_values() {
+        assert_eq!(super::list_kind_wire("workspace"), "project");
+        assert_eq!(super::list_kind_wire("tab"), "tool");
+        assert_eq!(super::list_kind_wire("ssh"), "ssh");
+        assert_eq!(super::list_kind_wire("project"), "project");
+    }
+}
