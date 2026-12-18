@@ -2,6 +2,35 @@ use crate::client::{exit_code, print_reply, request};
 use den_protocol::{Reply, Request};
 use std::io::Write;
 
+fn is_executable(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+// Mirrors REMOTE_ZMX on the daemon side: a host-add copy installs into
+// ~/.local/bin, which the non-interactive ssh PATH may not contain.
+fn resolve_zmx(
+    path: &std::ffi::OsStr,
+    home: Option<&std::path::Path>,
+) -> (std::path::PathBuf, Option<std::path::PathBuf>) {
+    if let Some(found) = std::env::split_paths(path)
+        .map(|dir| dir.join("zmx"))
+        .find(|candidate| is_executable(candidate))
+    {
+        return (found, None);
+    }
+    if let Some(home) = home {
+        let bin = home.join(".local/bin");
+        let fallback = bin.join("zmx");
+        if is_executable(&fallback) {
+            return (fallback, Some(bin));
+        }
+    }
+    (std::path::PathBuf::from("zmx"), None)
+}
+
 pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
     use std::os::unix::process::CommandExt;
     let session = &attach.session;
@@ -12,7 +41,17 @@ pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
     let dir = attach.dir.as_deref();
     let labels: Vec<&str> = attach.labels.iter().map(String::as_str).collect();
     let argv = attach.argv.clone();
-    let mut cmd = std::process::Command::new("zmx");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let (zmx, extra_path) = resolve_zmx(&path, home.as_deref());
+    let mut cmd = std::process::Command::new(zmx);
+    if let Some(dir) = extra_path {
+        let mut paths = vec![dir];
+        paths.extend(std::env::split_paths(&path));
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("PATH", joined);
+        }
+    }
     cmd.arg("attach");
     if !labels.is_empty() {
         cmd.arg("--labels").arg(labels.join(" "));
@@ -196,6 +235,79 @@ pub(crate) fn run_remote_attach(host: &str, session: &str) -> std::process::Exit
 mod tests {
 
     use std::time::Duration;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("den-attach-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn put_file(dir: &std::path::Path, name: &str, executable: bool) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, b"#!/bin/sh\n").unwrap();
+        let mode = if executable { 0o755 } else { 0o644 };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        path
+    }
+
+    #[test]
+    fn zmx_resolution_prefers_the_path() {
+        let path_dir = temp_dir("prefers-path");
+        let home = temp_dir("prefers-home");
+        let on_path = put_file(&path_dir, "zmx", true);
+        put_file(&home.join(".local/bin"), "zmx", true);
+        let path = std::env::join_paths([&path_dir]).unwrap();
+        let (program, extra) = super::resolve_zmx(&path, Some(&home));
+        assert_eq!(program, on_path);
+        assert_eq!(extra, None);
+        let _ = std::fs::remove_dir_all(path_dir);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn zmx_resolution_falls_back_to_home_local_bin() {
+        let path_dir = temp_dir("falls-empty");
+        let home = temp_dir("falls-home");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let fallback = put_file(&bin, "zmx", true);
+        let path = std::env::join_paths([&path_dir]).unwrap();
+        let (program, extra) = super::resolve_zmx(&path, Some(&home));
+        assert_eq!(program, fallback);
+        assert_eq!(extra, Some(bin));
+        let _ = std::fs::remove_dir_all(path_dir);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn zmx_resolution_skips_files_that_are_not_executable() {
+        let path_dir = temp_dir("skips-path");
+        let home = temp_dir("skips-home");
+        put_file(&path_dir, "zmx", false);
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        put_file(&bin, "zmx", false);
+        let path = std::env::join_paths([&path_dir]).unwrap();
+        let (program, extra) = super::resolve_zmx(&path, Some(&home));
+        assert_eq!(program, std::path::PathBuf::from("zmx"));
+        assert_eq!(extra, None);
+        let _ = std::fs::remove_dir_all(path_dir);
+        let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn zmx_resolution_without_a_home_keeps_the_bare_name() {
+        let path_dir = temp_dir("nohome");
+        let path = std::env::join_paths([&path_dir]).unwrap();
+        let (program, extra) = super::resolve_zmx(&path, None);
+        assert_eq!(program, std::path::PathBuf::from("zmx"));
+        assert_eq!(extra, None);
+        let _ = std::fs::remove_dir_all(path_dir);
+    }
 
     #[test]
     fn reconnect_never_retries_a_link_that_never_attached() {

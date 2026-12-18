@@ -52,6 +52,7 @@ PLAN: list[tuple[str, str]] = [
     ("RMT-13", "a host without den"),
     ("RMT-14", "host status and update"),
     ("RMT-15", "session labels carry no user text"),
+    ("RMT-16", "attach finds the tools outside the ssh PATH"),
     ("CLP-01", "text stays with the terminal"),
     ("CLP-02", "images both ways"),
     ("CLP-03", "images after a restart"),

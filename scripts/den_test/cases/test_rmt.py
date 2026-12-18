@@ -712,3 +712,68 @@ def test_rmt_15_label_charset_hostility(run):
     )
     run.kill_started()
     run.close_screens()
+
+
+def test_rmt_16_attach_finds_the_tools_outside_the_ssh_path(run):
+    if not run.cfg.headless:
+        run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
+        return
+    bare = run.cfg.headless_machine
+    address = run.cfg.headless
+    hostname = address.rsplit("@", 1)[-1]
+    home = bare.shell('printf %s "$HOME"').out.strip()
+    den = f"{home}/.local/bin/den"
+    zmx = f"{home}/.local/bin/zmx"
+    run.local.shell(f"ssh-keygen -R {hostname} >/dev/null 2>&1; rm -f ~/.ssh/known_hosts.old")
+    scanned = run.local.shell(
+        f"ssh -o StrictHostKeyChecking=accept-new {address} true; "
+        f"ssh-keyscan -t ed25519 {hostname} 2>/dev/null | ssh-keygen -lf - | awk '{{print $2}}'"
+    ).out.strip()
+    fingerprint = scanned.splitlines()[-1] if scanned else ""
+    path = bare.shell('printf %s "$PATH"').out.strip()
+    run.check(
+        "the server's ssh PATH does not contain its ~/.local/bin",
+        f"{home}/.local/bin" not in path.split(":"),
+        path,
+    )
+    tools = bare.shell(f"test -x {den} && test -x {zmx} && echo yes || echo no").out.strip()
+    active = bare.shell("systemctl --user is-active den.service 2>/dev/null || true").out.strip()
+    hosts = run.local.shell('cat "$HOME/.config/den/hosts.toml" 2>/dev/null').out
+    if tools != "yes" or active != "active" or address not in hosts:
+        added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
+        run.check("the host was registered and provisioned", added.code == 0, added.text)
+    digits = re.sub(r"\D", "", run.cfg.stamp)
+    session = f"ssh-newproject-{digits}"
+    pid = run.spawn_detached(f"script -qec 'den remote-attach {address} {session}' /dev/null")
+
+    def finished() -> bool:
+        out = run.detached_output()
+        if "fzf not installed" in out or "could not attach" in out:
+            return True
+        return run.local.shell(f"kill -0 {pid} 2>/dev/null").code != 0
+
+    run.local.wait(finished, timeout=30)
+    run.stop_detached(pid)
+    out = run.detached_output()
+    run.check(
+        "the session was created on the server",
+        f'session "{session}" created' in out,
+        out[:200],
+    )
+    run.check(
+        "the attach did not fail to exec zmx on the server",
+        "could not attach" not in out and "No such file or directory" not in out,
+        out[:200],
+    )
+    run.check(
+        "the landed session ran den all the way to the picker",
+        "fzf not installed" in out,
+        out[:300],
+    )
+    bare.shell(
+        f"{den} kill --force {session} 2>/dev/null; "
+        f"pkill -f 'zmx attac[h].*{session}' 2>/dev/null; "
+        f"pkill -f 'den gat[e].*{session}' 2>/dev/null; true"
+    )
+    run.local.den("kill", "--force", session)
+    run.close_screens()
