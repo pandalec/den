@@ -36,9 +36,8 @@ async fn host_add_provisions_and_registers() {
     assert!(saved.contains("panda@newhost.de"));
 }
 
-/// Every answer `host add` needs to install den there, in the order the
-/// canned runner scans them (`--version` before `command -v den`: the remote
-/// version call contains both words).
+/// Every answer `host add` needs, in the order the canned runner scans them
+/// (`--version` before `command -v den`: the version call contains both words).
 pub(crate) fn den_install_responses() -> Vec<(&'static str, std::process::Output)> {
     let mut responses = host_key_responses(None);
     responses.extend([
@@ -287,8 +286,6 @@ async fn host_add_lets_a_host_without_zmx_fetch_its_release() {
     );
 }
 
-/// The host is mine even when nothing can be installed there: registration
-/// must not fail on a missing capability.
 #[tokio::test]
 async fn host_add_registers_even_when_zmx_cannot_be_installed() {
     let mut responses = host_key_responses(None);
@@ -388,7 +385,6 @@ async fn host_add_pins_the_confirmed_key_of_an_unknown_host() {
 
 #[tokio::test]
 async fn host_add_accepts_a_host_whose_ssh_config_discards_known_hosts() {
-    // `UserKnownHostsFile /dev/null`: nothing to pin, nothing to fail on.
     let mut responses = host_key_responses(Some(Path::new("/dev/null")));
     responses.extend([
         ("loginctl", ok_output("Linger=yes")),

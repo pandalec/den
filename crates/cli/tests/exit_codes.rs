@@ -12,7 +12,6 @@ fn private_dir(tag: &str) -> PathBuf {
     dir
 }
 
-/// Answers exactly one request with `reply`, like a dend that says no.
 fn fake_daemon(dir: &Path, reply: &'static str) {
     let path = dir.join("den.sock");
     let listener = UnixListener::bind(&path).unwrap();
@@ -26,8 +25,6 @@ fn fake_daemon(dir: &Path, reply: &'static str) {
     });
 }
 
-/// Runs `den <args>` against `dir` as its runtime directory and returns its
-/// exit code.
 fn den(dir: &Path, args: &[&str]) -> i32 {
     let status = Command::new(env!("CARGO_BIN_EXE_den"))
         .args(args)

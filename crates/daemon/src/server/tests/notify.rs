@@ -1,8 +1,6 @@
 use crate::server::*;
 use crate::testutil::*;
 
-/// A daemon that is a *client* screen: a host's notification for a session it
-/// draws must show here, not on the host.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_from_the_host_shows_on_this_screen() {
     let daemon = remote_daemon(vec![]).await;
@@ -33,8 +31,6 @@ async fn a_notification_from_the_host_shows_on_this_screen() {
     );
 }
 
-/// A body a host could abuse: control characters are dropped and the text is
-/// bounded before it reaches this machine's notifier.
 #[tokio::test]
 async fn a_relayed_notification_is_cleaned_before_it_is_shown() {
     let daemon = remote_daemon(vec![]).await;
@@ -85,8 +81,6 @@ async fn an_empty_notification_is_refused() {
     assert!(reply.is_err(), "a body of control characters is no body");
 }
 
-/// A tab on the host asking for attention reaches the screen that draws its
-/// session, in the shape the client understands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_of_a_viewed_session_reaches_the_screen_that_draws_it() {
     let tool = "abcd1234-den:vibe";
@@ -132,7 +126,6 @@ async fn a_notification_nobody_draws_is_dropped_quietly() {
         session: tool.to_string(),
         body: "build finished".to_string(),
     });
-    // The relay is still alive afterwards: a later status still arrives.
     let (route, seen) = fake_route("route-notify-none").await;
     daemon.bind_route(tool, route).await;
     daemon.bus.publish(|seq| Event::StatusChanged {

@@ -5,19 +5,14 @@ members = ["crates/protocol", "crates/daemon", "crates/cli"]
 [workspace.package]
 version = "0.8.1"
 edition = "2024"
-# Oldest compiler that builds the workspace: let-chains (1.88) and the locked
-# dependencies (sha2 needs 1.88). CI checks it; raise it deliberately.
 rust-version = "1.88"
 license = "GPL-3.0-or-later"
-# Built and shipped as binaries; never published to crates.io.
 publish = false
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# Release binaries: whole-program optimization, symbols stripped at link
-# time. panic stays "unwind": a panicking request task must not take the
-# daemon down with it.
+# panic stays "unwind": a panicking request task must not take the daemon down.
 [profile.release]
 lto = "fat"
 codegen-units = 1

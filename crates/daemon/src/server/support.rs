@@ -1,14 +1,9 @@
-//! Helpers the operations share: name and directory checks, host health and
-//! the directory scan behind the picker.
-
 use super::*;
 
 pub(super) fn check_host(host: &str) -> Result<(), ApiError> {
     den_protocol::validate_host(host).map_err(|e| ApiError::new(ErrorCode::InvalidArgument, e))
 }
 
-/// The local workspace directory of an `open`/`tab` request, in the
-/// normalized form workspace names are hashed from.
 pub(super) fn local_dir(dir: &str) -> Result<PathBuf, ApiError> {
     den_protocol::normalize_dir(Path::new(dir)).ok_or_else(|| {
         ApiError::new(
@@ -80,12 +75,10 @@ impl From<RemoteError> for ApiError {
     }
 }
 
-/// How long a directory scan answers further `dirs` requests.
 const DIRS_TTL: Duration = Duration::from_secs(30);
 
 type DirsCache = std::sync::Mutex<Option<(std::ffi::OsString, std::time::Instant, Vec<String>)>>;
 
-/// The last successful scan, with the home directory it was taken for.
 static DIRS_CACHE: DirsCache = std::sync::Mutex::new(None);
 
 pub(super) async fn scan_dirs() -> Vec<String> {
@@ -102,7 +95,6 @@ pub(super) async fn scan_dirs() -> Vec<String> {
             *DIRS_CACHE.lock_or_recover() = Some((home, std::time::Instant::now(), dirs.clone()));
             dirs
         }
-        // A failed scan is not cached: the next request retries.
         Err(_) => Vec::new(),
     }
 }

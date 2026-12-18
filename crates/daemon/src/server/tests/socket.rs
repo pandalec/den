@@ -147,7 +147,6 @@ async fn socket_round_trip_and_permissions() {
         .unwrap();
     let reply: Reply = serde_json::from_str(&reply_line).unwrap();
     assert!(matches!(reply, Reply::Ok(_)));
-    // A reply means the accept loop runs, so the chmod after bind is done.
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     server.abort();

@@ -1,10 +1,3 @@
-"""Shared machinery for the DEN-STD-001 cases: machines, den, results, report.
-
-One case is one pytest test in `cases/`. A failing case stops at its first
-failure, so a wedged screen cannot be waited out: the first FAIL raises and
-`run.py` moves on to the next case.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -28,7 +21,7 @@ HOST_TABLE_SETTLE = HOST_POLL_WITHIN + 1.5
 
 
 class CaseFailed(Exception):
-    """The case stopped: its first failure is already recorded."""
+    pass
 
 
 def runtime_dir() -> str:
@@ -36,7 +29,6 @@ def runtime_dir() -> str:
 
 
 def session_name(line: str) -> str:
-    """The session named by an `open`/`tab` reply, either form of it."""
     if line.startswith("opened "):
         return line.split()[1]
     if line.endswith(" already open"):
@@ -45,7 +37,6 @@ def session_name(line: str) -> str:
 
 
 def token_screens(machine) -> dict[int, str]:
-    """Screens still wearing den's correlation token: their tab never drew."""
     return {
         window["id"]: (window.get("title") or "")
         for window in machine.screens()
@@ -54,13 +45,11 @@ def token_screens(machine) -> dict[int, str]:
 
 
 def close_confirmation(machine) -> bool:
-    """Whether ghostty asks before closing a screen with a running process."""
     proc = machine.shell("ghostty +show-config 2>/dev/null | grep -m1 '^confirm-close-surface'")
     return proc.out.strip().endswith("true")
 
 
 def watcher_pids(machine) -> dict[int, int]:
-    """`wl-paste --watch` processes as {pid: ppid}: one per clipboard bridge."""
     proc = machine.shell("ps -eo pid,ppid,args | grep '[w]l-paste --watch' || true")
     found = {}
     for line in proc.out.splitlines():
@@ -81,7 +70,6 @@ def socket_files(machine) -> list[str]:
 
 
 def deaf_sockets(machine) -> list[str]:
-    """Socket files on disk that nobody listens on."""
     files = socket_files(machine)
     if not files:
         return []
@@ -91,7 +79,6 @@ def deaf_sockets(machine) -> list[str]:
 
 SHOT_PROGRAM = "grim"
 OCR_PROGRAM = "tesseract"
-# OCR text carrying one of these marks fails a step unless the case expected errors.
 ERROR_MARKS = (
     "panic",
     "Traceback (most recent call last)",
@@ -110,7 +97,6 @@ def have_program(name: str) -> bool:
 
 
 def ocr(path: Path) -> list[str]:
-    """The text a screenshot shows, one stripped line each."""
     proc = Local().run([OCR_PROGRAM, str(path), "stdout", "--psm", "6"])
     if proc.code != 0:
         return []
@@ -122,7 +108,6 @@ def error_line(text: str) -> bool:
 
 
 def png_size(path: Path) -> tuple[int, int]:
-    """(width, height) of a PNG file, or (0, 0) when it is not one."""
     if not path.exists():
         return 0, 0
     head = path.read_bytes()[:24]
@@ -139,11 +124,7 @@ def wrapper_pids(machine) -> list[int]:
 
 
 def ensure_anchor(machine) -> set[int] | None:
-    """ghostty quits with its last screen, so the pass keeps one screen of its own.
-
-    Returns the ids it put up, an empty set when ghostty would not start, and
-    None when ghostty was already running.
-    """
+    """ghostty quits with its last screen, so the pass keeps one screen of its own."""
     if machine.shell("pgrep -x ghostty").out.strip():
         return None
     machine.run(["niri", "msg", "action", "spawn", "--", "ghostty"])
@@ -159,7 +140,6 @@ def config_file(name: str) -> Path:
 
 
 def niri_socket() -> str | None:
-    """niri names its socket after the wayland display, so it has to be found."""
     try:
         names = sorted(
             n for n in os.listdir(runtime_dir()) if n.startswith("niri.") and n.endswith(".sock")
@@ -171,8 +151,6 @@ def niri_socket() -> str | None:
 
 @dataclass
 class Result:
-    """One line of results.ndjson, as the bash harness wrote them."""
-
     case: str
     status: str
     note: str | None = None
@@ -212,8 +190,6 @@ class Proc:
 
 
 class Machine:
-    """A machine the cases drive. `Local` runs here, `Ssh` runs over ssh."""
-
     name = "local"
 
     def run(
@@ -272,7 +248,6 @@ class Machine:
         return value if isinstance(value, list) else []
 
     def wait(self, predicate, timeout: float = 8, interval: float = 0.25):
-        """Poll until predicate() is truthy; returns its last value either way."""
         deadline = time.monotonic() + timeout
         value = predicate()
         while not value and time.monotonic() < deadline:
@@ -281,7 +256,6 @@ class Machine:
         return value
 
     def prep(self) -> dict[str, str]:
-        """The environment a graphical command needs on this machine."""
         env = {
             "XDG_RUNTIME_DIR": runtime_dir(),
             "WAYLAND_DISPLAY": os.environ.get("WAYLAND_DISPLAY", "wayland-1"),
@@ -313,8 +287,6 @@ class Local(Machine):
 
 
 class Ssh(Machine):
-    """The other PC, reached the way a client reaches a host: over ssh."""
-
     def __init__(self, address: str) -> None:
         self.address = address
         self.name = address
@@ -351,7 +323,6 @@ class Config:
     pristine: dict[str, str | None] = field(default_factory=dict)
 
     def capture(self) -> None:
-        """What the machine looked like before the first case ran."""
         ensure_anchor(self.local)
         self.baseline_sessions = {row.get("name", "") for row in Local().den_list()}
         if self.remote:
@@ -372,7 +343,6 @@ class Config:
 
     @property
     def headless_machine(self) -> Machine:
-        """The server without a compositor: den-c in the vm rig."""
         return Ssh(self.headless) if self.headless else Local()
 
     def work(self, name: str) -> Path:
@@ -388,8 +358,6 @@ class Config:
 
 
 class Run:
-    """One case: records what it saw and stops at the first failure."""
-
     def __init__(self, case_id: str, title: str, cfg: Config, results: list[Result]) -> None:
         self.case = case_id
         self.title = title
@@ -434,20 +402,12 @@ class Run:
             raise CaseFailed(note)
 
     def expect_errors(self) -> None:
-        """This case is about failures, so error text on screen is the point."""
         self.errors_ok = True
 
     def baseline(self) -> None:
-        """The screen the case starts from, so only text it adds is judged."""
         self.look(SKIP, True, name="00-before")
 
     def look(self, status: str, errors_ok: bool, name: str | None = None) -> None:
-        """Photograph the step and refuse an error the case did not expect.
-
-        Only text that was not on the previous screen counts: an error a case
-        asked for stays where it was printed and must not fail the step after
-        it.
-        """
         stem = name or f"{self.steps:02d}-{status.lower()}"
         path = self.cfg.shots / self.case / f"{stem}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -491,12 +451,10 @@ class Run:
         self._record(FAIL, note)
 
     def skip(self, note: str) -> None:
-        """A capability is missing, so the release is not verified for this case."""
         self.step()
         self._record(SKIP, f"gap: {note}")
 
     def skip_mode(self, note: str) -> None:
-        """This pass does not run the case by nature."""
         self.step()
         self._record(SKIP, f"mode: {note}")
 
@@ -558,7 +516,6 @@ class Run:
         return bool(self.local.wait(has_screen_id, timeout=timeout))
 
     def spawn_detached(self, command: str) -> str:
-        """Start a command that may not return on its own; returns its pid."""
         pidfile = self.cfg.work(self.case) / "detached.pid"
         pidfile.unlink(missing_ok=True)
         out = self.cfg.work(self.case) / "detached.out"
@@ -576,11 +533,8 @@ class Run:
         self.local.wait(lambda: self.local.shell(f"kill -0 {pid} 2>/dev/null").code != 0, timeout=10)
 
     def stream_head(self, command: str, lines: int) -> list[str]:
-        """The first `lines` of a streaming command, then stop the producer.
-
-        `den events` keeps streaming when its reader goes away, so a pipe into
-        `head` would wait for a process that never ends.
-        """
+        """`den events` keeps streaming when its reader goes away, so a pipe into
+        `head` would wait for a process that never ends."""
         out = self.cfg.work(self.case) / "stream.out"
         pidfile = self.cfg.work(self.case) / "stream.pid"
         out.unlink(missing_ok=True)
@@ -596,11 +550,8 @@ class Run:
         return out.read_text().splitlines()[:lines] if out.exists() else []
 
     def stream_until(self, command: str, marker: str, span: float = 10) -> str:
-        """The output of an interactive command up to `marker`, then stop it.
-
-        A tab command never returns on its own, so a case that wants to read
-        what it prints has to watch it from the outside and end it.
-        """
+        """A tab command never returns on its own, so a case that wants to read
+        what it prints has to watch it from the outside and end it."""
         out = self.cfg.work(self.case) / "stream.out"
         pidfile = self.cfg.work(self.case) / "stream.pid"
         out.unlink(missing_ok=True)
@@ -629,7 +580,6 @@ class Run:
         return name
 
     def open_remote_workspace(self, path: str, *extra: str) -> str:
-        """`den open <host>:<path>` here; returns the host's workspace name."""
         remote = self.cfg.remote or ""
         proc = self.local.den("open", f"{remote}:{path}", *extra)
         for line in proc.text.splitlines():
@@ -639,7 +589,6 @@ class Run:
 
     @contextlib.contextmanager
     def config_saved(self):
-        """Put den's config files back the way the case found them."""
         paths = [config_file("den.toml"), config_file("hosts.toml")]
         saved = {path: (path.read_text() if path.exists() else None) for path in paths}
         try:
@@ -661,7 +610,6 @@ class Run:
         return False
 
     def client_socket(self) -> str:
-        """The panel socket of a host this screen draws sessions of."""
         runtime = self.local.prep()["XDG_RUNTIME_DIR"]
         sockets = sorted(Path(runtime).glob("client-*.sock"))
         return str(sockets[0]) if sockets else ""
@@ -675,11 +623,6 @@ class Run:
         ).out
 
     def remote_clip_put(self, path: Path) -> str:
-        """Copy an image into the other PC's clipboard, the way a person would.
-
-        Returns the types the host clipboard offers afterwards, so a case can
-        tell a copy that failed from a forward that did not arrive.
-        """
         import base64
 
         encoded = base64.b64encode(path.read_bytes()).decode()
@@ -704,7 +647,6 @@ class Run:
         ).out
 
     def remote_restart(self) -> bool:
-        """Stop and start dend on the other PC, the way a person would."""
         host = self.host
         host.run(["systemctl", "--user", "restart", "den"])
         for _ in range(60):
@@ -725,7 +667,6 @@ class Run:
         return ""
 
     def kill_started(self) -> None:
-        """Kill every session this case started, here and on the other PC."""
         for row in self.local.den_list():
             name = row.get("name") or ""
             if name and name not in self.start_state.get("sessions", set()):
@@ -745,7 +686,6 @@ class Run:
                 return
 
     def close_screens(self) -> int:
-        """Close every screen this case put up."""
         mine = {int(ident) for ident in self.start_state.get("screens", set())}
         closed = 0
         for window in self.local.screens():
@@ -807,7 +747,6 @@ class Run:
         return self.dend_stop() and self.dend_start()
 
     def state(self) -> dict[str, set[str]]:
-        """What this case would have to clean up: leftovers the pass started without."""
         local = self.local
         screens = {str(window["id"]) for window in local.screens()}
         sessions = {row.get("name") or "" for row in local.den_list()}
@@ -823,7 +762,6 @@ class Run:
         }
 
     def clean(self) -> None:
-        """Put the machine back the way the pass found it, whatever the case did."""
         for name, text in self.cfg.pristine.items():
             path = Path(name)
             if text is None:
@@ -861,17 +799,13 @@ class Run:
         self.cfg.baseline_screens |= started
 
     def reset(self) -> None:
-        """Start the case from a machine the pass would recognise."""
         self.clean()
         self.ensure_terminal()
         self.start_state = self.state()
 
     def dirty(self, settle: float = HOST_TABLE_SETTLE) -> str:
-        """What the case left behind, as a sentence; empty when it cleaned up.
-
-        A session killed on the other PC is gone from this listing only after
-        its host table is polled again.
-        """
+        """A session killed on the other PC is gone from this listing only after
+        its host table is polled again."""
         deadline = time.monotonic() + settle
         while True:
             left = {

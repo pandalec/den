@@ -1,5 +1,3 @@
-"""RMT: the other PC."""
-
 from __future__ import annotations
 
 import json
@@ -363,19 +361,12 @@ def test_rmt_08_routed_open_and_tool(run):
 
 
 def test_rmt_12_bare_server_install(run):
-    """den host add puts everything a bare server needs there, remove takes it back.
-
-    The third machine is a server as you find one: a terminal, a user and
-    neovim. No compositor, no ghostty, no den, linger off.
-    """
     if not run.cfg.headless:
         run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
         return
     bare = run.cfg.headless_machine
     address = run.cfg.headless
     hostname = address.rsplit("@", 1)[-1]
-    # The rig rebuilds this machine from an image, so an entry from the last
-    # clone is stale by design; a fresh server has no entry to drop.
     run.local.shell(f"ssh-keygen -R {hostname} >/dev/null 2>&1; rm -f ~/.ssh/known_hosts.old")
     known = run.local.shell(f"ssh -o StrictHostKeyChecking=accept-new {address} true")
     run.check("this screen learned the server's host key", known.code == 0, known.text)
@@ -517,7 +508,6 @@ def test_rmt_12_bare_server_install(run):
 
 
 def test_rmt_13_registered_host_without_den_is_a_plain_shell(run):
-    """A host that answers ssh but runs no den gets a plain shell, not `env: ...`."""
     if not run.cfg.headless:
         run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
         return
@@ -562,11 +552,6 @@ def test_rmt_13_registered_host_without_den_is_a_plain_shell(run):
 
 
 def test_rmt_14_host_status_reports_drift_and_update_fixes_it(run):
-    """den host status is the third verb: what is there against what add wants.
-
-    A server whose den somebody deleted by hand shows the row, `den host update`
-    puts it back, and the second status is clean.
-    """
     if not run.cfg.headless:
         run.skip_mode("needs --headless USER@HOST (a server without a compositor)")
         return

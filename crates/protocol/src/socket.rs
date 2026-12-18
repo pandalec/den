@@ -1,18 +1,9 @@
-//! Where the daemon listens, and what makes that place trustworthy.
-//!
-//! The CLI executes commands the daemon sends back (`attach` argv), so a
-//! socket another user could plant or replace is code execution as the
-//! user. The socket therefore lives in a directory only its owner can
-//! write, and both sides check that before use.
-
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 const SOCKET_NAME: &str = "den.sock";
 
-/// `$XDG_RUNTIME_DIR/den.sock`, or, without a runtime dir,
-/// `<tmp>/den-<uid>/den.sock`: never a fixed, shared name in /tmp.
 pub fn socket_path() -> io::Result<PathBuf> {
     match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => Ok(dir.join(SOCKET_NAME)),
@@ -22,20 +13,15 @@ pub fn socket_path() -> io::Result<PathBuf> {
     }
 }
 
-/// The socket one host's reverse route ends at, next to `den.sock`. `key`
-/// is one plain token per host (a hash): the host is never part of a path.
 pub fn client_socket_path(key: &str) -> io::Result<PathBuf> {
     let socket = socket_path()?;
     Ok(parent(&socket)?.join(format!("client-{key}.sock")))
 }
 
-/// The real user id of this process (Linux: the owner of /proc/self).
 pub fn current_uid() -> io::Result<u32> {
     Ok(std::fs::metadata("/proc/self")?.uid())
 }
 
-/// Daemon side: creates the socket's directory (0700) when missing and
-/// verifies it is private.
 pub fn prepare_socket_dir(socket: &Path) -> io::Result<()> {
     let dir = parent(socket)?;
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
@@ -46,8 +32,6 @@ pub fn prepare_socket_dir(socket: &Path) -> io::Result<()> {
     check_private_dir(dir, current_uid()?)
 }
 
-/// Client side: the socket's directory is private and the socket belongs
-/// to this user.
 pub fn check_socket(socket: &Path) -> io::Result<()> {
     let uid = current_uid()?;
     check_private_dir(parent(socket)?, uid)?;
@@ -64,7 +48,6 @@ pub fn check_socket(socket: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// A directory (not a symlink) owned by `uid` that nobody else can write.
 pub fn check_private_dir(dir: &Path, uid: u32) -> io::Result<()> {
     let meta = std::fs::symlink_metadata(dir)?;
     if !meta.file_type().is_dir() {
@@ -156,7 +139,6 @@ mod tests {
 
     #[test]
     fn foreign_owner_is_refused() {
-        // /proc is owned by root on every Linux system.
         if current_uid().unwrap() == 0 {
             return;
         }

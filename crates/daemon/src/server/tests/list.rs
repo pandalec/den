@@ -91,8 +91,6 @@ async fn list_workspaces_of_a_host_includes_workspaces_that_are_only_tabs() {
 
 #[tokio::test]
 async fn list_reports_a_workspace_attached_when_one_of_its_tabs_is() {
-    // The workspace's own session has no client while only a tab is on
-    // screen; a client that shows the workspace would read that as "detached".
     let daemon = remote_daemon(vec![]).await;
     daemon
         .set_host_table(
@@ -229,7 +227,6 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
         Box::new(|_| {}),
     )
     .await;
-    // A member on a host counts for the workspace's oldest creation time too.
     let mut remote = session(project, 0);
     remote.created = 50;
     daemon.set_host_table("box", vec![remote]).await;
@@ -287,7 +284,6 @@ async fn list_names_the_screen_that_views_a_session() {
     let infos: Vec<den_protocol::SessionInfo> = serde_json::from_value(list).unwrap();
     let by_name = |n: &str| infos.iter().find(|i| i.name == n).unwrap().clone();
     assert_eq!(by_name(&tool).viewed_from.as_deref(), Some("notebook"));
-    // The workspace has no screen here, but is shown as living on the notebook.
     let project_info = by_name(&project);
     assert_eq!(project_info.viewed_from.as_deref(), Some("notebook"));
     attach.kill().unwrap();

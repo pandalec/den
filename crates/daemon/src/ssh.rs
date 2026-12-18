@@ -9,8 +9,6 @@ pub enum RemoteError {
     Unreachable(String),
     #[error("{0}")]
     FingerprintMismatch(String),
-    /// Host keys were scanned but no fingerprint was confirmed yet; carries
-    /// the scanned `ssh-keygen -l` lines for the user to check.
     #[error("{message}")]
     Unconfirmed {
         message: String,
@@ -31,8 +29,6 @@ impl RemoteError {
     }
 }
 
-/// Where ssh actually connects for a host, after ~/.ssh/config: what
-/// ssh-keyscan must scan and under which name known_hosts records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SshTarget {
     pub hostname: String,
@@ -46,7 +42,6 @@ pub struct SshTarget {
 }
 
 impl SshTarget {
-    /// Parses `ssh -G` output; `None` when it lacks a hostname.
     pub fn from_ssh_g(output: &str) -> Option<Self> {
         let mut target = Self::fallback("");
         let mut hostname = None;
@@ -77,7 +72,6 @@ impl SshTarget {
         Some(target)
     }
 
-    /// Best effort without ssh config: `user@host` connects to `host:22`.
     pub fn fallback(host: &str) -> Self {
         Self {
             hostname: host.rsplit_once('@').map_or(host, |(_, h)| h).to_string(),
@@ -89,7 +83,6 @@ impl SshTarget {
         }
     }
 
-    /// The name ssh looks the host key up under.
     pub fn known_hosts_name(&self) -> String {
         match (&self.host_key_alias, self.port) {
             (Some(alias), _) => alias.clone(),
@@ -109,8 +102,6 @@ fn expand_home(path: &str) -> PathBuf {
     }
 }
 
-/// One scanned host key: its known_hosts line and its fingerprint line
-/// (`256 SHA256:... host (ED25519)`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostKey {
     pub known_hosts_line: String,
@@ -131,12 +122,10 @@ pub struct ProvisionInfo {
     pub lingered: bool,
     pub zmx_pushed: bool,
     pub zmx_version: Option<String>,
-    /// `present`, `fetched`, `copied`, or why zmx is not there.
     pub zmx_note: Option<String>,
     pub terminfo_pushed: bool,
     pub den_pushed: bool,
     pub den_version: Option<String>,
-    /// `fetched 0.8.1 for arm64`, `copied ...`, `kept`, or why neither ran.
     pub den_note: Option<String>,
     pub service_installed: bool,
     pub service_started: bool,
@@ -144,8 +133,6 @@ pub struct ProvisionInfo {
     pub items: Vec<ManifestEntry>,
 }
 
-/// What a host has now, as one ssh round trip answers it: the facts
-/// `host-status` compares against what `host-add` would put there.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostFacts {
     pub arch: Option<String>,
@@ -158,20 +145,12 @@ pub struct HostFacts {
     pub zmx_version: Option<String>,
     pub unit_present: bool,
     pub unit_active: Option<bool>,
-    /// Whether the host has this terminal's terminfo entry; `None` when den
-    /// has no entry of its own to look for.
     pub terminfo: Option<bool>,
-    /// Whether the host runs a compositor session, where `host-add` leaves the
-    /// unit installed but not started on purpose.
     pub graphical: Option<bool>,
-    /// The on-host manifest lines the probe read back, between its markers;
-    /// `None` when the answer carried no manifest block at all.
     pub manifest: Option<Vec<String>>,
 }
 
 impl HostFacts {
-    /// Reads the key/value lines the probe script prints; anything else is
-    /// ignored, so a host that answers partly still reports what it answered.
     pub fn parse(text: &str, terminfo_asked: bool) -> Self {
         let mut facts = HostFacts::default();
         for line in text.lines() {
@@ -224,8 +203,6 @@ fn manifest_block(text: &str) -> Option<Vec<String>> {
     seen.then_some(collected)
 }
 
-/// What `host-remove` took off a host, and what it left because it was there
-/// before `host-add` ran.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UndoInfo {
     pub removed: Vec<String>,
@@ -240,7 +217,6 @@ struct DenInstall {
     den_version: Option<String>,
     service_installed: bool,
     service_started: bool,
-    /// `fetched 0.8.1 for arm64`, `copied`, or why neither happened.
     note: String,
 }
 
@@ -257,8 +233,6 @@ enum ZmxPlan {
     GiveUp { note: &'static str, warning: String },
 }
 
-/// A host whose zmx is older or newer than this machine's still answers, but
-/// its `zmx list` output is what den parses, so say it out loud.
 fn version_gap(host: &str, local: Option<&str>, remote: Option<&str>) -> Option<String> {
     match (local, remote) {
         (Some(local), Some(remote)) if local != remote => Some(format!(
@@ -269,7 +243,6 @@ fn version_gap(host: &str, local: Option<&str>, remote: Option<&str>) -> Option<
     }
 }
 
-/// The release asset architecture for a `uname -m`, where zmx publishes one.
 pub fn release_arch(uname_m: &str) -> Option<&'static str> {
     match uname_m.trim() {
         "x86_64" | "amd64" => Some("x86_64"),
@@ -278,12 +251,8 @@ pub fn release_arch(uname_m: &str) -> Option<&'static str> {
     }
 }
 
-/// Where den publishes its own release assets: the repository this build is
-/// released from, so `host add` fetches the tarball the release job uploaded.
 pub const DEN_RELEASE_REPO: &str = "pandalec/den";
 
-/// The release asset architecture for den: the release names the same
-/// machines amd64 and arm64.
 pub fn den_release_arch(uname_m: &str) -> Option<&'static str> {
     match uname_m.trim() {
         "x86_64" | "amd64" => Some("amd64"),
@@ -300,9 +269,6 @@ fn den_release_url(version: &str) -> String {
     format!("https://github.com/{DEN_RELEASE_REPO}/releases/download/v{version}")
 }
 
-/// Where den remembers the hash of the tarball it accepted for one version and
-/// architecture, so a second host of the same pair is checked against the bytes
-/// the first one was checked against.
 pub fn den_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
     cache
         .join("den")
@@ -310,11 +276,8 @@ pub fn den_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
         .join(format!("{arch}.sha256"))
 }
 
-/// The shell script that puts den and dend on the host from den's own release:
-/// nothing is uploaded, the tarball is the host's architecture, and the hash is
-/// checked before anything is unpacked. With no pin the release's
-/// `checksums.txt` is the reference, so the first host of a version learns the
-/// hash and every later one is checked against it.
+/// The hash is checked before anything is unpacked; with no pin the release's
+/// `checksums.txt` is the reference the first host learns and later hosts are checked against.
 pub fn den_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
     let asset = sh_quote(&den_asset(version, arch));
     let url = sh_quote(&den_release_url(version));
@@ -351,8 +314,6 @@ pub fn den_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String
     )
 }
 
-/// Splits [`den_fetch_command`] output: the tarball hash and the version the
-/// installed den reports.
 pub fn parse_den_fetch_output(text: &str) -> (Option<String>, Option<String>) {
     let sha = text
         .lines()
@@ -362,7 +323,6 @@ pub fn parse_den_fetch_output(text: &str) -> (Option<String>, Option<String>) {
     (sha, parse_den_version(text))
 }
 
-/// The version out of `zmx version` (`zmx\t\t1.0.2`).
 pub fn parse_zmx_version(text: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let field = line.split_whitespace().nth(1)?.trim_start_matches('v');
@@ -372,7 +332,6 @@ pub fn parse_zmx_version(text: &str) -> Option<String> {
     })
 }
 
-/// The version out of `den --version` (`den 0.8.0`).
 pub fn parse_den_version(text: &str) -> Option<String> {
     text.split_whitespace()
         .find(|t| {
@@ -382,8 +341,6 @@ pub fn parse_den_version(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// One item `host-add` put on a host: what it is, where, and whether the
-/// host had it before.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManifestEntry {
     pub kind: String,
@@ -489,9 +446,8 @@ pub fn snapshot_host_installs(
     serde_json::Value::Object(carried)
 }
 
-/// What `host-remove` runs on the host: stop and disable the unit `add`
-/// installed, delete only the files it created, turn linger off only if it was
-/// the one turning it on, then drop the manifest and the empty directories.
+/// Deletes only the files `host-add` created and turns linger off only if den
+/// was the one turning it on; anything the host had before is left in place.
 fn undo_script(entries: &[ManifestEntry]) -> String {
     let mut script = String::new();
     for entry in entries {
@@ -530,9 +486,6 @@ fn zmx_release_url(version: &str) -> String {
     format!("https://github.com/neurosnap/zmx/releases/download/v{version}")
 }
 
-/// Where den remembers the hash of the tarball it accepted for one version
-/// and architecture: a later host is then checked against the same bytes
-/// instead of against whatever the server happens to serve.
 pub fn zmx_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
     cache
         .join("zmx")
@@ -554,9 +507,7 @@ pub fn write_zmx_pin(path: &Path, hash: &str) -> std::io::Result<()> {
     std::fs::write(path, format!("{hash}\n"))
 }
 
-/// The shell script that installs zmx on the host from the upstream release:
-/// no upload, the architecture the host needs, checksum verified before the
-/// tarball is unpacked, nothing left behind but the binary.
+/// Installs zmx from the upstream release; the checksum is verified before the tarball is unpacked.
 pub fn zmx_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
     let asset = sh_quote(&zmx_asset(version, arch));
     let url = sh_quote(&zmx_release_url(version));
@@ -593,8 +544,6 @@ pub fn zmx_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String
     )
 }
 
-/// Splits [`zmx_fetch_command`] output: the tarball hash and the version the
-/// installed binary reports.
 pub fn parse_zmx_fetch_output(text: &str) -> (Option<String>, Option<String>) {
     let sha = text
         .lines()
@@ -604,11 +553,8 @@ pub fn parse_zmx_fetch_output(text: &str) -> (Option<String>, Option<String>) {
     (sha, parse_zmx_version(text))
 }
 
-/// Quotes `s` as one shell word that means the same to every login shell
-/// ssh may run the command through: POSIX shells, zsh and fish. Single
-/// quotes alone are not enough: fish treats `\'` and `\\` inside them as
-/// escapes, so a quote is written as `'"'"'` and a backslash as `'"\\"'`
-/// (a double-quoted backslash is literal in all of them).
+/// One shell word safe in every login shell ssh can meet (POSIX, zsh, fish);
+/// fish treats \' and \\ inside single quotes as escapes, hence '"'"' for a quote.
 pub fn sh_quote(s: &str) -> String {
     if s == "~" {
         return s.to_string();
@@ -681,9 +627,8 @@ pub fn ssh_opts() -> Vec<String> {
         format!("ControlPath={}/cm-%C", ssh_cache_dir().display()),
         "-o".to_string(),
         "ControlPersist=600".to_string(),
-        // An ssh config with `RemoteCommand` turns every `ssh host <cmd>`
-        // into "Cannot execute command-line and remote command", and every
-        // call den makes is exactly that.
+        // An ssh config with `RemoteCommand` turns every `ssh host <cmd>` into an
+        // error, and every call den makes is exactly that.
         "-o".to_string(),
         "RemoteCommand=none".to_string(),
     ];
@@ -733,11 +678,8 @@ pub fn ssh_open_argv(
     )
 }
 
-/// `cd <path> && pwd -P`, then the host user's home, its machine key and its
-/// hostname. `$HOME` and the machine key are both needed to name a workspace
-/// the way the host's own dend would, so the path is printed resolved (the
-/// CLI canonicalizes a local one) and `$HOME` as it is (naming does that
-/// too). Needs `$(...)` like every other command den sends over ssh.
+/// The path is printed resolved (`pwd -P`): the CLI canonicalizes a local one,
+/// so a symlinked path would name the workspace differently on the host.
 pub fn remote_path_command(path: &str) -> String {
     format!(
         "cd {} && pwd -P && printf '%s\\n' \"$HOME\" \"$(cat /etc/machine-id 2>/dev/null || true)\" \"$(cat /proc/sys/kernel/hostname /etc/hostname 2>/dev/null || true)\"",
@@ -745,9 +687,6 @@ pub fn remote_path_command(path: &str) -> String {
     )
 }
 
-/// Splits [`remote_path_command`] output: the resolved path, the host home
-/// (absolute only) and the machine key (the first non-empty of machine-id,
-/// hostname and /etc/hostname).
 pub fn parse_remote_path(text: &str) -> (String, Option<String>, Option<String>) {
     let mut lines = text.lines();
     let resolved = lines.next().unwrap_or_default().trim().to_string();
@@ -762,18 +701,14 @@ pub fn parse_remote_path(text: &str) -> (String, Option<String>, Option<String>)
     (resolved, home, machine)
 }
 
-/// Where a remote `den` lives: on PATH, else the user's local bin (a
-/// non-interactive ssh often has a short PATH).
+/// On PATH, else the user's local bin: a non-interactive ssh often has a short PATH.
 pub const REMOTE_DEN: &str = "env \"$(command -v den || echo $HOME/.local/bin/den)\"";
 
-/// `den <args>` as one remote command string; every argument is quoted.
 pub fn den_remote_command(args: &[&str]) -> String {
     let quoted: Vec<String> = args.iter().map(|a| sh_quote(a)).collect();
     format!("{REMOTE_DEN} {}", quoted.join(" "))
 }
 
-/// What `host-add` put on a host, one `kind<TAB>name<TAB>existed` line per
-/// item, so `host-remove` can take away exactly that and nothing else.
 const HOST_MANIFEST: &str = "~/.local/state/den/host-add";
 
 const HOST_DEN_UNIT: &str = "\
@@ -789,27 +724,19 @@ RestartSec=2
 WantedBy=default.target
 ";
 
-/// A reverse unix-socket forward carrying the display route: connections to
-/// `remote_sock` on the host reach `local_sock` here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteForward {
     pub remote_sock: String,
     pub local_sock: String,
 }
 
-/// The local end of one tab's clipboard forward: ssh binds `local_sock` on
-/// this machine and forwards it to the host's own socket, so a clipboard
-/// push speaks to the host dend like any other client.
 pub struct ClipboardForward {
     pub local_sock: String,
     pub remote_sock: String,
 }
 
-/// The interactive ssh one tab of a remote workspace runs: a forced tty, no
-/// ControlMaster (a `-R` forward registered on a shared master would
-/// outlive the tab), host keys checked as always. The host's own den builds
-/// the session command from its own config (`attach-session`), so no
-/// command line crosses the wire - only a session name.
+/// No ControlMaster: a `-R` forward registered on a shared master would outlive
+/// the tab. No command line crosses the wire; the host's den builds it from its own config.
 pub fn ssh_tab_argv(
     host: &str,
     session: &str,
@@ -840,7 +767,6 @@ pub fn ssh_tab_argv(
     if let Some(route) = route {
         argv.push("-R".to_string());
         argv.push(format!("{}:{}", route.remote_sock, route.local_sock));
-        // DEN_CLIENT names this screen in the host's listings.
         let client = crate::env::hostname().to_string();
         let client = if !client.is_empty()
             && client
@@ -862,11 +788,8 @@ pub fn ssh_tab_argv(
     argv
 }
 
-/// The remote command of a tab, kept readable when it cannot even start
-/// (`127` not found, `126` not executable, `255` ssh): the reason stays on
-/// screen until a key is pressed, instead of the tab closing on its way out.
-/// A command that ran and failed on its own terms keeps its exit code and its
-/// own output, because a tab that never ends is a tab nobody can close.
+/// A tab that cannot even start keeps its reason on screen until a key is
+/// pressed, instead of closing on its way out and showing nothing.
 pub fn remote_tab_command(command: &str) -> String {
     format!(
         "sh -c {}",
@@ -878,11 +801,6 @@ pub fn remote_tab_command(command: &str) -> String {
     )
 }
 
-/// The tab of an ssh-mode open: it lets the host's own den create the workspace
-/// in `dir` (no screen there, `den open` without a tty only restores sessions)
-/// and then attaches that session through the host's den, so the route, the
-/// clipboard forward and `DEN_CLIENT` travel with it. A plain
-/// `cd <dir> && zmx attach` would draw the session without telling the host.
 pub fn ssh_open_tab_argv(
     host: &str,
     dir: &str,
@@ -907,17 +825,12 @@ pub fn ssh_open_tab_argv(
     argv
 }
 
-/// What `den ping --json` on a host reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DenProbe {
-    /// The newest protocol the peer speaks; `protocol_min` the oldest.
     pub protocol_version: u32,
     pub protocol_min: u32,
     pub compositor: bool,
-    /// The host dend's runtime directory (`XDG_RUNTIME_DIR` there), where
-    /// the reverse route socket goes.
     pub runtime_dir: Option<String>,
-    /// Absent from a peer older than 0.8.1, which only said `compositor`.
     pub capabilities: Option<den_protocol::Capabilities>,
     pub arch: Option<String>,
 }
@@ -941,7 +854,6 @@ impl DenProbe {
             .contains(den_protocol::Capabilities::DRAW)
     }
 
-    /// `None` for a peer too old to say: not knowing is not the same as no.
     pub fn has_zmx(&self) -> Option<bool> {
         self.capabilities
             .map(|caps| caps.contains(den_protocol::Capabilities::ZMX))
@@ -978,8 +890,7 @@ impl DenProbe {
     }
 }
 
-/// Parses `den ping --json` output; `None` for anything else, so a host
-/// without den (or with an unrelated `den`) is never mistaken for one.
+/// `None` for anything but den's own ping output, so an unrelated `den` is never mistaken for one.
 pub fn parse_ping(output: &str) -> Option<DenProbe> {
     let value: serde_json::Value = serde_json::from_str(output.trim()).ok()?;
     let protocol_version = u32::try_from(value.get("protocol_version")?.as_u64()?).ok()?;
@@ -1044,9 +955,8 @@ impl CommandRunner for ProcessRunner {
     }
 }
 
-/// Appends a confirmed host key to the user's known_hosts (creating
-/// `~/.ssh` 0700 and the file 0600 when missing), so BatchMode connections
-/// trust exactly the key the user confirmed.
+/// BatchMode connections must trust exactly the key the user confirmed;
+/// `~/.ssh` is created 0700 and the file 0600.
 fn pin_host_key(target: &SshTarget, key: &HostKey) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1125,8 +1035,6 @@ impl SshTransport {
         Ok(parse_list(&stdout_string(&output)))
     }
 
-    /// Asks the host's den (`den ping --json`). `Ok(None)`: the host is
-    /// reachable but runs no (compatible) den; `Err`: ssh itself failed.
     pub async fn probe(&self, host: &str) -> Result<Option<DenProbe>, RemoteError> {
         let argv = self.remote(host, &den_remote_command(&["ping", "--json"]));
         let output = self
@@ -1143,7 +1051,6 @@ impl SshTransport {
         Ok(parse_ping(&stdout_string(&output)))
     }
 
-    /// Asks the host's den to close its own screen of `project`.
     pub async fn claim(&self, host: &str, project: &str) -> Result<(), RemoteError> {
         let command = den_remote_command(&["claim", project]);
         self.must_succeed(&self.remote(host, &command), None)
@@ -1214,11 +1121,6 @@ impl SshTransport {
         Ok((!value.is_empty()).then_some(value))
     }
 
-    /// Resolves `path` on the host: its absolute form, the host user's home
-    /// directory and the host's machine key (both needed to name the workspace
-    /// the way the host's own machine would; `None` where the host did not
-    /// report one).
-    /// The host user's home directory, as the host sees it.
     pub async fn remote_home(&self, host: &str) -> Result<String, RemoteError> {
         let output = self
             .must_succeed(&self.remote(host, "printf '%s' \"$HOME\""), None)
@@ -1244,11 +1146,8 @@ impl SshTransport {
         Ok(parse_remote_path(&stdout_string(&output)))
     }
 
-    /// Provisions a host after its key is confirmed. Without a confirmed
-    /// fingerprint nothing is touched: the scanned fingerprints come back
-    /// as [`RemoteError::Unconfirmed`] for the user to check. With one, the
-    /// matching key is pinned in known_hosts (unless ssh already knows the
-    /// host, in which case ssh itself verifies it on every connection).
+    /// Without a confirmed fingerprint nothing is touched; with one, the matching
+    /// key is pinned in known_hosts (ssh itself verifies a host it already knows).
     pub async fn provision(
         &self,
         host: &str,
@@ -1273,11 +1172,8 @@ impl SshTransport {
             )));
         };
         if target.known_hosts == Path::new("/dev/null") {
-            // The user's ssh config throws known_hosts away for this host
-            // (`UserKnownHostsFile /dev/null`, usually with
-            // `StrictHostKeyChecking no`): there is nowhere to pin the key,
-            // and plain ssh checks nothing either. That is the user's
-            // choice; den does not override it, but says so.
+            // `UserKnownHostsFile /dev/null` leaves nowhere to pin the key and plain ssh
+            // checks nothing either; that is the user's choice - den warns, never overrides.
             warnings.push(format!(
                 "your ssh config sends known_hosts for {host} to /dev/null: the key you \
                  confirmed is not pinned, and ssh will not check the host key for this host"
@@ -1344,10 +1240,8 @@ impl SshTransport {
         })
     }
 
-    /// Turns linger on when it is off, because without it the host's user
-    /// manager (and with it dend) dies with the last ssh logout. Reports
-    /// whether it was already on and whether this turned it on, so
-    /// `host-remove` knows whether it may turn it off again.
+    /// Without linger the host's user manager (and dend) dies with the last ssh
+    /// logout; report whether den turned it on so `host-remove` undoes only its own change.
     async fn ensure_linger(
         &self,
         host: &str,
@@ -1387,11 +1281,8 @@ impl SshTransport {
         }
     }
 
-    /// Copies this machine's `den` and `dend` to the host and installs a user
-    /// unit that keeps dend running there, so `den ssh` on the host finds a
-    /// daemon instead of falling back to a bare shell. Nothing already on the
-    /// host is replaced, and every path it does write is recorded in the
-    /// manifest for [`Self::undo`].
+    /// Nothing already on the host is replaced; every path written is recorded in
+    /// the manifest so `undo` takes back exactly that.
     async fn provision_den(
         &self,
         host: &str,
@@ -1483,9 +1374,6 @@ impl SshTransport {
         install
     }
 
-    /// The binaries themselves: the host's own release first (any
-    /// architecture, checksum pinned per version and arch), this machine's
-    /// binaries when that fails and the architectures match.
     async fn put_den_binaries(
         &self,
         host: &str,
@@ -1511,8 +1399,6 @@ impl SshTransport {
             }
         }
         let local_arch = std::env::consts::ARCH;
-        // An architecture the host did not report is not a foreign one: copy
-        // as before rather than refuse on a guess.
         let foreign = match den_release_arch(&remote) {
             Some(arch) => Some(arch) != den_release_arch(local_arch),
             None => !remote.trim().is_empty(),
@@ -1613,10 +1499,6 @@ impl SshTransport {
         pushed > 0
     }
 
-    /// What the host has now, in one round trip: `host-status` compares it
-    /// with what [`Self::provision`] would put there. A host that answers only
-    /// partly still reports the parts it answered, so a missing binary reads as
-    /// missing rather than as an unreachable host.
     pub async fn facts(
         &self,
         host: &str,
@@ -1655,8 +1537,7 @@ echo "host_manifest_end"#,
         let text = stdout_string(&output);
         let mut facts = HostFacts::parse(&text, terminfo.is_some());
         facts.manifest = manifest_block(&text);
-        // A shell that could not run the binary answers with prose; only
-        // `den <version>` is a version.
+        // Only `den <version>` is a version; a shell that could not run the binary answers with prose.
         if facts
             .den_version
             .as_deref()
@@ -1674,9 +1555,6 @@ echo "host_manifest_end"#,
         Ok(facts)
     }
 
-    /// Takes back what [`Self::provision`] recorded in the manifest: its unit,
-    /// the binaries it copied, linger if it was the one turning that on, and
-    /// the manifest itself. Anything the host had before is left in place.
     pub async fn undo(&self, host: &str) -> Result<UndoInfo, RemoteError> {
         let output = self
             .must_succeed(
@@ -1722,9 +1600,8 @@ echo "host_manifest_end"#,
         Ok(info)
     }
 
-    /// `ssh -G` resolves aliases, HostName, Port and known_hosts settings
-    /// exactly as the later connections will; without it, fall back to the
-    /// literal host.
+    /// `ssh -G` resolves aliases, HostName, Port and known_hosts exactly as the
+    /// later connections will, so keys are scanned and pinned under the right name.
     async fn resolve(&self, host: &str) -> SshTarget {
         let argv = ["ssh", "-G", "--", host].map(str::to_string);
         match self.runner.run(&argv, None).await {
@@ -2103,9 +1980,8 @@ echo "host_manifest_end"#,
         self.must_succeed(&scp, None).await.map(|_| ())
     }
 
-    /// Whether each path exists on the host. The script goes over stdin and
-    /// runs under `sh -s`, so the host's login shell (fish, zsh) cannot change
-    /// what it means.
+    /// The script goes over stdin and runs under `sh -s`, so the host's login
+    /// shell (fish, zsh) cannot change what it means.
     async fn path_exists(&self, host: &str, paths: &[&str]) -> Vec<bool> {
         if paths.is_empty() {
             return Vec::new();
@@ -2181,8 +2057,6 @@ echo "host_manifest_end"#,
         parse_den_version(&stdout_string(&output))
     }
 
-    /// Pushes this machine's terminfo entry and returns the entries it wrote
-    /// on the host (as `~` paths), so `host-remove` can take them away again.
     async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> (bool, Vec<String>) {
         let Some(name) = crate::terminal::current().terminfo() else {
             return (false, Vec::new());
@@ -2220,8 +2094,7 @@ echo "host_manifest_end"#,
         (true, self.written_terminfo(host).await)
     }
 
-    /// The terminfo files the push above wrote, as `~` paths. `tic` reports
-    /// nothing, so the marker file says which files are new.
+    /// `tic` reports nothing, so the marker file says which files are new.
     async fn written_terminfo(&self, host: &str) -> Vec<String> {
         let output = self
             .must_succeed(
@@ -2257,8 +2130,6 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
-    /// Every installed shell must read a quoted hostile string back as
-    /// exactly that string, and run nothing else.
     #[test]
     fn sh_quote_is_safe_in_every_installed_shell() {
         let dir = crate::testutil::unique_dir("quote");
@@ -2289,7 +2160,7 @@ mod tests {
                     .output()
                 {
                     Ok(out) => out,
-                    Err(_) => break, // shell not installed
+                    Err(_) => break,
                 };
                 ran += 1;
                 assert_eq!(
@@ -2300,7 +2171,6 @@ mod tests {
                 );
                 assert!(!dir.join("PWNED").exists(), "{shell} ran {payload:?}");
             }
-            // The tilde must still expand, whatever follows it.
             let script = format!("printf '%s' {}", sh_quote("~/My Dir"));
             if let Ok(out) = std::process::Command::new(shell)
                 .args(["-c", &script])
@@ -2357,9 +2227,6 @@ mod tests {
 
     #[test]
     fn the_fetch_command_names_the_release_this_repo_publishes() {
-        // The repository is private, so a host without credentials cannot
-        // download; the URL still has to name the assets the release job
-        // uploads, or the fallback copies for no reason at all.
         let command = den_fetch_command("0.8.1", "amd64", None);
         assert!(
             command.contains("https://github.com/pandalec/den/releases/download/v0.8.1"),
@@ -2423,8 +2290,6 @@ mod tests {
         assert!(unpinned.contains("$f.sha256"), "{unpinned}");
     }
 
-    /// Downloads the real release once to prove the script works end to end
-    /// (`cargo test -- --ignored zmx_fetch`). Needs network.
     #[test]
     #[ignore]
     fn zmx_fetch_installs_the_release_for_this_arch() {
@@ -2522,8 +2387,6 @@ mod tests {
 
     #[test]
     fn a_tab_command_that_ran_and_failed_keeps_its_exit_code() {
-        // The tab ends: a command that printed its own reason must not leave a
-        // screen nobody can close (the claim refusal path ends this way).
         let (code, stdout, _) = run_shell(&remote_tab_command(
             "printf 'den: claimed by another screen'; exit 2",
         ));
@@ -2880,7 +2743,6 @@ mod tests {
                     return Some((0, "x86_64".to_string()));
                 }
                 if line.contains("den-v0.") {
-                    // No route out: the host cannot fetch its own release.
                     return Some((2, "curl: no route to host".to_string()));
                 }
                 if line.contains("--version") {
@@ -2893,8 +2755,6 @@ mod tests {
                     return Some((0, "0\n0\n0\n".to_string()));
                 }
                 if line.contains("panda@server uname -m") {
-                    // The copy fallback needs the host to share this machine's
-                    // architecture, on any runner.
                     return Some((0, std::env::consts::ARCH.to_string()));
                 }
                 if line.contains("is-active") {
@@ -2983,12 +2843,9 @@ mod tests {
                     return Some((0, "/usr/bin/den".to_string()));
                 }
                 if line.contains("sh -s") {
-                    // den was deleted by hand; dend and the unit are there.
                     return Some((0, "0\n1\n1\n".to_string()));
                 }
                 if line.contains("panda@server uname -m") {
-                    // The copy fallback needs the host to share this machine's
-                    // architecture, on any runner.
                     return Some((0, std::env::consts::ARCH.to_string()));
                 }
                 if line.contains("is-active") {
@@ -3270,10 +3127,6 @@ mod tests {
         assert_eq!(machine.as_deref(), Some("hostbox"));
     }
 
-    /// The command ssh runs must work in every login shell it can meet, and
-    /// report the directory the way the CLI canonicalizes a local one (a
-    /// symlinked path would otherwise name the workspace differently on the
-    /// host than on the machine that opened it), the home and a machine key.
     #[test]
     fn remote_path_command_works_in_every_installed_shell() {
         let dir = crate::testutil::unique_dir("remote-path");
@@ -3339,7 +3192,6 @@ mod tests {
     fn sh_quote_keeps_tilde_expansion() {
         assert_eq!(sh_quote("~/Git/den"), "~/Git/den");
         assert_eq!(sh_quote("~"), "~");
-        // The slash stays unquoted: bash does not expand a tilde before a quoted slash.
         assert_eq!(sh_quote("~/my projects"), "~/'my projects'");
     }
 

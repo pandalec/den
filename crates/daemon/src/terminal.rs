@@ -1,21 +1,6 @@
-//! The terminal behind den's screens and tabs.
-//!
-//! dend needs four things from a terminal: open a screen running a command,
-//! open a tab next to an existing one, bring a tab forward (best effort, it
-//! can never be verified), and know which environment variable tells a
-//! session which tab it lives in. Everything terminal-specific lives behind
-//! [`Terminal`]; [`Ghostty`] is the only implementation.
-//!
-//! The contract assumes tab support: a terminal without a way to add a tab to
-//! an existing screen cannot host den's tab model yet.
-
-/// A terminal emulator den can drive. All methods build argv vectors; none
-/// spawns anything, so they are cheap to test.
 pub trait Terminal: Send + Sync {
     fn name(&self) -> &'static str;
 
-    /// A new screen running `command`. `title` becomes the screen title (den
-    /// puts its correlation token there); `dir` is the working directory.
     fn new_screen_argv(
         &self,
         title: Option<&str>,
@@ -23,25 +8,17 @@ pub trait Terminal: Send + Sync {
         command: &[String],
     ) -> Vec<String>;
 
-    /// A new tab on the screen that owns `screen` (an id from
-    /// [`Terminal::screen_env_var`]), running `command`.
     fn new_tab_argv(&self, screen: &str, title: Option<&str>, command: &[String]) -> Vec<String>;
 
-    /// The environment variable a program inside the terminal inherits that
-    /// identifies its tab. Its value is validated with [`is_screen_id`]
-    /// before it reaches any command line.
+    /// The env var a session inherits that identifies its tab; the value is
+    /// validated with [`is_screen_id`] before it reaches any command line.
     fn screen_env_var(&self) -> &'static str;
 
-    /// Brings the tab forward. Best effort: no terminal can confirm it, so
-    /// callers never use it as a source of truth. `None` = not supported.
     fn present_argv(&self, screen: &str) -> Option<Vec<String>>;
 
-    /// The terminfo entry remote hosts need to render this terminal
-    /// correctly, if it has one of its own.
     fn terminfo(&self) -> Option<&'static str>;
 }
 
-/// The terminal dend drives.
 pub fn current() -> &'static dyn Terminal {
     &Ghostty
 }

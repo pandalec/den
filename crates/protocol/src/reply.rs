@@ -163,8 +163,6 @@ fn protocol_min_default() -> u32 {
 pub struct HostAddReply {
     pub host: String,
     pub linger: bool,
-    /// Whether `host-add` enabled linger itself (it turns it off again on
-    /// `host-remove`).
     #[serde(default)]
     pub lingered: bool,
     pub registered: bool,
@@ -173,8 +171,6 @@ pub struct HostAddReply {
     pub den_pushed: bool,
     #[serde(default)]
     pub den_version: Option<String>,
-    /// How the binaries got there: `fetched 0.8.1 for arm64`, `copied ...`,
-    /// `kept`, or why neither happened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub den_note: Option<String>,
     #[serde(default)]
@@ -188,8 +184,6 @@ pub struct HostAddReply {
     pub zmx_version: Option<String>,
 }
 
-/// One provisioned thing on a host: what den wants there, what is there, and
-/// how the two differ.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HostItem {
     pub item: String,

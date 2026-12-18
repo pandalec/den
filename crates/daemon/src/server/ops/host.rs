@@ -1,5 +1,3 @@
-//! `den host add`/`remove`: what a host needs to run den, and taking it back.
-
 use super::super::support::check_host;
 use super::super::*;
 use den_protocol::reply::{HostAddReply, HostItem, HostRemoveReply, HostStatusReply};
@@ -67,10 +65,6 @@ pub(super) async fn add<S: Sessions + 'static>(
     }))
 }
 
-/// `den host remove`: undo what `add` put on the host (unless `keep` only
-/// forgets it) and drop it from hosts.toml. A host that is already gone over
-/// ssh is still forgotten: the registration is local, and refusing to clean it
-/// would leave the user editing the file by hand.
 pub(super) async fn remove<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     user_at_host: String,
@@ -106,8 +100,6 @@ pub(super) async fn remove<S: Sessions + 'static>(
     }))
 }
 
-/// Re-reads hosts.toml before writing (edits made since startup survive), then
-/// drops `user_at_host`. False when it was not registered.
 async fn deregister<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     user_at_host: &str,
@@ -141,9 +133,6 @@ async fn deregister<S: Sessions + 'static>(
     Ok(removed)
 }
 
-/// `den host status`: what the host has against what `add` would put there.
-/// One ssh round trip carries every fact, so a host of a dozen items is one
-/// connection and a plan the user can read.
 pub(super) async fn status<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     user_at_host: String,

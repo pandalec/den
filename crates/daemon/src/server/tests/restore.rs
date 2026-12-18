@@ -173,8 +173,6 @@ async fn overlapping_and_repeated_restores_open_one_tab() {
         daemon.restore_members(None, "abcd1234-den"),
         daemon.restore_members(None, "abcd1234-den")
     );
-    // The table still says detached (no poll yet): the fresh tab must
-    // not be opened a second time.
     daemon.restore_members(None, "abcd1234-den").await;
     assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
 }
@@ -187,8 +185,6 @@ async fn a_dropped_restore_does_not_block_the_next_one() {
     ];
     let daemon = tab_daemon(table, "abcd1234-den").await;
 
-    // The member tab launch is serialized: holding that lock parks the
-    // restore after it marked the workspace, and the timeout drops it.
     let stalled = daemon.tab_launcher.slot().await;
     let dropped = tokio::time::timeout(
         std::time::Duration::from_millis(100),
@@ -263,8 +259,6 @@ async fn screen_open_restore_survives_a_lagging_subscription() {
     let daemon = tab_daemon(vec![session("abcd1234-den", 1), detached], "abcd1234-den").await;
     daemon.start_background();
     let task = spawn_screen_open_restore(daemon.clone());
-    // The task has not run yet (current-thread runtime): overflow its
-    // subscription before it reads anything.
     for _ in 0..(crate::bus::LIVE_CAPACITY + 50) {
         daemon.bus.publish(|seq| Event::SessionUpdated {
             seq,
@@ -285,7 +279,6 @@ async fn screen_open_restore_survives_a_lagging_subscription() {
 
 #[tokio::test]
 async fn a_workspace_drawn_on_another_screen_is_not_auto_restored() {
-    // Host side: a bound route.
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tool_name(&project, "lazygit");
     let mut master = session(&project, 1);
@@ -297,7 +290,6 @@ async fn a_workspace_drawn_on_another_screen_is_not_auto_restored() {
     let (restored, errors) = daemon.restore_members(None, &project).await;
     assert!(restored.is_empty() && errors.is_empty());
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
-    // Client side: a workspace this dend opened from the host.
     let daemon = remote_daemon(vec![]).await;
     client_open(&daemon, "abcd1234-den");
     let (restored, errors) = daemon

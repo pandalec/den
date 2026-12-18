@@ -1,6 +1,3 @@
-//! The requests that touch one thing: send, capture, env, the directory scan
-//! and the config reload.
-
 use super::super::support::scan_dirs;
 use super::super::*;
 use den_protocol::CaptureFormat;
@@ -69,7 +66,6 @@ pub(super) async fn env<S: Sessions + 'static>(
     Ok(Reply::ok(EnvReply { value }))
 }
 
-/// `den events` needs the connection itself: `serve` hands it to the stream.
 pub(super) fn events_not_a_request() -> Result<Reply, ApiError> {
     Err(ApiError::new(
         ErrorCode::Unsupported,

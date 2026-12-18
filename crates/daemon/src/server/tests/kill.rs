@@ -70,8 +70,6 @@ async fn kill_workspace_expands_to_tabs() {
 
 #[tokio::test]
 async fn kill_workspace_of_tab_only_workspace_drops_its_screen_entry() {
-    // Autostart workspaces have tabs only: no zmx session named after
-    // the workspace, but a registry entry for its screen.
     let daemon = test_daemon(
         vec![
             session("abcd1234-den:neovim", 1),

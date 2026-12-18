@@ -1,5 +1,3 @@
-//! `den open`: put a workspace on screen, here or on the host that has it.
-
 use super::super::resolve::RemoteDir;
 use super::super::support::local_dir;
 use super::super::*;
@@ -31,8 +29,6 @@ pub(super) async fn run<S: Sessions + 'static>(
     }
 }
 
-/// A directory on a host: mount it, reuse the workspace that is there, or open a
-/// screen that draws it.
 async fn open_on_host<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     remote: RemoteDir,
@@ -72,11 +68,8 @@ async fn open_on_host<S: Sessions + 'static>(
         session: name.clone(),
     };
     if reopen {
-        // The other mode's workspace is the same work by another path: end it and
-        // take its mirror away, or the restore pass brings that mode back. The
-        // reuse below is skipped under `--reopen`: the host's table may still
-        // list the session that was just ended, and answering "already open"
-        // would leave the caller looking at a dead one.
+        // Under `--reopen` the reuse below is skipped: the host's table may still list
+        // the session just ended, and "already open" would show the caller a dead one.
         let home = remote_home.as_deref().and_then(|p| p.to_str());
         daemon.retire_mirror(&host, &remote_path, home).await;
         daemon.kill_project_sessions(&host, &name).await?;
@@ -104,8 +97,6 @@ async fn open_on_host<S: Sessions + 'static>(
     }))
 }
 
-/// A directory here: attach it in the caller's terminal, focus what is there,
-/// or open the workspace (and its autostart tab).
 async fn open_here<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     dir: String,
@@ -166,8 +157,6 @@ async fn open_here<S: Sessions + 'static>(
     Ok(Reply::ok(SessionOpened::new(&name, existing)))
 }
 
-/// The tab the caller's own terminal becomes: the workspace's first member,
-/// its autostart tab, or the workspace itself, with the title dend finds it by.
 async fn attach_first_member<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     path: &Path,

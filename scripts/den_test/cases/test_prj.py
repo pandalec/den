@@ -1,5 +1,3 @@
-"""PRJ: opening, focusing and the picker."""
-
 from __future__ import annotations
 
 import os

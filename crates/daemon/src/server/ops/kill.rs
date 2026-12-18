@@ -1,5 +1,3 @@
-//! `den kill`: end sessions here or on their host, and forget their screens.
-
 use super::super::*;
 use den_protocol::reply::KillReply;
 
@@ -19,9 +17,8 @@ pub(super) async fn run<S: Sessions + 'static>(
             Err(e) => return Err(e),
         }
     }
-    // The screen registry is keyed by workspace; a workspace whose
-    // members are all tabs has no zmx session of its own, so it is
-    // not among the expanded targets. Its entry goes too.
+    // The screen registry is keyed by workspace; a workspace of only tabs has no
+    // zmx session, so it is not among the expanded targets - its entry goes too.
     let roots = targets.clone();
     if workspace {
         targets = daemon.expand_projects(&targets).await;

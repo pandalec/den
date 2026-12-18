@@ -1,5 +1,3 @@
-"""CLP and EDT: the clipboard boundary and the editor integration."""
-
 from __future__ import annotations
 
 import shlex

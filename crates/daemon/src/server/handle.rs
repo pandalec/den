@@ -1,5 +1,3 @@
-//! Request entry: a request ends as a reply, never as a panic.
-
 use super::ops::Ownership;
 use super::*;
 

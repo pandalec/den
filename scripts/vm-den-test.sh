@@ -20,7 +20,7 @@ USER_NAME=panda
 say() { printf '%s\n' "$*" >&2; }
 die() { say "vm-den-test: $*"; exit 1; }
 
-guest_ssh() { # port command...
+guest_ssh() {
     local port=$1
     shift
     ssh -i "$KEY" -p "$port" -o User="$USER_NAME" -o IdentitiesOnly=yes \
@@ -28,7 +28,7 @@ guest_ssh() { # port command...
         -o LogLevel=ERROR -o BatchMode=yes 127.0.0.1 "$@"
 }
 
-guest_scp() { # port source... dest
+guest_scp() {
     local port=$1
     shift
     scp -i "$KEY" -P "$port" -o User="$USER_NAME" -o IdentitiesOnly=yes \
@@ -36,11 +36,11 @@ guest_scp() { # port source... dest
         -o LogLevel=ERROR -o BatchMode=yes "$@"
 }
 
-guest_up() { # port
+guest_up() {
     guest_ssh "$1" true >/dev/null 2>&1
 }
 
-wait_guest() { # port seconds
+wait_guest() {
     local port=$1 limit=$2 waited=0
     while ((waited < limit)); do
         guest_up "$port" && return 0
@@ -56,7 +56,7 @@ ensure_key() {
     chmod 600 "$KEY"
 }
 
-write_seed() { # path hostname instance-id
+write_seed() {
     local out=$1 name=$2 instance=$3 dir
     dir=$(mktemp -d)
     cat >"$dir/meta-data" <<EOF
@@ -95,7 +95,7 @@ EOF
     rm -rf "$dir"
 }
 
-guest_mac() { # name
+guest_mac() {
     case $1 in
         a) printf '%s' 52:54:00:00:00:0a ;;
         b) printf '%s' 52:54:00:00:00:0b ;;
@@ -130,7 +130,7 @@ guest_display_args() {
     fi
 }
 
-launch() { # name netdevs...
+launch() {
     local name=$1 disk=$VM/den-$1.qcow2 seed=$VM/den-$1-seed.img log=$VM/den-$1.qemu.log
     shift
     local args=()
@@ -147,7 +147,7 @@ launch() { # name netdevs...
         -daemonize -pidfile "$VM/den-$name.pid" -D "$log"
 }
 
-start_machine() { # name
+start_machine() {
     local name=$1 port pid
     port=$(guest_port "$name")
     [[ -f $VM/den-$name.qcow2 ]] || die "no disk for $name, run: $0 clones"
@@ -169,7 +169,7 @@ start_machine() { # name
     say "den-$name up"
 }
 
-start_bare_machine() { # name
+start_bare_machine() {
     local name=$1 port pid
     port=$(guest_port "$name")
     [[ -f $VM/den-$name.qcow2 ]] || die "no disk for $name, run: $0 clones"
@@ -197,10 +197,7 @@ start_bare_machine() { # name
     say "den-$name up"
 }
 
-# The guests resolve each other by name so a case can say `den host add
-# panda@den-c`. The base images were built at different times, so this is
-# re-applied on every start.
-ensure_hosts_entries() { # name
+ensure_hosts_entries() {
     guest_ssh "$(guest_port "$1")" '
         for entry in 10.10.10.10:den-a 10.10.10.11:den-b 10.10.10.12:den-c; do
             name=${entry#*:}
@@ -208,13 +205,13 @@ ensure_hosts_entries() { # name
         done' >/dev/null 2>&1 || true
 }
 
-peer_fingerprint() { # name peer
+peer_fingerprint() {
     guest_ssh "$(guest_port "$1")" \
         "ssh-keyscan -t ed25519 $2 2>/dev/null | ssh-keygen -lf - | awk '{print \$2}'" 2>/dev/null |
         tr -d '\r' | tail -1
 }
 
-pair_one() { # name peer
+pair_one() {
     local name=$1 peer=$2 port fingerprint
     port=$(guest_port "$name")
     fingerprint=$(peer_fingerprint "$name" "$peer")
@@ -229,13 +226,13 @@ pair_one() { # name peer
     say "den-$name: $peer registered"
 }
 
-cmd_pair() { # both machines up: each trusts the other's key
+cmd_pair() {
     pair_one a den-b || return 1
     pair_one b den-a || return 1
     say "both machines trust each other; the remote passes can run"
 }
 
-stop_machine() { # name
+stop_machine() {
     local name=$1 pid
     [[ -f $VM/den-$name.pid ]] || { say "den-$name not running"; return 0; }
     pid=$(cat "$VM/den-$name.pid")
@@ -358,9 +355,6 @@ sync
 GUEST
 }
 
-# The third machine is a server as you would find one: a terminal, a user and
-# neovim. No compositor, no ghostty, and nothing of den - so a test can prove
-# `den host add` is what puts den there.
 provision_bare_script() {
     cat <<'GUEST'
 set -euo pipefail
@@ -510,7 +504,7 @@ stop_machine_bare() {
     rm -f "$VM/bare.pid"
 }
 
-running_pid() { # name
+running_pid() {
     local pidfile=$VM/den-$1.pid pid
     [[ -f $pidfile ]] || return 1
     pid=$(cat "$pidfile")
@@ -526,7 +520,7 @@ require_stopped() {
     done
 }
 
-cmd_snapshot() { # tag
+cmd_snapshot() {
     local tag=${1:-clean} name
     require_stopped
     for name in a b c; do
@@ -538,7 +532,7 @@ cmd_snapshot() { # tag
     done
 }
 
-cmd_restore() { # tag
+cmd_restore() {
     local tag=${1:-clean} name
     require_stopped
     for name in a b c; do
@@ -562,7 +556,7 @@ cmd_snapshots() {
     done
 }
 
-cmd_clones() { # [a|b|c|all]
+cmd_clones() {
     local targets=() name
     case ${1:-all} in
         all) targets=(a b c) ;;
@@ -606,7 +600,7 @@ cmd_status() {
     done
 }
 
-cmd_sync() { # a|b|all
+cmd_sync() {
     local targets=() name
     case ${1:-all} in
         all) targets=(a b c) ;;
@@ -620,9 +614,7 @@ cmd_sync() { # a|b|all
     done
 }
 
-# The guests share no clipboard with this machine: qemu runs them headless and
-# nothing bridges Wayland selections. These two move text across by hand.
-cmd_clip() { # get|put a|b
+cmd_clip() {
     local op=${1:-} name=${2:-}
     [[ $op == get || $op == put ]] || die "clip takes get or put, then a or b"
     [[ $name == a || $name == b ]] || die "clip needs a or b"
@@ -638,7 +630,7 @@ cmd_clip() { # get|put a|b
     fi
 }
 
-cmd_exec() { # a|b|c command...
+cmd_exec() {
     local name=$1
     shift
     if [[ $name == c ]]; then

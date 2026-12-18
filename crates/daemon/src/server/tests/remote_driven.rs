@@ -46,7 +46,6 @@ async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() 
         assert!(argv.contains(&"--surface-id=0xabc".to_string()), "{argv:?}");
         assert!(argv.contains(&format!("abcd1234-den:{tool}")), "{argv:?}");
         assert!(argv.contains(&"remote-attach".to_string()), "{argv:?}");
-        // Only names cross to the tab: no ssh, no command line of the host.
         assert!(!argv.iter().any(|a| a == "ssh"), "{argv:?}");
     }
 }
@@ -137,7 +136,6 @@ async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
         daemon.remote_project_screen("testhost", "abcd1234-den"),
         Some("0x77".to_string())
     );
-    // Gone: the screen is forgotten.
     let reply = ask(
         &daemon,
         Request::RemoteTabGone {
@@ -178,8 +176,6 @@ async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
         );
     }
 }
-
-// --- client screen: the reverse route ---
 
 #[tokio::test]
 async fn client_open_workspace_makes_a_screen_and_remembers_the_workspace() {
@@ -292,7 +288,6 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
-    // An unregistered host: nothing happens.
     let r = daemon
         .handle_client(
             "stranger",
@@ -304,7 +299,6 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
         )
         .await;
     assert!(r.is_err(), "{r:?}");
-    // Members of another workspace, hostile names, too many, none.
     for members in [
         vec!["ffff0000-other".to_string()],
         vec!["abcd1234-den:x/../y".to_string()],
@@ -324,7 +318,6 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
             .await;
         assert!(r.is_err(), "{members:?}: {r:?}");
     }
-    // A tab for a workspace that was never opened from this host.
     let r = daemon
         .handle_client(
             "testhost",
@@ -335,7 +328,6 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
         )
         .await;
     assert!(r.is_err(), "{r:?}");
-    // An opened workspace, but a session that is not its own.
     client_open(&daemon, "abcd1234-den");
     for session in ["ffff0000-other:yazi", "abcd1234-denx", "abcd1234-den:"] {
         let r = daemon
@@ -356,8 +348,6 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
 async fn a_tab_that_is_on_screen_reopens_its_workspace_after_a_dend_restart() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
-    // The upgrade restarts dend: the opened set and the tab table are empty
-    // while the tabs are still there, and their wrappers do not ask again.
     let daemon = remote_daemon(vec![]).await;
     let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
     let reply = daemon
@@ -421,7 +411,6 @@ async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings
         );
         assert!(launches[0].contains(&"abcd1234-den:lazygit".to_string()));
     }
-    // The tab of nvim is brought forward from its own registered screen.
     let r = daemon
         .handle_client(
             "testhost",
@@ -440,7 +429,6 @@ async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings
             launches[1]
         );
     }
-    // No tab of a session that never registered one.
     let r = daemon
         .handle_client(
             "testhost",
@@ -473,9 +461,7 @@ async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
             session: format!("{project}:lazygit"),
         }
     );
-    // Nothing was drawn on this machine.
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
-    // And only a name crossed: the host keeps the command for itself.
     assert!(!seen[0].contains("lazygit\"]"), "{seen:?}");
     let Reply::Ok(attach) = ask(
         &daemon,
@@ -494,9 +480,6 @@ async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
 
 #[tokio::test]
 async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
-    // The client screen answers "not open from ... here": its dend restarted
-    // and no tab of the workspace is left there. The user asked for a tab in
-    // this session, so it opens on this screen instead of failing.
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
@@ -511,8 +494,6 @@ async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
     let reply = routed_tab_request(&daemon, &project, &project).await;
     assert_eq!(seen.lock().unwrap().len(), 1, "the screen was asked first");
     match reply {
-        // The refusal was not passed on: the tab ran here, where this dend
-        // has no screen for the workspace yet (its own error, not the client's).
         Reply::Err(error) => {
             assert_eq!(
                 error.code,
@@ -554,8 +535,6 @@ async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
         .bind_route(&project, "/nonexistent/den/route.sock".to_string())
         .await;
     let reply = routed_tab_request(&daemon, &project, &project).await;
-    // The local path answers (it has no screen to add a tab to here, which
-    // is an error of its own); what matters is the route is gone.
     let _ = reply;
     assert!(daemon.session_routes.routes_empty().await);
 }
@@ -613,7 +592,6 @@ async fn a_routed_open_of_a_new_workspace_plans_its_sessions_and_hands_them_to_t
     assert_eq!(project, name);
     assert!(!members.is_empty());
     assert_eq!(from, None, "an open that does not attach opens a screen");
-    // Each planned member is created by the host's own attach-session.
     let Reply::Ok(attach) = ask(
         &daemon,
         Request::AttachSession {
@@ -703,13 +681,11 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
         )
         .await
         .unwrap();
-    // While the client views it, listings say where from.
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
     assert_eq!(viewed.get(&tool).map(String::as_str), Some("notebook"));
 
     daemon.claim_back(&project).await;
 
-    // The host ended the attach itself, with the client never answering.
     let status = exit_within(&mut attach, 5);
     assert!(!status.success(), "the attach should have been signalled");
     assert!(daemon.session_routes.viewers_empty().await);
@@ -728,7 +704,6 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
         .unwrap_err();
     assert_eq!(refused.code, ErrorCode::ClaimedByOther);
     assert_ne!(refused.exit_code(), 255);
-    // Opening the workspace afresh on that screen (its claim) lifts it.
     let reply = ask(
         &daemon,
         Request::Claim {
@@ -747,9 +722,8 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
 
 #[tokio::test]
 async fn tabs_are_restored_here_right_after_a_claim() {
-    // The client's attaches end asynchronously. The host must see its tab
-    // sessions free before it restores the workspace, or it skips every tab
-    // as "attached" and opens a single tab.
+    // The client's attaches end asynchronously: the host must see its tab sessions
+    // free before it restores, or it skips every tab as "attached" and opens one.
     let tool = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -767,7 +741,6 @@ async fn tabs_are_restored_here_right_after_a_claim() {
     exit_within(&mut attach, 5);
     let (_, errors) = daemon.restore_members(None, "abcd1234-den").await;
     assert!(errors.is_empty(), "{errors:?}");
-    // One tab opens for the member: the workspace's own session gets none.
     let launches = daemon.sessions.launches.lock().unwrap().clone();
     assert_eq!(launches.len(), 1, "{launches:?}");
     assert!(
@@ -778,8 +751,6 @@ async fn tabs_are_restored_here_right_after_a_claim() {
 
 #[tokio::test]
 async fn a_workspace_the_host_draws_again_lifts_the_claim() {
-    // After a claim, `n` or `den tab` on the client screen makes the
-    // host open tabs there: those must not be refused.
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tool_name(&project, "lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
@@ -837,9 +808,6 @@ async fn focusing_a_session_a_client_views_claims_the_workspace_back() {
 
 #[tokio::test]
 async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
-    // An upgrade restarts dend while the client's tabs keep their ssh: the
-    // listing has to name the screen that draws them, and the route has to
-    // come back, or images and routed requests have nowhere to go.
     let project = "abcd1234-den";
     let tool = "abcd1234-den:lazygit";
     let mut master = session(project, 1);
@@ -897,8 +865,6 @@ async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
 
 #[tokio::test]
 async fn a_viewer_whose_attach_is_gone_is_forgotten() {
-    // The client detached on its own: nothing marks the session as viewed
-    // any more, and the binding does not pile up.
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -923,8 +889,6 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
 
 #[tokio::test]
 async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
-    // `attach_session` sweeps through this, and it has no attached list to
-    // pass: the sweep must not depend on one.
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -948,8 +912,6 @@ async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
 
 #[tokio::test]
 async fn a_route_of_a_tab_still_attached_survives_a_restart() {
-    // `attach-session` hands the session to zmx, which keeps no DEN_ROUTE:
-    // after a restart the route is only in this dend's own notes.
     let dir = crate::testutil::unique_dir("routes-restart");
     let state = dir.join("state");
     let sockets = dir.join("sockets");
@@ -1170,8 +1132,6 @@ async fn removing_a_host_takes_its_client_socket_away() {
 
 #[tokio::test]
 async fn a_registered_host_has_its_client_socket_without_any_open() {
-    // A tab left open on that host keeps a route to this socket; a `den tab`
-    // inside it must not find a dead file after this dend restarted.
     let daemon = remote_daemon(vec![]).await;
     let dir = crate::testutil::unique_dir("client-sockets");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1274,9 +1234,6 @@ async fn a_route_that_stays_silent_is_only_down() {
 
 #[tokio::test]
 async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() {
-    // `den focus` runs inside a tab shown on a client screen (den.nvim does
-    // it on every edit). A hiccup on that screen's route must neither draw
-    // on this screen nor claim the workspace back from the screen asking.
     let tool = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -1341,8 +1298,6 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
 
 #[tokio::test]
 async fn a_reused_pid_is_not_signalled() {
-    // The recorded pid now belongs to another process (here: the viewer's
-    // start time no longer matches): it is not a viewer and is left alone.
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -1448,7 +1403,6 @@ async fn a_host_cannot_open_more_than_its_budget_of_tabs_per_minute() {
 async fn a_registered_tab_keeps_its_workspace_addressable_after_a_dend_restart() {
     use den_protocol::ClientRequest as C;
     let daemon = remote_daemon(vec![]).await;
-    // `opened` is empty (a fresh dend); a wrapper registers its tab.
     let reply = ask(
         &daemon,
         Request::RemoteArgv {

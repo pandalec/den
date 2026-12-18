@@ -1,5 +1,3 @@
-"""ERR: one exit code per error code."""
-
 from __future__ import annotations
 
 import hashlib
@@ -51,7 +49,6 @@ def test_err_03_host_key_errors(run):
 
 
 def ssh_config_entry() -> str:
-    """den-z never answers: an ssh alias at a closed port."""
     return "Host den-z\n  HostName 127.0.0.1\n  Port 2299\n"
 
 

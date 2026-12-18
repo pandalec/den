@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Checks packaging/den-session.install against a fake /proc, and that the
-# copies next to the PKGBUILDs are identical to it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 fail=0
-check() { # description expected actual
+check() {
     if [[ $2 == "$3" ]]; then
         echo "ok   $1"
     else
@@ -37,7 +35,6 @@ check "niri-spawned dend is spawned" spawned "$(_den_started_by 200)"
 check "a unit that only ends in den.service is spawned" spawned "$(_den_started_by 300)"
 check "unknown pid is spawned" spawned "$(_den_started_by 999)"
 
-# Only a dend that runs /usr/bin/dend is touched: nothing here does.
 printf 'dend\n' >"$proc/200/comm"
 out=$(_den_restart_all 2>&1)
 check "a dend that is not /usr/bin/dend is left alone" "" "$out"

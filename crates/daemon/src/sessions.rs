@@ -4,8 +4,6 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZmxSession {
     pub name: String,
-    /// Attached clients. In the daemon's local table this excludes den's
-    /// own status tail (see `Daemon::refresh_local`).
     pub clients: u32,
     pub created: u64,
     pub cwd: Option<String>,
@@ -38,10 +36,8 @@ pub fn parse_list(output: &str) -> Vec<ZmxSession> {
         .collect()
 }
 
-/// Whether `line` holds a control character other than the tab that
-/// separates fields. Session names, labels and paths end up in the user's
-/// terminal (`den list`, events) and in other programs' arguments; a
-/// listing from a remote host is not trusted to leave escape sequences out.
+/// Session names, labels and paths end up in the user's terminal and in other
+/// programs' arguments; a remote host's listing is not trusted to omit escapes.
 fn has_control_chars(line: &str) -> bool {
     line.chars().any(|c| c.is_control() && c != '\t')
 }
@@ -97,13 +93,10 @@ fn split_field(field: &str) -> Option<(&str, &str)> {
     (!k.is_empty()).then_some((k, v))
 }
 
-/// Why a zmx (or terminal launch) command failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
-    /// The command could not run: missing binary, timeout, I/O.
     #[error(transparent)]
     Run(#[from] crate::process::ProcessError),
-    /// The command ran and exited unsuccessfully.
     #[error("`{command}` failed ({status}){}", detail(.stderr))]
     Failed {
         command: String,
@@ -122,10 +115,7 @@ fn detail(stderr: &str) -> String {
 }
 
 impl SessionError {
-    /// `Failed` for an unsuccessful `output` of `argv`.
     fn failed(argv: &[String], output: &std::process::Output) -> Self {
-        // Name the program and subcommand, not every argument (send text,
-        // long attach command lines).
         let command = argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ");
         SessionError::Failed {
             command,
@@ -213,7 +203,6 @@ pub fn ensure_socket_parents(argv: &[String]) {
 pub struct ZmxCli;
 
 impl ZmxCli {
-    /// Runs `argv`; a non-zero exit is an error carrying zmx's stderr.
     async fn run(&self, argv: &[String]) -> Result<std::process::Output, SessionError> {
         let command = crate::process::command(argv)?;
         let output = crate::process::output(command, None, crate::process::LOCAL_TIMEOUT).await?;

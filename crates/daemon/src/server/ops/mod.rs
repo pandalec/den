@@ -1,5 +1,3 @@
-//! Request dispatch: one call per protocol operation.
-
 use super::*;
 
 mod basic;
@@ -15,18 +13,12 @@ mod ssh;
 mod status;
 mod tab;
 
-/// Who a request speaks for. `Deferred` is a request made from a session a
-/// client screen shows: it must not take its own workspace away from that
-/// screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ownership {
     Own,
     Deferred,
 }
 
-/// Where a request belongs: this screen, the panel of the host that drives
-/// the session, or - when this screen claims a workspace a client screen
-/// shows - back here.
 pub(super) enum Route {
     Local,
     RemotePanel { host: String, session: String },
@@ -51,8 +43,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                 reopen,
             } => open::run(self, dir, cmd, attach, mode, reopen, ownership).await,
             Request::Ping => Ok(self.ping()),
-            // The socket loop passes the connection's pid; a request that
-            // arrives some other way has none.
             Request::AttachSession {
                 session,
                 route,
@@ -122,17 +112,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The one place that decides which screen a request for `target` belongs
-    /// to. `focus`, `restore` and `open` used to work this out each on their
-    /// own, with slightly different rules.
     pub(super) async fn route_for(&self, target: &Target, ownership: Ownership) -> Route {
         let root = || target.session.split(':').next().unwrap_or(&target.session);
         if let Some(host) = &target.host
             && self.is_remote_driven(host).await
         {
-            // A host that drives this and has no such session is asked to
-            // draw it there; otherwise only a request made on this screen's
-            // own behalf may move it.
             if !self.host_has_session(host, &target.session).await {
                 return Route::RemotePanel {
                     host: host.clone(),
@@ -154,8 +138,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Route::Local
     }
 
-    /// Whether this request claims `project` back from a client screen that
-    /// shows it: showing it here is opening it here, last opener owns.
     pub(super) async fn claims_back(&self, project: &str, ownership: Ownership) -> bool {
         ownership == Ownership::Own && self.has_viewers(project).await
     }

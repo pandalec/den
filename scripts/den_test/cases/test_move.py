@@ -1,7 +1,4 @@
-"""REC-05 and CLP-04: a session that moves between the screens, and back."""
-
 from __future__ import annotations
-
 
 
 def remote_home(run) -> str:

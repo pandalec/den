@@ -1,10 +1,5 @@
-//! Remote-driven mode: a host that runs den is used from this machine. The
-//! host dend decides (workspaces, tabs, config); this dend only draws the
-//! screens and tabs (docs/protocol.md, Remote-driven mode).
-//!
 //! Local screens of remote tabs are never read from a remote session's
-//! environment (that value is absent, or a stale id of another screen): the
-//! tab wrapper `den remote-attach` registers its own.
+//! environment (absent, or a stale id of another screen): the wrapper registers its own.
 
 use super::ops::Ownership;
 use super::support::{check_host, local_dir};
@@ -13,27 +8,17 @@ use crate::ssh::{DenProbe, RouteForward, ssh_tab_argv};
 use den_protocol::ClientRequest;
 
 const PROBE_TTL: Duration = Duration::from_secs(30);
-/// A relayed status is only recorded on the other screen, so an answer that
-/// takes this long is stale anyway.
 const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
 pub(super) const PENDING_TTL: Duration = Duration::from_secs(60);
-/// More members than this in one request is not a workspace.
 const MAX_MEMBERS: usize = 32;
-/// Tabs and screens one host may open here per minute.
 pub(super) const CLIENT_BUDGET: usize = 60;
-/// A client's ssh is the shell, sshd-session and sshd above the attach.
 const ANCESTOR_DEPTH: usize = 4;
 
-/// A client screen that shows one of this host's sessions: the connection it
-/// attached through (its `den attach-session`, which became the `zmx attach`),
-/// and its name for listings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClientAttach {
     pub route: String,
     pub client: Option<String>,
     pub pid: Option<u32>,
-    /// When it was recorded: until the attach-session process has exec'd
-    /// into `zmx attach`, its command line says otherwise.
     pub since: std::time::Instant,
     /// Start time of that process (`/proc/<pid>/stat` field 22): a reused
     /// pid is a different process.
@@ -41,7 +26,6 @@ pub(crate) struct ClientAttach {
 }
 
 impl ClientAttach {
-    /// Whether the recorded process still is this session's `zmx attach`.
     fn is_live(&self, session: &str) -> bool {
         match (self.pid, self.start) {
             (Some(pid), Some(start)) => {
@@ -52,7 +36,6 @@ impl ClientAttach {
     }
 }
 
-/// The start time of `pid` in clock ticks since boot.
 fn proc_start(pid: u32) -> Option<u64> {
     proc_start_in(std::path::Path::new("/proc"), pid)
 }
@@ -69,7 +52,6 @@ fn proc_start_in(root: &std::path::Path, pid: u32) -> Option<u64> {
         .ok()
 }
 
-/// A client name is shown in listings: keep it to plain host-name characters.
 pub(super) fn clean_client(client: Option<String>) -> Option<String> {
     client.map(|c| c.trim().to_string()).filter(|c| {
         !c.is_empty()
@@ -79,11 +61,8 @@ pub(super) fn clean_client(client: Option<String>) -> Option<String> {
     })
 }
 
-/// How long a wrapper this dend spawned counts as drawing its session: long
-/// enough for a panel refresh, short enough that a tab that died comes back.
 const SPAWNED_STILL_DRAWN: std::time::Duration = std::time::Duration::from_secs(120);
 
-/// The local screen of one tab of a remote workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LocalTabScreen {
     pub project: String,
@@ -91,8 +70,6 @@ pub(super) struct LocalTabScreen {
     pub pid: Option<u32>,
 }
 
-/// What the next `attach-session` of a name starts: the host's own answer
-/// to a routed `den tab` / `den open`, so only the name crosses the route.
 /// `expires_at` is wall-clock ms, not an Instant: a pending attach must
 /// outlive a restart of this dend for the rest of its TTL.
 pub(crate) struct NextAttach {
@@ -163,18 +140,11 @@ impl NextAttach {
     }
 }
 
-/// Why a routed action could not be drawn on the client screen.
 #[derive(Debug)]
 pub(super) enum RouteFail {
-    /// Nobody listens on the route and nothing was sent: that screen's dend
-    /// is gone (a restart, say), so one retry after a moment may find it.
     ConnectFailed(String),
-    /// The request was sent and the screen closed without answering.
     Dropped(String),
-    /// No answer in time. The screen may only be asleep: a session it still
-    /// views keeps its route and nothing is drawn here.
     NoReply(String),
-    /// Not a routable request after all (a remote path, say).
     Local,
     Api(ApiError),
 }
@@ -236,13 +206,9 @@ impl From<ApiError> for RouteFail {
     }
 }
 
-/// What a unix socket path is: served, free, or something we cannot tell
-/// apart from served within the deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SocketState {
-    /// Someone listens there.
     Live,
-    /// Nothing listens: the file is stale, or was never there.
     Free,
     /// The probe did not finish. Treated as live: never take a socket from a
     /// daemon that may be serving it.
@@ -287,10 +253,8 @@ pub(super) enum RouteImportError {
     Flush,
 }
 
-/// One-time import of the legacy den-routes file. The marker goes last and
-/// the file moves aside only after a fsynced flush, so a failed import
-/// leaves the file for the next start; a line whose socket does not answer
-/// Live is not imported, the filter recovery applies too.
+/// The marker goes last and the file moves aside only after a fsynced flush,
+/// so a failed import leaves the file for the next start.
 pub(super) async fn import_legacy_routes(
     journal: &crate::journal::Journal,
     legacy: &Path,
@@ -370,10 +334,8 @@ pub(super) async fn import_legacy_routes(
     Ok(true)
 }
 
-/// Binds `path` for this user only. The file in the way is probed here, right
-/// before it is replaced: a socket another daemon serves is an error, since
-/// taking it would send routes to the wrong dend, and a probe from before
-/// that daemon bound it would unlink a socket that is in use.
+/// The file in the way is probed right before it is replaced: a socket another
+/// daemon serves is an error, since taking it would send routes to the wrong dend.
 async fn bind_private_socket(path: &Path) -> std::io::Result<UnixListener> {
     match bind_one_private_socket(path) {
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {}
@@ -402,8 +364,6 @@ fn bind_one_private_socket(path: &Path) -> std::io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// The socket files in `dir` that a tab's ssh or this dend left behind:
-/// nothing serves them, `keep` does not name them, and this user owns them.
 async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let Ok(uid) = den_protocol::socket::current_uid() else {
@@ -439,8 +399,6 @@ async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf
     removed
 }
 
-/// Whether `session` is the workspace session or one of its `workspace:tab`
-/// sessions, judged by name alone (the only thing a route carries).
 pub(super) fn member_name(session: &str, project: &str) -> bool {
     session == project
         || session
@@ -547,8 +505,6 @@ pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// The workspace a session belongs to: its workspace label, the part before
-/// the tab colon, or the session itself.
 pub(super) fn project_of(session: &ZmxSession) -> String {
     naming::label_workspace(&session.labels)
         .map(str::to_string)
@@ -574,8 +530,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         crate::caps::of_this_host(self.screen.backend() != "none")
     }
 
-    /// Whether `host` runs a compatible den, cached for a short while so a
-    /// burst of requests does not become a burst of ssh connections.
     pub(super) async fn probe_host(&self, host: &str) -> Result<Option<DenProbe>, ApiError> {
         if let Some((at, probe)) = self.host_state.probes.lock().await.get(host)
             && at.elapsed() < PROBE_TTL
@@ -604,8 +558,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    /// A host with no entry in the polled table has not been polled yet;
-    /// without this the picker right after `den host add` sees no workspaces.
     pub(super) async fn host_table_or_fetch(&self, host: &str) {
         if self
             .table
@@ -621,8 +573,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The workspaces of `host` as seen in the polled table, oldest first:
-    /// `(workspace, attached, sessions)`.
     pub(super) async fn host_projects(&self, host: &str) -> Vec<(String, bool, usize)> {
         self.table
             .with(|table| {
@@ -651,8 +601,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// The members of `project` on `host`, master first (the workspace
-    /// session itself, else the oldest), then the tabs in creation order.
     pub(super) async fn host_members(&self, host: &str, project: &str) -> Vec<ZmxSession> {
         self.table
             .with(|table| {
@@ -669,8 +617,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// `den ssh <host>` on a registered host that runs den: the workspaces to
-    /// pick from. `None` means "use the plain session".
     pub(super) async fn den_mode_reply(&self, host: &str) -> Option<Reply> {
         let probe = match self.probe_host(host).await {
             Ok(Some(probe)) => probe,
@@ -700,8 +646,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                 },
             )
             .collect();
-        // With no workspace to pick, the terminal becomes a shell on the host
-        // that still has a route, so `n` there opens a workspace on this screen.
         Some(Reply::ok(den_protocol::reply::DenModeReply {
             host: host.to_string(),
             mode: "den".to_string(),
@@ -710,9 +654,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// Create-or-attach by name, on this (the host) side. The command of a
-    /// new tab session comes from this machine's own config; nothing but a
-    /// name arrives from the client.
+    /// The command of a new tab session comes from this machine's own config;
+    /// nothing but a name arrives from the client.
     pub(super) async fn attach_session(
         &self,
         session: &str,
@@ -761,9 +704,6 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<(), ApiError> {
         let root = session.split(':').next().unwrap_or(session);
         if self.session_routes.is_claimed(root).await {
-            // The tab of a screen that lost the workspace (it was opened
-            // here, or the link came back after the workspace was claimed
-            // here): its wrapper ends instead of attaching again.
             return Err(ApiError::new(
                 ErrorCode::ClaimedByOther,
                 format!(
@@ -842,7 +782,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         })))
     }
 
-    /// Records the local screen of a remote tab (from `den remote-attach`).
     pub(super) async fn register_remote_tab(
         &self,
         host: &str,
@@ -864,8 +803,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .unwrap_or(session)
                     .to_string()
             });
-        // A tab that registers belongs to a workspace this dend shows: it
-        // stays addressable even after a dend restart lost the set.
         self.session_routes.mark_opened(host, &project);
         self.session_routes.add_tab(
             host,
@@ -882,8 +819,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.forget_tab(host, session);
     }
 
-    /// A local screen of any tab of `project` on `host`: `+new-tab` on it
-    /// reaches the screen all of them share.
     pub(super) fn remote_project_screen(&self, host: &str, project: &str) -> Option<String> {
         self.session_routes.project_screen(host, project)
     }
@@ -892,12 +827,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.session_screen(host, session)
     }
 
-    /// Recovers the tabs of `host` from the wrappers that run on this
-    /// screen. A restarted dend (an upgrade restarts it) has an empty tab
-    /// table and an empty set of opened workspaces while those tabs are still
-    /// on screen, and their wrappers never ask again as long as their ssh
-    /// holds: without this, the host could not add a tab to a workspace the
-    /// user has open right here.
     pub(super) async fn recover_remote_tabs(&self, host: &str) {
         // Walking `/proc` is a syscall storm: off the runtime, and off the
         // request that asked.
@@ -921,9 +850,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.has_tab(host, session)
     }
 
-    /// Records the client screens that draw this host's sessions when this
-    /// dend has forgotten them: its tables are memory only, and an upgrade
-    /// restarts it while those tabs keep their ssh.
     pub(super) async fn recover_viewers(&self) {
         self.recover_viewers_from(std::path::Path::new("/proc"))
             .await;
@@ -944,7 +870,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.adopt_viewers(found).await;
     }
 
-    /// The ssh argv for one tab wrapper run; registers the tab's screen.
     pub(super) async fn remote_argv(
         &self,
         host: &str,
@@ -969,9 +894,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(Reply::ok(den_protocol::reply::RemoteArgvReply { argv }))
     }
 
-    /// The master of the workspace becomes the calling terminal; the other
-    /// members open as tabs of its screen (or as screens, without a
-    /// screen to add tabs to).
     pub(super) async fn open_remote_project(
         &self,
         host: &str,
@@ -998,13 +920,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .await;
         }
         self.session_routes.mark_opened(host, project);
-        // The workspace now lives on this screen: the host closes its own
-        // screen of it (last opener owns). Best effort.
         let mut errors = Vec::new();
         if let Err(e) = self.host_state.remotes.claim(host, project).await {
             tracing::warn!("claim {project} on {host}: {}", e.message());
-            // Without the claim the host keeps its claim mark: tabs
-            // here would be refused when they attach. Say so.
             errors.push(format!(
                 "claim of {project} on {host} failed ({}): its tabs may be refused; run den claim {project} there",
                 e.message()
@@ -1034,8 +952,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// True when `host` runs a den that speaks this protocol. Whether that
-    /// host has a compositor says nothing about where screens are drawn.
     pub(super) async fn is_remote_driven(&self, host: &str) -> bool {
         matches!(
             self.probe_host(host).await,
@@ -1043,10 +959,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         )
     }
 
-    /// A workspace of a remote-driven host, asked for without a terminal (a
-    /// panel click, `den focus host/name`): shown here as a screen with all
-    /// its tabs, and claimed from the host (last opener owns). Already shown
-    /// here, it is brought forward.
     pub(super) async fn open_remote_from_panel(
         &self,
         host: &str,
@@ -1099,7 +1011,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// One more tab (or screen) running the wrapper for `member`.
     pub(super) async fn open_remote_tab(
         &self,
         host: &str,
@@ -1165,11 +1076,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The reverse forward for one connection to `host`: a fresh socket
-    /// name on the host (a stale file would block a fixed one, and the
-    /// sshd option that unlinks it is not ours to set) pointing at this
-    /// machine's client socket for that host. `None` when the host's den
-    /// did not say where its runtime directory is.
     pub(super) async fn route_forward(&self, host: &str) -> Option<RouteForward> {
         let probe = self.probe_host(host).await.ok().flatten()?;
         let runtime = probe.runtime_dir?;
@@ -1181,9 +1087,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         })
     }
 
-    /// This host's client socket, bound on first use. One socket per host:
-    /// which host a request comes from is which socket it came in on, never
-    /// what the request says.
+    /// One socket per host: which host a request comes from is which socket it
+    /// came in on, never what the request says.
     pub(super) async fn client_socket(&self, host: &str) -> Option<PathBuf> {
         if let Some(path) = self.session_routes.client_socket(host) {
             return Some(path);
@@ -1206,17 +1111,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         Some(path)
     }
 
-    /// Where `host`'s client socket goes: next to the socket this dend serves
-    /// (`None` before that socket exists, as in tests).
     fn client_socket_path(&self, host: &str) -> Option<PathBuf> {
         let dir = self.socket_dir.get()?;
         let key = naming::argv_hash(&[host.to_string()]);
         Some(dir.join(format!("client-{key}.sock")))
     }
 
-    /// Binds a client socket for every registered host, and removes the
-    /// sockets a previous dend left behind. A route that outlives a dend
-    /// restart (a tab still open) then finds a listener again.
     pub(super) async fn bind_client_sockets(&self) {
         let hosts = self.host_state.hosts.read().await.hosts.clone();
         for host in &hosts {
@@ -1225,15 +1125,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.drop_stale_client_sockets().await;
     }
 
-    /// Forgets `host`'s socket and binds a fresh one (its acceptor stopped).
     pub(super) async fn rebind_client_socket(&self, host: &str) -> bool {
         self.session_routes.forget_client_socket(host);
         self.client_socket(host).await.is_some()
     }
 
-    /// Stops `host`'s client socket from being reachable: the host is no
-    /// longer registered, so a tab that still looks for it must find nothing
-    /// instead of a listener that can only say "not registered".
     pub(super) async fn unbind_client_socket(&self, host: &str) {
         let path = self
             .session_routes
@@ -1245,7 +1141,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// `host`'s client socket path, and whether a listener answers there.
     pub(super) async fn client_socket_state(&self, host: &str) -> (Option<PathBuf>, bool) {
         let path = match self.client_socket_path(host) {
             Some(path) => path,
@@ -1256,10 +1151,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         (Some(path), listening)
     }
 
-    /// Removes the `client-*.sock`, `den-client-*.sock` and `clip-*.sock`
-    /// files in this dend's runtime dir that nothing serves: a stale one
-    /// makes ssh report a refused connection instead of a missing one, which
-    /// is harder to read, and one per tab piles up.
     async fn drop_stale_client_sockets(&self) {
         let Some(dir) = self.socket_dir.get().cloned() else {
             return;
@@ -1270,9 +1161,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Whether `project` is drawn on another screen: on the client side,
-    /// one this dend opened from the host; on the host side, one a client
-    /// screen views here. Automatic restores leave those alone.
     pub(super) async fn remote_owned(&self, host: Option<&str>, project: &str) -> bool {
         match host {
             Some(host) => self.session_routes.is_opened(host, project),
@@ -1283,12 +1171,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Binds the display route a session was attached through.
-    /// Which client screen views each of the `attached` local sessions
-    /// right now, and a sweep of the table: a viewer whose attach is gone
-    /// (the client detached, closed the tab or lost the link) is forgotten
-    /// with its route, and listeners hear of it. One pass over `/proc`, no
-    /// lock held while reading it.
     pub(super) async fn viewed_from(
         &self,
         attached: &[String],
@@ -1296,14 +1178,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.live_viewers(attached).await
     }
 
-    /// The sweep alone, for a caller that has no listing to fill.
     pub(super) async fn sweep_dead_viewers(&self) {
         self.live_viewers(&[]).await;
     }
 
     async fn live_viewers(&self, attached: &[String]) -> std::collections::HashMap<String, String> {
         let snapshot: Vec<(String, ClientAttach)> = self.session_routes.viewers().await;
-        // Every one of these is a `/proc` read per viewer.
         let attached = attached.to_vec();
         let (viewed, gone) = tokio::task::spawn_blocking(move || {
             let mut viewed = std::collections::HashMap::new();
@@ -1339,7 +1219,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         viewed
     }
 
-    /// Whether `session` is shown on a client screen right now.
     async fn is_viewed(&self, session: &str) -> bool {
         self.session_routes
             .viewer(session)
@@ -1347,12 +1226,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             .is_some_and(|v| v.is_live(session))
     }
 
-    /// Whether a client screen views any session of `project`.
     pub(super) async fn has_viewers(&self, project: &str) -> bool {
         self.session_routes.has_viewer_of(project).await
     }
 
-    /// Tells listeners that `session` changed (who views it, for one).
     fn publish_session_updated(&self, session: &str) {
         self.bus.publish(|seq| Event::SessionUpdated {
             seq,
@@ -1375,9 +1252,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.drop_route(route).await;
     }
 
-    /// Puts back the routes the journal carries for tabs still attached; a
-    /// route whose socket does not answer Live is dropped, like the
-    /// den-routes file recovery did.
     pub(super) async fn recover_routes(&self) {
         let Some(dir) = self.socket_dir.get().cloned() else {
             return;
@@ -1415,7 +1289,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.journal_dropped_routes(&dead).await;
     }
 
-    /// What a host's request means on this (the client) screen.
     pub(super) async fn handle_client(
         &self,
         host: &str,
@@ -1461,15 +1334,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             } => {
                 self.require_opened(host, &project, &session).await?;
                 self.session_routes.charge_host_screen_budget(host, 1)?;
-                // A tab that already draws this session is brought forward, not
-                // spawned again: a panel that re-ensures on every refresh would
-                // otherwise add one tab per refresh.
+                // A tab that already draws this session is brought forward, not spawned
+                // again: a re-ensuring panel would otherwise add one tab per refresh.
                 let address = format!("{host}/{session}");
                 let mut known = self.session_routes.has_tab(host, &session);
                 if !known {
-                    // A wrapper this dend spawned never registers a screen
-                    // (only the CLI asks for its argv), so the launch itself is
-                    // the record that a tab draws the session.
                     known = self.spawned_within(&address, SPAWNED_STILL_DRAWN).await;
                 }
                 if !known {
@@ -1618,9 +1487,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         if rest.is_empty() {
             return Ok(());
         }
-        // The wrapper of the first tab registers its screen once it runs;
-        // a second from the same screen follows it. A second is plenty, and
-        // the rest open either way.
         let mut wait = Duration::from_millis(100);
         for _ in 0..10 {
             if self.remote_project_screen(host, project).is_some() {
@@ -1637,12 +1503,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    // ---- the host side: draw on the screen a session was attached from ----
-
-    /// Forwards status changes of viewed sessions to the screen that shows
-    /// them. That screen gets the session's output (and its OSC 9) through
-    /// its own ssh, but not this host's status table: without the relay a
-    /// tab that waits for the user shows there as nothing at all.
     pub(super) fn spawn_status_relay(daemon: Arc<Daemon<S>>) {
         let mut live = daemon.bus.live();
         let mut stopping = daemon.shutdown.stopping();
@@ -1666,10 +1526,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                     Err(_) => return,
                 };
                 match event {
-                    // A screen that does not answer holds its own relay for
-                    // the deadline and nobody else's: the newest status per
-                    // session waits in `pending`, one flusher per session
-                    // keeps their order.
                     Event::StatusChanged {
                         session, status, ..
                     } => {
@@ -1694,8 +1550,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                             relaying.lock_or_recover().remove(&session);
                         });
                     }
-                    // A tab asking for attention: the screen that draws the
-                    // session shows it, wherever the tab runs.
                     Event::Notification { session, body, .. } => {
                         let Some(route) = daemon.display_route(&session).await else {
                             continue;
@@ -1714,16 +1568,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                             );
                         }
                     }
-                    // Every other event belongs to the screens, not to this
-                    // relay.
                     _ => {}
                 }
             }
         });
     }
 
-    /// Shows a notification the host relayed: this machine's screen is where
-    /// the user is looking, the host's is not.
     fn show_notification(&self, body: &str) {
         let notifier = Arc::clone(&self.notifier);
         let body = body.to_string();
@@ -1733,8 +1583,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         });
     }
 
-    /// What a screen missed by attaching after the tab spoke: the status
-    /// this table holds now. Best effort, off the request that attached it.
     pub(super) fn spawn_status_snapshot(daemon: Arc<Daemon<S>>, route: String, session: String) {
         tokio::spawn(async move {
             let Some(status) = daemon.status.get(&session) else {
@@ -1776,10 +1624,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         request: &ClientRequest,
         reply_within: Duration,
     ) -> Result<Reply, RouteFail> {
-        // The host itself draws this workspace on a client screen (a new
-        // workspace, a tab, a restored tab): that screen owns it again, so
-        // its tabs may attach. Cleared before the send (the tabs it opens
-        // attach while it runs), put back when it did not reach the client.
+        // The claim is cleared before the send (the tabs it opens attach while it
+        // runs) and put back when it did not reach the client.
         let lifted = match request {
             ClientRequest::OpenWorkspace {
                 workspace: project, ..
@@ -1840,16 +1686,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// A request made inside session `from`: drawn on the screen that
-    /// session was attached from, if there is a live route to it.
     pub(super) async fn handle_routed(
         &self,
         from: &str,
         request: Request,
     ) -> Result<Reply, ApiError> {
-        // A session that a client screen shows right now is not a way to
-        // take its workspace away from that screen: when the screen cannot be
-        // reached, nothing is drawn here and nothing is claimed back.
+        // A session a client screen shows must not have its workspace taken away:
+        // when the screen is unreachable, nothing is drawn here and nothing is claimed back.
         let viewed = self.is_viewed(from).await;
         let Some(route) = self.display_route(from).await else {
             return Box::pin(self.dispatch(request, ownership_for(viewed))).await;
@@ -1874,9 +1717,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                 _ => Err(RouteFail::Local),
             };
             attempt += 1;
-            // A screen whose dend restarted refuses the route or drops it
-            // unanswered; it binds its socket a moment later, so one more
-            // try usually finds it. Everything here is idempotent by name.
             match &outcome {
                 Err(fail) if fail.retryable() && attempt == 1 => {
                     tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1894,19 +1734,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                     Disposition::AsLocal => {
                         Box::pin(self.dispatch(request, ownership_for(viewed))).await
                     }
-                    // The screen has nothing of this workspace (its tabs are
-                    // gone, or its dend restarted before it claimed them back):
-                    // while this session is not viewed from there, draw on
-                    // this screen instead of failing the tab a user asked
-                    // for.
                     Disposition::DrawHere => {
                         tracing::info!("route {route}: {reason} - drawing on this screen");
                         Box::pin(self.dispatch(request, Ownership::Own)).await
                     }
-                    // The screen still shows this session, so the workspace
-                    // stays with it: a notebook that wakes up must not find
-                    // its tabs duplicated here. Only a retry can help, and
-                    // that is done.
+                    // The screen still shows this session, so the workspace stays with it: a
+                    // notebook that wakes up must not find its tabs duplicated here.
                     Disposition::Refuse => {
                         tracing::warn!(
                             "route {route} did not answer ({reason}); nothing was changed"
@@ -2066,7 +1899,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         } else {
             existing.clone()
         };
-        // The workspace moves to the client's screen: this one lets go.
         self.claim_local_screen(&name).await;
         self.send_route(
             route,
@@ -2082,8 +1914,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         ))
     }
 
-    /// The sessions a new workspace starts with and the specs `attach-session`
-    /// will create them from: the autostart tabs, or the launcher.
     fn plan_new_project(&self, project: &str, path: &Path, cmd: &[String]) -> Vec<String> {
         let config = self.config();
         let hash = naming::dir_hash(path);
@@ -2129,8 +1959,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         names
     }
 
-    /// Closes this machine's own screen of `project` (a client screen
-    /// claimed it). Best effort: no screen is fine.
     pub(super) async fn claim_local_screen(&self, project: &str) {
         if let Ok(FocusDecision::FocusScreen(id)) = self.registry.focus_query(project).await {
             match self.screen.close(id).await {
@@ -2140,14 +1968,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The workspace is being used on this machine again: the client screens
-    /// that had it lose their tabs, and their routes go. Last opener owns.
-    ///
-    /// The client may be asleep or unreachable, so nothing here depends on
-    /// it answering: this host ends the `zmx attach` processes that client
-    /// screens hold (so the sessions really are free to draw here), and
-    /// remembers the claim so a tab that reconnects later is refused.
-    /// The close request to the client is a courtesy, with a short limit.
     pub(super) async fn claim_back(&self, project: &str) {
         let collect = || async {
             (
@@ -2172,8 +1992,6 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ending.push(pid);
             }
         }
-        // One budget for all of them: a client that is gone still has its
-        // forward listener on this host, so every close would wait in full.
         let closes = async {
             for route in &routes {
                 let request = ClientRequest::Close {
@@ -2208,10 +2026,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.wait_zmx_clients_gone(&sessions).await;
     }
 
-    /// Restoring right after a claim reads the session table. It must
-    /// show the sessions free, or their tabs look attached and are skipped
-    /// (one tab, the rest missing). zmx needs a moment to see a closed
-    /// client, so list again, bounded.
+    /// Restoring right after a claim must see the sessions free, or their tabs
+    /// look attached and are skipped; zmx needs a moment, so list again, bounded.
     async fn wait_zmx_clients_gone(&self, ended: &[(String, ClientAttach)]) {
         for _ in 0..GONE_POLLS {
             if self.refresh_local().await.is_err() {
@@ -2235,14 +2051,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 }
 
-/// A new viewer is not pruned before this: its process is about to exec.
 #[cfg(not(test))]
 const VIEWER_GRACE: Duration = Duration::from_secs(10);
 #[cfg(test)]
 const VIEWER_GRACE: Duration = Duration::ZERO;
-/// Client-screen attaches a host tracks at once (a real use is a handful).
 pub(super) const MAX_VIEWERS: usize = 256;
-/// How long the courtesy close to a client may take.
 const CLAIM_BACK_REPLY: Duration = Duration::from_secs(2);
 const GONE_POLLS: usize = 20;
 
@@ -2271,7 +2084,6 @@ fn is_zmx_attach_in(root: &std::path::Path, pid: u32, session: &str) -> bool {
     }
 }
 
-/// Sends SIGHUP to `pid` (the caller has checked it is the attach).
 async fn hangup(pid: u32) -> bool {
     tokio::process::Command::new("kill")
         .args(["-HUP", &pid.to_string()])
@@ -2280,7 +2092,6 @@ async fn hangup(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Waits (bounded) until every pid has exited or is a zombie.
 async fn wait_pids_reaped(pids: &[u32]) {
     for _ in 0..GONE_POLLS {
         let alive = pids.iter().any(|pid| {
@@ -2295,8 +2106,6 @@ async fn wait_pids_reaped(pids: &[u32]) {
     tracing::warn!("claim back: a client attach did not end; going on");
 }
 
-/// The session of a `den remote-attach <host> <session>` argv, the process
-/// every tab of a remote workspace runs.
 fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
     if args.len() < 4 {
         return None;
@@ -2308,9 +2117,6 @@ fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
     std::str::from_utf8(tail[2]).ok()
 }
 
-/// The tabs of `host` that are on this screen right now, read from the
-/// wrappers themselves: `(session, pid, screen)`. The tab table is memory
-/// only, a wrapper is not.
 fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
     let mut wrappers = Vec::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {
@@ -2341,7 +2147,6 @@ fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
     wrappers
 }
 
-/// One `KEY=VALUE` out of a NUL separated `/proc/<pid>/environ`.
 fn env_value(raw: &[u8], key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     raw.split(|b| *b == 0)
@@ -2349,11 +2154,6 @@ fn env_value(raw: &[u8], key: &str) -> Option<String> {
         .find_map(|entry| entry.strip_prefix(prefix.as_str()).map(str::to_string))
 }
 
-/// Client screens showing this host's sessions that no attach of this dend
-/// recorded: a tab that outlived a restart still has its `zmx attach`, and
-/// the ssh command that started it still runs above it. Their `DEN_ROUTE`
-/// only lives there - den removes it from the attach so that no session
-/// carries the route of the connection it arrived on.
 fn live_viewers_in(root: &std::path::Path) -> Vec<(String, ClientAttach)> {
     let mut viewers = Vec::new();
     let Ok(dir) = std::fs::read_dir(root) else {
@@ -2393,8 +2193,6 @@ fn live_viewers_in(root: &std::path::Path) -> Vec<(String, ClientAttach)> {
     viewers
 }
 
-/// `DEN_ROUTE` of `pid`: its own environment, or the command line of the
-/// shell a client's ssh started it with, a few levels up.
 fn route_of(root: &std::path::Path, pid: u32) -> Option<String> {
     let mut current = Some(pid);
     for _ in 0..ANCESTOR_DEPTH {
@@ -2415,8 +2213,6 @@ fn route_of(root: &std::path::Path, pid: u32) -> Option<String> {
     None
 }
 
-/// `DEN_ROUTE=<path>` in a command line: the command a client's ssh runs is
-/// one argv word holding every assignment.
 fn route_in_args(raw: &[u8]) -> Option<String> {
     raw.split(|b| *b == 0).find_map(|arg| {
         let text = std::str::from_utf8(arg).ok()?;
@@ -2438,8 +2234,6 @@ fn ppid_in(root: &std::path::Path, pid: u32) -> Option<u32> {
         .ok()
 }
 
-/// Ends a tab wrapper so its tab closes, after checking the pid still is
-/// that wrapper (pids are reused). `kill` is a command, not an FFI call.
 async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
         return;
@@ -2448,9 +2242,8 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     if wrapper_session(&args, host) != Some(session) {
         return;
     }
-    // The first tab is the terminal where the user typed `den ssh`: its
-    // wrapper is a child of the login shell, which would stay behind as an
-    // empty prompt. Read the parent before the wrapper is gone.
+    // Read the parent before the wrapper is gone: the first tab's wrapper is a
+    // child of the login shell, which would stay behind as an empty prompt.
     let shell = terminal_shell_of(*pid);
     let _ = hangup(*pid).await;
     if let Some(shell) = shell {
@@ -2458,9 +2251,6 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     }
 }
 
-/// The parent of `pid` when it is the top-level shell of a terminal: a
-/// known shell that leads its own session. Anything else (a terminal that
-/// started the wrapper itself, a script) is left alone.
 fn terminal_shell_of(pid: u32) -> Option<u32> {
     let (_, ppid, _) = proc_stat(pid)?;
     let (comm, _, session) = proc_stat(ppid)?;
@@ -2468,7 +2258,6 @@ fn terminal_shell_of(pid: u32) -> Option<u32> {
         .then_some(ppid)
 }
 
-/// `(comm, ppid, session)` from /proc/<pid>/stat.
 fn proc_stat(pid: u32) -> Option<(String, u32, u32)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let (head, tail) = stat.rsplit_once(')')?;
@@ -2479,8 +2268,6 @@ fn proc_stat(pid: u32) -> Option<(String, u32, u32)> {
     Some((comm, ppid, session))
 }
 
-/// Serves one host's client socket. Only [`ClientRequest`] is spoken here;
-/// the host is the socket, not a field.
 pub(super) async fn serve_client_socket<S: Sessions + 'static>(
     daemon: Arc<Daemon<S>>,
     host: String,
@@ -2547,8 +2334,6 @@ mod tests {
     #[test]
     fn a_client_screen_is_found_from_the_shell_that_started_its_attach() {
         let root = crate::testutil::unique_dir("fake-proc");
-        // A tab of a client screen: the attach it became, and the ssh command
-        // that started it, which is where the route still is.
         crate::testutil::proc_tree_entry(
             &root,
             4242,
@@ -2571,7 +2356,6 @@ mod tests {
             ],
             &["SHELL=/usr/bin/fish"],
         );
-        // A tab of this machine: same attach, but nothing gave it a route.
         crate::testutil::proc_tree_entry(
             &root,
             4343,
@@ -2661,7 +2445,6 @@ mod tests {
         let (_dir, path) = socket_in_dir("bind-race");
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
         assert_eq!(socket_state(&path).await, SocketState::Free);
-        // Another dend takes the path after that probe.
         let served = bind_private_socket(&path).await.expect("bound");
         let err = bind_private_socket(&path)
             .await
@@ -2680,8 +2463,6 @@ mod tests {
         let (_dir, path) = socket_in_dir("bind-stale");
         let listener = bind_private_socket(&path).await.expect("bound");
         drop(listener);
-        // The probe gives up after 500 ms and calls that Unknown, which is
-        // what a loaded machine can produce; the state settles on its own.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while socket_state(&path).await != SocketState::Free {
             assert!(
@@ -2707,8 +2488,6 @@ mod tests {
         std::os::unix::net::UnixListener::bind(&other).unwrap();
         std::fs::write(&plain, "not a socket").unwrap();
         std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o600)).unwrap();
-        // A probe that runs out its deadline reports Unknown, which the sweep
-        // rightly keeps: give the machine time to answer before judging it.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         let removed = loop {
             let removed = sweep_stale_client_sockets(&dir, std::slice::from_ref(&bound)).await;

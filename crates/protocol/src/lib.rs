@@ -11,8 +11,6 @@ use std::path::{Component, Path, PathBuf};
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const PROTOCOL_MIN: u32 = 1;
 
-/// What a peer can actually do, so a caller never has to guess from a
-/// backend name or make a second call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Capabilities(pub u32);
@@ -47,7 +45,6 @@ impl Capabilities {
     }
 }
 
-/// Whether two announced protocol ranges share a version.
 pub fn protocol_negotiates(peer_min: u32, peer_max: u32) -> bool {
     peer_min <= PROTOCOL_VERSION && PROTOCOL_MIN <= peer_max
 }
@@ -71,16 +68,11 @@ pub enum Request {
         cmd: Vec<String>,
         #[serde(default)]
         attach: bool,
-        /// How to reach a remote directory when the config leaves it open.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<crate::config::HostMode>,
-        /// End the workspace's sessions and open it again in the requested
-        /// mode. Without it den refuses to switch a running workspace.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reopen: bool,
     },
-    /// Mount a remote directory here and print the mountpoint (for
-    /// `cd $(den mount server:~/Git/x)`). Keeps the mount for a while.
     #[serde(rename = "mount", alias = "mount-path")]
     Mount {
         target: String,
@@ -92,12 +84,8 @@ pub enum Request {
     #[serde(rename = "tool")]
     Tab {
         name: String,
-        /// Start directory of the tab. Also names the workspace unless
-        /// `workspace` is given.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
-        /// The workspace this tab belongs to, when the caller already knows
-        /// it (its `DEN_PROJECT`). Routing hint: the daemon re-validates it.
         #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
         workspace: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -109,62 +97,39 @@ pub enum Request {
         host: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         args: Vec<String>,
-        /// Force the plain remote shell even on a host that runs den.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         plain: bool,
-        /// Attach the shell in the caller's own terminal instead of opening a
-        /// screen. The caller decides: only it knows whether it has one.
         #[serde(default)]
         attach: bool,
     },
-    /// Liveness and capability probe: protocol version, den version, whether
-    /// a compositor backend runs. What `den ssh` asks a host before it
-    /// decides between remote-driven mode and a plain session.
     Ping,
-    /// Create-or-attach a session by name on this machine; the reply carries
-    /// the `attach` description the CLI execs (`den attach-session`).
     AttachSession {
         session: String,
-        /// Display route (a unix socket path) of the client this attach
-        /// comes from; bound to the session so screen actions go there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         route: Option<String>,
-        /// Name of the client machine (its hostname), shown as where the
-        /// session is viewed from.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
     },
-    /// The ssh argv one tab of a remote workspace runs (`den remote-attach`
-    /// asks for it on every (re)connect). Registers the tab's local screen.
     RemoteArgv {
         host: String,
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none", rename = "surface")]
         screen: Option<String>,
-        /// The wrapper's own pid, so a claim can close its tab.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pid: Option<u32>,
     },
-    /// The tab of a remote session ended; forget its screen.
     RemoteTabGone {
         host: String,
         session: String,
     },
-    /// A request made from inside session `from` (its `DEN_SESSION`). When
-    /// that session was attached from a client screen, screen actions
-    /// (open, tab, focus) are drawn there; otherwise it is `request`.
     Routed {
         from: String,
         request: Box<Request>,
     },
-    /// Close this machine's own screen of a workspace: another screen
-    /// claimed it (`den claim`, run on the host over ssh).
     Claim {
         #[serde(rename = "project")]
         workspace: String,
     },
-    /// Open a workspace of a registered den host: the calling terminal (when
-    /// it has a screen) becomes the master tab, the rest open as tabs.
     #[serde(rename = "open-remote-project")]
     OpenRemoteWorkspace {
         host: String,
@@ -195,16 +160,12 @@ pub enum Request {
         user_at_host: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fingerprint: Option<String>,
-        /// A zmx binary to copy there instead of the release the host would
-        /// fetch (an own build, or a host without egress).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zmx: Option<String>,
     },
-    /// What a host has against what `host-add` would put there.
     HostStatus {
         user_at_host: String,
     },
-    /// Forget a host and, unless `keep`, undo what `host-add` put there.
     HostRemove {
         user_at_host: String,
         #[serde(default)]
@@ -227,9 +188,6 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<u64>,
     },
-    /// An image from the clipboard of the machine that views a session
-    /// here, base64: written to this machine's clipboard so a tab that runs
-    /// here finds it when it pastes. Sent over the tab's own forward.
     Clipboard {
         mime: String,
         data: String,
@@ -238,20 +196,9 @@ pub enum Request {
     DaemonStatus,
 }
 
-/// What a host may ask of the machine whose screen it is drawn on, through
-/// the reverse route socket. A type of its own, not a subset check on
-/// [`Request`]: whatever is not listed here cannot be said. Names only -
-/// never a command line, a screen id or a host (the local dend knows the
-/// host from which socket the request came in on). Two payloads are not
-/// names, and both are bounded before use: a status (display text, cleaned
-/// and cut the way `den status` shows it) and a clipboard image (an
-/// `image/*` type and its bytes, which only ever reach the clipboard).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
-    /// Open a workspace of the host: its first member on a screen, the rest
-    /// as tabs of it. `from`, when the ask came from a terminal, is the
-    /// session whose screen gets the first member instead.
     #[serde(rename = "open-project")]
     OpenWorkspace {
         #[serde(rename = "project")]
@@ -260,28 +207,30 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
-    /// A tab for `session` (a member of an opened workspace).
     EnsureTab {
         #[serde(rename = "project")]
         workspace: String,
         session: String,
     },
-    /// Bring the tab of `session` forward.
-    FocusTab { session: String },
-    /// Close the tabs of `workspace` here: it is open on another screen now.
+    FocusTab {
+        session: String,
+    },
     Close {
         #[serde(rename = "project")]
         workspace: String,
     },
-    /// `session` on the host has this status now (a tab that waits for the
-    /// user reports `blocked`); the screen records it as its own.
-    Status { session: String, status: String },
-    /// An image from the host's clipboard, base64: put it on this screen's
-    /// clipboard, so a copy made there can be pasted here.
-    Clipboard { mime: String, data: String },
-    /// A notification a tab on the host raised for `session` (an OSC 9 or
-    /// 777 it printed): show it on this screen, where the user is looking.
-    Notify { session: String, body: String },
+    Status {
+        session: String,
+        status: String,
+    },
+    Clipboard {
+        mime: String,
+        data: String,
+    },
+    Notify {
+        session: String,
+        body: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -304,16 +253,10 @@ pub enum ErrorCode {
     Unsupported,
     FocusUnverified,
     InvalidArgument,
-    /// host-add scanned host keys that the client has not confirmed yet;
-    /// `matches` lists their fingerprints.
     Unconfirmed,
     Io,
-    /// The workspace was claimed by another screen on this host: a client
-    /// screen that still shows it must not attach again until it is opened
-    /// afresh.
     #[serde(rename = "taken-over")]
     ClaimedByOther,
-    /// A code this version does not know (a newer dend). Treated like `Io`.
     #[serde(other)]
     Unknown,
 }
@@ -455,8 +398,6 @@ impl SessionKind {
         }
     }
 
-    /// The word a `Request::List` filter carries, so the stringly form stops
-    /// crossing the wire. The names are the ones serde writes.
     pub fn from_wire(word: &str) -> Option<Self> {
         match word {
             "project" => Some(Self::Workspace),
@@ -473,9 +414,6 @@ pub struct SessionInfo {
     pub name: String,
     pub kind: SessionKind,
     pub attached: bool,
-    /// The screen that shows this session when that is not this machine:
-    /// the name of the client that drives it over `den ssh`. Absent when it
-    /// is viewed here, or not at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub viewed_from: Option<String>,
     pub created: u64,
@@ -487,8 +425,6 @@ pub struct SessionInfo {
     pub display_name: String,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
     pub workspace: Option<String>,
-    /// How the workspace is reached: `mount` for a local session that works on
-    /// a mounted remote directory. Absent means local files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<crate::config::HostMode>,
     #[serde(
@@ -510,7 +446,6 @@ pub struct DaemonStatusInfo {
     pub sessions: usize,
     pub last_reconcile_unix: Option<u64>,
     pub version: String,
-    /// Registered hosts and whether their last poll worked.
     #[serde(default)]
     pub hosts: Vec<HostHealth>,
 }
@@ -519,19 +454,13 @@ pub struct DaemonStatusInfo {
 pub struct HostHealth {
     pub host: String,
     pub reachable: bool,
-    /// Unix seconds of the last successful poll.
     pub last_ok_unix: Option<u64>,
-    /// Why the last poll failed, while unreachable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// This machine's socket for that host's display route, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_socket: Option<String>,
-    /// Whether this dend listens there: a route to a stale socket is the one
-    /// failure a tab cannot recover from by itself.
     #[serde(default)]
     pub client_socket_bound: bool,
-    /// This machine's mount of the host, if it has one.
     #[serde(default)]
     pub mount: MountState,
 }
@@ -539,12 +468,9 @@ pub struct HostHealth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MountState {
-    /// No mount of the host here.
     #[default]
     Absent,
-    /// Mounted and answering.
     Mounted,
-    /// Mounted, but the host side is gone (a dead sshfs, EIO on access).
     Stale,
 }
 
@@ -582,7 +508,6 @@ pub enum Event {
         session: String,
         status: String,
     },
-    /// A tab in `session` asked for attention with a notification escape.
     Notification {
         seq: u64,
         session: String,
@@ -592,14 +517,11 @@ pub enum Event {
         seq: u64,
         last_contiguous: u64,
     },
-    /// An event type this version does not know (a newer dend). Clients skip
-    /// it; its `seq` is not kept, so read it from the raw line if needed.
     #[serde(other)]
     Unknown,
 }
 
 impl Event {
-    /// The event's sequence number; 0 for [`Event::Unknown`].
     pub fn seq(&self) -> u64 {
         match self {
             Event::Unknown => 0,
@@ -616,10 +538,6 @@ impl Event {
     }
 }
 
-/// Checks that `host` is safe to hand to ssh as a destination: it must not
-/// start with `-` (ssh would parse it as an option, e.g. `-oProxyCommand=`),
-/// and must not contain whitespace, control characters or `/` (den
-/// addresses remote sessions as `host/session`).
 pub fn validate_host(host: &str) -> Result<(), String> {
     if host.is_empty() {
         return Err("host is empty".to_string());
@@ -636,20 +554,12 @@ pub fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Splits a remote workspace address `host:path` (as in `den open
-/// pandale.de:~/Git/den`) into host and path. Local paths never match: a
-/// host part containing `/` is a local path with a colon in it.
 pub fn split_remote_dir(dir: &str) -> Option<(&str, &str)> {
     let (host, path) = dir.split_once(':')?;
     let local = host.is_empty() || host.contains('/') || path.is_empty() || path.starts_with("//");
     (!local).then_some((host, path))
 }
 
-/// Lexically normalizes an absolute directory: drops `.` components,
-/// duplicate and trailing slashes, and resolves `..` against the path
-/// itself. Workspace identity hashes this form, so `/a/den`, `/a/den/` and
-/// `/a/./den` are the same workspace. Returns `None` for relative paths,
-/// which have no meaning to the daemon (its cwd is not the client's).
 pub fn normalize_dir(path: &Path) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;

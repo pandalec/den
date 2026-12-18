@@ -2,15 +2,10 @@ use den_protocol::{Reply, Request};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 
-/// How long a request may wait for its reply. Longer than any deadline the
-/// daemon gives itself (`TRANSFER_TIMEOUT` is the longest), so only a wedged
-/// dend reaches it, and short enough that a command never hangs forever.
 const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(660);
 
-/// The daemon cannot be reached, or must not be trusted.
 #[derive(Debug)]
 pub struct DaemonDown {
-    /// What went wrong, in the words the command prints.
     why: String,
 }
 
@@ -32,8 +27,6 @@ impl std::fmt::Display for DaemonDown {
     }
 }
 
-/// A connection that broke while a request was in flight: the daemon was up,
-/// so telling the user to start it would be wrong.
 fn lost(e: &std::io::Error) -> DaemonDown {
     match e.kind() {
         std::io::ErrorKind::BrokenPipe
@@ -45,8 +38,6 @@ fn lost(e: &std::io::Error) -> DaemonDown {
     }
 }
 
-/// Connects to the daemon after checking that the socket and its directory
-/// belong to this user: replies can make the CLI run commands.
 fn connect() -> Result<UnixStream, DaemonDown> {
     let path = den_protocol::socket::socket_path().map_err(|e| DaemonDown::why(e.to_string()))?;
     match den_protocol::socket::check_socket(&path) {

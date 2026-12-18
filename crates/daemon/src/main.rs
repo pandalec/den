@@ -125,10 +125,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             _ = sigterm.recv() => {}
             _ = sigint.recv() => {}
         }
-        // Everything this daemon started stops here, in order: the accept
-        // loops end, `serve` returns after writing down what it must, and
-        // the runtime drops what is left, which is what kills the children
-        // that would otherwise outlive it.
+        // Stopping here lets the runtime drop what is left, which is what kills
+        // the children; they would otherwise outlive the daemon.
         tracing::info!("stopping on a signal");
         daemon_for_shutdown.shutdown.stop();
     });

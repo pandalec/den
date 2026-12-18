@@ -3,9 +3,6 @@ use crate::testutil::*;
 
 #[tokio::test]
 async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
-    // The forwards of attached tabs are in memory only, and an upgrade
-    // restarts dend while the tabs keep their ssh: their sockets are on disk,
-    // so the bridge finds them again instead of staying silent.
     let daemon = remote_daemon(vec![]).await;
     let dir = crate::testutil::unique_dir("clip-forwards");
     std::fs::create_dir_all(&dir).unwrap();
@@ -35,7 +32,6 @@ async fn an_image_copied_here_goes_to_the_host_the_tab_views() {
             data: crate::clipboard::encode_base64(&png.data),
         }
     );
-    // The same image read again is not sent again: it is already there.
     daemon.push_clipboard(&png).await;
     assert_eq!(seen.lock().unwrap().len(), 1, "sent twice");
 }
@@ -101,7 +97,6 @@ async fn a_hosts_image_lands_on_this_clipboard() {
         clipboard.writes.lock().unwrap().as_slice(),
         [image("image/png", b"\x89PNG host side")]
     );
-    // What was just written is not pushed back to the host that sent it.
     let (sock, seen) = fake_route("clip-echo").await;
     daemon.clipboard.add_forward(sock);
     daemon
@@ -142,8 +137,6 @@ async fn a_clipboard_request_writes_the_image_here() {
 
 #[tokio::test]
 async fn the_same_image_copied_again_later_is_written_again() {
-    // A clip the user emptied in between must fill up again when the other
-    // screen copies the very same picture once more.
     let clipboard = Arc::new(FakeClipboard::default());
     let daemon = clipboard_daemon(Config::default(), clipboard.clone()).await;
     let request = Request::Clipboard {
@@ -161,8 +154,6 @@ async fn the_same_image_copied_again_later_is_written_again() {
 
 #[tokio::test]
 async fn an_image_whose_write_failed_is_taken_again() {
-    // A machine without a clipboard answers with an error; the same image
-    // arriving once more must be written, not skipped as "already there".
     let clipboard = Arc::new(FakeClipboard::default());
     clipboard
         .broken

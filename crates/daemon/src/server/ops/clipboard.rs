@@ -1,5 +1,3 @@
-//! The clipboard a tab's ssh forwards into this machine.
-
 use super::super::*;
 use den_protocol::reply::ClipboardReply;
 

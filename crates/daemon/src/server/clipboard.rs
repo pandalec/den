@@ -1,15 +1,3 @@
-//! Bridging this machine's clipboard with the machines its tabs connect to.
-//!
-//! Both sides of a remote tab read and write their own clipboard: the tab
-//! asks the host's clipboard, the screen's terminal has the client's. den
-//! carries an image across when one appears, in both directions, so a
-//! screenshot copied on either side can be pasted on the other.
-//!
-//! - This machine views a session on a host: the image goes over the tab's
-//!   own forward (`-L` to the host's socket) as a `clipboard` request.
-//! - A client screen views one of this machine's sessions: the image goes
-//!   over that session's route as a `clipboard` client request.
-
 use super::*;
 use crate::clipboard::{Image, decode_base64, encode_base64, is_image_type};
 
@@ -59,9 +47,8 @@ impl ClipboardBridge {
     pub fn forwards(&self, recovered: Option<&Path>) -> Vec<String> {
         let mut socks = self.forwards.lock_or_recover().clone();
         socks.retain(|sock| std::path::Path::new(sock).exists());
-        // A restarted dend (an upgrade restarts it) forgot the tabs that are
-        // still attached, and their forwards are the sockets ssh keeps in
-        // this directory: take them back, or nothing copied here is carried.
+        // A restarted dend forgot the tabs still attached; their forwards are the
+        // sockets ssh keeps in this directory: take them back or nothing is carried.
         if let Some(dir) = recovered
             && let Ok(entries) = std::fs::read_dir(dir)
         {
@@ -90,13 +77,8 @@ impl ClipboardBridge {
     }
 }
 
-/// How long the other side may take to put an image on its clipboard: a
-/// `wl-copy` spawn and an answer, not a keystroke's worth of patience.
 const CLIPBOARD_REPLY_WITHIN: Duration = Duration::from_secs(10);
 
-/// How long an image this dend put on a clipboard counts as an echo of its
-/// own write: long enough for the local watcher to read it back, short
-/// enough that copying the same picture again reaches the other side.
 const ECHO_WITHIN: Duration = Duration::from_secs(5);
 
 fn is_echo(sent: &Option<([u8; 32], std::time::Instant)>, fingerprint: [u8; 32]) -> bool {
@@ -104,9 +86,6 @@ fn is_echo(sent: &Option<([u8; 32], std::time::Instant)>, fingerprint: [u8; 32])
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
-    /// Starts the bridge on this machine, once. It ends only when the
-    /// daemon does: a machine with no clipboard to watch logs why and
-    /// stops.
     pub(super) fn spawn_clipboard(daemon: Arc<Daemon<S>>) {
         let mut stopping = daemon.shutdown.stopping();
         tokio::spawn(async move {
@@ -129,8 +108,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         });
     }
 
-    /// Sends a new image from this machine's clipboard to every screen that
-    /// shows one of its sessions and to every host it views a session on.
     pub(super) async fn push_clipboard(&self, image: &Image) {
         if !self.config().remote.clipboard || !Image::is_bridgeable(&image.mime, &image.data) {
             return;
@@ -167,7 +144,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Writes an image another machine sent onto this machine's clipboard.
     pub(super) async fn write_clipboard(&self, mime: &str, data: &str) -> Result<usize, ApiError> {
         if !self.config().remote.clipboard {
             return Err(ApiError::new(
@@ -209,7 +185,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(image.data.len())
     }
 
-    /// The routes of the sessions client screens view here, once each.
     async fn viewed_routes(&self) -> Vec<String> {
         let mut routes: Vec<String> = self.session_routes.route_paths().await;
         routes.sort();
@@ -217,18 +192,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         routes
     }
 
-    /// The local ends of the tabs' clipboard forwards, once each. ssh
-    /// unsockets the one of a tab that ended, which is how a closed tab
-    /// leaves the list.
     pub(super) fn clipboard_forwards(&self) -> Vec<String> {
         self.clipboard
             .forwards(self.socket_dir.get().map(PathBuf::as_path))
     }
 
-    /// The forward for one tab of `host`, remembering its local end so a
-    /// clipboard change here knows where to go. A fresh name per tab: two
-    /// tabs of one host each keep their own forward. `None` when the host's
-    /// dend did not say where its socket lives.
     pub(super) async fn clipboard_forward(
         &self,
         host: &str,
@@ -253,8 +221,6 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 }
 
-/// One request and its reply over a socket this machine reaches through
-/// a tab's forward (the host's own `den.sock` at the other end).
 async fn ask_socket(sock: &str, request: &Request) -> Result<Reply, String> {
     let stream = match tokio::time::timeout(Duration::from_secs(3), UnixStream::connect(sock)).await
     {

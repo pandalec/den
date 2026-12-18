@@ -587,9 +587,6 @@ fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
     cmd.args(argv);
     if let Some(dir) = dir {
         cmd.current_dir(dir);
-        // Over ssh the shell that ran us left PWD at the login directory.
-        // Programs that trust $PWD (yazi among them) would start there instead
-        // of in `dir`.
         cmd.env("PWD", dir);
     }
     cmd.env_remove("ZMX_SESSION");
@@ -606,10 +603,6 @@ fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
     false
 }
 
-/// Sends `request`, wrapped as `routed` when it is made inside a den
-/// session. A dend that still runs the previous build does not know that
-/// wrapper (it answers "malformed request"): then the plain request goes,
-/// so `n`, `den tab` and the editor keys keep working until dend restarts.
 fn request_with_skew_fallback(plain: Request) -> Result<Reply, client::DaemonDown> {
     let wrapped = routed(plain.clone(), std::env::var("DEN_SESSION").ok().as_deref());
     if wrapped == plain {
@@ -621,13 +614,10 @@ fn request_with_skew_fallback(plain: Request) -> Result<Reply, client::DaemonDow
     }
 }
 
-/// The daemon could not parse the request: it is older than this CLI.
 fn is_unknown_request(error: &den_protocol::ApiError) -> bool {
     error.code == den_protocol::ErrorCode::Io && error.message.starts_with("malformed request")
 }
 
-/// Screen actions made inside a den session say which session asked, so a
-/// session attached from another screen draws on that screen.
 fn routed(request: Request, from: Option<&str>) -> Request {
     match (request, from.filter(|f| !f.is_empty())) {
         (
@@ -644,10 +634,6 @@ fn routed(request: Request, from: Option<&str>) -> Request {
     }
 }
 
-/// `den attach-session <name>`: what a remote tab runs on the host. The
-/// host's own dend turns the name into the session (and its command).
-/// `attached`, `detached`, or `on laptop` when another screen shows the
-/// session over `den ssh` (it has no screen on this machine).
 fn view_state(info: &den_protocol::SessionInfo) -> String {
     match &info.viewed_from {
         Some(client) => format!("on {client}"),
@@ -686,18 +672,13 @@ fn run_attach_session(session: &str) -> std::process::ExitCode {
     }
 }
 
-/// How a `den remote-attach` run ended, and what to do about it.
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
-    /// The session ended or was detached: close the tab.
     Done,
     Retry(std::time::Duration),
-    /// Give up; ssh has printed why.
     Fail,
 }
 
-/// A run shorter than this never got as far as an attached session
-/// (ConnectTimeout is 5 s), so its 255 is a failure to connect.
 const CONNECTED_AFTER: std::time::Duration = std::time::Duration::from_secs(7);
 const MAX_QUICK_FAILURES: u32 = 12;
 
@@ -708,11 +689,6 @@ struct Reconnect {
 }
 
 impl Reconnect {
-    /// ssh exits 255 for every connection-level failure: a dropped link, but
-    /// also a rejected key or a changed host key. Only a link that carried a
-    /// session before is retried; one that never did stops at once, so a
-    /// wrong key is not hammered forever. Any other exit code is the remote
-    /// command's own: the session ended.
     fn next(&mut self, code: Option<i32>, ran: std::time::Duration) -> Step {
         if code != Some(255) {
             return Step::Done;
@@ -731,9 +707,6 @@ impl Reconnect {
     }
 }
 
-/// `den remote-attach <host> <session>`: the process of every tab of a
-/// remote workspace. It registers this tab's own screen with the local dend,
-/// then runs the ssh the dend hands out, again after a dropped connection.
 fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     let surface = std::env::var("GHOSTTY_SURFACE_ID")
         .ok()
@@ -811,8 +784,6 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
         }
     }
     if color.is_some() {
-        // OSC 111: back to the terminal's own background, for the shell
-        // that may follow in this terminal.
         print!("\x1b]111\x07");
         let _ = std::io::stdout().flush();
     }
@@ -823,20 +794,12 @@ fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
     code
 }
 
-/// The picker row that starts a new workspace on the host (workspace names
-/// start with a hash, so no workspace can be called this).
 const NEW_WORKSPACE: &str = "+new";
 
-/// The session of the "new workspace" tab: the host runs `den pick-workspace` in it.
-/// The pid keeps two clients (or two tries) apart.
 fn new_workspace_tab_session() -> String {
     format!("ssh-newproject-{}", std::process::id())
 }
 
-/// `den pick-workspace`, on the host: pick folders like `n` does and open them.
-/// The tab has a route (`DEN_SESSION`), so `den open` draws the workspace on
-/// the client's screen. When the picker ends the session ends, and the tab
-/// with it.
 fn run_pick_workspace() -> std::process::ExitCode {
     let reply = match request(Request::Dirs) {
         Ok(reply) => reply,
@@ -911,7 +874,6 @@ fn run_pick_workspace() -> std::process::ExitCode {
     std::process::ExitCode::from(code)
 }
 
-/// The workspace picker of `den ssh` on a host that runs den: workspaces only.
 fn fzf_pick(args: &[&str], rows: &[String]) -> std::io::Result<Vec<String>> {
     let mut child = std::process::Command::new("fzf")
         .args(args)
@@ -980,19 +942,12 @@ fn pick_workspace(
         .map(str::to_string))
 }
 
-/// What a `den ssh` to a host that runs den does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SshAction {
-    /// The plain session: `--plain`, or a picker that cannot be shown.
     Shell(String),
-    /// The picker, empty host or not: its first row is `+new`.
     Pick,
 }
 
-/// The host's answer decides, and an empty list is a picker with one row
-/// (`+new`), not a shell: a freshly added host has no workspace yet, and that is
-/// exactly when a new one is wanted. Without fzf an empty host falls back to
-/// the shell, because the picker cannot be shown at all.
 fn ssh_action(reply: &den_protocol::reply::DenModeReply, fzf: bool) -> SshAction {
     if !fzf && reply.workspaces.is_empty() {
         return SshAction::Shell(reply.shell.clone());
@@ -1000,8 +955,6 @@ fn ssh_action(reply: &den_protocol::reply::DenModeReply, fzf: bool) -> SshAction
     SshAction::Pick
 }
 
-/// `den ssh <host>` on a host that runs den: pick a workspace, then this
-/// terminal becomes the workspace's first tab and the rest open beside it.
 fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitCode {
     use std::io::IsTerminal;
     use std::os::unix::process::CommandExt;
@@ -1069,15 +1022,12 @@ fn run_ssh_den(reply: &den_protocol::reply::DenModeReply) -> std::process::ExitC
         eprintln!("den: the daemon sent no attach command");
         return std::process::ExitCode::FAILURE;
     };
-    // This binary, not whatever `den` PATH resolves to.
     let program = std::env::current_exe().unwrap_or_else(|_| "den".into());
     let err = std::process::Command::new(program).args(args).exec();
     eprintln!("den: cannot start the tab wrapper: {err}");
     std::process::ExitCode::FAILURE
 }
 
-/// `den ssh` from inside a den session would nest one session in another
-/// (like tmux in tmux), so it refuses; a fresh terminal has no `DEN_SESSION`.
 fn nested_ssh_error(den_session: Option<&str>) -> Option<String> {
     let session = den_session.filter(|s| !s.is_empty())?;
     Some(format!(
@@ -1216,8 +1166,6 @@ const NO_STATUS_HINT: &str = "no status reported yet - tab sessions report one b
      OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tab that \
      is idle since dend started shows nothing)";
 
-/// One `den list` row: a remote session prints as `host/name`, the form
-/// `den focus` and `den kill` take.
 fn list_line(info: &den_protocol::SessionInfo) -> String {
     let screen = match info.screen_alive {
         Some(true) => "win",
@@ -1257,8 +1205,6 @@ fn run_host_add(
     };
     let fingerprint = match fingerprint {
         Some(fingerprint) => fingerprint.to_string(),
-        // Without a fingerprint the daemon only scans the host keys (as ssh
-        // will connect: ~/.ssh/config applies) and returns them unconfirmed.
         None => match send(None) {
             Err(down) => {
                 eprintln!("den: {down}");
@@ -1480,8 +1426,6 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
     }
 }
 
-/// `den host status`: one row per provisioned item, the drift next to it, and
-/// a non-zero exit when anything drifted, so a script can gate on it.
 fn run_host_status(user_at_host: Option<&str>, json: bool) -> std::process::ExitCode {
     let hosts = match user_at_host {
         Some(host) => vec![host.to_string()],
@@ -1583,8 +1527,6 @@ fn print_host_status(status: &HostStatusReply) {
     }
 }
 
-/// Shows the scanned host keys and returns the fingerprint the user
-/// accepts (ED25519 preferred). Refuses when nobody can be asked.
 fn confirm_host_keys(user_at_host: &str, keys: &[String]) -> Result<String, String> {
     use den_protocol::HostKey;
     let confirmed = keys
@@ -1611,7 +1553,6 @@ fn confirm_host_keys(user_at_host: &str, keys: &[String]) -> Result<String, Stri
     }
 }
 
-/// Asks on stderr (stdout may be piped), defaulting to no.
 fn ask_yes_no(question: &str) -> std::io::Result<bool> {
     eprint!("{question} [y/N] ");
     std::io::stderr().flush()?;
@@ -1653,7 +1594,6 @@ fn event_line(raw: &str) -> String {
         return raw.to_string();
     };
     let (kind, detail) = match &event {
-        // A newer dend's event: show the raw line rather than guess.
         den_protocol::Event::Unknown => return raw.to_string(),
         den_protocol::Event::DaemonStarted { .. } => ("daemon-started", None),
         den_protocol::Event::SessionUpdated { session, .. } => {
@@ -1736,9 +1676,6 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
     std::process::ExitCode::FAILURE
 }
 
-/// Replaces the correlation token in the visible title with the plain one:
-/// the token is how dend finds the screen, and it must not stay in what the
-/// user reads. Dend sets `DEN_TITLE_CLEAN`; absent means keep the title.
 fn print_clean_title() {
     use std::io::Write;
     let Ok(clean) = std::env::var("DEN_TITLE_CLEAN") else {
@@ -1751,16 +1688,11 @@ fn print_clean_title() {
     let _ = std::io::stdout().flush();
 }
 
-/// OSC 0 (set window title) for `title`, with control characters dropped:
-/// a BEL or ESC inside would end the sequence early and let the rest of
-/// the title through as terminal escapes.
 fn osc_title(title: &str) -> String {
     let clean: String = title.chars().filter(|c| !c.is_control()).collect();
     format!("\x1b]0;{clean}\x07")
 }
 
-/// Whether a client is attached to `session`, via zmx's Info request (its
-/// reply does not count the asking connection).
 fn session_has_client(session: &str) -> bool {
     use den_protocol::zmx;
     let Some(path) = zmx::session_socket(session) else {
@@ -1792,10 +1724,6 @@ fn session_has_client(session: &str) -> bool {
     u64::from_le_bytes(clients) > 0
 }
 
-/// Turns a user-supplied directory into the absolute form the daemon
-/// hashes workspace names from. Existing directories are canonicalized (like
-/// the cwd default, which the kernel reports symlink-free); `host:path`
-/// stays as is; anything else is made absolute lexically.
 fn resolve_dir(dir: Option<&str>) -> Result<String, String> {
     let cwd = || std::env::current_dir().map_err(|e| format!("no usable cwd: {e}"));
     let Some(dir) = dir else {
@@ -1923,12 +1851,10 @@ mod tests {
     #[test]
     fn reconnect_retries_a_dropped_link_with_backoff_and_gives_up() {
         let mut state = super::Reconnect::default();
-        // A long-lived connection drops: retry.
         assert_eq!(
             state.next(Some(255), Duration::from_secs(60)),
             super::Step::Retry(Duration::from_secs(1))
         );
-        // The host stays away: quick failures back off, then stop.
         let mut waits = Vec::new();
         let mut last = super::Step::Done;
         for _ in 0..20 {
@@ -1939,8 +1865,6 @@ mod tests {
             }
         }
         assert_eq!(last, super::Step::Fail);
-        // 2, 4, 8, then 16 s apart: about three minutes in all, enough for
-        // wifi to come back after a resume.
         assert_eq!(waits.len(), 11);
         assert_eq!(waits[..4], [2, 4, 8, 16]);
         assert!(waits[3..].iter().all(|w| *w == 16));

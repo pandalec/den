@@ -1,5 +1,3 @@
-//! `den status` and `den daemon status`: what is running, and how it is doing.
-
 use super::super::*;
 use den_protocol::reply::SessionStatus;
 

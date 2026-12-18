@@ -10,9 +10,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# setup-rust-toolchain caches ~/.cargo and target via Swatinem/rust-cache,
-# keyed per job, toolchain and Cargo.lock, and saves it again as it changes.
-
 jobs:
   test:
     name: Test (${{ matrix.arch }})
@@ -51,7 +48,6 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           components: clippy
-      # --all-targets: tests are code too.
       - name: cargo clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 

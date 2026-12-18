@@ -91,9 +91,6 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
 
 #[tokio::test]
 async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_guess() {
-    // Without members and without a directory, the autostart placeholders
-    // {dir} and {hash} cannot be filled in correctly; the workspace name must
-    // not stand in for the directory.
     let project = naming::project_name(Path::new("/home/p/x"));
     let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
     let result = daemon.restore_project(&project, None).await;
@@ -227,8 +224,6 @@ async fn open_with_host_path_creates_remote_workspace() {
         panic!("expected ok, got {reply:?}");
     };
     assert_eq!(value["existing"], false);
-    // Named from the host's home, path and machine key, so the host's own
-    // dend would choose the same name.
     let expected = naming::project_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
@@ -261,8 +256,6 @@ async fn open_with_host_path_creates_remote_workspace() {
     );
 }
 
-/// An unregistered host may not be written to, so ssh mode is refused with a
-/// typed error that names both ways forward.
 #[tokio::test]
 async fn open_ssh_mode_on_an_unregistered_host_is_a_typed_error() {
     let daemon = remote_daemon(vec![]).await;
@@ -285,8 +278,6 @@ async fn open_ssh_mode_on_an_unregistered_host_is_a_typed_error() {
     assert!(error.message.contains("--mode mount"), "{}", error.message);
 }
 
-/// Without a mode an unregistered host means mount: the error then comes from
-/// the mount, not from a refusal.
 #[tokio::test]
 async fn open_an_unregistered_host_goes_for_the_mount() {
     let daemon = remote_daemon(vec![]).await;
@@ -359,9 +350,6 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
     assert_eq!(launches.len(), 1, "a fresh screen is drawn: {launches:?}");
 }
 
-/// A kill can fail because the session ended between the listing and the
-/// kill. Ending a workspace is idempotent, so that is not an error; what is
-/// still listed afterwards is.
 #[tokio::test]
 async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
     let command: &'static str =
@@ -371,8 +359,6 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
-    // The mount-mode workspace is still open here, as RMT-05 leaves it before
-    // the reopen.
     let mut local = session(&project, 1);
     local
         .labels
@@ -410,8 +396,6 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
     assert!(kills.contains(&project), "{kills:?}");
 }
 
-/// The same failed kill is an error when the workspace is still listed
-/// afterwards: something was not ended, and the caller must hear about it.
 #[tokio::test]
 async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
     let command: &'static str =
@@ -436,7 +420,6 @@ async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
         vec![local],
     )
     .await;
-    // The kill fails and the session stays listed.
     *daemon.sessions.fail_kill_once.lock().unwrap() = true;
     let reply = ask(
         &daemon,

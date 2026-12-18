@@ -1,11 +1,3 @@
-//! The machine's clipboard, as far as den needs it: images, both ways.
-//! ssh has no clipboard channel, so a tab that runs on a host cannot see the
-//! image the user copied on the client. den bridges the two clipboards over
-//! the tab's own connection instead: each side reads its own clipboard and
-//! writes what the other sent. Only `image/*` types cross (text already
-//! travels with the terminal's own selection), and only up to
-//! [`MAX_IMAGE_BYTES`].
-
 use async_trait::async_trait;
 use std::time::Duration;
 use tokio::io::AsyncBufReadExt;
@@ -15,11 +7,8 @@ use tokio::sync::mpsc;
 /// the bridge.
 const WRITE_WITHIN: Duration = Duration::from_secs(5);
 
-/// Largest image den moves between two machines. Base64 makes the wire line
-/// a third larger; a bigger clipboard entry is left where it is.
 pub const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
-/// An image from a clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub mime: String,
@@ -27,7 +16,6 @@ pub struct Image {
 }
 
 impl Image {
-    /// Whether this type is one den carries, and the data fits.
     pub fn is_bridgeable(mime: &str, data: &[u8]) -> bool {
         is_image_type(mime) && !data.is_empty() && data.len() <= MAX_IMAGE_BYTES
     }
@@ -58,21 +46,13 @@ pub fn is_image_type(mime: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b))
 }
 
-/// What den asks of a clipboard: a stream of images that appear on it, and a
-/// way to put one there. Both are the user's own machine; neither crosses
-/// the socket unmetered (see [`Image::is_bridgeable`]).
 #[async_trait]
 pub trait Clipboard: Send + Sync {
-    /// One item per change of the clipboard, images only. `None` when this
-    /// machine has no clipboard den can read (no Wayland session, or no
-    /// wl-clipboard installed).
     async fn watch(&self) -> Option<mpsc::UnboundedReceiver<Image>>;
 
     async fn write(&self, image: &Image) -> Result<(), String>;
 }
 
-/// wl-clipboard, which is what a Wayland session offers: `wl-paste --watch`
-/// emits the new content on a change, `wl-copy` puts one back.
 #[derive(Default)]
 pub struct WlClipboard;
 
@@ -148,8 +128,6 @@ impl Clipboard for WlClipboard {
     }
 }
 
-/// The image on the clipboard, as one line `<mime> <base64>`: nothing at all
-/// when what was copied is not an image, so a text copy costs nothing.
 const WATCH_MARKER: &str = "den-clip-watch";
 
 const WATCH_SCRIPT: &str = "t=$(wl-paste --list-types 2>/dev/null | grep -m1 '^image/') || exit 0; \
@@ -162,9 +140,8 @@ pub fn wl_copy_args(mime: &str) -> Vec<String> {
     vec!["--type".to_string(), mime.to_string()]
 }
 
-/// The watch script, cutting the content one byte above the size den
-/// accepts: a larger image arrives truncated and [`Image::is_bridgeable`]
-/// drops it, instead of den carrying half a picture.
+/// The watch script cuts one byte above the size den accepts, so a larger
+/// image arrives truncated and is dropped, never carried as half a picture.
 pub fn watch_command() -> Vec<String> {
     let script = WATCH_SCRIPT.replace("{}", &(MAX_IMAGE_BYTES + 1).to_string());
     vec![
@@ -175,10 +152,8 @@ pub fn watch_command() -> Vec<String> {
     ]
 }
 
-/// A watcher whose daemon is gone keeps reading this machine's clipboard for
-/// good, and a daemon killed with SIGKILL runs no destructor to stop it: one
-/// per upgrade accumulated on a test machine. Only a watcher no live dend is
-/// the parent of is a leftover.
+/// A daemon killed with SIGKILL runs no destructor, so a dead watcher keeps
+/// reading the clipboard forever; only a watcher no live dend parents is killed.
 fn sweep_orphans() {
     let proc = std::path::Path::new("/proc");
     let dends = dend_pids_in(proc);
@@ -190,9 +165,8 @@ fn sweep_orphans() {
     }
 }
 
-/// The watchers of `root` that no live dend is the parent of. Under systemd
-/// such a watcher is re-parented to the user manager, not to pid 1, so only a
-/// look at the parents tells a leftover from a live one.
+/// Under systemd a leftover watcher is re-parented to the user manager, not
+/// pid 1, so only the parent chain tells a leftover from a live one.
 fn leftover_watchers_in(
     root: &std::path::Path,
     dends: &std::collections::HashSet<u32>,
@@ -251,7 +225,6 @@ fn dend_pids_in(root: &std::path::Path) -> std::collections::HashSet<u32> {
     found
 }
 
-/// One line of `wl-paste --watch` output (`<mime> <base64>`) as an image.
 pub fn parse_watch_line(line: &str) -> Option<Image> {
     let (mime, encoded) = line.split_once(' ')?;
     if !is_image_type(mime) {
@@ -264,8 +237,6 @@ pub fn parse_watch_line(line: &str) -> Option<Image> {
     })
 }
 
-/// Standard base64 with padding, the form `base64 -w0` and [`encode_base64`]
-/// produce.
 pub fn encode_base64(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
@@ -285,8 +256,8 @@ pub fn encode_base64(data: &[u8]) -> String {
     out
 }
 
-/// Decodes [`encode_base64`]'s output. `None` for anything else, including a
-/// payload that would exceed [`MAX_IMAGE_BYTES`] (checked before allocating).
+/// `None` for anything that is not [`encode_base64`]'s output; a payload over
+/// [`MAX_IMAGE_BYTES`] is refused before allocating.
 pub fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
     let encoded = encoded.trim_end_matches('=');
     let padding = encoded.len() % 4;
@@ -367,8 +338,6 @@ mod tests {
 
     #[test]
     fn a_watcher_orphaned_to_the_user_manager_is_a_leftover() {
-        // The case the parent check has to catch: systemd re-parents the
-        // watcher of a dead dend to itself, never to pid 1.
         let root = fake_proc("clip-watch-systemd");
         proc_entry(
             &root,
@@ -438,7 +407,6 @@ mod tests {
 
     #[test]
     fn base64_matches_the_reference_encoder() {
-        // What `base64 -w0` prints for "den" and "panda".
         assert_eq!(encode_base64(b"den"), "ZGVu");
         assert_eq!(encode_base64(b"panda"), "cGFuZGE=");
         assert_eq!(decode_base64("ZGVu"), Some(b"den".to_vec()));
@@ -478,8 +446,6 @@ mod tests {
         assert!(!Image::is_bridgeable("image/png", &big));
         assert!(!Image::is_bridgeable("image/png", b""));
         assert!(Image::is_bridgeable("image/png", b"x"));
-        // The watch script cuts one byte above the limit, so a cut image
-        // never looks like a whole one.
         let command = watch_command().join(" ");
         assert!(
             command.contains(&format!("head -c {}", MAX_IMAGE_BYTES + 1)),
@@ -493,7 +459,6 @@ mod tests {
         let image = parse_watch_line(&line).unwrap();
         assert_eq!(image.mime, "image/png");
         assert_eq!(image.data, b"\x89PNG");
-        // A text copy emits nothing; a broken line is skipped, not fatal.
         for bad in [
             "",
             " ",
@@ -526,7 +491,6 @@ mod tests {
         assert_ne!(one.fingerprint(), other_data.fingerprint());
     }
 
-    /// A 2x2 PNG: the smallest thing wl-clipboard is happy to carry.
     const PNG: &[u8] = &[
         0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
         0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x02, 0x00, 0x00, 0x00, 0xfd,
@@ -536,9 +500,6 @@ mod tests {
         0x82,
     ];
 
-    /// The real thing, both directions of this file: what `wl-copy` gets is
-    /// what the running `wl-paste --watch` reports. It needs a clipboard to
-    /// try this on, so it is not part of a normal run.
     #[tokio::test]
     #[ignore = "needs a Wayland session with wl-clipboard"]
     async fn an_image_written_here_comes_back_through_the_watch() {

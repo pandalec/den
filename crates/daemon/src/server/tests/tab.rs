@@ -346,8 +346,6 @@ async fn a_dropped_tab_request_does_not_leave_its_tab_marked() {
         env: vec![],
     };
 
-    // Tab launches are serialized: holding that lock parks the request after
-    // it marked the tab, and the timeout drops it like a client that hung up.
     let stalled = daemon.tab_launcher.slot().await;
     let dropped = tokio::time::timeout(
         std::time::Duration::from_millis(100),
@@ -660,5 +658,3 @@ async fn every_label_den_writes_survives_zmx_validation() {
         }
     }
 }
-
-// --- remote-driven mode ---

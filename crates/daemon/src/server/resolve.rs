@@ -1,11 +1,6 @@
-//! Turning what the user typed into a session address (local or host/).
-
 use super::support::check_host;
 use super::*;
 
-/// A `host:path` directory as the host sees it. Together with the host
-/// user's home directory and the host's machine key, the path names the
-/// workspace the way the host's own dend would, so both sides agree.
 pub(super) struct RemoteDir {
     pub host: String,
     pub path: String,
@@ -173,9 +168,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The root of a workspace that exists on `host` only through its tab
-    /// sessions: there is no session named after it to resolve, but the
-    /// workspace is what its tabs belong to.
     pub(super) async fn tools_only_project(&self, wanted: &str) -> Option<Target> {
         let (host, project) = wanted.split_once('/')?;
         if project.is_empty()
@@ -258,9 +250,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// A caller-named workspace (its `DEN_WORKSPACE`) is a routing hint, not
-    /// authority: it must be one plain session name of a workspace that has
-    /// sessions here. Anything else fails closed; a workspace is never
-    /// created from it.
+    /// authority: anything else fails closed; a workspace is never created from it.
     pub(super) async fn known_project(&self, project: &str) -> Result<String, ApiError> {
         if den_protocol::zmx::session_socket(project).is_none()
             || project.contains(':')
@@ -308,8 +298,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.resolve_remote_dir(dir).await
     }
 
-    /// A `host:path` without asking whether the host is registered: mounting
-    /// is the one mode that must work on a foreign machine.
     pub(super) async fn resolve_remote_dir(
         &self,
         dir: &str,

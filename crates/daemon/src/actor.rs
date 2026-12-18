@@ -41,7 +41,6 @@ pub enum RegistryCmd {
     },
 }
 
-/// The journal could not be flushed to disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the journal could not be flushed to disk")]
 pub struct PersistFailed;
@@ -49,7 +48,6 @@ pub struct PersistFailed;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistryStats {
     pub entries: usize,
-    /// Unix seconds of the last reconcile against a full screen list.
     pub last_reconcile_unix: Option<u64>,
 }
 
@@ -57,14 +55,10 @@ pub struct RegistryStats {
 pub struct RegistryActor {
     cmd: mpsc::Sender<RegistryCmd>,
     focus_watch: watch::Receiver<Option<ScreenId>>,
-    /// Set when the actor is gone, so the loss is reported once instead of
-    /// on every event the daemon would otherwise drop in silence.
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl RegistryActor {
-    /// Starts the actor over the journal: replayed entries are the starting
-    /// state, and every later mutation is appended as it happens.
     pub async fn start(journal: crate::journal::Journal, bus: EventBus) -> Self {
         let registry = match den_protocol::journal::read_journal(journal.path()) {
             Ok(read) => Registry::replay(&read.entries),
@@ -173,7 +167,6 @@ impl RegistryActor {
                         let _ = reply.send(token);
                     }
                     Some(RegistryCmd::Sweep) => {
-                        // Expiry only moves runtime state (pending launches).
                         registry.sweep_expired(now_unix_ms());
                     }
                     Some(RegistryCmd::Reconcile(windows)) => {
@@ -226,9 +219,6 @@ impl RegistryActor {
         self.focus_watch.clone()
     }
 
-    /// A compositor event the daemon does not wait for. A dead actor drops
-    /// it, and says so once: screen state after that is stale, which the
-    /// user has to know about.
     fn report_stopped(&self, what: &str) {
         if !self
             .stopped
@@ -280,8 +270,6 @@ impl RegistryActor {
         .await
     }
 
-    /// Whether the session's screen is open; `None` when unknown (no
-    /// registry entry, or the registry stopped).
     pub async fn alive_query(&self, session: &str) -> Option<bool> {
         query(&self.cmd, |reply| RegistryCmd::AliveQuery {
             session: session.to_string(),
@@ -292,9 +280,6 @@ impl RegistryActor {
         .flatten()
     }
 
-    /// ScreenInfo liveness of every registered session in one round-trip
-    /// (`alive_query` per session for listings costs one each). Empty when
-    /// the registry stopped.
     pub async fn alive_all(&self) -> std::collections::HashMap<String, bool> {
         query(&self.cmd, |reply| RegistryCmd::AliveAll { reply })
             .await
@@ -312,7 +297,6 @@ impl RegistryActor {
         query(&self.cmd, |reply| RegistryCmd::Stats { reply }).await
     }
 
-    /// Waits until every state change so far is on disk.
     pub async fn flush(&self) -> Result<(), PersistFailed> {
         let (reply_tx, reply_rx) = oneshot::channel();
         self.cmd

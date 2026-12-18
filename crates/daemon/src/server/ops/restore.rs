@@ -1,5 +1,3 @@
-//! `den restore`: open the tabs of a workspace again.
-
 use super::super::*;
 use super::{Ownership, Route};
 use den_protocol::reply::RestoreReply;

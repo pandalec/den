@@ -1,5 +1,3 @@
-//! `den ssh`: a shell on a host, or the workspaces of a host that runs den.
-
 use super::super::support::check_host;
 use super::super::*;
 use den_protocol::reply::{AttachSpec, SessionAttach, SessionOpened};
@@ -24,9 +22,8 @@ pub(super) async fn run<S: Sessions + 'static>(
             format!("{host} does not answer over ssh: {}", error.message),
         ));
     }
-    // A registered host is only driven from here when its den speaks this
-    // machine's protocol: anything else is a plain ssh shell, and saying why
-    // beats starting a tab that dies with `env: ... no such file`.
+    // A registered host is driven only when its den speaks this protocol; anything
+    // else is a plain ssh shell - saying why beats a tab that dies with `env: ...`.
     let shell_only = match &probe {
         Some(Ok(Some(den))) if den.speaks_our_protocol() && den.has_zmx() != Some(false) => None,
         Some(Ok(Some(den))) if den.speaks_our_protocol() => Some(format!(

@@ -1,14 +1,9 @@
-//! Crash-safe file persistence.
-
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
-/// Replaces `path` with `contents` atomically: the data is written and
-/// synced to a temp file in the same directory, then renamed over the
-/// target, and the directory itself is synced. A crash leaves either the old
-/// or the new file, never a truncated one, and the rename survives a power
-/// loss. Missing parent directories are created.
+/// Atomic replace via synced temp file + rename + directory sync: a crash
+/// leaves the old or the new file, never a truncated one.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     let parent = path
         .parent()
@@ -36,9 +31,8 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     result
 }
 
-/// Creates the temp file, failing on anything already at that path: a
-/// leftover from a crashed write, but also a symlink someone planted there,
-/// which must be unlinked rather than written through.
+/// Fails on anything already at the temp path: a crashed-write leftover, but
+/// also a planted symlink, which must be unlinked rather than written through.
 fn create_private_temp(tmp: &Path) -> std::io::Result<std::fs::File> {
     let open = || {
         // Private from the first byte: state may name sessions and tokens.
@@ -57,7 +51,6 @@ fn create_private_temp(tmp: &Path) -> std::io::Result<std::fs::File> {
     }
 }
 
-/// Creates `dir` (and parents) when missing and makes `dir` itself owner-only.
 pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -66,9 +59,8 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
-/// Moves an unreadable state file aside (to `<name>.corrupt-<unix secs>`)
-/// so a fresh start never overwrites what the user may want to recover.
-/// Returns where it went.
+/// Moves an unreadable state file aside (to `<name>.corrupt-<unix secs>`) so a
+/// fresh start never overwrites what the user may want to recover.
 pub fn quarantine(path: &Path) -> std::io::Result<std::path::PathBuf> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -147,7 +139,6 @@ mod tests {
         let cache = dir.join("cache").join("den");
         ensure_private_dir(&cache).unwrap();
         assert_eq!(std::fs::metadata(&cache).unwrap().mode() & 0o777, 0o700);
-        // An existing, looser directory is tightened.
         std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o755)).unwrap();
         ensure_private_dir(&cache).unwrap();
         assert_eq!(std::fs::metadata(&cache).unwrap().mode() & 0o777, 0o700);

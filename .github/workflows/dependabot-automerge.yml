@@ -9,8 +9,7 @@ permissions:
 
 jobs:
   automerge:
-    # Patch bumps merge themselves once CI passes. --auto defers the merge
-    # to branch checks, so failing CI still blocks the update.
+    # --auto defers the merge to branch checks, so failing CI still blocks the update.
     if: github.actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
     steps:

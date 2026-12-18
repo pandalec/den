@@ -58,8 +58,6 @@ async fn ambiguous_suffix_is_exit_three_error_with_matches() {
     assert!(error.message.contains("bbbb2222-lazygit"));
 }
 
-/// A mount session runs here but belongs to the host, so `host/name` finds it
-/// even though the host was never registered.
 #[tokio::test]
 async fn a_mount_session_is_addressed_by_its_host() {
     let daemon = test_daemon(

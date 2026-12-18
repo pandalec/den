@@ -1,12 +1,8 @@
-//! The tabs: opening one, attaching a screen, and what a client screen's
-//! own tab asks for.
-
 use super::super::support::check_host;
 use super::super::support::local_dir;
 use super::super::*;
 use den_protocol::reply::{ClaimReply, RemoteTabGoneReply, SessionFocus, SessionOpened};
 
-/// What a `den tab` request resolved to before anything was opened.
 struct TabSpec {
     workspace: String,
     session: String,
@@ -54,9 +50,6 @@ pub(super) async fn run<S: Sessions + 'static>(
     open_tab(daemon, &tab, env).await
 }
 
-/// The answer for a tab that is already there: focus it, draw it again, or
-/// restart it when its `argv` no longer matches what was asked for. `None`
-/// means there is no tab yet.
 async fn present_or_refresh<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     tab: &TabSpec,
@@ -148,9 +141,6 @@ pub(super) async fn attach<S: Sessions + 'static>(
     }))
 }
 
-/// The connection is the `den attach-session` that becomes the `zmx attach`:
-/// its pid is how the host can end that attach again, and only the socket
-/// loop knows it.
 pub(super) async fn attach_session<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     session: String,
@@ -177,7 +167,6 @@ pub(super) async fn claim<S: Sessions + 'static>(
     workspace: String,
 ) -> Result<Reply, ApiError> {
     remote_driven::check_session_name(&workspace)?;
-    // A fresh open on the client screen: its tabs may attach again.
     daemon.session_routes.lift_claim(&workspace).await;
     daemon.claim_local_screen(&workspace).await;
     Ok(Reply::ok(ClaimReply { claimed: workspace }))

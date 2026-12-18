@@ -1,5 +1,3 @@
-"""ERR-04, ROB-01, PNL-01 and CFG-02: skew, churn, the panel socket and colours."""
-
 from __future__ import annotations
 
 import json
@@ -218,5 +216,4 @@ def test_rob_02_budgets_and_viewers(run):
     run.client_request(json.dumps({"op": "close", "project": project}))
     run.kill_workspace(project)
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
-    # The burst draws a tab per accepted request: they belong to this case.
     run.close_screens()

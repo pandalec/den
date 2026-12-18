@@ -20,14 +20,11 @@ pub trait Screen: Send + Sync {
     fn backend(&self) -> &'static str;
     async fn snapshot(&self) -> Result<Vec<ScreenInfo>, ScreenError>;
     async fn focus(&self, id: ScreenId) -> Result<(), ScreenError>;
-    /// Closes a screen (another screen claimed its workspace). Backends
-    /// that cannot say so.
     async fn close(&self, _id: ScreenId) -> Result<(), ScreenError> {
         Err(ScreenError::ActionFailed(
             "this backend cannot close screens".into(),
         ))
     }
-    /// Streams screen events into `tx` forever, reconnecting as needed.
     /// Every (re)connection starts with a [`ScreenEvent::Snapshot`], so the
     /// registry reconciles in order with the events that follow.
     async fn event_loop(
@@ -98,7 +95,6 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const RECONNECT_MIN: std::time::Duration = std::time::Duration::from_millis(200);
 const RECONNECT_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Next reconnect delay: doubles per failed attempt, capped.
 fn next_backoff(delay: std::time::Duration) -> std::time::Duration {
     (delay * 2).min(RECONNECT_MAX)
 }
@@ -137,9 +133,6 @@ impl Screen for HeadlessScreen {
     }
 }
 
-/// The screen backend for the configured `[wm] backend`. `auto` takes the
-/// compositor this session runs under and falls back to `none`, which draws
-/// nothing.
 pub fn for_backend(backend: crate::config::Backend) -> Result<Arc<dyn Screen>, ScreenError> {
     for_backend_with(backend, std::env::var_os("NIRI_SOCKET"))
 }
@@ -215,7 +208,6 @@ impl NiriScreen {
     }
 
     pub async fn snapshot(&self) -> Result<Vec<ScreenInfo>, ScreenError> {
-        // Independent requests: one round of latency, not two.
         let (windows_reply, workspaces_reply) = tokio::try_join!(
             self.request(niri_ipc::Request::Windows),
             self.request(niri_ipc::Request::Workspaces),
@@ -355,9 +347,8 @@ impl NiriScreen {
             let event: niri_ipc::Event = match serde_json::from_str(&line) {
                 Ok(event) => event,
                 Err(e) => {
-                    // A newer niri may send events this niri-ipc version does
-                    // not know. Skipping them keeps the stream (and focus
-                    // tracking) alive instead of reconnecting forever.
+                    // A newer niri may send events this niri-ipc version does not know;
+                    // skipping them keeps the stream (and focus tracking) alive.
                     skipped += 1;
                     if skipped.is_power_of_two() {
                         tracing::warn!(
@@ -379,7 +370,6 @@ impl NiriScreen {
     }
 }
 
-/// The variant name of a raw niri event line (`{"Name":{...}}`), for logs.
 fn event_name(line: &str) -> String {
     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(line)
         .ok()

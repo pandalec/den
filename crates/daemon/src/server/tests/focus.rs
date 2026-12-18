@@ -229,9 +229,7 @@ async fn focus_with_no_screen_reopens_via_ghostty() {
     assert_eq!(launches[0][2], "-e");
     assert_eq!(launches[0][3], "env");
     assert!(launches[0][4].starts_with("DEN_TITLE=den:"));
-    // The token is for dend; the tab shows the plain title once it is placed.
     assert_eq!(launches[0][5], "DEN_TITLE_CLEAN=den");
-    // The tab process learns its own identity (survives a restarted editor).
     assert_eq!(launches[0][6], "DEN_SESSION=abcd1234-den");
     assert_eq!(launches[0][7], "DEN_WORKSPACE=abcd1234-den");
     assert_eq!(launches[0][8], "DEN_PROJECT=abcd1234-den");
@@ -278,8 +276,6 @@ async fn focus_tailed_but_detached_tab_reattaches_as_a_tab() {
     let tool = format!("{project}:shell");
     let table = vec![session(&project, 1), session(&tool, 1)];
     let (daemon, spawner) = tailed_daemon(table, &project).await;
-    // The first listing spawns the tail; the next one sees it as the
-    // tab's only client.
     for _ in 0..2 {
         daemon
             .set_table(vec![session(&project, 1), session(&tool, 1)])

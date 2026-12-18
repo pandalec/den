@@ -1,9 +1,5 @@
-//! `den list`, as the CLI and the picker read it.
-
 use super::super::*;
 
-/// Every session den knows, local and per host, plus the workspaces that
-/// exist only through their tabs' labels.
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     kind: Option<String>,
@@ -26,9 +22,8 @@ pub(super) async fn run<S: Sessions + 'static>(
     let filtered: Vec<SessionInfo> = daemon
         .table
         .with(|table| {
-            // A workspace is attached when any of its tabs is, here or on a
-            // host: its own session has no client while only a tab is on
-            // screen, and a client reads that as "detached".
+            // A workspace is attached when any of its tabs is: its own session has no
+            // client while only a tab is on screen, and a client reads that as "detached".
             let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
                 .iter()
                 .filter(|(_, s)| s.clients > 0)
@@ -83,7 +78,6 @@ pub(super) async fn run<S: Sessions + 'static>(
     ))
 }
 
-/// The workspaces that exist only as the workspace label of tab sessions.
 fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
     let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
@@ -97,8 +91,6 @@ fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
     tool_projects
 }
 
-/// The age of each of those workspaces: the oldest member's, from any host
-/// (a workspace opened here and on a host shares the name).
 fn oldest_member<'a>(
     table: &'a Tables,
     tool_projects: &[(Option<&'a str>, &'a str)],

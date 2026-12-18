@@ -1,5 +1,3 @@
-"""ENV: the daemon, the CLI and the socket."""
-
 from __future__ import annotations
 
 import json

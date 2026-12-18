@@ -1,8 +1,6 @@
 use crate::server::*;
 use crate::testutil::*;
 
-/// The stop signal is the whole shutdown: the accept loop ends, `serve`
-/// returns, and the sockets this run bound go with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_signal_ends_the_accept_loop_and_takes_its_sockets() {
     let dir = crate::testutil::unique_dir("stop");
@@ -22,7 +20,6 @@ async fn a_stop_signal_ends_the_accept_loop_and_takes_its_sockets() {
     assert!(!path.exists(), "the socket of this run must not outlive it");
 }
 
-/// The tasks `serve` starts stop too, rather than being dropped mid-work.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_signal_ends_the_restore_task() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;

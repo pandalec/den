@@ -1,5 +1,3 @@
-"""SES: listings, killing, input and the session kinds."""
-
 from __future__ import annotations
 
 import json

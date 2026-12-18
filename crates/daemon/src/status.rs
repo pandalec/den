@@ -8,30 +8,20 @@ use std::sync::{Arc, Mutex};
 use tokio::io::AsyncRead;
 use tokio::task::JoinHandle;
 
-/// OSC introducer (`ESC ]`). Every OSC is scanned; only the status-bearing
-/// ones are kept (see [`status_from_osc`]).
 const OSC_START: &[u8] = b"\x1b]";
 const MAX_PAYLOAD: usize = 4096;
-/// Read size for tail streams: heavy output arrives in few large reads.
 const READ_CHUNK: usize = 32 * 1024;
 
-/// Status a tab reports while it needs the user (a desktop notification).
 pub const STATUS_BLOCKED: &str = "blocked";
 
-/// Pulls every status signal out of a PTY output buffer. Complete sequences
-/// are consumed; an incomplete trailing sequence stays in `buf` until more
-/// output arrives.
 #[cfg(test)]
 pub fn extract_statuses(buf: &mut Vec<u8>) -> Vec<String> {
     extract_found(buf).statuses
 }
 
-/// What one pass over a chunk of terminal output found.
 #[derive(Default, Debug)]
 pub struct Found {
     pub statuses: Vec<String>,
-    /// The text of the notification escapes (OSC 9, OSC 777): a tab asking
-    /// for attention, which belongs on the screen the user is looking at.
     pub notifications: Vec<String>,
 }
 
@@ -48,12 +38,8 @@ pub fn extract_found(buf: &mut Vec<u8>) -> Found {
     found
 }
 
-/// Longest notification text carried, in characters: it crosses a socket and
-/// ends up in another machine's notification daemon.
 const MAX_NOTIFICATION_CHARS: usize = 256;
 
-/// The notification a payload asks for, if any: what a tab prints when it
-/// wants the user, minus everything that is not text.
 pub fn notification_from_osc(payload: &[u8]) -> Option<String> {
     let sep = memchr::memchr(b';', payload)?;
     let (code, rest) = (&payload[..sep], &payload[sep + 1..]);
@@ -68,7 +54,6 @@ pub fn notification_from_osc(payload: &[u8]) -> Option<String> {
         }
         b"777" => {
             let rest = std::str::from_utf8(rest).ok()?;
-            // `777;notify;<title>;<body>`
             let rest = rest.strip_prefix("notify;")?;
             rest.replacen(';', ": ", 1)
         }
@@ -78,8 +63,6 @@ pub fn notification_from_osc(payload: &[u8]) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-/// A notification's text, as it may be shown: no control characters, bounded,
-/// trimmed.
 pub fn clean_notification(text: &str) -> String {
     text.chars()
         .filter(|c| !c.is_control())
@@ -89,23 +72,14 @@ pub fn clean_notification(text: &str) -> String {
         .to_string()
 }
 
-/// Maps one OSC payload (without introducer and terminator) to a status:
-///
-/// - `7501;<status>`: den's own status sequence, verbatim (empty = clear)
-/// - `9;4;<state>[;<pct>]`: ConEmu/Ghostty progress, emitted by Claude Code
-///   and others: 0 idle, 1 and 3 working, 2 error, 4 paused
-/// - `9;<text>` and `777;notify;...`: desktop notifications, which agents send
-///   when they wait for the user: blocked
 pub fn status_from_osc(payload: &[u8]) -> Option<String> {
     status_from_osc_raw(payload).map(clean_status)
 }
 
-/// Longest status kept, in characters.
 const MAX_STATUS_CHARS: usize = 64;
 
-/// Any program in a tab session can print this sequence, and the status
-/// is later written to other terminals (`den status`, `den events`): drop
-/// control characters and bound the length.
+/// Any program in a tab can print this sequence, and the status is later
+/// written to other terminals: drop control characters and bound the length.
 pub(crate) fn clean_status(status: String) -> String {
     status
         .chars()
@@ -144,8 +118,6 @@ fn progress_status(progress: &str) -> Option<&'static str> {
     }
 }
 
-/// Calls `found` with every complete OSC payload in `buf` (borrowed, no
-/// copy) and removes what was consumed.
 fn extract_osc(buf: &mut Vec<u8>, mut found: impl FnMut(&[u8])) {
     let mut at = 0;
     loop {
@@ -187,7 +159,6 @@ fn extract_osc(buf: &mut Vec<u8>, mut found: impl FnMut(&[u8])) {
             }
         }
     }
-    // One move for everything consumed.
     buf.drain(..at);
 }
 
@@ -203,8 +174,7 @@ fn find_osc_start(buf: &[u8]) -> Option<usize> {
     None
 }
 
-/// A status key that names a session on another machine (`host/session`):
-/// neither a host nor a session name contains a `/`.
+/// A `host/session` key names a session on another machine; neither part contains a `/`.
 fn is_address(key: &str) -> bool {
     key.contains('/')
 }
@@ -242,15 +212,11 @@ struct StatusState {
 
 struct Tail {
     generation: u64,
-    /// Taken right after the tail's socket connected.
     connected_at: std::time::Instant,
     handle: JoinHandle<()>,
 }
 
 impl StatusState {
-    /// Stores `status` for `session` and publishes the change, unless it is
-    /// the status already stored.
-    /// A tab in `session` asked for attention.
     fn announce(&self, session: &str, body: String) {
         self.bus.publish(|seq| Event::Notification {
             seq,
@@ -344,20 +310,14 @@ impl StatusTracker {
         });
     }
 
-    /// Records a status a host relayed for `host/session`. Those are not
-    /// tailed here (the host tails them), so they outlive local table
-    /// refreshes and go when their session leaves the host's table.
     pub fn relay(&self, address: &str, status: &str) {
         self.inner.record(address, clean_status(status.to_string()));
     }
 
-    /// Forgets a relayed status: its session is gone from the host's table.
     pub fn forget(&self, address: &str) {
         self.inner.statuses.lock_or_recover().remove(address);
     }
 
-    /// Ends status tracking for `address`: its tail (a local tool session)
-    /// stops and any recorded status is forgotten.
     pub fn end(&self, address: &str) {
         if let Some(tail) = self.inner.tails.lock_or_recover().remove(address) {
             tail.handle.abort();
@@ -369,9 +329,8 @@ impl StatusTracker {
         self.inner.statuses.lock_or_recover().get(session).cloned()
     }
 
-    /// Whether a `zmx list` started at `listed_at` counted den's own tail of
-    /// `session` among its clients: only a tail connected before the listing
-    /// started can be in it.
+    /// Only a tail connected before a `zmx list` started can be counted among
+    /// its clients; a later tail is not in that listing.
     pub fn counted_in_listing(&self, session: &str, listed_at: std::time::Instant) -> bool {
         self.inner
             .tails
@@ -579,11 +538,9 @@ mod tests {
             notification_from_osc(b"777;notify;vibe;build finished").as_deref(),
             Some("vibe: build finished")
         );
-        // Progress is not an ask, and titles and cwd reports are not ours.
         assert_eq!(notification_from_osc(b"9;4;1;50"), None);
         assert_eq!(notification_from_osc(b"9;"), None);
         assert_eq!(notification_from_osc(b"0;title"), None);
-        // Control characters never reach a notifier.
         assert_eq!(
             notification_from_osc(b"9;a\x1b]0;b").as_deref(),
             Some("a]0;b")
@@ -723,7 +680,6 @@ mod tests {
     }
 
     /// Yields inside `spawn`, which is where concurrent updates interleave.
-    /// Its streams end at once (`ends`) or stay open without data.
     struct YieldingSpawner {
         calls: std::sync::atomic::AtomicUsize,
         ends: bool,

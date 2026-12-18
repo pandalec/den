@@ -5,8 +5,6 @@ pub(crate) async fn put_host_table(daemon: &Daemon<FakeSessions>, sessions: Vec<
     daemon.table.replace_host("testhost", sessions).await;
 }
 
-/// The local sessions that have clients, as a list does before asking who
-/// views them.
 pub(crate) async fn attached_names(daemon: &Daemon<FakeSessions>) -> Vec<String> {
     daemon
         .table

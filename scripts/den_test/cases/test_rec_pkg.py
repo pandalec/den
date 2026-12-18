@@ -1,5 +1,3 @@
-"""REC and PKG: what survives a restart, and what the tree ships."""
-
 from __future__ import annotations
 
 import os

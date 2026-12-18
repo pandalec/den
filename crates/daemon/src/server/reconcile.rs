@@ -99,8 +99,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// The single append path for every session end (reconciler and `den
-    /// kill`), so a kill racing a poll never appends two session_ended.
+    /// The single append path for every session end (reconciler and `den kill`),
+    /// so a kill racing a poll never appends two `session_ended`.
     pub(super) async fn end_session(&self, address: &str, origin: &str) {
         let _cascade = self.cascade.lock().await;
         let expected = match &self.journal {
@@ -111,9 +111,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await;
     }
 
-    /// Caller holds the cascade lock. One seq-contiguous batch, then the
-    /// in-memory removal, then - only once durable - the close and tail
-    /// stop; a session nothing knows is left alone (the race dedupe).
+    /// Caller holds the cascade lock. One seq-contiguous batch, then the in-memory
+    /// removal, then - only once durable - the close and tail stop.
     async fn end_session_locked(
         &self,
         address: &str,
@@ -198,9 +197,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.status.end(address);
     }
 
-    /// Startup re-close for screens a crash left orphaned between the batch
-    /// and the close; re-issuing is safe (a closed screen is a no-op or a
-    /// typed error).
     pub async fn reclose_ended_screens(&self) {
         let Some(journal) = &self.journal else {
             return;
@@ -278,7 +274,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         });
     }
 
-    /// Queues a member restore for every workspace that just became attached.
     pub(super) fn auto_restore_attached(
         &self,
         host: Option<&str>,
@@ -302,8 +297,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             if was_attached {
                 continue;
             }
-            // A host that reports many workspaces as newly attached must not
-            // make den open that many local tabs in one poll.
             if queued >= MAX_AUTO_RESTORES_PER_POLL {
                 tracing::warn!(
                     "auto-restore: more than {MAX_AUTO_RESTORES_PER_POLL} newly attached workspaces at once; skipping the rest"
@@ -319,7 +312,6 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 }
 
-/// The addresses a listing ends: journal-expected but no longer listed.
 pub fn ended_names(
     host: Option<&str>,
     expected: &BTreeSet<String>,
@@ -339,7 +331,6 @@ pub fn ended_names(
     ended.iter().map(|name| address(name)).collect()
 }
 
-/// The entries a listing opens: listed but not journal-expected.
 pub fn opened_entries(
     host: Option<&str>,
     expected: &BTreeSet<String>,
@@ -427,8 +418,6 @@ pub fn snapshot_sessions(sessions: &BTreeSet<String>) -> serde_json::Value {
     )
 }
 
-/// The screens a crash may have left open (a cascade batch whose close
-/// never ran); a reopen or an id-reusing screen_bound clears each.
 pub fn replay_pending_closes(entries: &[serde_json::Value]) -> BTreeMap<u64, String> {
     let mut ended: BTreeSet<String> = BTreeSet::new();
     let mut pending: BTreeMap<u64, String> = BTreeMap::new();
@@ -551,8 +540,6 @@ pub fn folds_restore_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
-/// A crash mid-restore leaves a `restore_started` without its finish;
-/// startup clears each dangling mark with its own `restore_finished`.
 pub fn replay_restoring(entries: &[serde_json::Value]) -> HashSet<String> {
     let mut restoring = HashSet::new();
     for entry in entries {
@@ -592,9 +579,8 @@ pub fn snapshot_restoring(restoring: &HashSet<String>) -> serde_json::Value {
     )
 }
 
-/// Held for the length of a restore: the drop unmarks the workspace and
-/// records the finish, so a dropped restore future never leaves its
-/// workspace marked.
+/// Held for the length of a restore: the drop unmarks the workspace and records
+/// the finish, so a dropped restore future never leaves its workspace marked.
 pub(super) struct Restoring<'a> {
     set: &'a std::sync::Mutex<HashSet<String>>,
     journal: Option<&'a crate::journal::Journal>,

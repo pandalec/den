@@ -23,9 +23,8 @@ fn restore_plan<'a>(
         return Ok(RestorePlan::Members);
     }
     let Some(dir) = dir else {
-        // Nothing of the workspace is left to read its directory from, and
-        // the autostart placeholders ({dir}, {hash}) need the real one: the
-        // workspace name must not stand in for it.
+        // The autostart placeholders ({dir}, {hash}) need the real directory:
+        // the workspace name must not stand in for it.
         return Err(ApiError::new(
             ErrorCode::InvalidArgument,
             format!(
@@ -60,9 +59,8 @@ enum ScreenKind<'a> {
     Own { session: &'a str },
 }
 
-/// How long a session counts as just spawned. The session table lags by up to
-/// a poll interval, so a tab that was just created still looks detached and a
-/// restore would open it a second time.
+/// The session table lags by up to a poll interval, so a tab just created still
+/// looks detached and a restore would open it a second time.
 const SPAWN_GRACE: Duration = Duration::from_secs(5);
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -209,8 +207,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions.launch("", None, &[], &argv).await.is_ok()
     }
 
-    /// Whether anyone views the session. Local tables already exclude den's
-    /// status tails from `clients`; remote sessions are never tailed.
     pub(super) fn is_attached(&self, session: &ZmxSession) -> bool {
         session.clients > 0
     }
@@ -548,9 +544,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             "tab target: workspace {} screen {screen}",
             project.address()
         );
-        // zmx accepts only [a-zA-Z0-9-_.] in a label value and refuses the whole
-        // attach otherwise: a tab name with a space or a path in it would kill
-        // the tab instead of drawing it.
+        // zmx accepts only [a-zA-Z0-9-_.] in a label value and refuses the whole attach
+        // otherwise: a tab name with a space would kill the tab instead of drawing it.
         let mut labels = vec![
             ("kind".to_string(), "tool".to_string()),
             ("tool".to_string(), naming::slug(display)),
@@ -558,12 +553,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         ];
         labels.extend(extra_labels.iter().cloned());
         let mut wrapped = Vec::new();
-        // A remote workspace has no local directory to start in.
         let dir = if project.host.is_none() { dir } else { None };
         let den_env = env_for(tab_session, Some(project_name), SessionKind::Tab);
-        // The tab process learns who it is, so it can route its own
-        // requests (`den tab` uses DEN_WORKSPACE). Local only: nothing of
-        // this is forwarded over ssh.
         let local_env = project.host.is_none();
         if dir.is_some() || !extra_env.is_empty() || local_env {
             wrapped.push("env".to_string());
@@ -591,10 +582,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         let argv = crate::terminal::current().new_tab_argv(&screen, title.as_deref(), &attach);
         let env = env_for(tab_session, Some(project_name), SessionKind::Tab);
         {
-            // Only the launch itself is serialized: two concurrent
-            // `ghostty +new-tab` calls race and one tab is lost. The screen
-            // lookup above (retries, ssh) runs outside, so one slow host no
-            // longer stalls every other tab.
+            // Only the launch itself is serialized: two concurrent `ghostty +new-tab`
+            // calls race and one tab is lost.
             let _serialized = self.tab_launcher.slot().await;
             self.sessions
                 .launch("", dir, &env, &argv)
@@ -621,9 +610,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    /// Opens a tab for every detached member of workspace `root`. Restores of
-    /// the same workspace never overlap: a second call while one runs returns
-    /// without doing anything.
     pub(super) async fn restore_members(
         &self,
         host: Option<&str>,
@@ -634,9 +620,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             session: root.to_string(),
         }
         .address();
-        // A workspace drawn on another screen (a client's, or this dend's own
-        // view of a host) is not ours to restore: the tabs would land on
-        // the wrong screen.
+        // A workspace drawn on another screen is not ours to restore: the tabs
+        // would land on the wrong screen.
         if self.remote_owned(host, root).await {
             tracing::debug!("restore of {project} skipped: it lives on another screen");
             return (Vec::new(), Vec::new());
@@ -848,8 +833,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn wait_focus_verified(&self, id: ScreenId) -> bool {
-        // niri emits no focus event when the action is a no-op (the screen is
-        // already focused, e.g. switching a tab inside it), so the
+        // niri emits no focus event for a no-op (screen already focused), so the
         // compositor snapshot is checked first instead of waiting it out.
         if self.snapshot_focus(id).await {
             return true;

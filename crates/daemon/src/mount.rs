@@ -1,18 +1,12 @@
-//! Mounts of remote directories through sshfs: one per host, under the
-//! runtime directory, alive exactly as long as something works there.
-
 use den_protocol::config::MountRoot;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// How long `den path` keeps a mount alive without a session (refreshed by
-/// every call), so `cd $(den path host:~/x)` has a usable directory.
 pub const LEASE: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountEntry {
     pub mountpoint: PathBuf,
-    /// `host:path` as sshfs records it.
     pub source: String,
 }
 
@@ -36,14 +30,10 @@ pub fn slug(host: &str) -> String {
         .collect()
 }
 
-/// Where `host`'s mirror of `root` lives. One mount per host: `home` mounts
-/// the host user's home, `fs` the whole host, and the remote path is appended
-/// below it, so `..` climbs to the mounted root instead of into a dead end.
 pub fn mountpoint(host: &str, root: MountRoot) -> PathBuf {
     mount_root().join(format!("{}-{}", slug(host), root.as_str()))
 }
 
-/// The remote directory a mount of `root` must have as its source.
 pub fn source_path(root: MountRoot, home: Option<&str>) -> Option<String> {
     match root {
         MountRoot::Home => home.map(str::to_string),
@@ -51,7 +41,6 @@ pub fn source_path(root: MountRoot, home: Option<&str>) -> Option<String> {
     }
 }
 
-/// Where a remote directory appears below the mountpoint.
 pub fn local_path(
     point: &Path,
     root: MountRoot,
@@ -114,7 +103,6 @@ pub fn sshfs_argv(host: &str, point: &Path, source: &str) -> Vec<String> {
     argv
 }
 
-/// Every sshfs mount of this process' mount namespace.
 pub fn mounts() -> Vec<MountEntry> {
     let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else {
         return Vec::new();
@@ -143,7 +131,6 @@ pub fn parse_mountinfo(text: &str) -> Vec<MountEntry> {
     out
 }
 
-/// mountinfo escapes space, tab, newline and backslash as `\040` and friends.
 fn unescape(field: &str) -> String {
     let bytes = field.as_bytes();
     let mut out = String::with_capacity(field.len());
@@ -170,9 +157,6 @@ pub fn is_mounted(point: &Path) -> bool {
     mounts().iter().any(|entry| entry.mountpoint == point)
 }
 
-/// The mirror a remote path would appear in, for each way a host's home or
-/// whole filesystem can be mounted. One mode should leave one workspace, so a
-/// switch has to know the path the other mode used.
 pub fn mirrors_of(host: &str, remote_path: &str, home: Option<&str>) -> Vec<PathBuf> {
     let mut points = Vec::new();
     for root in [MountRoot::Home, MountRoot::Fs] {
@@ -214,9 +198,8 @@ fn fusermount(point: &Path, lazy: bool) -> Result<(), String> {
     })
 }
 
-/// Unmounts `point` and removes the mountpoint if it is empty. A busy mount
-/// is retried lazily once: a process that still holds a file there must not
-/// keep the mirror alive forever.
+/// A busy mount is retried lazily once: a process still holding a file there
+/// must not keep the mirror alive forever.
 pub fn unmount(point: &Path) -> Result<(), String> {
     if !is_mounted(point) {
         let _ = std::fs::remove_dir(point);
@@ -228,8 +211,6 @@ pub fn unmount(point: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the mount answers: a stat of its root is enough, sshfs fails it
-/// once the connection is gone.
 pub fn is_responsive(point: &Path) -> bool {
     std::fs::read_dir(point).is_ok()
 }
@@ -285,8 +266,7 @@ pub async fn ensure(
             return Err(format!("sshfs is not installed here: {e}"));
         }
     }
-    // sshfs daemonises; wait for the kernel to show the mount. Each look
-    // reads all of /proc/self/mountinfo, so the interval grows.
+    // sshfs daemonises; the mount appears only once the kernel lists it.
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut wait = Duration::from_millis(50);
     while std::time::Instant::now() < deadline {
@@ -399,9 +379,6 @@ mod tests {
         );
     }
 
-    /// Mounts a real host once: `DEN_MOUNT_TEST_HOST=user@host cargo test
-    /// -- --ignored mount_of_a_real_host`. Needs an ssh account there and
-    /// sshfs here; leaves nothing behind.
     #[tokio::test]
     #[ignore]
     async fn mount_of_a_real_host_appears_and_goes_away() {

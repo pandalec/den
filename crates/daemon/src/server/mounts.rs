@@ -1,7 +1,3 @@
-//! Mount mode: the daemon decides how a remote workspace is reached, keeps the
-//! sshfs mirror alive exactly as long as something works there, and reports
-//! the state of each mount.
-
 use super::*;
 use crate::mount::{self, LEASE};
 use den_protocol::MountState;
@@ -9,9 +5,6 @@ use den_protocol::config::{HostMode, MountRoot};
 use std::path::PathBuf;
 
 impl<S: Sessions + 'static> Daemon<S> {
-    /// The mode a workspace of `host` opens in: the flag beats the config,
-    /// `auto` follows registration (a registered host is mine, an
-    /// unregistered one may only be mounted).
     pub(super) async fn mode_for(&self, host: &str, requested: Option<HostMode>) -> HostMode {
         let chosen = requested.unwrap_or_else(|| self.config().host_config(host).mode);
         match chosen {
@@ -30,8 +23,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.config().host_config(host).root
     }
 
-    /// Mounts `host` if it is not mounted yet and returns where `resolved`
-    /// appears here.
     pub(super) async fn ensure_mount(
         &self,
         host: &str,
@@ -47,14 +38,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         .map_err(|e| ApiError::new(ErrorCode::UnreachableHost, e))
     }
 
-    /// `den mount` keeps a mount alive without a session for a while, so
-    /// `cd $(den mount host:~/x)` has something to cd into.
     pub(super) fn keep_mount(&self, host: &str) {
         self.mount_leases.keep(host);
     }
 
-    /// Unmounts the mirrors nothing works on any more, and marks the rest.
-    /// Called from the poll loop and after a kill: a mount is derived state.
     pub async fn reconcile_mounts(&self) {
         // `mountinfo` and `fusermount` are blocking calls: they get a
         // blocking thread, never a runtime one.
@@ -123,9 +110,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Fills the mount state of every host `daemon status` knows about, and
-    /// adds the hosts that exist only as a mount (an unregistered one that
-    /// `den mount` or mount mode reached).
     pub(super) async fn fill_mount_states(&self, hosts: &mut Vec<den_protocol::HostHealth>) {
         let root = mount::mount_root();
         let Some(listed) = blocking(mount::mounts).await else {
@@ -179,8 +163,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Otherwise the restore pass sees a mounted path with no session and
-    /// brings the old mode back.
     pub(super) async fn retire_mirror(&self, host: &str, remote_path: &str, home: Option<&str>) {
         for point in mount::mirrors_of(host, remote_path, home) {
             if mount::is_mounted(&point)
@@ -217,10 +199,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         if problems.is_empty() {
             return Ok(());
         }
-        // A kill fails when the session ended between the listing and the
-        // kill, and a table can list a session that is already gone. Ending a
-        // workspace is idempotent, so what matters is that nothing is left:
-        // look again before refusing.
+        // A kill fails when the session ended between the listing and the kill;
+        // ending a workspace is idempotent, so look again before refusing.
         let _ = self.refresh_local().await;
         let listed_at = std::time::Instant::now();
         if let Ok(sessions) = self.host_state.remotes.list(host).await {
@@ -244,9 +224,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         ))
     }
 
-    /// Opens a remote workspace in mount mode: the mirror is mounted here and
-    /// the workspace runs as a local session in it, under the name the host's
-    /// own dend would give it.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn open_mounted_project(
         &self,
@@ -315,9 +292,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// Brings a mount workspace's mirror back before it is restored: after a
-    /// daemon restart the reconcile dropped it, and its sessions point into
-    /// a directory that has to exist again.
     pub(super) async fn remount_project(&self, project: &str) {
         let host = self
             .table
@@ -356,7 +330,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.keep_mount(&host);
     }
 
-    /// A workspace's sessions, wherever they are.
     pub(super) async fn project_sessions(
         &self,
         host: &str,
@@ -386,7 +359,6 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 }
 
-/// Runs a blocking call (a subprocess, a `/proc` read) off the runtime.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     tokio::task::spawn_blocking(work).await.ok()
 }

@@ -17,11 +17,8 @@ pub enum Frame {
     Other,
 }
 
-/// Decodes every complete frame in `buf` and removes it, keeping a
-/// trailing partial frame for the next read. A frame longer than
-/// MAX_FRAME_LEN means the stream is corrupt or not zmx: there is no way
-/// to find the next header, so decoding stops with an error (after the
-/// frames before it) and the stream must close.
+/// A frame longer than MAX_FRAME_LEN means the stream is corrupt or not zmx:
+/// no next header is findable, so decoding errors and the stream must close.
 pub fn decode_frames(buf: &mut Vec<u8>) -> (Vec<Frame>, Option<io::Error>) {
     let mut out = Vec::new();
     let mut at = 0;
@@ -48,7 +45,6 @@ pub fn decode_frames(buf: &mut Vec<u8>) -> (Vec<Frame>, Option<io::Error>) {
         });
         at = end;
     }
-    // One move for all decoded frames instead of one per frame.
     buf.drain(..at);
     (out, None)
 }
@@ -58,9 +54,7 @@ pub struct IpcTailStream {
     buf: Vec<u8>,
     pending: VecDeque<Vec<u8>>,
     closed: bool,
-    /// Read buffer, allocated once (not zeroed on every poll).
     scratch: Box<[u8]>,
-    /// A decode error, reported once the output before it is consumed.
     error: Option<io::Error>,
 }
 
@@ -138,13 +132,10 @@ impl AsyncRead for IpcTailStream {
     }
 }
 
-/// How long a zmx that accepted but does not answer holds a status tail
-/// before den gives up on it: this runs under the tracker's update lock.
 const SUBSCRIBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Subscribes to the status frames of `session`, with a deadline: a zmx that
-/// accepts the connection and then says nothing must not hold status updates
-/// for every other session.
+/// Subscribes with a deadline: a zmx that accepts the connection and then says
+/// nothing must not hold status updates for every other session.
 pub async fn subscribe_tail(session: &str) -> Option<IpcTailStream> {
     let path = den_protocol::zmx::session_socket(session)?;
     let subscribe = async {
@@ -315,7 +306,6 @@ mod tests {
             let mut header = [0u8; 8];
             conn.read_exact(&mut header).await.unwrap();
             conn.write_all(&fixture).await.unwrap();
-            // Hold the connection open (no EOF) until the client gives up.
             let mut rest = Vec::new();
             let _ = conn.read_to_end(&mut rest).await;
         });

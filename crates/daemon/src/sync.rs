@@ -1,13 +1,8 @@
-//! Lock helpers.
-
 use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-/// Locking that survives a poisoned mutex.
-///
-/// A panic in one request task must not make every later request panic on
-/// the same lock: the guarded data here (caches, maps, counters) stays usable
-/// after a task died, so the poison flag is ignored.
+/// Poison is ignored on purpose: a panicked task must not take down every
+/// later request; the guarded data (caches, maps, counters) stays usable.
 pub trait LockExt<T> {
     fn lock_or_recover(&self) -> MutexGuard<'_, T>;
 }
@@ -18,9 +13,6 @@ impl<T> LockExt<T> for Mutex<T> {
     }
 }
 
-/// A marker in a busy set, held while the work it marks is in flight. A
-/// request future that is dropped (the client hung up) unmarks on the way
-/// out, so the next request does not see work that never happened.
 pub struct Marked<'a> {
     set: &'a Mutex<HashSet<String>>,
     key: String,
@@ -32,7 +24,6 @@ impl Drop for Marked<'_> {
     }
 }
 
-/// Marks `key` busy, or `None` when it already is.
 pub fn mark<'a>(set: &'a Mutex<HashSet<String>>, key: &str) -> Option<Marked<'a>> {
     let mut busy = set.lock_or_recover();
     busy.insert(key.to_string()).then(|| Marked {

@@ -1,5 +1,3 @@
-//! `den focus`: show a session that is already open somewhere.
-
 use super::super::*;
 use super::{Ownership, Route};
 use den_protocol::reply::SessionFocus;

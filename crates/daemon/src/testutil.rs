@@ -1,5 +1,3 @@
-//! Test helpers: per-test scratch directories and deterministic waits.
-
 use crate::actor::RegistryActor;
 use crate::bus::EventBus;
 use crate::config::Config;
@@ -23,9 +21,6 @@ use tokio::sync::{RwLock, watch};
 
 const ROOT_PREFIX: &str = "den-test-";
 
-/// Per-process scratch root. Roots left behind by earlier test processes
-/// that are no longer alive are removed on first use, so test runs do not
-/// accumulate directories in the system temp dir.
 fn root() -> &'static Path {
     static ROOT: OnceLock<PathBuf> = OnceLock::new();
     ROOT.get_or_init(|| {
@@ -56,7 +51,6 @@ fn sweep_stale_roots(tmp: &Path) {
     }
 }
 
-/// A fresh, empty directory that no other test shares.
 pub(crate) fn unique_dir(tag: &str) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -66,8 +60,6 @@ pub(crate) fn unique_dir(tag: &str) -> PathBuf {
     dir
 }
 
-/// One process in a fake `/proc` tree: a `cmdline`, an `environ` and the
-/// `stat` fields the recovery reads back.
 pub(crate) fn proc_tree_entry(root: &Path, pid: u32, ppid: u32, argv: &[&str], env: &[&str]) {
     let dir = root.join(pid.to_string());
     std::fs::create_dir_all(&dir).expect("create fake process dir");
@@ -86,8 +78,6 @@ pub(crate) fn proc_tree_entry(root: &Path, pid: u32, ppid: u32, argv: &[&str], e
     .expect("write stat");
 }
 
-/// Polls `check` until it holds, failing the test after a generous timeout.
-/// Replaces fixed sleeps, which are both slow and flaky under load.
 pub(crate) async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !check() {
@@ -99,7 +89,6 @@ pub(crate) async fn eventually(what: &str, mut check: impl FnMut() -> bool) {
     }
 }
 
-/// Connects to a unix socket, retrying until the listener is up.
 pub(crate) async fn connect(path: &Path) -> tokio::net::UnixStream {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
@@ -117,7 +106,6 @@ pub(crate) async fn connect(path: &Path) -> tokio::net::UnixStream {
     }
 }
 
-/// A status-tail spawner whose streams stay open without ever sending data.
 pub struct SilentSpawner;
 
 struct Silent;
@@ -160,7 +148,6 @@ pub(crate) fn ok_output(stdout: &str) -> std::process::Output {
     }
 }
 
-/// What ssh itself exits with when it cannot reach the host.
 pub(crate) fn unreachable_output() -> std::process::Output {
     std::process::Output {
         status: std::process::ExitStatus::from_raw(255 << 8),
@@ -229,13 +216,9 @@ pub(crate) struct FakeSessions {
     pub(crate) kills: Mutex<Vec<String>>,
     pub(crate) screen: Mutex<std::collections::HashMap<String, String>>,
     pub(crate) env_var_errors: Mutex<Vec<String>>,
-    /// After this many listings every client has detached (a client screen
-    /// whose tabs are closing).
     pub(crate) detach_after: Mutex<Option<usize>>,
     pub(crate) lists: Mutex<usize>,
-    /// The next kill fails, as zmx does for a session that already ended.
     pub(crate) fail_kill_once: Mutex<bool>,
-    /// The session ended on its own, so listings come back empty.
     pub(crate) gone_after_kill: Mutex<bool>,
 }
 
@@ -502,8 +485,6 @@ pub(crate) async fn remote_journaled_daemon_in(
     (daemon, journal.expect("the journal was passed in"))
 }
 
-/// The same daemon with local sessions already in its table, for the paths
-/// that end a workspace on both sides.
 pub(crate) async fn remote_daemon_with_sessions(
     responses: Vec<(&'static str, std::process::Output)>,
     table: Vec<ZmxSession>,
@@ -579,7 +560,6 @@ async fn remote_daemon_inner(
     (Arc::new(daemon), journal)
 }
 
-/// A notifier that keeps what it was asked to show.
 #[derive(Default)]
 pub(crate) struct RecordingNotifier {
     pub(crate) shown: Mutex<Vec<String>>,
@@ -593,14 +573,11 @@ impl crate::notify::Notifier for RecordingNotifier {
 
 pub(crate) const TEST_FP: &str = "SHA256:testkey";
 
-/// What `host-add` records on a host, as the shape test hands it back.
 pub(crate) const HOST_MANIFEST_SHAPE: &str = "file\t~/.local/bin/den\t0\n\
 file\t~/.local/bin/dend\t0\n\
 file\t~/.config/systemd/user/den.service\t0\n\
 linger\tuser\t0\n";
 
-/// Canned ssh -G / ssh-keyscan / ssh-keygen answers for host-add.
-/// `known_hosts`: None = ssh already knows the host (nothing is pinned).
 pub(crate) fn host_key_responses(
     known_hosts: Option<&Path>,
 ) -> Vec<(&'static str, std::process::Output)> {
@@ -691,7 +668,6 @@ pub(crate) fn two_autostart_tabs() -> Config {
     config
 }
 
-/// A tab session with `clients` open, labeled like zmx labels it.
 pub(crate) fn tab_with_clients(
     name: &str,
     project: &str,
@@ -869,8 +845,6 @@ pub(crate) fn starts_in(argv: &[String], dir: &Path) -> bool {
         .any(|a| *a == dir || a.ends_with(&format!("={dir}")))
 }
 
-/// A backend whose listing never answers: the request behind it must not
-/// wait, and the daemon must stay usable.
 pub(crate) struct HungListSessions;
 
 #[async_trait]
@@ -910,7 +884,6 @@ impl Sessions for HungListSessions {
     }
 }
 
-/// A route whose screen takes the request and never answers it.
 pub(crate) async fn silent_route(name: &str) -> String {
     let dir = crate::testutil::unique_dir(name);
     std::fs::create_dir_all(&dir).unwrap();
@@ -947,8 +920,6 @@ pub(crate) fn ping_json(compositor: bool) -> String {
     )
 }
 
-/// What a den that announces its capabilities answers; `caps` are the raw
-/// bits, so a case can leave one out and see what den does about it.
 pub(crate) fn ping_json_caps(compositor: bool, caps: den_protocol::Capabilities) -> String {
     format!(
         "{{\"protocol_version\":{PROTOCOL_VERSION},\"protocol_min\":{},\"version\":\"x\",\"compositor\":{compositor},\"runtime_dir\":\"/run/user/1000\",\"capabilities\":{},\"arch\":\"{}\"}}",
@@ -976,8 +947,6 @@ pub(crate) fn icon_config() -> Config {
     config
 }
 
-/// A process whose argv tail is `den remote-attach <host> <session>`, the
-/// shape a tab wrapper has, that keeps running until it is dropped.
 pub(crate) struct FakeWrapper(std::process::Child);
 
 impl FakeWrapper {
@@ -1002,7 +971,6 @@ impl Drop for FakeWrapper {
     }
 }
 
-/// A route socket that answers every request with `reply` and records them.
 pub(crate) async fn fake_route_saying(
     name: &str,
     reply: &'static str,
@@ -1033,7 +1001,6 @@ pub(crate) async fn fake_route_saying(
     (path.display().to_string(), seen)
 }
 
-/// A route socket that answers every request with `ok` and records them.
 pub(crate) async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) {
     fake_route_saying(name, "{\"ok\":{}}").await
 }
@@ -1059,8 +1026,6 @@ pub(crate) async fn routed_tab_request(
     .await
 }
 
-/// A process whose command line is `<sh> <dir>/zmx attach <session> ...`:
-/// what the host sees of a client screen's attach.
 pub(crate) fn fake_zmx_attach(session: &str) -> std::process::Child {
     let dir = crate::testutil::unique_dir("fake-zmx");
     std::fs::create_dir_all(&dir).unwrap();
@@ -1085,8 +1050,6 @@ pub(crate) fn fake_zmx_attach(session: &str) -> std::process::Child {
     panic!("the fake zmx attach never showed its command line");
 }
 
-/// Waits for `child` to exit, killing it and failing if it does not: a
-/// regression must fail the test, not hang it.
 pub(crate) fn exit_within(child: &mut std::process::Child, secs: u64) -> std::process::ExitStatus {
     for _ in 0..secs * 20 {
         if let Some(status) = child.try_wait().unwrap() {
@@ -1099,8 +1062,6 @@ pub(crate) fn exit_within(child: &mut std::process::Child, secs: u64) -> std::pr
     panic!("the process was not ended");
 }
 
-/// A client screen's tab: the `zmx attach` its ssh turned into, with the
-/// reverse-forwarded route in the command that started it.
 pub(crate) fn fake_client_tab(session: &str, client: &str, route: &str) -> std::process::Child {
     let dir = crate::testutil::unique_dir("fake-client");
     let script = dir.join("zmx");
@@ -1174,8 +1135,6 @@ pub(crate) const PING_ARCH_MARK: &str = "ARCH";
 
 pub(crate) const DEN_NOTE_MARK: &str = "DEN_NOTE";
 
-/// The bits depend on whether zmx is installed where the tests run, so the
-/// golden carries the marker and a unit test pins the bits themselves.
 pub(crate) const PING_CAPS_MARK: &str = "CAPS";
 
 fn capabilities_bits() -> u32 {
@@ -1196,8 +1155,6 @@ pub(crate) fn mask_value(text: &mut String, key: &str, mark: &str) {
 
 pub(crate) const SESSION_HASH_MARK: &str = "HASH";
 
-/// A workspace name is `<8 hex>-<slug>` and the hash takes `$HOME` and the
-/// machine key in, so the golden can only carry the marker.
 pub(crate) fn mask_session_hash(text: &mut String, key: &str, suffix: &str) {
     let needle = format!("\"{key}\": \"");
     let Some(start) = text.find(&needle).map(|i| i + needle.len()) else {

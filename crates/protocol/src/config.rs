@@ -1,11 +1,7 @@
-//! den.toml: parsing and validation, shared by dend and `den config check`.
-
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// A program and its arguments, written in den.toml either as one string
-/// (split on whitespace, no quoting) or as an array (exact, spaces allowed).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged, expecting = "a string or an array of strings")]
 pub enum CommandLine {
@@ -14,7 +10,6 @@ pub enum CommandLine {
 }
 
 impl CommandLine {
-    /// The program followed by its arguments.
     pub fn argv(&self) -> Vec<String> {
         match self {
             CommandLine::Line(line) => line.split_whitespace().map(str::to_string).collect(),
@@ -53,14 +48,10 @@ pub struct Config {
     pub workspace: WorkspaceConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
-    /// Per-host policy, keyed by `user@host` or `host`.
     #[serde(default)]
     pub host: BTreeMap<String, HostConfig>,
 }
 
-/// How a workspace on a remote host is reached. `auto` follows registration:
-/// a registered host opens over ssh (its own zmx), an unregistered one can
-/// only be mounted, because nothing may be written there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HostMode {
@@ -93,7 +84,6 @@ impl std::str::FromStr for HostMode {
     }
 }
 
-/// What a mount mirrors: the host user's home (default) or the whole host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MountRoot {
@@ -120,16 +110,10 @@ pub struct HostConfig {
     pub root: MountRoot,
 }
 
-/// Looks of remote tabs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RemoteConfig {
-    /// Background color per host (`"user@host"` or just `"host"`), as
-    /// `#rgb` or `#rrggbb`. Set with OSC 11 while the tab is attached.
     pub colors: std::collections::BTreeMap<String, String>,
-    /// Carry copied images between this machine and the host a tab views,
-    /// so a screenshot copied on one side pastes on the other. Needs
-    /// wl-clipboard on both.
     pub clipboard: bool,
 }
 
@@ -143,8 +127,6 @@ impl Default for RemoteConfig {
 }
 
 impl Config {
-    /// The per-host policy for `host`, looking at the exact key first and
-    /// then at the part after the `@`.
     pub fn host_config(&self, host: &str) -> HostConfig {
         let bare = host.rsplit_once('@').map_or(host, |(_, h)| h);
         self.host
@@ -156,8 +138,6 @@ impl Config {
 }
 
 impl RemoteConfig {
-    /// The color for `host` (as registered, `user@host`): an exact entry
-    /// first, then the part after the `@`.
     pub fn color_for(&self, host: &str) -> Option<&str> {
         let bare = host.rsplit_once('@').map_or(host, |(_, h)| h);
         self.colors
@@ -250,10 +230,6 @@ pub struct AutostartTab {
 }
 
 impl AutostartTab {
-    /// The command line for workspace `dir`. The template is split into words
-    /// first (a string is split on whitespace, an array is taken as is) and
-    /// placeholders are filled in per word, so a directory with spaces stays
-    /// one argument.
     pub fn argv_for(&self, dir: &Path, hash: &str, runtime_dir: &Path) -> Vec<String> {
         let runtime = runtime_dir.display().to_string();
         let dir = dir.display().to_string();
@@ -391,7 +367,6 @@ mod tests {
         assert_eq!(config.host_config("panda@server").mode, HostMode::Mount);
         assert_eq!(config.host_config("panda@server").root, MountRoot::Fs);
         assert_eq!(config.host_config("nas").mode, HostMode::Ssh);
-        // A user name in the address still finds the bare entry.
         assert_eq!(config.host_config("root@nas").mode, HostMode::Ssh);
         assert_eq!(config.host_config("unknown").mode, HostMode::Auto);
     }

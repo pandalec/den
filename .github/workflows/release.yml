@@ -46,7 +46,6 @@ jobs:
           cp "target/${{ matrix.target }}/release/den" "dist/${dir}/"
           cp "target/${{ matrix.target }}/release/dend" "dist/${dir}/"
           cp README.md LICENSE "dist/${dir}/"
-          # the -bin AUR package installs these too
           "target/${{ matrix.target }}/release/den" completions bash > "dist/${dir}/den.bash"
           "target/${{ matrix.target }}/release/den" completions fish > "dist/${dir}/den.fish"
           cp packaging/den.service docs/howto.md docs/protocol.md "dist/${dir}/"
@@ -73,9 +72,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           TAG="${GITHUB_REF_NAME}"
-          # Immutable releases cannot gain assets or be edited after
-          # publishing, so the release is created as a draft, the
-          # assets land in the draft, and only then is it published.
+          # Immutable releases cannot gain assets after publishing; create the
+          # release as a draft, upload the assets, then publish.
           release_id="$(gh api --method POST /repos/{owner}/{repo}/releases \
             -f tag_name="$TAG" -f name="$TAG" \
             -F draft=true -F generate_release_notes=true \

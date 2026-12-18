@@ -4,10 +4,6 @@ use super::remote_driven::{
 use super::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
-/// Everything den knows about the screens on both ends of a route: which
-/// session is drawn where, who views it, which workspaces this dend opened,
-/// and the sockets the two sides talk over.
-///
 /// Lock order: `tab_viewers` before `session_routes`, never the other way round.
 pub struct RouteBook {
     session_routes: tokio::sync::Mutex<HashMap<String, String>>,
@@ -95,9 +91,6 @@ impl RouteBook {
         }
     }
 
-    /// Puts back the routes of the tabs that are still attached, so a client
-    /// keeps its clipboard and its routed opens across a restart of this
-    /// dend.
     pub async fn restore_routes(&self, kept: &[(String, String)]) {
         let mut routes = self.session_routes.lock().await;
         for (session, route) in kept {
@@ -112,8 +105,6 @@ impl RouteBook {
         }
     }
 
-    /// Appends `route_dropped` for routes recovery found dead, even when
-    /// this boot's memory never held them: they came out of the journal.
     pub async fn journal_dropped_routes(&self, dropped: &[(String, String)]) {
         for (session, route) in dropped {
             self.shadow(
@@ -123,7 +114,6 @@ impl RouteBook {
         }
     }
 
-    /// The routes of the sessions of `project`, once each.
     pub async fn routes_of(&self, project: &str) -> Vec<String> {
         let mut routes: Vec<String> = self
             .session_routes
@@ -193,8 +183,6 @@ impl RouteBook {
         }
     }
 
-    /// Takes the route and the viewer of an ending session out of the book; the
-    /// cascade appends their journal entries itself, so this shadows nothing.
     pub async fn take_end_state(&self, session: &str) -> (Option<String>, Option<ClientAttach>) {
         let mut viewers = self.tab_viewers.lock().await;
         let mut routes = self.session_routes.lock().await;
@@ -203,7 +191,6 @@ impl RouteBook {
         (route, viewer)
     }
 
-    /// Forgets viewers whose attach is gone, and their routes.
     pub async fn forget_gone(&self, gone: &[(String, String)]) {
         let mut dropped: Vec<(String, String)> = Vec::new();
         {
@@ -225,9 +212,6 @@ impl RouteBook {
         }
     }
 
-    /// Recovers the viewers and routes of the screens a restart of this
-    /// dend forgot: their tabs are still attached and their wrappers never
-    /// ask again.
     pub async fn adopt_viewers(&self, found: Vec<(String, ClientAttach)>) {
         let mut bound: Vec<(String, String)> = Vec::new();
         {
@@ -240,8 +224,6 @@ impl RouteBook {
                 if viewers.contains_key(&session) {
                     continue;
                 }
-                // A forward the client's ssh kept alive answers; one it took down
-                // left nothing behind.
                 if !viewer.route.is_empty() && Path::new(&viewer.route).exists() {
                     routes.insert(session.clone(), viewer.route.clone());
                     bound.push((session.clone(), viewer.route.clone()));
@@ -269,8 +251,6 @@ impl RouteBook {
         }
     }
 
-    /// The workspace is claimed on this machine: a tab of it that attaches
-    /// from a client screen is refused.
     pub async fn mark_claimed(&self, project: &str) {
         let inserted = self.claimed.lock_or_recover().insert(project.to_string());
         if inserted {
@@ -282,7 +262,6 @@ impl RouteBook {
         self.claimed.lock_or_recover().contains(project)
     }
 
-    /// Lifts the claim mark; `false` when there was none.
     pub async fn lift_claim(&self, project: &str) -> bool {
         let lifted = self.claimed.lock_or_recover().remove(project);
         if lifted {
@@ -372,7 +351,6 @@ impl RouteBook {
             .retain(|(h, _), tab| !(h == host && tab.project == project));
     }
 
-    /// Takes the pid of every tab of `project`, and forgets them.
     pub fn take_project_tabs(&self, host: &str, project: &str) -> Vec<(String, u32)> {
         let mut tabs = self.host_tab_screens.lock_or_recover();
         let mine: Vec<(String, u32)> = tabs
@@ -436,8 +414,6 @@ impl RouteBook {
         self.client_bind.lock().await
     }
 
-    /// At most `CLIENT_BUDGET` tabs or screens per host per minute: a
-    /// compromised host cannot flood this screen.
     pub fn charge_host_screen_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
         let mut budgets = self.client_budget.lock_or_recover();
         let spent = budgets.entry(host.to_string()).or_default();
@@ -467,8 +443,6 @@ pub fn folds_route_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
-/// A snapshot line carries the whole set in `routes`; one without that
-/// field (a slice-2 snapshot) leaves the set alone.
 pub fn replay_routes(entries: &[serde_json::Value]) -> HashMap<String, String> {
     let mut routes: HashMap<String, String> = HashMap::new();
     for entry in entries {
@@ -577,9 +551,8 @@ pub fn folds_pending_entry(entry: &serde_json::Value) -> bool {
     )
 }
 
-/// Recorded but not taken, and not past `expires_at` at `now` (wall-clock
-/// ms): expiry is a journal-time query, so a restart keeps the rest of the
-/// TTL instead of losing the attach.
+/// Not past `expires_at` at `now` (wall-clock ms, not an Instant): expiry is a
+/// journal-time query, so a restart keeps the rest of the TTL.
 pub fn replay_pending(entries: &[serde_json::Value], now: u64) -> HashMap<String, NextAttach> {
     let mut pending = HashMap::new();
     for entry in entries {

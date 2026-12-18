@@ -7,9 +7,8 @@ pub struct Hosts {
 }
 
 impl Hosts {
-    /// Reads the host registry. A missing file is an empty registry; an
-    /// unreadable or unparsable one is an error, never silently empty: the
-    /// next save would otherwise overwrite every host the user had.
+    /// A missing file is an empty registry, but an unreadable or unparsable one
+    /// is an error: read as empty, the next save would overwrite every host.
     pub fn load(path: &Path) -> std::io::Result<Self> {
         match Self::read(path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
@@ -17,7 +16,6 @@ impl Hosts {
         }
     }
 
-    /// Like [`Hosts::load`], but a missing file is `NotFound`.
     pub fn read(path: &Path) -> std::io::Result<Self> {
         let raw = std::fs::read_to_string(path)?;
         let hosts: Self = toml::from_str(&raw)

@@ -75,8 +75,6 @@ async fn daemon_status_reports_backend_and_counts() {
 
 #[tokio::test]
 async fn the_daemon_status_reply_keeps_its_shape() {
-    // Moving the state this reply is assembled from must not change a byte of
-    // it: it already exposes nearly all of it.
     let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
     {
         let mut health = daemon.host_state.health.lock().unwrap();

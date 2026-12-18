@@ -1,5 +1,3 @@
-"""EVT and CFG: the event stream and the configuration."""
-
 from __future__ import annotations
 
 import json

@@ -62,9 +62,6 @@ mod tests;
 
 const FOCUS_VERIFY_TIMEOUT: Duration = Duration::from_millis(2000);
 
-/// The refusal of every action that would have to draw on this machine: a
-/// daemon on backend `none` has no screen, and a route that leads nowhere is
-/// the same case seen from the other side.
 fn no_screen() -> ApiError {
     ApiError::new(
         ErrorCode::UnreachableHost,
@@ -72,9 +69,6 @@ fn no_screen() -> ApiError {
     )
 }
 
-/// How long a mutating request waits for the journal to record its intent.
-/// Tests use zero: their session fake never gains the session, so waiting
-/// would only slow them down.
 fn settle_timeout() -> Duration {
     if cfg!(test) {
         Duration::ZERO
@@ -124,7 +118,6 @@ impl Tables {
         out
     }
 
-    /// Every session with its host (`None` = local), by reference.
     pub fn iter(&self) -> impl Iterator<Item = (Option<&str>, &ZmxSession)> {
         self.local.iter().map(|s| (None, s)).chain(
             self.hosts
@@ -142,11 +135,9 @@ pub struct Daemon<S: Sessions> {
     screen: Arc<dyn Screen>,
     sessions: Arc<S>,
     registry: RegistryActor,
-    /// Swapped whole on `config-reload`; readers keep the snapshot they took.
     config: std::sync::RwLock<Arc<Config>>,
     config_path: PathBuf,
     started: std::time::Instant,
-    /// The sessions den knows: local, and one listing per host.
     table: session_table::SessionTable,
     reconciler: tokio::sync::Mutex<reconcile::Reconciler>,
     /// Serializes every session end (poll reconciler and `den kill`) so
@@ -157,25 +148,15 @@ pub struct Daemon<S: Sessions> {
     pub bus: EventBus,
     pub host_state: HostRegistry,
     pub status: StatusTracker,
-    /// This machine's clipboard and the tabs' forwards (see `clipboard`).
     pub clipboard: clipboard::ClipboardBridge,
-    /// Mounts kept alive for `den mount` without a session.
     mount_leases: mount_leases::MountLeases,
-    /// The terminal's tab slot, and the names whose tab is being created.
     tab_launcher: tab_launcher::TabLauncher,
-    /// Automatic restores: one worker, one restore per workspace.
     restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
     restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
-    /// Workspace addresses with a member restore in flight.
     restoring: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// The screens at both ends of every route (see `route_book`).
     session_routes: route_book::RouteBook,
-    /// Tells every long-lived task, and the accept loops, to stop.
     pub shutdown: shutdown::Shutdown,
-    /// Shows the notifications a host relays here (this screen's own).
     notifier: Arc<dyn crate::notify::Notifier>,
-    /// The directory of the socket this dend serves; client sockets live
-    /// beside it. Empty until `serve` has bound it.
     socket_dir: std::sync::OnceLock<PathBuf>,
     client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
     client_rx:
@@ -183,7 +164,6 @@ pub struct Daemon<S: Sessions> {
     journal: Option<crate::journal::Journal>,
 }
 
-/// Upper bound of automatic restores queued by one table update.
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
 
 #[derive(Default)]
@@ -207,7 +187,6 @@ struct ProjectSpawn<'a> {
 }
 
 impl<S: Sessions + 'static> Daemon<S> {
-    /// Whether this machine has a screen to draw on.
     pub(super) fn can_draw(&self) -> bool {
         self.screen.backend() != "none"
     }
@@ -276,7 +255,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Starts the background restore worker (once; later calls are no-ops).
     pub fn start_background(self: &Arc<Self>) {
         if let Some(mut clients) = self.client_rx.lock_or_recover().take() {
             let daemon = Arc::clone(self);
@@ -333,7 +311,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.journal_append("tab_spawned", serde_json::json!({ "session": address }));
     }
 
-    /// Where `config-reload` reads from (default: Config::path()).
     #[cfg(test)]
     pub fn with_config_path(mut self, path: PathBuf) -> Self {
         self.config_path = path;
@@ -344,8 +321,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         Arc::clone(&self.config.read().expect("config lock"))
     }
 
-    /// Re-reads the config file and swaps it in. Running sessions keep what
-    /// they were started with; settings read at startup only are named.
     fn reload_config(&self) -> Result<Vec<String>, ApiError> {
         let fresh = Config::load(&self.config_path).map_err(|e| {
             ApiError::new(
@@ -376,8 +351,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self
     }
 
-    /// Test handle for the crash window between the cascade batch and the
-    /// compositor close: the batch lands, the close does not.
     #[cfg(test)]
     pub fn set_crash_before_close(&self, crashed: bool) {
         self.crash_before_close
@@ -402,9 +375,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self
     }
 
-    /// A crash mid-restore leaves a `restore_started` without its finish.
-    /// Nothing is in flight after a restart (the queue never survived one),
-    /// so each dangling mark is cleared, not resumed.
+    /// A crash mid-restore leaves a `restore_started` without its finish; after a
+    /// restart nothing is in flight, so each dangling mark is cleared, not resumed.
     fn clear_dangling_restores(&self, journal: &crate::journal::Journal) {
         let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
             return;
@@ -423,7 +395,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Flushes the journal before the process goes.
     pub async fn flush_state(&self) {
         self.status.update_table(Vec::new()).await;
         if let Err(e) = self.registry.flush().await {
@@ -432,10 +403,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     /// Blocks until the journal durably records `wanted`, so a command that
-    /// reports success has left that state visible to the next command. The
-    /// poll loop alone would leave up to its interval in between. Tests use
-    /// a zero timeout: their session fake never gains the session, so waiting
-    /// would only slow them down.
+    /// reports success has left that state visible to the next command.
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
         let deadline = std::time::Instant::now() + settle_timeout();
         let mut wait = Duration::from_millis(25);
@@ -477,9 +445,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    /// Re-lists local zmx sessions and swaps the table in. The poll loop and
-    /// the bounded ground-truth waits go through here; request paths read the
-    /// journal and the current tables instead.
     pub async fn refresh_local(&self) -> Result<(), crate::sessions::SessionError> {
         let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
@@ -487,18 +452,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    /// Swaps in a local table listed just now.
     #[cfg(test)]
     pub async fn set_table(&self, table: Vec<ZmxSession>) {
         self.set_listed_table(table, std::time::Instant::now())
             .await;
     }
 
-    /// Swaps in a local table whose `zmx list` started at `listed_at`. den's
-    /// status tails are zmx clients too; each is taken out of the client
-    /// count when the listing could have seen it, so `clients` counts real
-    /// viewers. Subtracting a tail that connected after the listing started
-    /// would make an attached session look detached (and get a second tab).
+    /// den's status tails are zmx clients too; subtracting a tail that connected
+    /// after the listing started would make an attached session look detached.
     async fn set_listed_table(&self, mut table: Vec<ZmxSession>, listed_at: std::time::Instant) {
         for session in &mut table {
             if self.status.counted_in_listing(&session.name, listed_at) {
@@ -521,7 +482,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// A successful poll of `host`.
     pub async fn host_poll_ok(
         &self,
         host: &str,
@@ -538,9 +498,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.set_host_table_at(host, sessions, listed_at).await;
     }
 
-    /// A failed poll of `host`. The last known table stays: a network
-    /// blip must not make the host's sessions vanish (and reappear as
-    /// "new" a poll later); `daemon status` reports the host unreachable.
+    /// A failed poll of `host`: the last known table stays - a network blip must
+    /// not make the host's sessions vanish (and reappear as "new" a poll later).
     pub fn host_poll_failed(&self, host: &str, error: &str) {
         if self.host_state.poll_failed(host, error) {
             tracing::warn!("host {host} poll failed: {error}; keeping its last session list");

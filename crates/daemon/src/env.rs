@@ -1,7 +1,5 @@
 use den_protocol::SessionKind;
 
-/// This machine's name, read once: it is needed on the request path (naming
-/// the screen in a host's listings) and `/proc` there costs a runtime thread.
 pub fn hostname() -> &'static str {
     static HOSTNAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HOSTNAME.get_or_init(|| {
@@ -12,9 +10,8 @@ pub fn hostname() -> &'static str {
     })
 }
 
-/// zmx only records the variables named here, and only for sessions started
-/// from a process that carries this list: the terminal den spawns has to set
-/// it, or the tab den just opened has no screen id to add further tabs to.
+/// zmx records only these variables, and only when the spawning process
+/// carries this list; without it a new tab has no screen id to join.
 const TRACKED: [&str; 4] = [
     "GHOSTTY_SURFACE_ID",
     "WAYLAND_DISPLAY",
@@ -51,8 +48,6 @@ pub fn env_for(session: &str, workspace: Option<&str>, kind: SessionKind) -> Vec
     vars
 }
 
-/// `KEY=value` arguments for `env(1)`, so the variables reach the process
-/// started inside the terminal and not only the launcher.
 pub fn env_args(vars: &[(String, String)]) -> Vec<String> {
     vars.iter().map(|(k, v)| format!("{k}={v}")).collect()
 }

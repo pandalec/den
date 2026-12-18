@@ -20,14 +20,9 @@ pub struct ScreenInfo {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScreenEvent {
-    /// A screen opened or changed (niri reports title changes this way).
     Opened(ScreenInfo),
     Closed(ScreenId),
-    FocusChanged {
-        id: Option<ScreenId>,
-    },
-    /// The full screen list, as the compositor sends it when an event
-    /// stream (re)connects: reconcile against it.
+    FocusChanged { id: Option<ScreenId> },
     Snapshot(Vec<ScreenInfo>),
 }
 
@@ -78,8 +73,6 @@ pub struct Registry {
 }
 
 impl Registry {
-    /// Reads the legacy registry.json state for the one-time import.
-    /// `NotFound` means there is nothing to import.
     pub fn load(path: &Path) -> std::io::Result<Self> {
         let raw = std::fs::read_to_string(path)?;
         serde_json::from_str(&raw)
@@ -101,8 +94,6 @@ impl Registry {
         )
     }
 
-    /// Builds the in-memory state from replayed journal entries. Pending
-    /// launches, expiry and focus are runtime state, never restored.
     pub fn replay(entries: &[Value]) -> Self {
         let mut registry = Registry::default();
         for entry in entries {
@@ -174,8 +165,6 @@ impl Registry {
         registry
     }
 
-    /// The entries a snapshot line carries: the full binding state, sorted
-    /// by session so compaction output is deterministic.
     pub fn snapshot_entries(&self) -> Vec<Value> {
         let mut entries: Vec<&Entry> = self.entries.values().collect();
         entries.sort_by(|a, b| a.session.cmp(&b.session));
@@ -204,11 +193,8 @@ impl Registry {
         self.focused
     }
 
-    /// Records a launch: the screen carrying `token` in its title belongs to
-    /// `session`. `now` is wall-clock unix milliseconds; the launch stays
-    /// pending for [`GRACE_SCREEN_MS`]. A relaunch supersedes earlier tokens
-    /// of the same session, so a late screen from an abandoned launch can
-    /// never claim the session.
+    /// A relaunch supersedes earlier tokens of the same session, so a late screen
+    /// from an abandoned launch can never claim the session.
     pub fn register_launch(&mut self, session: &str, token: Token, now: u64) {
         self.pending.retain(|_, p| p.session != session);
         self.expired.retain(|_, p| p.session != session);

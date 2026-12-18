@@ -15,9 +15,8 @@ pub fn slug(s: &str) -> String {
         .collect()
 }
 
-/// A zmx label value may only carry `[A-Za-z0-9-_.]`, and zmx refuses the whole
-/// session otherwise. Everything else, the separator included, is written as
-/// `_xx` (hex), so the value survives a round trip through the label.
+/// zmx refuses a session whose label value carries anything but `[A-Za-z0-9-_.]`,
+/// so everything else is written as `_xx` (hex) to survive the round trip.
 pub fn label_value(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for byte in s.bytes() {
@@ -30,8 +29,6 @@ pub fn label_value(s: &str) -> String {
     out
 }
 
-/// The text behind [`label_value`], or `None` when the value was not written
-/// by it.
 pub fn label_text(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -49,9 +46,8 @@ pub fn label_text(value: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// What tells two machines apart in a workspace name: `/etc/machine-id`, else
-/// the hostname. Read once, so a rename takes a dend restart. The same order
-/// is in `ssh::remote_path_command`, which asks a host for its own key.
+/// `/etc/machine-id`, else the hostname, read once; `ssh::remote_path_command`
+/// must ask a host in this same order or its key would not match the workspace name.
 pub fn machine_key() -> Option<String> {
     static KEY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     KEY.get_or_init(|| {
@@ -69,10 +65,6 @@ fn read_key(path: &str) -> Option<String> {
         .filter(|s| !s.is_empty() && s.len() <= 128)
 }
 
-/// The identity of a workspace directory, the input of its hash: `~/<rest>`
-/// for a directory below `home`, the absolute path for anything else, plus
-/// the machine the directory lives on. Two machines never agree on a name,
-/// so the same path on both cannot be confused.
 pub fn dir_key_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
     let path = if let Some(home) = home.filter(|h| h.is_absolute() && h.parent().is_some())
         && let Ok(rest) = dir.strip_prefix(home)
@@ -91,7 +83,6 @@ pub fn dir_key_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> Str
     }
 }
 
-/// The running user's home directory, from `$HOME`.
 fn local_home() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -114,8 +105,6 @@ pub fn argv_hash(argv: &[String]) -> String {
     hex[..8].to_string()
 }
 
-/// The workspace name of `dir`, with `home` and `machine` belonging to the
-/// machine the directory lives on (the remote's for a remote workspace).
 pub fn project_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
     let base = Path::new(dir)
         .file_name()
@@ -132,7 +121,6 @@ pub fn tool_name(project: &str, tool: &str) -> String {
     format!("{project}:{}", slug(tool))
 }
 
-/// The workspace a session's labels name, new `workspace` key first.
 pub fn label_workspace(labels: &BTreeMap<String, String>) -> Option<&str> {
     labels
         .get("workspace")
@@ -140,7 +128,6 @@ pub fn label_workspace(labels: &BTreeMap<String, String>) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// The tab name a session's labels carry, new `tab` key first.
 pub fn label_tab(labels: &BTreeMap<String, String>) -> Option<&str> {
     labels
         .get("tab")
@@ -148,9 +135,8 @@ pub fn label_tab(labels: &BTreeMap<String, String>) -> Option<&str> {
         .map(String::as_str)
 }
 
-/// Every label with its older spelling beside it, so old and new readers
-/// both see what they look for. The new spelling comes last: zmx keeps the
-/// last value of a repeated key.
+/// Old and new spellings side by side so both readers see what they look for;
+/// the new spelling comes last because zmx keeps the last value of a repeated key.
 pub fn both_label_spellings(labels: &[(String, String)]) -> Vec<(String, String)> {
     let mut out = Vec::with_capacity(labels.len() * 2);
     for (key, value) in labels {
@@ -166,8 +152,6 @@ pub fn both_label_spellings(labels: &[(String, String)]) -> Vec<(String, String)
     out
 }
 
-/// The string form of [`both_label_spellings`], for replies that carry
-/// labels as `key=value` words.
 pub fn both_label_spellings_str(labels: &[String]) -> Vec<String> {
     let mut out = Vec::with_capacity(labels.len() * 2);
     for label in labels {
@@ -230,13 +214,10 @@ pub fn program_of(cmd: &str) -> Option<String> {
     )
 }
 
-/// The human part of a workspace session name (`abcd1234-den` -> `den`).
 pub fn project_display(name: &str) -> &str {
     name.split_once('-').map_or(name, |(_, display)| display)
 }
 
-/// Whether `session` belongs to workspace `project`: the workspace session
-/// itself, a `workspace:tab` session, or one labeled with the workspace.
 pub fn is_member(session: &crate::sessions::ZmxSession, project: &str) -> bool {
     session.name == project
         || session
@@ -286,8 +267,6 @@ pub fn session_info(
         }),
         screen_alive,
         labels: labels.clone(),
-        // A local session that works on a mounted remote directory names the
-        // host it mirrors, so it is addressed like the host's own workspace.
         mode: labels.get("mode").and_then(|m| m.parse().ok()),
         host: host.or_else(|| {
             (labels.get("mode").map(String::as_str) == Some("mount"))

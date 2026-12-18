@@ -12,7 +12,6 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
                 Arc::new(crate::testutil::SilentSpawner),
             ));
     let listed_before_tail = std::time::Instant::now();
-    // The tab's viewer is attached; den's tail joins it now.
     let mut tool = tab_session("abcd1234-den:vibe");
     tool.clients = 1;
     daemon.set_table(vec![tool.clone()]).await;
@@ -22,12 +21,10 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
         1,
         "listing ran before the tail"
     );
-    // A listing started before the tail connected cannot contain it.
     daemon
         .set_listed_table(vec![tool.clone()], listed_before_tail)
         .await;
     assert_eq!(daemon.table.with(|t| t.local[0].clients).await, 1);
-    // A later listing counts viewer + tail = 2; the tail is discounted.
     tool.clients = 2;
     daemon.set_table(vec![tool]).await;
     assert_eq!(daemon.table.with(|t| t.local[0].clients).await, 1);
@@ -178,7 +175,6 @@ async fn a_route_that_never_answers_does_not_hold_the_status_relay() {
     daemon.bind_route(live_session, live_route).await;
     Daemon::spawn_status_relay(daemon.clone());
 
-    // The silent screen is asked first, and the live one must not wait for it.
     for (session, status) in [(hung_session, "working"), (live_session, "blocked")] {
         daemon.bus.publish(|seq| Event::StatusChanged {
             seq,
@@ -245,8 +241,6 @@ async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_relay_survives_a_status_nobody_views() {
-    // A session no client screen shows has no route: there is nothing to
-    // send it to, and a failed send must not end the relay task.
     let tool = "abcd1234-den:vibe";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -261,7 +255,6 @@ async fn the_relay_survives_a_status_nobody_views() {
             status: status.to_string(),
         });
     }
-    // The relay is still alive after events it could not place.
     let (route, seen) = fake_route("route-status-clear").await;
     daemon.bind_route(tool, route).await;
     daemon.bus.publish(|seq| Event::StatusChanged {
@@ -281,7 +274,6 @@ async fn a_relayed_status_is_kept_as_the_remote_address() {
             "testhost",
             den_protocol::ClientRequest::Status {
                 session: "abcd1234-den:vibe".to_string(),
-                // A remote status is written to this terminal too.
                 status: "blocked\u{1b}[31m".to_string(),
             },
         )
@@ -355,13 +347,8 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
     );
 }
 
-// --- the clipboard bridge ---
-
 #[tokio::test]
 async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
-    // The session spoke before the screen attached; the relay loop was not
-    // listening for it. Attaching sends the status the table holds now, or
-    // `den status` here would show nothing until the session speaks again.
     let tool = "abcd1234-den:vibe";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],

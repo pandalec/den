@@ -278,8 +278,6 @@ impl Journal {
     }
 }
 
-/// Compaction, the writer (which refuses a bad journal), then the one-time
-/// registry.json import; the caller replays the journal into the registry.
 pub async fn start_state(state_dir: &Path) -> Result<Journal, StateStartError> {
     let path = state_dir.join(den_protocol::journal::JOURNAL_FILE);
     let compact_path = path.clone();
@@ -294,9 +292,8 @@ pub async fn start_state(state_dir: &Path) -> Result<Journal, StateStartError> {
     Ok(journal)
 }
 
-/// One-time import of the legacy registry.json; the `migrated` marker entry
-/// is the exactly-once guarantee, and the file is moved aside only after the
-/// entries are fsynced, so a failed flush leaves it for the next start.
+/// The `migrated` marker entry is the exactly-once guarantee; the legacy file
+/// is moved aside only after the entries are fsynced, so a failed flush retries.
 pub async fn import_legacy_registry(
     journal: &Journal,
     legacy_path: &Path,
@@ -387,9 +384,8 @@ pub async fn import_legacy_registry(
     Ok(true)
 }
 
-/// Rewrites an overgrown journal as one snapshot line plus the entries the
-/// snapshot does not fold; runs before the writer opens the file, and any
-/// read problem means "leave the file alone" (Journal::start refuses it).
+/// Runs before the writer opens the file; any read problem means "leave the
+/// file alone" (`Journal::start` refuses it), never rewrite what was unread.
 pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     let read = match den_protocol::journal::read_journal(path) {
         Ok(read) => read,
@@ -456,10 +452,6 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
-/// The entry types a snapshot line captures: the registry's own folds plus
-/// the route, session, observation, spawn, claim, pending-attach, restore,
-/// opened-workspace and host-install folds, so compaction drops them once
-/// the snapshot is written.
 fn folds_entry(entry: &serde_json::Value) -> bool {
     crate::registry::Registry::folds_entry(entry)
         || crate::server::folds_route_entry(entry)

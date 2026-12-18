@@ -1,5 +1,3 @@
-//! `den mount`: mount a remote directory here and print where it landed.
-
 use super::super::*;
 use den_protocol::reply::MountReply;
 

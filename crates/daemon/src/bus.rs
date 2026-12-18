@@ -90,7 +90,6 @@ impl EventBus {
         event
     }
 
-    /// Live events only, without replaying the ring.
     pub fn live(&self) -> broadcast::Receiver<Event> {
         self.inner.live.subscribe()
     }

@@ -1,19 +1,4 @@
 #!/usr/bin/env python3
-"""Run the DEN-STD-001 cases that live in `scripts/den_test/cases`.
-
-    scripts/den_test/run.py --local
-    scripts/den_test/run.py --remote panda@den-b
-    scripts/den_test/run.py --remote panda@den-b --restart
-    scripts/den_test/run.py --remote panda@den-b --headless panda@den-c
-    scripts/den_test/run.py --local --only ENV-01,SES-03
-
-A case is a `test_*` function that takes a single `run` argument and records
-what it saw. Its first failure stops that case; the pass goes on with the next
-one. Each case that ran is photographed when it ends (`shots/<CASE>.png`): a
-case without its screen is recorded as a failure, so green means the screen
-proves it.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -91,7 +76,6 @@ TITLES = dict(PLAN)
 
 
 def case_id_of(function_name: str) -> str | None:
-    """test_rmt_08_ssh_picker -> RMT-08."""
     parts = function_name.split("_")
     if len(parts) < 3 or parts[0] != "test":
         return None
@@ -182,7 +166,7 @@ def main() -> int:
             function(run)
         except common.CaseFailed:
             pass
-        except Exception:  # a broken case is a failed case, not a dead pass
+        except Exception:
             run.fail("the case itself raised: " + traceback.format_exc(limit=2).replace("\n", " "))
         finally:
             run.finish()

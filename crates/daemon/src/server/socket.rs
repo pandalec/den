@@ -1,28 +1,17 @@
-//! The unix-socket front end: accepting clients, replies, event streams.
-
 use super::*;
 
-/// The longest request line accepted. An image crosses as base64 inside the
-/// JSON, so a 16 MiB clipboard payload needs a little over 21 MiB.
 const MAX_REQUEST_LINE: usize = 24 << 20;
 
-/// Connections one listener serves at once: an event stream holds its own
-/// for as long as it runs, so this is a bound on tasks, not on churn.
 pub(super) const MAX_CONNECTIONS: usize = 128;
 
-/// Consecutive failed accepts before a listener stops. With the backoff
-/// below this is a minute of trying: a storm of `EMFILE` survives, a
-/// listener that can never accept does not retry forever.
 const MAX_ACCEPT_FAILURES: u32 = 20;
 
-/// How long to wait before the next accept attempt: 50 ms, doubling.
 fn backoff(failures: u32) -> Duration {
     Duration::from_millis(50 << failures.min(6))
 }
 
-/// Reads one request line, refusing to buffer more than
-/// [`MAX_REQUEST_LINE`]: a peer that sends a stream without a newline gets
-/// its connection closed instead of this daemon's memory.
+/// Reads one request line, refusing to buffer more than [`MAX_REQUEST_LINE`]:
+/// a peer that never sends a newline gets its connection closed, not our memory.
 pub(super) async fn next_line<R: tokio::io::AsyncBufRead + Unpin>(lines: &mut R) -> Option<String> {
     next_line_upto(lines, MAX_REQUEST_LINE).await
 }
@@ -106,10 +95,7 @@ pub async fn serve<S: Sessions + 'static>(
         let _ = daemon.socket_dir.set(dir.to_path_buf());
     }
     daemon.start_background();
-    // Before the first request: a tab left open across this restart has a
-    // route that dials these sockets.
     daemon.bind_client_sockets().await;
-    // Listings and routes: which client screens draw this host's sessions.
     daemon.recover_viewers().await;
     daemon.recover_routes().await;
     spawn_screen_open_restore(daemon.clone());
@@ -128,9 +114,8 @@ pub async fn serve<S: Sessions + 'static>(
                 failures = 0;
                 stream
             }
-            // Transient (EMFILE, ECONNABORTED, ...): one failed accept must
-            // not take the daemon down, but a permanent one must not be
-            // retried at a fixed rate forever either.
+            // Transient (EMFILE, ECONNABORTED, ...): one failed accept must not take the
+            // daemon down, but a permanent one must not be retried at a fixed rate forever.
             Err(e) => {
                 failures += 1;
                 if failures > MAX_ACCEPT_FAILURES {
@@ -171,8 +156,6 @@ pub async fn serve<S: Sessions + 'static>(
                         stream_events(daemon.bus.clone(), since, wr).await;
                         return;
                     }
-                    // The connection is the `den attach-session` that becomes
-                    // the `zmx attach`: its pid is how the host can end it.
                     Ok(Request::AttachSession {
                         session,
                         route,
@@ -215,8 +198,7 @@ pub async fn serve<S: Sessions + 'static>(
     Ok(())
 }
 
-/// Restores a workspace's detached tabs whenever its screen opens. A
-/// lagging subscription only skips events; it must never end the task,
+/// A lagging subscription only skips events; it must never end the task,
 /// or auto-restore would stop silently for the rest of the daemon's life.
 pub(super) fn spawn_screen_open_restore<S: Sessions + 'static>(
     daemon: Arc<Daemon<S>>,
@@ -322,8 +304,6 @@ mod tests {
         next_line_upto(&mut lines, cap).await
     }
 
-    /// A permanent accept failure must not be retried at a fixed rate for
-    /// ever: the wait doubles, and a listener gives up after its budget.
     #[test]
     fn the_accept_backoff_doubles_and_caps() {
         assert_eq!(backoff(0), Duration::from_millis(50));
@@ -340,13 +320,10 @@ mod tests {
         );
     }
 
-    /// The cap is what keeps a peer that never sends a newline from growing
-    /// this daemon's memory: it gets its connection closed instead.
     #[tokio::test]
     async fn a_line_over_the_cap_is_refused_not_buffered() {
         let too_long = vec![b'x'; 65];
         assert_eq!(read_all(&too_long, 64).await, None);
-        // The same bytes with a newline inside the cap are a request.
         let mut fits = vec![b'x'; 63];
         fits.push(b'\n');
         assert_eq!(read_all(&fits, 64).await.map(|l| l.len()), Some(63));

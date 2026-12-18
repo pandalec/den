@@ -1,5 +1,3 @@
-"""TOOL: what a tab session is and what it inherits."""
-
 from __future__ import annotations
 
 

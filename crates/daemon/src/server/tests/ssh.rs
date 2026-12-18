@@ -81,9 +81,6 @@ async fn a_peer_ahead_of_us_says_which_protocols_and_what_it_can_still_do() {
 
 #[tokio::test]
 async fn ssh_to_a_registered_host_without_den_stays_a_plain_shell() {
-    // No answer to `ping --json`: the host has no den (or none this machine
-    // can drive), so nothing may run `den` there - that is the raw
-    // `env: ...: No such file or directory` in a screen.
     let daemon = remote_daemon(vec![]).await;
     let reply = ask(
         &daemon,
@@ -192,8 +189,6 @@ async fn ssh_to_a_den_host_offers_its_workspaces_and_nothing_else() {
 
 #[tokio::test]
 async fn ssh_to_a_host_never_polled_still_offers_its_workspaces() {
-    // `den ssh` right after `den host add` beats the poller's first pass; a
-    // table with no entry for the host is "not known yet", not "no workspaces".
     let daemon = remote_daemon(vec![
         ("ping --json", ok_output(&ping_json(true))),
         (
@@ -302,7 +297,6 @@ async fn ssh_to_an_unregistered_host_opens_a_screen_without_a_terminal() {
 
 #[tokio::test]
 async fn ssh_falls_back_to_the_plain_session_without_den_or_workspaces_or_when_asked() {
-    // No den on the host (the probe command fails).
     let daemon = remote_daemon(vec![("ping --json", fail_output("den: not found"))]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
     let req = |plain| Request::Ssh {
@@ -316,7 +310,6 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_workspaces_or_when_a
         !matches!(&reply, Reply::Ok(v) if v.get("mode").is_some()),
         "{reply:?}"
     );
-    // den, but no workspaces to pick from: a shell that keeps its route.
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     let Reply::Ok(value) = ask(&daemon, req(false)).await else {
         panic!("ssh failed");
@@ -324,7 +317,6 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_workspaces_or_when_a
     assert_eq!(value["mode"], "den");
     assert_eq!(value["projects"], serde_json::json!([]));
     assert_eq!(value["shell"], "ssh-testhost");
-    // --plain-style request.
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
     let reply = ask(&daemon, req(true)).await;
@@ -386,8 +378,6 @@ async fn ssh_on_an_unregistered_host_says_how_to_register_it() {
 
 #[tokio::test]
 async fn host_status_reports_the_binary_someone_deleted_by_hand() {
-    // The arch line names this machine, so the arch row never drifts on any
-    // runner and the count below means the deleted binary and nothing else.
     let facts = format!(
         "\
 arch {}
