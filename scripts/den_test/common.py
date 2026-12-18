@@ -36,14 +36,6 @@ def session_name(line: str) -> str:
     return ""
 
 
-def token_screens(machine) -> dict[int, str]:
-    return {
-        window["id"]: (window.get("title") or "")
-        for window in machine.screens()
-        if (window.get("title") or "").startswith("den:")
-    }
-
-
 def close_confirmation(machine) -> bool:
     proc = machine.shell("ghostty +show-config 2>/dev/null | grep -m1 '^confirm-close-surface'")
     return proc.out.strip().endswith("true")
@@ -458,19 +450,12 @@ class Run:
         self.step()
         self._record(SKIP, f"mode: {note}")
 
-    def stray_titles(self) -> str:
-        tokens = token_screens(self.local)
-        if not tokens:
-            return ""
-        listed = ", ".join(f"{ident} {title}" for ident, title in sorted(tokens.items()))
-        return f" [screens that never drew: {listed}]"
-
     def check(self, label: str, condition, detail: str = "", errors_ok: bool = False) -> bool:
         self.step()
         if condition:
             self._record(OK, label, errors_ok=errors_ok)
         else:
-            self._record(FAIL, f"{label}{(': ' + detail) if detail else ''}{self.stray_titles()}")
+            self._record(FAIL, f"{label}{(': ' + detail) if detail else ''}")
         return bool(condition)
 
     def ran_ok(self, label: str, proc: Proc) -> bool:
@@ -478,7 +463,7 @@ class Run:
         if proc.code == 0:
             self.ok(label)
             return True
-        self._record(FAIL, f"{label}: exit {proc.code}: {proc.first()}{self.stray_titles()}")
+        self._record(FAIL, f"{label}: exit {proc.code}: {proc.first()}")
         return False
 
     def expect_code(self, label: str, want: int, proc: Proc) -> bool:
@@ -486,7 +471,7 @@ class Run:
         if proc.code == want:
             self._record(OK, f"{label} (exit {proc.code})", errors_ok=want != 0)
             return True
-        self._record(FAIL, f"{label}: exit {proc.code}, want {want}: {proc.first()}{self.stray_titles()}")
+        self._record(FAIL, f"{label}: exit {proc.code}, want {want}: {proc.first()}")
         return False
 
     def workspace_dir(self, name: str) -> Path:
@@ -754,9 +739,6 @@ class Run:
             "sessions": sessions - self.cfg.baseline_sessions,
             "screens": screens - {str(w) for w in self.cfg.baseline_screens},
             "orphan watchers": {str(pid) for pid in orphan_watchers(local)},
-            "screens that never drew": {
-                f"{ident} {title}" for ident, title in token_screens(local).items()
-            },
             "attach wrappers": {str(pid) for pid in wrapper_pids(local)},
             "sockets without a listener": set(deaf_sockets(local)),
         }

@@ -30,7 +30,7 @@ PLAN: list[tuple[str, str]] = [
     ("WIN-03", "titles and launcher"),
     ("WIN-04", "claim and hand-back"),
     ("WIN-05", "focus with no active output"),
-    ("WIN-06", "a reopened screen drops the token"),
+    ("WIN-06", "a reopened screen shows the plain title"),
     ("STA-01", "status recording"),
     ("STA-02", "status relay"),
     ("EVT-01", "event stream"),

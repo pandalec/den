@@ -32,6 +32,11 @@ kept as deprecated aliases for one release):
 | tab_title mode `tab` | tab_title mode `tool` |
 | `DEN_WORKSPACE` | `DEN_PROJECT` (both are set this release) |
 
+`DEN_LAUNCH` (new this release, no older spelling) is the per-launch marker in
+a session's environment that binds a launch to its screen. It replaces the
+correlation token older releases put in screen titles; titles are plain human
+names from the first frame now.
+
 Two decisions of the freeze worth naming here: `den capture --visible` dumps
 what is currently visible (the old flag was `--screen`, kept as an alias), and
 `den mount` mounts a remote directory and prints where it is (the old command

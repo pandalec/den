@@ -149,7 +149,10 @@ def test_win_05_focus_with_no_active_output(run):
     run.kill_workspace(session)
 
 
-def test_win_06_reopened_window_drops_the_token(run):
+TOKEN_PREFIX = "den:"
+
+
+def test_win_06_reopened_screen_shows_the_plain_title(run):
     if not run.local.has("niri"):
         run.skip_mode("niri is not on PATH")
         return
@@ -162,6 +165,7 @@ def test_win_06_reopened_window_drops_the_token(run):
             "config reload accepts an icon title and an autostart editor",
             run.local.den("config", "reload").code == 0,
         )
+        before = {window["id"] for window in run.local.screens()}
         project = run.open_workspace(run.workspace_dir("a"))
         editor = f"{project}:editor" if project else ""
         run.check(
@@ -171,37 +175,82 @@ def test_win_06_reopened_window_drops_the_token(run):
         )
         if not editor or not run.is_listed(editor):
             return
-        previous = run.local.focused_title()
-        run.check("focus the editor tab answers", run.local.den("focus", editor).code == 0)
-        run.local.wait(lambda: run.local.focused_title() != previous, timeout=10)
-        title = run.local.focused_title()
-        run.check("icon mode puts the N in front of the tab title", title.startswith("N"), title or "no screen")
+        first = []
+
+        def appeared() -> bool:
+            for window in run.local.screens():
+                if window["id"] not in before:
+                    first.append(window.get("title") or "")
+                    return True
+            return False
+
+        run.local.wait(appeared, timeout=15)
         run.check(
-            "the open screen shows a plain title",
-            bool(title) and not title.startswith("den:"),
+            "the open screen shows a plain title from its first frame",
+            bool(first) and not first[0].startswith(TOKEN_PREFIX),
+            first[0] if first else "no new screen",
+        )
+        previous = run.local.focused_title()
+        seen = []
+
+        def focused() -> bool:
+            title = run.local.focused_title()
+            if title and title not in seen:
+                seen.append(title)
+            return bool(title) and title != previous
+
+        run.check("focus the editor tab answers", run.local.den("focus", editor).code == 0)
+        run.local.wait(focused, timeout=10)
+        title = run.local.focused_title()
+        run.check(
+            "icon mode puts the N in front of the tab title",
+            title.startswith("N"),
             title or "no screen",
+        )
+        run.check(
+            "every title read on the way is plain",
+            all(not item.startswith(TOKEN_PREFIX) for item in seen),
+            ", ".join(seen),
         )
         run.check("closing the focused screen answers", run.close_focused())
         run.check("closing the screen kept the session", run.wait_listed(editor, timeout=10))
+        opened = {window["id"] for window in run.local.screens()}
         run.check("restore brings the tab back", run.local.den("restore", project).code == 0)
+        redrawn = []
+
+        def reappeared() -> bool:
+            for window in run.local.screens():
+                if window["id"] not in opened:
+                    redrawn.append(window.get("title") or "")
+                    return True
+            return False
+
+        run.local.wait(reappeared, timeout=15)
+        again = []
+
+        def refocused() -> bool:
+            title = run.local.focused_title()
+            if title and title not in again:
+                again.append(title)
+            return title.startswith("N")
+
         run.check("focus the editor tab again", run.local.den("focus", editor).code == 0)
-        run.local.wait(
-            lambda: bool(run.local.focused_title()) and not run.local.focused_title().startswith("den:"),
-            timeout=10,
-        )
+        run.local.wait(refocused, timeout=10)
         title = run.local.focused_title()
         run.check(
-            "the reopened screen shows a plain title",
-            bool(title) and not title.startswith("den:"),
-            title or "no screen",
+            "the reopened screen shows a plain title from its first frame",
+            bool(redrawn)
+            and all(not item.startswith(TOKEN_PREFIX) for item in redrawn + again)
+            and title.startswith("N"),
+            ", ".join(redrawn + again) or "no screen",
         )
-        before = run.local.screen_count()
+        before_count = run.local.screen_count()
         run.local.den("focus", editor)
-        after = run.local.screen_count()
+        after_count = run.local.screen_count()
         run.check(
             "focus presents the screen instead of opening another",
-            before == after,
-            f"{before} -> {after}",
+            before_count == after_count,
+            f"{before_count} -> {after_count}",
         )
         run.kill_workspace(project)
         run.close_screens()

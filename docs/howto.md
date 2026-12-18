@@ -149,10 +149,11 @@ yazi = "yz"
   den looks up the icon by tab name, or by program name for a workspace
   session. Use a Nerd Font glyph (or any text).
 
-A screen starts out with den's correlation token in its title: that is how
-dend finds the screen that belongs to a session. As soon as the tab is up, the
-tab itself sets the plain title above, so the token is not what you read.
-`keep` suppresses the title den would set for the tabs.
+A screen's title is the plain name above from the first frame, also while the
+tab is still starting. dend finds the screen that belongs to a session by the
+`DEN_LAUNCH` marker in the session's environment, never by the title, so what
+you read is never an identifier. `keep` suppresses the title den would set for
+the tabs.
 
 ## den.toml reference
 

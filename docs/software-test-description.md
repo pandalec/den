@@ -338,19 +338,24 @@ NOSUCHVAR`.
   `claim` closes the local screen without touching the sessions.
 - Pass: one screen draws it, sessions survive.
 
-#### WIN-06 a reopened screen drops the token - `auto`
+#### WIN-06 a reopened screen shows the plain title - `auto`
 
-- Objective: the hash den uses to find a screen is not left in the title a user
-  reads, also not after the screen was closed and reopened.
+- Objective: a screen's title is the plain human name from the first frame,
+  also after the screen was closed and reopened; no title ever carries the
+  launch token.
 - Procedure: `[tab_title] mode = "icon"` with an icon for `editor` and one
-  `[[workspace.autostart]]` entry named `editor` (array `cmd`); `den open <dir>`;
-  `den focus <workspace>:editor`, read the focused screen title; close that
-  screen with the compositor, `den restore <workspace>`, `den focus` again, read
-  the title again; then `den focus` once more and count screens.
-- Expected: both titles are the plain tab title (`N  editor`, or the workspace
-  display), never `den:<token> ...`; the session survives the close; the last
-  focus presents the screen instead of opening a second one.
-- Pass: no `den:` prefix in either title, session kept, screen count unchanged.
+  `[[workspace.autostart]]` entry named `editor` (array `cmd`); `den open <dir>`,
+  read the new screen's title as soon as it appears; `den focus
+  <workspace>:editor`, read every focused title on the way; close that screen
+  with the compositor, `den restore <workspace>`, read the reopened screen's
+  title as soon as it appears, `den focus` again, read the titles again; then
+  `den focus` once more and count screens.
+- Expected: every title read, from the first frame of each screen on, is the
+  plain human name (the icon title `N  <name>`, or the workspace display),
+  never a token title; the session survives the close; the last focus presents
+  the screen instead of opening a second one.
+- Pass: no title read carries the token prefix, session kept, screen count
+  unchanged.
 
 #### WIN-05 focus with no active output - `auto` (deviation KI-01)
 
@@ -837,12 +842,26 @@ Recorded so a run reports them once instead of as a new defect each time.
 | ID    | deviation                                                                                                                                                                                                                                     | case           | status         |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | -------------- |
 | KI-01 | A session a client screen draws, but whose route is gone, is handled locally instead of refused; on a host whose output is disabled that ends as `focus-unverified` with a message that guesses the cause                                     | WIN-05, RMT-10 | open           |
-| KI-02 | The screen flag of `den list` reads `-` for a workspace whose screen is drawn (identity rides on a title token that shells overwrite) and always `?` for tabs                                                                                  | SES-01         | open           |
+| KI-02 | Closed by #23: identity rides on the `DEN_LAUNCH` marker, not a title token; tabs register launches too, so the screen flag stops reading `?` for tabs. See the note below.                                                                    | SES-01         | fixed in 0.9.0 |
 | KI-03 | An empty tab name is accepted and yields a session named `<workspace>:` instead of `invalid-argument`                                                                                                                                          | TOOL-01        | fixed in 0.7.7 |
 | KI-06 | `den open --mode ssh <host>:<path>` onto a host that does not answer attaches a tab, prints ssh's own error and exits 1 instead of `unreachable-host` with exit 2; a live ssh ControlMaster hides the dead link from the request that decides | ERR-02         | open           |
 | KI-07 | A routed `den tab` for the workspace a routed `den open` just opened is refused with "workspace ... is not open from <host> here", although the open drew it on this screen                                                                      | RMT-08         | open           |
 | KI-08 | After a daemon restart the `/run/user/<uid>/den-client-*.sock` files of the previous run stay behind with no listener (`ss -x` lists none of them), one file per client screen the daemon ever served                                         | REC-04         | open           |
 | KI-09 | In a full pass an image copied on the host reaches the host clipboard but never this screen's, although the same case is green alone; the viewer and route bookkeeping of the earlier remote opens is the candidate | CLP-02         | not seen in 0.7.11 |
+
+KI-02 is closed by #23. A screen's identity no longer rides on a title token
+that shells overwrite: every launch carries a `DEN_LAUNCH` marker in its
+environment, zmx tracks it (`ZMX_TRACK_ENV`), and the daemon reads it back in
+a `/proc` scan, walks to the ancestor process whose pid niri reports for the
+window, and binds the screen to the session
+(`crates/daemon/src/server/correlate.rs`). Tab sessions register launches too,
+so the screen flag of `den list` stops reading `?` for tabs. Evidence:
+`a_window_title_alone_never_binds` (registry.rs) and the correlate tests
+`marker_and_pid_bridge_binds_a_plain_title`,
+`a_process_without_the_marker_is_never_bound`,
+`a_relaunch_supersedes_the_abandoned_marker` and
+`a_restart_re_correlates_from_the_marker` (server/tests/correlate.rs). The
+three-machine gate at 0.9.0 re-runs SES-01 against this.
 
 ### 5.3 Recording results
 
@@ -881,7 +900,7 @@ exit codes and what both screens showed are written down as in 5.3.
 
 Nothing else is left as a list to work through: the cases that were manual assert
 what den writes and what `niri msg --json` reports, including the pickers (through
-`FZF_DEFAULT_OPTS=--filter=`) and the title tokens. What stays with a person is a
+`FZF_DEFAULT_OPTS=--filter=`) and the screen titles. What stays with a person is a
 prompt that needs a keyboard (a host key on a pair that is not registered yet, a
 `sudo` password) and the judgement call when a case fails: whether the screen
 showed what the step line says it should.

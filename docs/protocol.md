@@ -115,7 +115,10 @@ terminal and hosts the session itself". When the workspace has no live
 screen, dend does not start one. It returns
 `{"session", "existing", "attach": {"session", "dir", "labels", "argv", "title"}}`
 and the client runs `zmx attach [--labels <labels>] <session> den gate -- <argv>`
-in `dir`, in its own terminal (the CLI does exactly that). A client that wants
+in `dir`, in its own terminal (the CLI does exactly that). The `title` field is
+deprecated and unpopulated this release (older releases carried a correlation
+token in it); a client must not rely on it, and clients older than this
+release already treat an absent `title` as none. A client that wants
 dend to open a screen sends `"attach": false`. `attach` may also carry `env`
 (an array of `KEY=VALUE` the client sets for `zmx attach`, so the session
 learns `DEN_SESSION` and friends); `attach-session` always sends it.
@@ -382,6 +385,13 @@ sessions; `DEN_PROJECT` is still set too this release (the older spelling,
 read by older scripts). With them, a program inside a session can say "my
 workspace" to `den tab`. They are routing hints, not authority. dend checks
 them again. dend does not forward them over ssh.
+
+Every launch also carries `DEN_LAUNCH`, a per-launch marker (32 hex) that is
+how dend finds the screen a launch drew: zmx records it (`ZMX_TRACK_ENV`), and
+dend reads it back from `/proc/<pid>/environ`, walks up to the ancestor
+process whose pid niri reports for the window, and binds that screen to the
+session. A screen's title is the plain human name from the first frame; titles
+never carry the marker, so what a person reads is never an identifier.
 
 ## Reporting status from a tab
 
