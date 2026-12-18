@@ -184,33 +184,83 @@ async fn a_spawn_survives_a_restart() {
 }
 
 #[tokio::test]
-async fn settle_local_returns_only_when_the_intent_is_durable() {
-    let (daemon, journal) = journaled_daemon(vec![]).await;
+async fn settle_local_waits_for_the_listing_to_agree() {
+    let dir = crate::testutil::unique_dir("settle-table");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let bus = EventBus::default();
+    let registry = RegistryActor::start(journal.clone(), bus.clone()).await;
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(|_| {}),
+    });
+    // zmx lists the session; the daemon's polled table has not caught up.
+    let sessions = Arc::new(FakeSessions {
+        table: vec![session("abcd1234-den", 1)],
+        launches: Mutex::new(vec![]),
+        launch_envs: Mutex::new(vec![]),
+        kills: Mutex::new(vec![]),
+        screen: Mutex::new(std::collections::HashMap::new()),
+        env_var_errors: Mutex::new(vec![]),
+        detach_after: Mutex::new(None),
+        lists: Mutex::new(0),
+        fail_kill_once: Mutex::new(false),
+        gone_after_kill: Mutex::new(false),
+    });
+    let (host_tx, _host_rx) = tokio::sync::watch::channel(Vec::<String>::new());
+    let daemon = Arc::new(
+        Daemon::new(
+            screen,
+            sessions,
+            registry,
+            ConfigSource {
+                config: Config::default(),
+                path: crate::testutil::unique_dir("config").join("den.toml"),
+            },
+            vec![],
+            bus,
+            HostRegistry::new(
+                SshTransport::with_runner(Arc::new(FakeRunner)),
+                tokio::sync::RwLock::new(Hosts::default()),
+                dir.join("hosts.toml"),
+                host_tx,
+            ),
+        )
+        .with_journal(journal.clone()),
+    );
     daemon.registry.launch("abcd1234-den").await.unwrap();
     assert!(
         daemon
             .settle_local(&[("abcd1234-den".to_string(), true)])
             .await,
-        "the launch intent settles"
+        "settle_local refreshes until the table lists the session"
     );
+    assert!(
+        daemon.exists("abcd1234-den").await,
+        "the table now shows the session"
+    );
+    journal.flush().await.unwrap();
     let read = den_protocol::journal::read_journal(journal.path()).unwrap();
     assert!(
         read.entries.iter().any(|e| {
             e["type"].as_str() == Some("session_opened")
                 && e["session"].as_str() == Some("abcd1234-den")
         }),
-        "the intent is on disk when settle returns, not just folded: {:?}",
+        "the intent is on disk: {:?}",
         read.entries
     );
     assert!(
         !daemon
             .settle_local(&[("abcd1234-den".to_string(), false)])
             .await,
-        "a present session does not settle as gone"
+        "a listed session does not settle as gone"
     );
     assert!(
         daemon.settle_local(&[("nobody".to_string(), false)]).await,
-        "a session the journal never expected settles as gone"
+        "a session no listing shows settles as gone"
     );
 }
 

@@ -16,8 +16,9 @@ OK = "OK"
 FAIL = "FAIL"
 SKIP = "SKIP"
 
-HOST_POLL_WITHIN = 5.0 + 1.5
-HOST_TABLE_SETTLE = HOST_POLL_WITHIN + 1.5
+HOST_POLL_INTERVAL = 5.0
+HOST_POLL_WITHIN = HOST_POLL_INTERVAL + 1.5
+HOST_TABLE_SETTLE = HOST_POLL_WITHIN + HOST_POLL_INTERVAL
 
 
 class CaseFailed(Exception):
@@ -117,13 +118,14 @@ def wrapper_pids(machine) -> list[int]:
 
 def ensure_anchor(machine) -> set[int] | None:
     """ghostty quits with its last screen, so the pass keeps one screen of its own."""
-    if machine.shell("pgrep -x ghostty").out.strip():
+    if machine.screens():
         return None
-    machine.run(["niri", "msg", "action", "spawn", "--", "ghostty"])
-    if not machine.wait(lambda: bool(machine.shell("pgrep -x ghostty").out.strip()), timeout=20):
-        return set()
-    machine.wait(lambda: bool(machine.screens()), timeout=20)
-    return {window["id"] for window in machine.screens()}
+    for _ in range(2):
+        machine.run(["niri", "msg", "action", "spawn", "--", "ghostty"])
+        screens = machine.wait(lambda: machine.screens(), timeout=10)
+        if screens:
+            return {window["id"] for window in screens}
+    return set()
 
 
 def config_file(name: str) -> Path:
@@ -316,14 +318,21 @@ class Config:
     baseline_sessions: set[str] = field(default_factory=set)
     baseline_host_sessions: set[str] = field(default_factory=set)
     baseline_screens: set[int] = field(default_factory=set)
+    baseline_host_screens: set[int] = field(default_factory=set)
     pristine: dict[str, str | None] = field(default_factory=dict)
 
     def capture(self) -> None:
+        host = self.host if self.remote else None
         ensure_anchor(self.local)
+        if host is not None:
+            ensure_anchor(host)
         self.baseline_sessions = {row.get("name", "") for row in Local().den_list()}
-        if self.remote:
-            self.baseline_host_sessions = {row.get("name", "") for row in self.host.den_list()}
+        if host is not None:
+            self.baseline_host_sessions = {row.get("name", "") for row in host.den_list()}
         self.baseline_screens = {window["id"] for window in Local().screens()}
+        self.baseline_host_screens = (
+            {window["id"] for window in host.screens()} if host is not None else set()
+        )
         self.pristine = {
             str(path): (path.read_text() if path.exists() else None)
             for path in (config_file("den.toml"), config_file("hosts.toml"))
@@ -776,13 +785,23 @@ class Run:
         for path in deaf_sockets(self.local):
             Path(path).unlink(missing_ok=True)
 
-    def ensure_terminal(self) -> None:
-        started = ensure_anchor(self.local)
-        if started is None:
-            return
-        if not started:
-            self.fail(f"{self.local.name}: ghostty is not running and did not start")
-        self.cfg.baseline_screens |= started
+    def ensure_terminal(self, abort: bool = True) -> None:
+        machines = [(self.local, self.cfg.baseline_screens)]
+        if self.cfg.remote:
+            machines.append((self.host, self.cfg.baseline_host_screens))
+        for machine, baseline in machines:
+            started = ensure_anchor(machine)
+            if started is None:
+                continue
+            if not started:
+                note = f"{machine.name}: ghostty is not running and did not start"
+                if abort:
+                    self.fail(note)
+                else:
+                    self.step()
+                    self._record(FAIL, note, abort=False)
+                continue
+            baseline |= started
 
     def reset(self) -> None:
         self.clean()
@@ -810,6 +829,7 @@ class Run:
             self.step()
             self._record(FAIL, f"left the machine dirty: {left}", abort=False)
         self.clean()
+        self.ensure_terminal(abort=False)
         status = self.status or SKIP
         elapsed = time.monotonic() - self.started
         self.results.append(Result(self.case, status, None, 0, elapsed, self.shot))

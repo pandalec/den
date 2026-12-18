@@ -98,7 +98,8 @@ Work through this list before a pass; each line is one command to check it.
 
 6. The machine starts clean: `den list` shows nothing from an earlier run. The
    runner resets between cases and backs up `den.toml` and `hosts.toml` itself; it
-   never kills a session it did not create.
+   never kills a session it did not create. The dirty check waits longer than the
+   five-second host poll plus jitter before calling leftover state dirty.
 
 ### 3.2 The second machine, for the `--remote` passes
 
@@ -147,6 +148,9 @@ Work through this list before a pass; each line is one command to check it.
    to the compositor session (`pkill -x dend`, then
    `niri msg action spawn -- den daemon`), or the next `--remote` pass starts
    against a host with no screen.
+8. In a remote pass the runner keeps one anchor screen on each machine. It checks
+   `niri msg --json windows` for a real screen and restores the anchor before and
+   after every remote case, including on the host.
 
 How a pass is started, what it writes and what its exit codes mean: DEN-STP-001 5.2
 and 5.3.
@@ -346,7 +350,8 @@ NOSUCHVAR`.
 - Objective: `[tab_title] mode` and `[launcher] command` in both forms.
 - Procedure: set each of `keep`, `tab`, `icon`, reload, open a tab, read the tab
   title; set the launcher as a string, then as an array with an argument that
-  holds a space, and read what the launcher received.
+  holds a space, and read what the launcher received. The launcher stays alive
+  briefly after writing argv so the workspace listing can catch up.
 - Expected: the three modes differ as documented; both launcher forms run with the
   right argv.
 - Pass: title follows the mode, argv matches the config.
@@ -694,8 +699,9 @@ NOSUCHVAR`.
 #### REC-01 tabs after a restart - `auto --restart`
 
 - Objective: a restarted daemon does not cut a running workspace off.
-- Procedure: open a workspace with a tab; `systemctl --user restart den`; `den list`;
-  from the remote neovim open a tab through `den.nvim`.
+- Procedure: open a workspace with a tab and wait until the tab is listed; take
+  the pre-restart listing only after that wait; `systemctl --user restart den`;
+  `den list`; from the remote neovim open a tab through `den.nvim`.
 - Expected: workspace and tab survive; the tab opens without
   `workspace ... is not open from ... here`.
 - Pass: sessions survive, `den tab` works inside the session.

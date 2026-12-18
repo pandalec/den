@@ -77,6 +77,8 @@ fn settle_timeout() -> Duration {
         Duration::from_millis(1500)
     }
 }
+
+pub(crate) const REQUEST_RELIST_WITHIN: Duration = Duration::from_millis(500);
 const SUFFIX_MIN: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,13 +414,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Blocks until the journal durably records `wanted`, so a command that
-    /// reports success has left that state visible to the next command.
+    /// Tests use a zero timeout: their session fake never gains the session,
+    /// so waiting would only slow them down.
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
         let deadline = std::time::Instant::now() + settle_timeout();
         let mut wait = Duration::from_millis(25);
         loop {
-            if self.settled(wanted).await {
+            if self.listing_matches(wanted).await {
+                return true;
+            }
+            let _ = tokio::time::timeout(REQUEST_RELIST_WITHIN, self.refresh_local()).await;
+            if self.listing_matches(wanted).await {
                 return true;
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -428,21 +434,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             tokio::time::sleep(left.min(wait)).await;
             wait = (wait * 2).min(Duration::from_millis(400));
         }
-    }
-
-    async fn settled(&self, wanted: &[(String, bool)]) -> bool {
-        let Some(journal) = &self.journal else {
-            return self.listing_matches(wanted).await;
-        };
-        if journal.flush().await.is_err() {
-            return false;
-        }
-        let Ok(expected) = journal.query_sessions().await else {
-            return false;
-        };
-        wanted
-            .iter()
-            .all(|(name, present)| expected.contains(name) == *present)
     }
 
     async fn listing_matches(&self, wanted: &[(String, bool)]) -> bool {

@@ -14,6 +14,14 @@ const MAX_MEMBERS: usize = 32;
 pub(super) const CLIENT_BUDGET: usize = 60;
 const ANCESTOR_DEPTH: usize = 4;
 
+fn attach_miss_timeout() -> Duration {
+    if cfg!(test) {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_millis(1500)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClientAttach {
     pub route: String,
@@ -679,6 +687,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Some(spec) = self.take_pending(session) {
             return Ok(pending_attach_reply(session, spec));
         }
+        if matches!(target, SessionTarget::Project)
+            && let Some(found) = self.await_listed_session(session).await
+        {
+            return Ok(existing_attach_reply(session, &found));
+        }
         match target {
             SessionTarget::Ssh => Ok(landing_attach_reply(session, vec![shell_program()])),
             SessionTarget::NewProject(_) => Ok(landing_attach_reply(
@@ -692,6 +705,30 @@ impl<S: Sessions + 'static> Daemon<S> {
                 ErrorCode::NoSession,
                 format!("no session {session} here, and only tab sessions are created by name"),
             )),
+        }
+    }
+
+    async fn await_listed_session(&self, session: &str) -> Option<ZmxSession> {
+        let _ = tokio::time::timeout(REQUEST_RELIST_WITHIN, self.refresh_local()).await;
+        if let Some(found) = self.local_session(session).await {
+            return Some(found);
+        }
+        if !self.journal_expects(session).await {
+            return None;
+        }
+        let deadline = std::time::Instant::now() + attach_miss_timeout();
+        let mut wait = Duration::from_millis(25);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            tokio::time::sleep(left.min(wait)).await;
+            wait = (wait * 2).min(Duration::from_millis(400));
+            let _ = tokio::time::timeout(REQUEST_RELIST_WITHIN, self.refresh_local()).await;
+            if let Some(found) = self.local_session(session).await {
+                return Some(found);
+            }
         }
     }
 

@@ -15,7 +15,8 @@ def test_rec_01_tabs_after_a_restart(run):
     run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
     if not project:
         return
-    run.local.den("tab", "shell", str(root))
+    tab = run.open_tab("shell", root)
+    run.check("a tab opens and is listed", bool(tab) and run.wait_listed(tab), tab or "no tab")
     before = sorted(run.session_names(project))
     run.check("there is something to restart", bool(before), " ".join(before))
     run.check("dend stopped and came back", run.dend_restart())

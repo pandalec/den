@@ -59,7 +59,9 @@ def test_win_03_titles_and_launcher(run):
         return
     work = run.cfg.work("win03")
     launcher = work / "launcher"
-    launcher.write_text(f'#!/bin/sh\nprintf "%s" "$*" > "{work}/launcher.out"\n')
+    launcher.write_text(
+        f'#!/bin/sh\nprintf "%s" "$*" > "{work}/launcher.out"\nsleep 8\n'
+    )
     launcher.chmod(0o755)
     launch_dir = work / "proj"
     launch_dir.mkdir(parents=True, exist_ok=True)

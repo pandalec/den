@@ -136,6 +136,122 @@ async fn attach_session_makes_the_landing_shell_of_a_host() {
     );
 }
 
+async fn daemon_with_fake_table(
+    fake_table: Vec<ZmxSession>,
+    daemon_table: Vec<ZmxSession>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("attach-race");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let bus = EventBus::default();
+    let registry = RegistryActor::start(journal.clone(), bus.clone()).await;
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(|_| {}),
+    });
+    let sessions = Arc::new(FakeSessions {
+        table: fake_table,
+        launches: Mutex::new(vec![]),
+        launch_envs: Mutex::new(vec![]),
+        kills: Mutex::new(vec![]),
+        screen: Mutex::new(std::collections::HashMap::new()),
+        env_var_errors: Mutex::new(vec![]),
+        detach_after: Mutex::new(None),
+        lists: Mutex::new(0),
+        fail_kill_once: Mutex::new(false),
+        gone_after_kill: Mutex::new(false),
+    });
+    let (host_tx, _host_rx) = tokio::sync::watch::channel(Vec::<String>::new());
+    Arc::new(
+        Daemon::new(
+            screen,
+            sessions,
+            registry,
+            ConfigSource {
+                config: Config::default(),
+                path: crate::testutil::unique_dir("config").join("den.toml"),
+            },
+            daemon_table,
+            bus,
+            HostRegistry::new(
+                SshTransport::with_runner(Arc::new(FakeRunner)),
+                tokio::sync::RwLock::new(Hosts::default()),
+                dir.join("hosts.toml"),
+                host_tx,
+            ),
+        )
+        .with_journal(journal),
+    )
+}
+
+#[tokio::test]
+async fn attach_session_waits_for_a_journaled_session_to_be_listed() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    // zmx already lists the session; the daemon's polled table has not caught up.
+    let daemon = daemon_with_fake_table(vec![session(&project, 1)], vec![]).await;
+    daemon.registry.launch(&project).await.unwrap();
+    let reply = ask(
+        &daemon,
+        Request::AttachSession {
+            session: project.clone(),
+            route: None,
+            client: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("attach-session should have refreshed and found the session, got {reply:?}");
+    };
+    assert_eq!(
+        value["existing"], true,
+        "the session was found after the refresh"
+    );
+    assert_eq!(value["session"], project, "the reply names the session");
+}
+
+#[tokio::test]
+async fn attach_session_refuses_a_session_the_journal_never_expected() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let Reply::Err(error) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: "nosuch".to_string(),
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected NoSession for a session that does not exist");
+    };
+    assert_eq!(error.code, ErrorCode::NoSession);
+}
+
+#[tokio::test]
+async fn attach_session_refuses_a_journaled_session_zmx_does_not_list() {
+    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    // The journal expects the session but zmx never lists it: the refresh
+    // reconciles it away and the attach fails with NoSession.
+    let daemon = daemon_with_fake_table(vec![], vec![]).await;
+    daemon.registry.launch(&project).await.unwrap();
+    let Reply::Err(error) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: project.clone(),
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("expected NoSession after the bounded wait");
+    };
+    assert_eq!(error.code, ErrorCode::NoSession);
+}
+
 #[tokio::test]
 async fn tab_shell_execs_the_users_shell_not_the_literal_name() {
     let dir = "/home/p/x";
