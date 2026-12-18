@@ -1,6 +1,6 @@
 pkgbase = den-session
 	pkgdesc = Durable session environments for niri: sessions that survive windows, daemons and compositors
-	pkgver = 0.8.0
+	pkgver = 0.9.0
 	pkgrel = 1
 	url = https://github.com/pandalec/den
 	install = den-session.install

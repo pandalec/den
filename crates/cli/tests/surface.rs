@@ -101,7 +101,15 @@ fn the_command_surface_and_its_text_output_are_pinned() {
         (
             "host-status",
             &["host", "status", "testhost"],
-            r#"{"arch":"x86_64","drift":1,"host":"testhost","items":[{"drift":"`den host update testhost` puts it back","item":"den","present":"missing","wanted":"0.8.1"},{"item":"dend","present":"installed","version":"dend 0.8.1","wanted":"0.8.1"},{"item":"unit","present":"active","wanted":"den.service"},{"item":"linger","present":"on","wanted":"on"},{"item":"arch","present":"x86_64","wanted":"x86_64"}],"registered":true}"#,
+            concat!(
+                r#"{"arch":"x86_64","drift":1,"host":"testhost","items":[{"drift":"`den host update testhost` puts it back","item":"den","present":"missing","wanted":""#,
+                env!("CARGO_PKG_VERSION"),
+                r#""},{"item":"dend","present":"installed","version":"dend "#,
+                env!("CARGO_PKG_VERSION"),
+                r#"","wanted":""#,
+                env!("CARGO_PKG_VERSION"),
+                r#""},{"item":"unit","present":"active","wanted":"den.service"},{"item":"linger","present":"on","wanted":"on"},{"item":"arch","present":"x86_64","wanted":"x86_64"}],"registered":true}"#
+            ),
         ),
         (
             "attach",

@@ -389,14 +389,15 @@ async fn host_status_reports_the_binary_someone_deleted_by_hand() {
 arch {}
 linger yes
 den_present 0
-dend_version dend 0.8.1
+dend_version dend {}
 dend_present 1
 zmx_version zmx 0.4.0
 zmx_present 1
 unit_present 1
 unit_active active
 ",
-        std::env::consts::ARCH
+        std::env::consts::ARCH,
+        env!("CARGO_PKG_VERSION")
     );
     let daemon = remote_daemon(vec![("sh -s", ok_output(&facts))]).await;
     let reply = ask(
