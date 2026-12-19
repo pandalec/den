@@ -306,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn a_window_title_alone_never_binds() {
+    fn a_screen_title_alone_never_binds() {
         let mut r = Registry::default();
         launched(&mut r, "abcd1234-proj");
         let events = r.on_event(&ScreenEvent::Opened(screen(7)));

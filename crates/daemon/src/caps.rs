@@ -40,7 +40,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zmx_is_what_makes_tools_and_a_user_session() {
+    fn zmx_is_what_makes_tabs_and_a_user_session() {
         assert_eq!(for_host(false, false, false), Capabilities::default());
         assert_eq!(for_host(true, false, false), Capabilities::DRAW);
         assert_eq!(

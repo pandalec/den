@@ -1976,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_exact_new_project_name_runs_the_picker() {
+    fn only_the_exact_new_workspace_name_runs_the_picker() {
         assert_eq!(
             SessionTarget::parse("ssh-newproject-4242"),
             SessionTarget::NewProject(4242)

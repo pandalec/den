@@ -607,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn window_actions_name_the_asking_session_and_nothing_else_does() {
+    fn screen_actions_name_the_asking_session_and_nothing_else_does() {
         let open = || den_protocol::Request::Open {
             dir: Some("/p".to_string()),
             cmd: vec![],
