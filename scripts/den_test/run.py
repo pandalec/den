@@ -66,6 +66,7 @@ PLAN: list[tuple[str, str]] = [
     ("REC-04", "stale client sockets"),
     ("REC-05", "a session moves between the screens"),
     ("REC-06", "the screen re-binds after a restart"),
+    ("REC-07", "a third machine hosts a session alongside the move"),
     ("ERR-01", "local error codes"),
     ("ERR-02", "remote error codes"),
     ("ERR-03", "host key errors"),
