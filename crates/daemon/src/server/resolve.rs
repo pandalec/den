@@ -167,28 +167,28 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn tabs_only_workspace(&self, wanted: &str) -> Option<Target> {
-        let (host, project) = wanted.split_once('/')?;
-        if project.is_empty()
-            || project.contains(':')
+        let (host, workspace) = wanted.split_once('/')?;
+        if workspace.is_empty()
+            || workspace.contains(':')
             || check_host(host).is_err()
             || !self.host_state.hosts.read().await.contains(host)
         {
             return None;
         }
         self.host_table_or_fetch(host).await;
-        let prefix = format!("{project}:");
+        let prefix = format!("{workspace}:");
         self.table
             .with(|table| {
                 table
                     .host_table(host)?
                     .iter()
                     .any(|s| {
-                        naming::label_workspace(&s.labels) == Some(project)
+                        naming::label_workspace(&s.labels) == Some(workspace)
                             || s.name.starts_with(&prefix)
                     })
                     .then(|| Target {
                         host: Some(host.to_string()),
-                        session: project.to_string(),
+                        session: workspace.to_string(),
                     })
             })
             .await
@@ -249,36 +249,36 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// A caller-named workspace (its `DEN_WORKSPACE`) is a routing hint, not
     /// authority: anything else fails closed; a workspace is never created from it.
-    pub(super) async fn known_workspace(&self, project: &str) -> Result<String, ApiError> {
-        if den_protocol::zmx::session_socket(project).is_none()
-            || project.contains(':')
-            || project.chars().any(|c| c.is_control())
+    pub(super) async fn known_workspace(&self, workspace: &str) -> Result<String, ApiError> {
+        if den_protocol::zmx::session_socket(workspace).is_none()
+            || workspace.contains(':')
+            || workspace.chars().any(|c| c.is_control())
         {
             return Err(ApiError::new(
                 ErrorCode::InvalidArgument,
-                format!("invalid workspace name {project:?}"),
+                format!("invalid workspace name {workspace:?}"),
             ));
         }
         let has_members =
-            |table: &Tables| table.local.iter().any(|s| naming::is_member(s, project));
-        if !self.table.with(has_members).await && !self.journal_has_member(project).await {
+            |table: &Tables| table.local.iter().any(|s| naming::is_member(s, workspace));
+        if !self.table.with(has_members).await && !self.journal_has_member(workspace).await {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("workspace {project} has no sessions - den open first"),
+                format!("workspace {workspace} has no sessions - den open first"),
             ));
         }
-        Ok(project.to_string())
+        Ok(workspace.to_string())
     }
 
-    async fn journal_has_member(&self, project: &str) -> bool {
+    async fn journal_has_member(&self, workspace: &str) -> bool {
         let Some(journal) = &self.journal else {
             return false;
         };
-        let prefix = format!("{project}:");
+        let prefix = format!("{workspace}:");
         journal.query_sessions().await.is_ok_and(|expected| {
             expected.iter().any(|address| {
                 !address.contains('/')
-                    && (address.as_str() == project || address.starts_with(&prefix))
+                    && (address.as_str() == workspace || address.starts_with(&prefix))
             })
         })
     }

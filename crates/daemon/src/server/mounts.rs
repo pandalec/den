@@ -189,9 +189,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn kill_workspace_sessions(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
     ) -> Result<(), ApiError> {
-        let (local, remote) = self.workspace_sessions(host, project).await;
+        let (local, remote) = self.workspace_sessions(host, workspace).await;
         let mut problems = Vec::new();
         if !local.is_empty()
             && let Err(e) = self.sessions.kill(&local).await
@@ -218,10 +218,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Ok(sessions) = self.host_state.remotes.list(host).await {
             self.host_poll_ok(host, sessions, listed_at).await;
         }
-        let (local_left, remote_left) = self.workspace_sessions(host, project).await;
+        let (local_left, remote_left) = self.workspace_sessions(host, workspace).await;
         if local_left.is_empty() && remote_left.is_empty() {
             tracing::debug!(
-                "{project}: kill said {} but nothing is left",
+                "{workspace}: kill said {} but nothing is left",
                 problems.join("; ")
             );
             return Ok(());
@@ -229,7 +229,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Err(ApiError::new(
             ErrorCode::Io,
             format!(
-                "could not end {project} on {host}: {} ({} still listed)",
+                "could not end {workspace} on {host}: {} ({} still listed)",
                 problems.join("; "),
                 local_left.len() + remote_left.len()
             ),
@@ -303,7 +303,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    pub(super) async fn remount_workspace(&self, project: &str) {
+    pub(super) async fn remount_workspace(&self, workspace: &str) {
         let identities = self.journal_identities().await;
         let host = self
             .table
@@ -311,7 +311,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 table
                     .local
                     .iter()
-                    .filter(|s| naming::is_member(s, project))
+                    .filter(|s| naming::is_member(s, workspace))
                     .find_map(|s| naming::mount_host(&identities, s))
             })
             .await;
@@ -322,7 +322,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             Ok(home) => home,
             Err(e) => {
                 tracing::warn!(
-                    "restore of {project}: re-mount of {host} failed: {}",
+                    "restore of {workspace}: re-mount of {host} failed: {}",
                     e.message()
                 );
                 return;
@@ -330,7 +330,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         if let Err(e) = self.ensure_mount(&host, &home).await {
             tracing::warn!(
-                "restore of {project}: re-mount of {host} failed: {}",
+                "restore of {workspace}: re-mount of {host} failed: {}",
                 e.message
             );
             return;
@@ -341,14 +341,14 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn workspace_sessions(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
     ) -> (Vec<String>, Vec<String>) {
         self.table
             .with(|table| {
                 let local: Vec<String> = table
                     .local
                     .iter()
-                    .filter(|s| naming::is_member(s, project))
+                    .filter(|s| naming::is_member(s, workspace))
                     .map(|s| s.name.clone())
                     .collect();
                 let remote: Vec<String> = table
@@ -356,7 +356,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .map(|sessions| {
                         sessions
                             .iter()
-                            .filter(|s| naming::is_member(s, project))
+                            .filter(|s| naming::is_member(s, workspace))
                             .map(|s| s.name.clone())
                             .collect()
                     })
