@@ -193,11 +193,7 @@ pub struct Daemon<S: Sessions> {
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
     journal: Option<crate::journal::Journal>,
     pub timeouts: std::sync::RwLock<Timeouts>,
-    correlate_scan: std::sync::Mutex<(
-        std::time::Instant,
-        u32,
-        std::collections::HashSet<crate::token::Token>,
-    )>,
+    correlate_scan: std::sync::Mutex<correlate::ScanBackoff>,
 }
 
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
@@ -291,11 +287,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             client_rx: std::sync::Mutex::new(Some(client_rx)),
             journal: None,
             timeouts: std::sync::RwLock::new(Timeouts::default()),
-            correlate_scan: std::sync::Mutex::new((
-                std::time::Instant::now() - Duration::from_secs(3600),
-                0,
-                std::collections::HashSet::new(),
-            )),
+            correlate_scan: std::sync::Mutex::new(correlate::ScanBackoff::new()),
         }
     }
 

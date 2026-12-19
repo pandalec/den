@@ -6,6 +6,43 @@ use std::path::Path;
 const MARKER: &str = "DEN_LAUNCH";
 const ANCESTOR_DEPTH: usize = 8;
 
+pub(super) struct ScanBackoff {
+    last_scan: std::time::Instant,
+    level: u32,
+    wanted: std::collections::HashSet<Token>,
+}
+
+impl ScanBackoff {
+    pub(super) fn new() -> Self {
+        Self {
+            last_scan: std::time::Instant::now() - Duration::from_secs(3600),
+            level: 0,
+            wanted: std::collections::HashSet::new(),
+        }
+    }
+
+    fn should_scan(&self, wanted: &std::collections::HashSet<Token>) -> bool {
+        let changed = self.wanted != *wanted;
+        let level = self.level.min(3);
+        let delay = if level == 0 {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(2) * (1 << (level - 1))
+        };
+        changed || self.last_scan.elapsed() >= delay
+    }
+
+    fn record(&mut self, hits_empty: bool, wanted: std::collections::HashSet<Token>) {
+        if hits_empty && self.wanted == wanted {
+            self.level = (self.level + 1).min(3);
+        } else {
+            self.level = 0;
+        }
+        self.last_scan = std::time::Instant::now();
+        self.wanted = wanted;
+    }
+}
+
 fn marker_processes(root: &Path, wanted: &HashMap<Token, String>) -> Vec<(Token, u32)> {
     let mut found = Vec::new();
     let Ok(dir) = std::fs::read_dir(root) else {
@@ -71,14 +108,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let wanted_set: std::collections::HashSet<Token> = wanted.keys().copied().collect();
         {
             let state = self.correlate_scan.lock_or_recover();
-            let changed = state.2 != wanted_set;
-            let level = state.1.min(3);
-            let delay = if level == 0 {
-                Duration::ZERO
-            } else {
-                Duration::from_secs(2) * (1 << (level - 1))
-            };
-            if !changed && state.0.elapsed() < delay {
+            if !state.should_scan(&wanted_set) {
                 return appid_bound;
             }
         }
@@ -89,13 +119,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .unwrap_or_default();
         {
             let mut state = self.correlate_scan.lock_or_recover();
-            if hits.is_empty() && state.2 == wanted_set {
-                state.1 = (state.1 + 1).min(3);
-            } else {
-                state.1 = 0;
-            }
-            state.0 = std::time::Instant::now();
-            state.2 = wanted_set;
+            state.record(hits.is_empty(), wanted_set);
         }
         if hits.is_empty() {
             return appid_bound;
