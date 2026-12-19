@@ -287,25 +287,25 @@ pub(super) fn member_name(session: &str, project: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SessionTarget {
     Ssh,
-    NewProject(u32),
-    Tool { project: String, tool: String },
-    Project,
+    NewWorkspace(u32),
+    Tab { workspace: String, tab: String },
+    Workspace,
 }
 
 impl SessionTarget {
     pub(super) fn parse(name: &str) -> Self {
         if let Some(pid) = new_workspace_pid(name) {
-            return SessionTarget::NewProject(pid);
+            return SessionTarget::NewWorkspace(pid);
         }
         if name.starts_with("ssh-") {
             return SessionTarget::Ssh;
         }
         match name.rsplit_once(':') {
-            Some((project, tool)) => SessionTarget::Tool {
-                project: project.to_string(),
-                tool: tool.to_string(),
+            Some((workspace, tab)) => SessionTarget::Tab {
+                workspace: workspace.to_string(),
+                tab: tab.to_string(),
             },
-            None => SessionTarget::Project,
+            None => SessionTarget::Workspace,
         }
     }
 }
@@ -560,21 +560,21 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Some(spec) = self.take_pending(session) {
             return Ok(pending_attach_reply(session, spec));
         }
-        if matches!(target, SessionTarget::Project)
+        if matches!(target, SessionTarget::Workspace)
             && let Some(found) = self.await_listed_session(session).await
         {
             return Ok(existing_attach_reply(session, &found));
         }
         match target {
             SessionTarget::Ssh => Ok(landing_attach_reply(session, vec![shell_program()])),
-            SessionTarget::NewProject(_) => Ok(landing_attach_reply(
+            SessionTarget::NewWorkspace(_) => Ok(landing_attach_reply(
                 session,
                 vec!["den".to_string(), "pick-workspace".to_string()],
             )),
-            SessionTarget::Tool { project, tool } => {
-                self.new_tab_attach_reply(session, &project, &tool).await
+            SessionTarget::Tab { workspace, tab } => {
+                self.new_tab_attach_reply(session, &workspace, &tab).await
             }
-            SessionTarget::Project => Err(ApiError::new(
+            SessionTarget::Workspace => Err(ApiError::new(
                 ErrorCode::NoSession,
                 format!("no session {session} here, and only tab sessions are created by name"),
             )),
@@ -649,13 +649,13 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn new_tab_attach_reply(
         &self,
         session: &str,
-        project: &str,
-        tool: &str,
+        workspace: &str,
+        tab: &str,
     ) -> Result<Reply, ApiError> {
-        let project = self.known_workspace(project).await?;
+        let workspace = self.known_workspace(workspace).await?;
         let members = self
             .table
-            .with(|table| self.workspace_members(table, &project))
+            .with(|table| self.workspace_members(table, &workspace))
             .await;
         let dir = members
             .iter()
@@ -663,22 +663,22 @@ impl<S: Sessions + 'static> Daemon<S> {
             .ok_or_else(|| {
                 ApiError::new(
                     ErrorCode::NotFound,
-                    format!("workspace {project} has no known directory"),
+                    format!("workspace {workspace} has no known directory"),
                 )
             })?;
-        let hash = project.split('-').next().unwrap_or_default().to_string();
+        let hash = workspace.split('-').next().unwrap_or_default().to_string();
         let config = self.config();
-        let argv = match config.workspace.autostart.iter().find(|t| t.name == tool) {
+        let argv = match config.workspace.autostart.iter().find(|t| t.name == tab) {
             Some(autostart) => autostart.argv_for(&dir, &hash, &crate::config::runtime_dir()),
-            None => Self::tab_argv(tool),
+            None => Self::tab_argv(tab),
         };
         ensure_socket_parents(&argv);
         let labels = naming::both_label_spellings_str(&[
             "kind=tool".to_string(),
             format!("tool={}", naming::argv_hash(&argv)),
-            format!("project={}", naming::slug(&project)),
+            format!("project={}", naming::slug(&workspace)),
         ]);
-        let env = env_for(session, Some(&project), SessionKind::Tab);
+        let env = env_for(session, Some(&workspace), SessionKind::Tab);
         Ok(Reply::ok(serde_json::json!({
             "session": session,
             "existing": false,
@@ -1979,7 +1979,7 @@ mod tests {
     fn only_the_exact_new_workspace_name_runs_the_picker() {
         assert_eq!(
             SessionTarget::parse("ssh-newproject-4242"),
-            SessionTarget::NewProject(4242)
+            SessionTarget::NewWorkspace(4242)
         );
         for other in [
             "ssh-newproject-",
@@ -2005,7 +2005,7 @@ mod tests {
         );
         assert_eq!(
             SessionTarget::parse("ssh-newproject-4242"),
-            SessionTarget::NewProject(4242)
+            SessionTarget::NewWorkspace(4242)
         );
     }
 
@@ -2013,23 +2013,26 @@ mod tests {
     fn a_name_with_a_colon_is_a_tab_of_that_workspace() {
         assert_eq!(
             SessionTarget::parse("abcd1234-den:lazygit"),
-            SessionTarget::Tool {
-                project: "abcd1234-den".to_string(),
-                tool: "lazygit".to_string(),
+            SessionTarget::Tab {
+                workspace: "abcd1234-den".to_string(),
+                tab: "lazygit".to_string(),
             }
         );
         assert_eq!(
             SessionTarget::parse("a:b:c"),
-            SessionTarget::Tool {
-                project: "a:b".to_string(),
-                tool: "c".to_string(),
+            SessionTarget::Tab {
+                workspace: "a:b".to_string(),
+                tab: "c".to_string(),
             }
         );
     }
 
     #[test]
     fn a_bare_name_is_a_workspace_session() {
-        assert_eq!(SessionTarget::parse("abcd1234-den"), SessionTarget::Project);
+        assert_eq!(
+            SessionTarget::parse("abcd1234-den"),
+            SessionTarget::Workspace
+        );
     }
 
     #[test]

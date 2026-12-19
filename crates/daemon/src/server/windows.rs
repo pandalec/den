@@ -934,7 +934,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .unwrap_or_else(|| {
                         matches!(
                             SessionTarget::parse(&target.session),
-                            SessionTarget::Ssh | SessionTarget::NewProject(_)
+                            SessionTarget::Ssh | SessionTarget::NewWorkspace(_)
                         )
                     })
             })
