@@ -114,7 +114,7 @@ pub fn workspace_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>)
     format!("{}-{}", dir_hash_in(dir, home, machine), slug(&base))
 }
 
-pub fn project_name(dir: &Path) -> String {
+pub fn workspace_name(dir: &Path) -> String {
     workspace_name_in(dir, local_home().as_deref(), machine_key().as_deref())
 }
 
@@ -360,8 +360,8 @@ mod tests {
 
     #[test]
     fn workspace_name_is_stable_and_slugified() {
-        let a = project_name(Path::new("/home/panda/Git/github.com/den"));
-        let b = project_name(Path::new("/home/panda/Git/github.com/den"));
+        let a = workspace_name(Path::new("/home/panda/Git/github.com/den"));
+        let b = workspace_name(Path::new("/home/panda/Git/github.com/den"));
         assert_eq!(a, b);
         assert_eq!(a.len(), 8 + 1 + 3);
         assert!(a.ends_with("-den"));
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn hostile_dir_names_are_neutralized() {
-        let n = project_name(Path::new("/tmp/$(rm -rf); `x`"));
+        let n = workspace_name(Path::new("/tmp/$(rm -rf); `x`"));
         for c in "$();`\\\n\0".chars() {
             assert!(!n.contains(c), "name contains hostile char {c:?}: {n}");
         }

@@ -446,7 +446,7 @@ async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings
 
 #[tokio::test]
 async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
@@ -484,7 +484,7 @@ async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
 
 #[tokio::test]
 async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
@@ -525,7 +525,7 @@ async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
 
 #[tokio::test]
 async fn a_routed_tab_that_is_already_attached_is_only_focused() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tab_name(&project, "lazygit");
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
@@ -544,7 +544,7 @@ async fn a_routed_tab_that_is_already_attached_is_only_focused() {
 
 #[tokio::test]
 async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
@@ -558,7 +558,7 @@ async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
 
 #[tokio::test]
 async fn a_caller_without_a_route_is_handled_as_if_it_were_not_routed() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let daemon = test_daemon(vec![session(&project, 1)], Box::new(|_| {})).await;
     let routed = routed_tab_request(&daemon, "nobody", &project).await;
     let plain = ask(
@@ -595,7 +595,7 @@ async fn a_routed_open_of_a_new_workspace_plans_its_sessions_and_hands_them_to_t
     )
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
-    let name = naming::project_name(std::path::Path::new("/home/p/newproj"));
+    let name = naming::workspace_name(std::path::Path::new("/home/p/newproj"));
     let request: den_protocol::ClientRequest =
         serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
     let den_protocol::ClientRequest::OpenWorkspace {
@@ -651,8 +651,8 @@ async fn a_routed_open_that_attaches_names_the_asking_tab() {
     assert_eq!(
         request,
         den_protocol::ClientRequest::OpenWorkspace {
-            workspace: naming::project_name(std::path::Path::new("/home/p/newproj")),
-            members: vec![naming::project_name(std::path::Path::new(
+            workspace: naming::workspace_name(std::path::Path::new("/home/p/newproj")),
+            members: vec![naming::workspace_name(std::path::Path::new(
                 "/home/p/newproj"
             ))],
             from: Some("ssh-newproject-123".to_string()),
@@ -662,7 +662,7 @@ async fn a_routed_open_that_attaches_names_the_asking_tab() {
 
 #[tokio::test]
 async fn opening_a_workspace_here_claims_it_back_from_the_client_screen() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
@@ -682,7 +682,7 @@ async fn opening_a_workspace_here_claims_it_back_from_the_client_screen() {
 
 #[tokio::test]
 async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = format!("{project}:lazygit");
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
@@ -768,7 +768,7 @@ async fn tabs_are_restored_here_right_after_a_claim() {
 
 #[tokio::test]
 async fn a_workspace_the_host_draws_again_lifts_the_claim() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tab_name(&project, "lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
     daemon.session_routes.mark_claimed(&project).await;
@@ -1358,7 +1358,7 @@ async fn a_failed_open_keeps_the_claim_mark() {
 #[tokio::test]
 async fn claim_back_signals_only_a_real_zmx_attach() {
     // Pids are reused: a recorded pid that is some other process is left alone.
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = format!("{project}:lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
     let mut bystander = std::process::Command::new("sleep")

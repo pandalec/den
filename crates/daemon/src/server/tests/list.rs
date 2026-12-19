@@ -177,7 +177,7 @@ async fn list_workspaces_of_a_host_does_not_repeat_one_that_has_a_session() {
 #[tokio::test]
 async fn list_marks_tail_only_tab_sessions_detached() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
     let table = vec![session(&project, 1), session(&tool, 1)];
     let (daemon, _) = tailed_daemon(table, &project).await;
@@ -253,7 +253,7 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
 
 #[tokio::test]
 async fn list_names_the_screen_that_views_a_session() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = format!("{project}:lazygit");
     let mut member = session(&tool, 1);
     member.labels.insert("project".to_string(), project.clone());

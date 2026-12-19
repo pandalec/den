@@ -1633,7 +1633,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let path = local_dir(&dir)?;
         let project = match project {
             Some(project) => self.known_project(&project).await?,
-            None => naming::project_name(&path),
+            None => naming::workspace_name(&path),
         };
         let session = naming::tab_name(&project, &name);
         let found = self.local_session(&session).await;
@@ -1734,7 +1734,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Err(RouteFail::Local);
         }
         let path = local_dir(&dir)?;
-        let name = naming::project_name(&path);
+        let name = naming::workspace_name(&path);
         let existing: Vec<String> = self
             .table
             .with(|table| {

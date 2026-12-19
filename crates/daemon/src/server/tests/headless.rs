@@ -20,7 +20,7 @@ fn assert_nothing_to_answer_with(error: &ApiError) {
 
 #[tokio::test]
 async fn a_headless_daemon_opens_no_screen_and_no_tab() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = headless_daemon(vec![master]).await;
@@ -63,7 +63,7 @@ async fn a_headless_daemon_opens_no_screen_and_no_tab() {
 
 #[tokio::test]
 async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let mut tool = host_session(&format!("{project}:lazygit"), 20, 0);
@@ -115,7 +115,7 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
 
 #[tokio::test]
 async fn a_headless_daemon_reports_every_screen_as_unknown() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = headless_daemon(vec![master, session(&format!("{project}:yazi"), 0)]).await;

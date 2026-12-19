@@ -69,7 +69,7 @@ async fn a_restore_of_members_puts_the_first_in_a_screen_and_the_rest_in_tabs() 
 #[tokio::test]
 async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
     let dir = Path::new("/home/p/x");
-    let project = naming::project_name(dir);
+    let project = naming::workspace_name(dir);
     let mut config = Config::default();
     config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "editor".to_string(),
@@ -96,7 +96,7 @@ async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
 #[tokio::test]
 async fn a_restore_without_members_or_autostart_opens_the_workspace_itself() {
     let dir = Path::new("/home/p/x");
-    let project = naming::project_name(dir);
+    let project = naming::workspace_name(dir);
     let daemon = tab_daemon_with_config(vec![], &project, Config::default()).await;
     let (restored, errors) = daemon
         .restore_project(&project, Some(dir))
@@ -279,7 +279,7 @@ async fn screen_open_restore_survives_a_lagging_subscription() {
 
 #[tokio::test]
 async fn a_workspace_drawn_on_another_screen_is_not_auto_restored() {
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = naming::tab_name(&project, "lazygit");
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());

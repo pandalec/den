@@ -76,7 +76,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     let path = local_dir(&dir)?;
     let workspace = match workspace {
         Some(workspace) => daemon.known_project(&workspace).await?,
-        None => naming::project_name(&path),
+        None => naming::workspace_name(&path),
     };
     let derived = argv.is_empty();
     let tab = TabSpec {

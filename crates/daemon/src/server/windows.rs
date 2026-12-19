@@ -627,18 +627,18 @@ impl<S: Sessions + 'static> Daemon<S> {
         if project.host.is_none() {
             ensure_socket_parents(command);
         }
-        let project_name = &project.session;
+        let workspace_name = &project.session;
         let mut screen = None;
         let mut last_err = None;
         for _ in 0..10 {
             let attempt = match &project.host {
-                None => Ok(self.project_screen(project_name).await),
+                None => Ok(self.project_screen(workspace_name).await),
                 Some(host) => self
                     .host_state
                     .remotes
                     .env_var(
                         host,
-                        project_name,
+                        workspace_name,
                         crate::terminal::current().screen_env_var(),
                     )
                     .await
@@ -681,7 +681,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut labels = vec![
             ("kind".to_string(), "tool".to_string()),
             ("tool".to_string(), naming::argv_hash(command)),
-            ("project".to_string(), naming::slug(project_name)),
+            ("project".to_string(), naming::slug(workspace_name)),
         ];
         labels.extend(extra_labels.iter().cloned());
         let address = Target {
@@ -692,7 +692,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let token = crate::token::Token::generate();
         let mut wrapped = Vec::new();
         let dir = if project.host.is_none() { dir } else { None };
-        let mut den_env = env_for(tab_session, Some(project_name), SessionKind::Tab);
+        let mut den_env = env_for(tab_session, Some(workspace_name), SessionKind::Tab);
         den_env.push(("DEN_LAUNCH".to_string(), token.to_string()));
         let local_env = project.host.is_none();
         wrapped.push("env".to_string());

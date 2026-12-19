@@ -109,7 +109,7 @@ async fn open_here<S: Sessions + 'static>(
     ownership: Ownership,
 ) -> Result<Reply, ApiError> {
     let path = local_dir(&dir)?;
-    let name = naming::project_name(&path);
+    let name = naming::workspace_name(&path);
     if daemon.claims_back(&name, ownership).await {
         daemon.claim_back(&name).await;
     }

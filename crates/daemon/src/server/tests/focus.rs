@@ -258,7 +258,7 @@ async fn focus_opens_a_remote_workspace_that_is_only_tabs() {
 #[tokio::test]
 async fn focus_tailed_but_detached_tab_reattaches_as_a_tab() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
     let table = vec![session(&project, 1), session(&tool, 1)];
     let (daemon, spawner) = tailed_daemon(table, &project).await;
@@ -290,7 +290,7 @@ async fn focus_tailed_but_detached_tab_reattaches_as_a_tab() {
 #[tokio::test]
 async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
     let table = vec![session(&project, 1), session(&tool, 2)];
     let sdir = crate::testutil::unique_dir("tab-focus");
@@ -366,7 +366,7 @@ async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
 #[tokio::test]
 async fn focus_detached_tab_reattaches_as_a_tab_not_a_screen() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
     let daemon = tab_daemon(vec![session(&project, 1), session(&tool, 0)], &project).await;
 
@@ -389,7 +389,7 @@ async fn focus_detached_tab_reattaches_as_a_tab_not_a_screen() {
 #[tokio::test]
 async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
     let sdir = crate::testutil::unique_dir("focus-present");
     std::fs::create_dir_all(&sdir).unwrap();
@@ -475,7 +475,7 @@ async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
 #[tokio::test]
 async fn focus_attached_tab_presents_its_tab() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let tool = format!("{project}:shell");
     let table = vec![session(&project, 1), session(&tool, 2)];
     let sdir = crate::testutil::unique_dir("present");

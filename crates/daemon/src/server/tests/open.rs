@@ -4,7 +4,7 @@ use crate::testutil::*;
 #[tokio::test]
 async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     let dir = "/home/p/x";
-    let project = naming::project_name(Path::new(dir));
+    let project = naming::workspace_name(Path::new(dir));
     let mut config = Config::default();
     config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "neovim".to_string(),
@@ -59,7 +59,7 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
 #[tokio::test]
 async fn open_attaches_the_first_member_in_the_callers_terminal() {
     let dir = "/home/p/x";
-    let project = naming::project_name(Path::new(dir));
+    let project = naming::workspace_name(Path::new(dir));
     let tool = format!("{project}:neovim");
     let mut existing = session(&tool, 0);
     existing
@@ -119,7 +119,7 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
 
 #[tokio::test]
 async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_guess() {
-    let project = naming::project_name(Path::new("/home/p/x"));
+    let project = naming::workspace_name(Path::new("/home/p/x"));
     let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
     let result = daemon.restore_project(&project, None).await;
     let Err(error) = result else {
@@ -133,7 +133,7 @@ async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_gues
 #[tokio::test]
 async fn open_in_a_terminal_hands_back_only_the_first_autostart_tab() {
     let dir = "/home/p/x";
-    let project = naming::project_name(Path::new(dir));
+    let project = naming::workspace_name(Path::new(dir));
     let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
     let reply = ask(
         &daemon,
@@ -162,7 +162,7 @@ async fn open_in_a_terminal_hands_back_only_the_first_autostart_tab() {
 #[tokio::test]
 async fn open_never_hands_a_workspace_to_another_machine() {
     let daemon = remote_daemon(vec![]).await;
-    let name = naming::project_name(Path::new("/home/panda/git/den"));
+    let name = naming::workspace_name(Path::new("/home/panda/git/den"));
     daemon
         .set_host_table("testhost", vec![session(&name, 1)])
         .await;
@@ -223,7 +223,7 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
         reopen: false,
     };
     let plain = session_of(ask(&daemon, open("/home/p/den")).await);
-    assert_eq!(plain, naming::project_name(Path::new("/home/p/den")));
+    assert_eq!(plain, naming::workspace_name(Path::new("/home/p/den")));
     assert_eq!(session_of(ask(&daemon, open("/home/p/den/")).await), plain);
     assert_eq!(session_of(ask(&daemon, open("/home/p/./den")).await), plain);
 }
@@ -267,7 +267,7 @@ async fn open_with_host_path_creates_remote_workspace() {
     );
     assert_ne!(
         expected,
-        naming::project_name(Path::new("/home/panda/Git/den")),
+        naming::workspace_name(Path::new("/home/panda/Git/den")),
         "the local machine must never name a remote workspace"
     );
     assert_eq!(value["session"], format!("testhost/{expected}"));
@@ -482,7 +482,7 @@ fn assert_labels_clean(argv: &[String]) {
 #[tokio::test]
 async fn no_label_writer_emits_user_text() {
     let dir = "/home/p/x y";
-    let project = naming::project_name(Path::new(dir));
+    let project = naming::workspace_name(Path::new(dir));
     let mut config = Config::default();
     config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "my tool@x".to_string(),

@@ -661,7 +661,7 @@ async fn autostart_rig() -> (Rig, String, String) {
         autostart_config(),
     )
     .await;
-    let project = naming::project_name(std::path::Path::new(AUTOSTART_DIR));
+    let project = naming::workspace_name(std::path::Path::new(AUTOSTART_DIR));
     let reply = ask(
         &daemon,
         Request::Open {

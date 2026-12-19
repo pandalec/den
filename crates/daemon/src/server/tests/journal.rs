@@ -275,7 +275,7 @@ async fn settle_local_waits_for_the_listing_to_agree() {
 #[tokio::test]
 async fn a_tab_spawn_emits_session_opened_before_settle() {
     let dir = "/home/p/x";
-    let project = naming::project_name(std::path::Path::new(dir));
+    let project = naming::workspace_name(std::path::Path::new(dir));
     let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
     let reply = ask(
         &daemon,

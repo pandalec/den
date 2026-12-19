@@ -299,7 +299,7 @@ async fn every_data_bearing_reply_keeps_its_shape() {
     ] {
         local.push((label, ok_shape(label, &ask(&remote, request).await)));
     }
-    let project = naming::project_name(std::path::Path::new("/home/p/x"));
+    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = tab_daemon(vec![session(&project, 1)], &project).await;
     local.push((
         "tool",
