@@ -118,7 +118,7 @@ pub fn project_name(dir: &Path) -> String {
     project_name_in(dir, local_home().as_deref(), machine_key().as_deref())
 }
 
-pub fn tool_name(project: &str, tool: &str) -> String {
+pub fn tab_name(project: &str, tool: &str) -> String {
     format!("{project}:{}", slug(tool))
 }
 
@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn tab_and_ssh_names() {
         assert_eq!(
-            tool_name("abcd1234-proj", "lazygit"),
+            tab_name("abcd1234-proj", "lazygit"),
             "abcd1234-proj:lazygit"
         );
         assert_eq!(ssh_name("panda@pandale.de"), "ssh-panda_pandale.de");

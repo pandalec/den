@@ -506,7 +506,7 @@ async fn no_label_writer_emits_user_text() {
         assert_labels_clean(argv);
     }
 
-    let tab_session = naming::tool_name(&project, "my tool@x");
+    let tab_session = naming::tab_name(&project, "my tool@x");
     let argv = vec![
         "nvim".to_string(),
         "--listen".to_string(),

@@ -1635,7 +1635,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(project) => self.known_project(&project).await?,
             None => naming::project_name(&path),
         };
-        let session = naming::tool_name(&project, &name);
+        let session = naming::tab_name(&project, &name);
         let found = self.local_session(&session).await;
         let attached = found.as_ref().is_some_and(|s| self.is_attached(s));
         if attached {
@@ -1779,7 +1779,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         } else {
             for tool in &config.workspace.autostart {
                 plan.push((
-                    naming::tool_name(project, &tool.name),
+                    naming::tab_name(project, &tool.name),
                     Some(tool.name.clone()),
                     tool.argv_for(path, &hash, &crate::config::runtime_dir()),
                 ));

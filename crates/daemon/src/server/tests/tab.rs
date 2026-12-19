@@ -4,7 +4,7 @@ use crate::testutil::*;
 #[tokio::test]
 async fn attach_session_of_an_existing_session_carries_the_den_env() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tool_name(&project, "lazygit");
+    let tool = naming::tab_name(&project, "lazygit");
     let daemon = test_daemon(
         vec![session(&project, 1), session(&tool, 0)],
         Box::new(|_| {}),
@@ -45,7 +45,7 @@ async fn attach_session_creates_a_missing_tab_from_the_hosts_own_config() {
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
-    let tool = naming::tool_name(&project, "lazygit");
+    let tool = naming::tab_name(&project, "lazygit");
     let Reply::Ok(value) = ask(
         &daemon,
         Request::AttachSession {

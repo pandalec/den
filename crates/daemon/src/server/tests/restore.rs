@@ -280,7 +280,7 @@ async fn screen_open_restore_survives_a_lagging_subscription() {
 #[tokio::test]
 async fn a_workspace_drawn_on_another_screen_is_not_auto_restored() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tool_name(&project, "lazygit");
+    let tool = naming::tab_name(&project, "lazygit");
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master, session(&tool, 0)], Box::new(|_| {})).await;

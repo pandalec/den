@@ -526,7 +526,7 @@ async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
 #[tokio::test]
 async fn a_routed_tab_that_is_already_attached_is_only_focused() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tool_name(&project, "lazygit");
+    let tool = naming::tab_name(&project, "lazygit");
     let mut master = session(&project, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master, session(&tool, 1)], Box::new(|_| {})).await;
@@ -769,7 +769,7 @@ async fn tabs_are_restored_here_right_after_a_claim() {
 #[tokio::test]
 async fn a_workspace_the_host_draws_again_lifts_the_claim() {
     let project = naming::project_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tool_name(&project, "lazygit");
+    let tool = naming::tab_name(&project, "lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
     daemon.session_routes.mark_claimed(&project).await;
     let (route, _seen) = fake_route("route-lift").await;

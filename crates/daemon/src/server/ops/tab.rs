@@ -80,7 +80,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     };
     let derived = argv.is_empty();
     let tab = TabSpec {
-        session: naming::tool_name(&workspace, &name),
+        session: naming::tab_name(&workspace, &name),
         command: if derived {
             Daemon::<S>::tool_argv(&name)
         } else {

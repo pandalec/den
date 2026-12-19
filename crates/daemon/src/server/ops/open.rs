@@ -199,7 +199,7 @@ async fn attach_first_member<S: Sessions + 'static>(
             Some(tool) => {
                 let argv = tool.argv_for(path, &hash, &crate::config::runtime_dir());
                 (
-                    naming::tool_name(name, &tool.name),
+                    naming::tab_name(name, &tool.name),
                     vec![
                         "kind=tool".to_string(),
                         format!("tool={}", naming::argv_hash(&argv)),
