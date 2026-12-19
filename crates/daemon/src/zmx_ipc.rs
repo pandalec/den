@@ -11,6 +11,7 @@ use den_protocol::zmx::{PROTOCOL_VERSION, TAG_TAIL};
 
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Frame {
     Output(Vec<u8>),
@@ -19,6 +20,7 @@ pub enum Frame {
 
 /// A frame longer than MAX_FRAME_LEN means the stream is corrupt or not zmx:
 /// no next header is findable, so decoding errors and the stream must close.
+#[cfg(test)]
 pub fn decode_frames(buf: &mut Vec<u8>) -> (Vec<Frame>, Option<io::Error>) {
     let mut out = Vec::new();
     let mut at = 0;
@@ -69,6 +71,44 @@ impl IpcTailStream {
     }
 }
 
+impl IpcTailStream {
+    fn decode_into(&mut self, out: &mut ReadBuf<'_>) -> Option<io::Error> {
+        let mut at = 0;
+        while self.buf.len() - at >= HEADER_LEN {
+            let mut header = [0u8; HEADER_LEN];
+            header.copy_from_slice(&self.buf[at..at + HEADER_LEN]);
+            let len = den_protocol::zmx::payload_len(&header);
+            if len > MAX_FRAME_LEN {
+                self.buf.clear();
+                return Some(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("zmx frame of {len} bytes exceeds {MAX_FRAME_LEN}"),
+                ));
+            }
+            let end = at + HEADER_LEN + len;
+            if self.buf.len() < end {
+                break;
+            }
+            if header[0] == TAG_OUTPUT {
+                let payload = &self.buf[at + HEADER_LEN..end];
+                let n = payload.len().min(out.remaining());
+                out.put_slice(&payload[..n]);
+                if n < payload.len() {
+                    let rest = payload[n..].to_vec();
+                    self.pending.push_back((rest, 0));
+                }
+                if out.remaining() == 0 {
+                    at = end;
+                    break;
+                }
+            }
+            at = end;
+        }
+        self.buf.drain(..at);
+        None
+    }
+}
+
 impl AsyncRead for IpcTailStream {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -109,15 +149,16 @@ impl AsyncRead for IpcTailStream {
                         this.closed = true;
                         continue;
                     }
-                    let (frames, error) = decode_frames(&mut this.buf);
-                    if error.is_some() {
-                        this.error = error;
+                    let filled_before_decode = out.filled().len();
+                    if let Some(error) = this.decode_into(out) {
+                        this.error = Some(error);
                         this.closed = true;
                     }
-                    for frame in frames {
-                        if let Frame::Output(payload) = frame {
-                            this.pending.push_back((payload, 0));
-                        }
+                    if out.filled().len() > filled_before_decode
+                        || this.closed
+                        || out.remaining() == 0
+                    {
+                        return Poll::Ready(Ok(()));
                     }
                 }
                 Poll::Pending => {
