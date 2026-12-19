@@ -25,7 +25,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         .with(|table| {
             // A workspace is attached when any of its tabs is: its own session has no
             // client while only a tab is on screen, and a client reads that as "detached".
-            let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
+            let attached_workspaces: std::collections::HashSet<(Option<&str>, String)> = table
                 .iter()
                 .filter(|(_, s)| s.clients > 0)
                 .map(|(host, s)| (host, remote_driven::workspace_of(s)))
@@ -51,13 +51,13 @@ pub(super) async fn run<S: Sessions + 'static>(
                     info.viewed_from = viewed_from.get(&session.name).cloned();
                 }
                 if info.kind == SessionKind::Workspace
-                    && attached_projects.contains(&(host_key, info.name.clone()))
+                    && attached_workspaces.contains(&(host_key, info.name.clone()))
                 {
                     info.attached = true;
                 }
                 infos.push(info);
             }
-            let mut seen_projects: std::collections::HashSet<(Option<&str>, &str)> = infos
+            let mut seen_workspaces: std::collections::HashSet<(Option<&str>, &str)> = infos
                 .iter()
                 .filter(|i| i.kind == SessionKind::Workspace)
                 .map(|i| (i.host.as_deref(), i.name.as_str()))
@@ -69,8 +69,8 @@ pub(super) async fn run<S: Sessions + 'static>(
                 &oldest,
                 &windows,
                 &viewed_from,
-                &attached_projects,
-                &mut seen_projects,
+                &attached_workspaces,
+                &mut seen_workspaces,
             ));
             infos
                 .into_iter()
@@ -92,11 +92,11 @@ fn tab_only_workspaces(table: &Tables) -> Vec<(Option<&str>, &str)> {
     let mut tab_workspaces: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
         if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab
-            && let Some(project) =
+            && let Some(workspace) =
                 naming::workspace_of_tab(&s.name).or_else(|| naming::label_workspace(&s.labels))
-            && !tab_workspaces.contains(&(host_key, project))
+            && !tab_workspaces.contains(&(host_key, workspace))
         {
-            tab_workspaces.push((host_key, project));
+            tab_workspaces.push((host_key, workspace));
         }
     }
     tab_workspaces
@@ -130,29 +130,29 @@ fn synthetic_workspaces<'a>(
     oldest: &BTreeMap<&'a str, u64>,
     windows: &std::collections::HashMap<String, bool>,
     viewed_from: &std::collections::HashMap<String, String>,
-    attached_projects: &std::collections::HashSet<(Option<&str>, String)>,
-    seen_projects: &mut std::collections::HashSet<(Option<&'a str>, &'a str)>,
+    attached_workspaces: &std::collections::HashSet<(Option<&str>, String)>,
+    seen_workspaces: &mut std::collections::HashSet<(Option<&'a str>, &'a str)>,
 ) -> Vec<SessionInfo> {
-    let mut project_infos = Vec::new();
-    for (host_key, project) in tab_workspaces {
-        if !seen_projects.insert((host_key, project)) {
+    let mut workspace_infos = Vec::new();
+    for (host_key, workspace) in tab_workspaces {
+        if !seen_workspaces.insert((host_key, workspace)) {
             continue;
         }
-        let created = oldest.get(project).copied().unwrap_or(u64::MAX);
+        let created = oldest.get(workspace).copied().unwrap_or(u64::MAX);
         let address = match host_key {
-            Some(host) => format!("{host}/{project}"),
-            None => project.to_string(),
+            Some(host) => format!("{host}/{workspace}"),
+            None => workspace.to_string(),
         };
         let alive = windows.get(&address).copied();
-        project_infos.push(SessionInfo {
-            name: project.to_string(),
+        workspace_infos.push(SessionInfo {
+            name: workspace.to_string(),
             kind: SessionKind::Workspace,
-            attached: attached_projects.contains(&(host_key, project.to_string())),
+            attached: attached_workspaces.contains(&(host_key, workspace.to_string())),
             viewed_from: match host_key {
                 Some(_) => None,
                 None => viewed_from
                     .iter()
-                    .filter(|(s, _)| remote_driven::member_name(s, project))
+                    .filter(|(s, _)| remote_driven::member_name(s, workspace))
                     .map(|(_, c)| c.clone())
                     .min(),
             },
@@ -160,11 +160,11 @@ fn synthetic_workspaces<'a>(
             cwd: None,
             host: host_key.map(str::to_string),
             mode: None,
-            display_name: naming::workspace_display(project).to_string(),
+            display_name: naming::workspace_display(workspace).to_string(),
             workspace: None,
             screen_alive: alive,
             labels: BTreeMap::new(),
         });
     }
-    project_infos
+    workspace_infos
 }
