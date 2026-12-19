@@ -370,11 +370,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn spawn_project_window(
         &self,
         project: &str,
-        spawn: &ProjectSpawn<'_>,
+        spawn: &WorkspaceSpawn<'_>,
     ) -> Result<(), ApiError> {
-        let ProjectSpawn {
+        let WorkspaceSpawn {
             session,
-            tool_name,
+            tab_name,
             icon,
             dir,
             argv,
@@ -385,7 +385,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         ensure_socket_parents(argv);
         let display = naming::workspace_display(project).to_string();
         let mut labels = Vec::new();
-        if tool_name.is_some() {
+        if tab_name.is_some() {
             labels.push(("kind".to_string(), "tool".to_string()));
             labels.push(("tool".to_string(), naming::argv_hash(argv)));
             labels.push(("project".to_string(), naming::slug(project)));
@@ -415,7 +415,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             kind: ScreenKind::Own { session },
             identity: Some(ScreenIdentity {
                 host,
-                display: Some(tool_name.unwrap_or(display.as_str())),
+                display: Some(tab_name.unwrap_or(display.as_str())),
                 mode,
             }),
         })
@@ -509,9 +509,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Err(e) = self
             .spawn_project_window(
                 project,
-                &ProjectSpawn {
+                &WorkspaceSpawn {
                     session: &first.name,
-                    tool_name: tool.as_deref(),
+                    tab_name: tool.as_deref(),
                     icon: icon.as_deref(),
                     dir: cwd,
                     argv: &argv,
@@ -561,9 +561,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         let argv = first.argv_for(dir, &hash, &runtime);
         self.spawn_project_window(
             project,
-            &ProjectSpawn {
+            &WorkspaceSpawn {
                 session: &session,
-                tool_name: Some(&first.name),
+                tab_name: Some(&first.name),
                 icon: Some(&first.name),
                 dir: Some(dir),
                 argv: &argv,

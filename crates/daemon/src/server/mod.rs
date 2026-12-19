@@ -213,9 +213,9 @@ pub struct ConfigSource {
     pub path: PathBuf,
 }
 
-struct ProjectSpawn<'a> {
+struct WorkspaceSpawn<'a> {
     session: &'a str,
-    tool_name: Option<&'a str>,
+    tab_name: Option<&'a str>,
     icon: Option<&'a str>,
     dir: Option<&'a Path>,
     argv: &'a [String],

@@ -515,9 +515,9 @@ async fn no_label_writer_emits_user_text() {
     daemon
         .spawn_project_window(
             &project,
-            &ProjectSpawn {
+            &WorkspaceSpawn {
                 session: &tab_session,
-                tool_name: Some("my tool@x"),
+                tab_name: Some("my tool@x"),
                 icon: None,
                 dir: Some(Path::new(dir)),
                 argv: &argv,

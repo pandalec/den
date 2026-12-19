@@ -283,9 +283,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         self.spawn_project_window(
             name,
-            &ProjectSpawn {
+            &WorkspaceSpawn {
                 session: name,
-                tool_name: None,
+                tab_name: None,
                 icon: None,
                 dir: Some(&point),
                 argv: &argv,
