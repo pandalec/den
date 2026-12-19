@@ -252,14 +252,14 @@ async fn open_with_host_path_creates_remote_workspace() {
         panic!("expected ok, got {reply:?}");
     };
     assert_eq!(value["existing"], false);
-    let expected = naming::project_name_in(
+    let expected = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
     assert_eq!(
         expected,
-        naming::project_name_in(
+        naming::workspace_name_in(
             Path::new("/Users/p/Git/den"),
             Some(Path::new("/Users/p")),
             Some("hostbox")
@@ -336,7 +336,7 @@ async fn open_an_unregistered_host_goes_for_the_mount() {
 async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::project_name_in(
+    let project = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),
@@ -382,7 +382,7 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
 async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::project_name_in(
+    let project = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),
@@ -424,7 +424,7 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
 async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::project_name_in(
+    let project = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),

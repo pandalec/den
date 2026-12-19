@@ -41,7 +41,7 @@ async fn open_on_host<S: Sessions + 'static>(
     let remote_path = remote.path;
     let remote_home = remote.home.clone().map(PathBuf::from);
     let path = PathBuf::from(&remote_path);
-    let name = naming::project_name_in(&path, remote_home.as_deref(), remote.machine.as_deref());
+    let name = naming::workspace_name_in(&path, remote_home.as_deref(), remote.machine.as_deref());
     let registered = daemon.host_state.hosts.read().await.contains(&host);
     let mode = daemon.mode_for(&host, mode).await;
     if mode == den_protocol::config::HostMode::Ssh && !registered {

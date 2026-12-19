@@ -106,7 +106,7 @@ pub fn argv_hash(argv: &[String]) -> String {
     hex[..8].to_string()
 }
 
-pub fn project_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
+pub fn workspace_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -> String {
     let base = Path::new(dir)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -115,7 +115,7 @@ pub fn project_name_in(dir: &Path, home: Option<&Path>, machine: Option<&str>) -
 }
 
 pub fn project_name(dir: &Path) -> String {
-    project_name_in(dir, local_home().as_deref(), machine_key().as_deref())
+    workspace_name_in(dir, local_home().as_deref(), machine_key().as_deref())
 }
 
 pub fn tab_name(project: &str, tool: &str) -> String {
@@ -370,18 +370,18 @@ mod tests {
 
     #[test]
     fn a_workspace_name_is_the_same_on_one_machine_whatever_its_home_is() {
-        let a = project_name_in(
+        let a = workspace_name_in(
             Path::new("/home/alice/Git/den"),
             Some(Path::new("/home/alice")),
             Some("machine-a"),
         );
-        let b = project_name_in(
+        let b = workspace_name_in(
             Path::new("/Users/bob/Git/den"),
             Some(Path::new("/Users/bob")),
             Some("machine-a"),
         );
         assert_eq!(a, b, "same place below a different home, same machine");
-        let other = project_name_in(
+        let other = workspace_name_in(
             Path::new("/home/alice/Git/other"),
             Some(Path::new("/home/alice")),
             Some("machine-a"),
@@ -393,11 +393,11 @@ mod tests {
     fn two_machines_never_share_a_workspace_name() {
         let home = Some(Path::new("/home/panda"));
         let dir = Path::new("/home/panda/.dotfiles");
-        let laptop = project_name_in(dir, home, Some("machine-a"));
-        let desktop = project_name_in(dir, home, Some("machine-b"));
+        let laptop = workspace_name_in(dir, home, Some("machine-a"));
+        let desktop = workspace_name_in(dir, home, Some("machine-b"));
         assert_ne!(laptop, desktop, "the same path on two machines collides");
         assert!(laptop.ends_with("-.dotfiles") && desktop.ends_with("-.dotfiles"));
-        let keyless = project_name_in(dir, home, None);
+        let keyless = workspace_name_in(dir, home, None);
         assert_ne!(keyless, laptop);
         assert_ne!(keyless, desktop);
     }
@@ -407,17 +407,17 @@ mod tests {
         let home = Some(Path::new("/home/alice"));
         let machine = Some("machine-a");
         assert_ne!(
-            project_name_in(Path::new("/srv/den"), home, machine),
-            project_name_in(Path::new("/opt/den"), home, machine)
+            workspace_name_in(Path::new("/srv/den"), home, machine),
+            workspace_name_in(Path::new("/opt/den"), home, machine)
         );
         assert_eq!(
-            project_name_in(Path::new("/srv/den"), home, machine),
-            project_name_in(Path::new("/srv/den"), None, machine)
+            workspace_name_in(Path::new("/srv/den"), home, machine),
+            workspace_name_in(Path::new("/srv/den"), None, machine)
         );
         // A sibling that merely starts with the home path is not inside it.
         assert_ne!(
-            project_name_in(Path::new("/home/alice2/den"), home, machine),
-            project_name_in(Path::new("/home/alice/den"), home, machine)
+            workspace_name_in(Path::new("/home/alice2/den"), home, machine),
+            workspace_name_in(Path::new("/home/alice/den"), home, machine)
         );
         assert_eq!(
             dir_key_in(Path::new("/home/alice/den"), home, machine),
