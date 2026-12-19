@@ -62,10 +62,10 @@ pub(super) async fn run<S: Sessions + 'static>(
                 .filter(|i| i.kind == SessionKind::Workspace)
                 .map(|i| (i.host.as_deref(), i.name.as_str()))
                 .collect();
-            let tool_projects = tab_only_workspaces(table);
-            let oldest = oldest_member(table, &tool_projects);
+            let tab_workspaces = tab_only_workspaces(table);
+            let oldest = oldest_member(table, &tab_workspaces);
             infos.extend(synthetic_workspaces(
-                tool_projects,
+                tab_workspaces,
                 &oldest,
                 &windows,
                 &viewed_from,
@@ -89,27 +89,27 @@ pub(super) async fn run<S: Sessions + 'static>(
 }
 
 fn tab_only_workspaces(table: &Tables) -> Vec<(Option<&str>, &str)> {
-    let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
+    let mut tab_workspaces: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
         if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab
             && let Some(project) =
                 naming::workspace_of_tab(&s.name).or_else(|| naming::label_workspace(&s.labels))
-            && !tool_projects.contains(&(host_key, project))
+            && !tab_workspaces.contains(&(host_key, project))
         {
-            tool_projects.push((host_key, project));
+            tab_workspaces.push((host_key, project));
         }
     }
-    tool_projects
+    tab_workspaces
 }
 
 fn oldest_member<'a>(
     table: &'a Tables,
-    tool_projects: &[(Option<&'a str>, &'a str)],
+    tab_workspaces: &[(Option<&'a str>, &'a str)],
 ) -> BTreeMap<&'a str, u64> {
     let mut oldest: BTreeMap<&str, u64> = BTreeMap::new();
-    if !tool_projects.is_empty() {
+    if !tab_workspaces.is_empty() {
         let wanted: std::collections::HashSet<&str> =
-            tool_projects.iter().map(|(_, p)| *p).collect();
+            tab_workspaces.iter().map(|(_, p)| *p).collect();
         for (_, s) in table.iter() {
             let mut candidates: Vec<&str> = vec![s.name.as_str()];
             candidates.extend(s.name.match_indices(':').map(|(i, _)| &s.name[..i]));
@@ -126,7 +126,7 @@ fn oldest_member<'a>(
 }
 
 fn synthetic_workspaces<'a>(
-    tool_projects: Vec<(Option<&'a str>, &'a str)>,
+    tab_workspaces: Vec<(Option<&'a str>, &'a str)>,
     oldest: &BTreeMap<&'a str, u64>,
     windows: &std::collections::HashMap<String, bool>,
     viewed_from: &std::collections::HashMap<String, String>,
@@ -134,7 +134,7 @@ fn synthetic_workspaces<'a>(
     seen_projects: &mut std::collections::HashSet<(Option<&'a str>, &'a str)>,
 ) -> Vec<SessionInfo> {
     let mut project_infos = Vec::new();
-    for (host_key, project) in tool_projects {
+    for (host_key, project) in tab_workspaces {
         if !seen_projects.insert((host_key, project)) {
             continue;
         }
