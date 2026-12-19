@@ -170,7 +170,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let command = self.attach_argv(target).await;
         self.launch_window(ScreenSpawn {
             address: &address,
-            display: naming::project_display(&target.session),
+            display: naming::workspace_display(&target.session),
             icon: None,
             dir: None,
             env: &[],
@@ -383,7 +383,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             mode,
         } = *spawn;
         ensure_socket_parents(argv);
-        let display = naming::project_display(project).to_string();
+        let display = naming::workspace_display(project).to_string();
         let mut labels = Vec::new();
         if tool_name.is_some() {
             labels.push(("kind".to_string(), "tool".to_string()));
@@ -596,7 +596,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn restore_launcher_window(&self, project: &str, dir: &Path) -> Result<(), ApiError> {
-        let display = naming::project_display(project).to_string();
+        let display = naming::workspace_display(project).to_string();
         let command = self.config().launcher.command.argv();
         let env = env_for(project, Some(project), SessionKind::Workspace);
         self.launch_session(

@@ -519,7 +519,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .into_iter()
             .map(
                 |(name, attached, sessions)| den_protocol::reply::RemoteWorkspace {
-                    display: naming::project_display(&name).to_string(),
+                    display: naming::workspace_display(&name).to_string(),
                     name,
                     attached,
                     sessions,
@@ -942,7 +942,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<(), ApiError> {
         let display = match member.rsplit_once(':') {
             Some((_, tool)) if !tool.is_empty() => tool.to_string(),
-            _ => naming::project_display(member).to_string(),
+            _ => naming::workspace_display(member).to_string(),
         };
         // The host's poll lags: a tab opened now must not look detached.
         self.mark_spawned(&format!("{host}/{member}")).await;

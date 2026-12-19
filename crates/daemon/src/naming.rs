@@ -231,7 +231,7 @@ pub fn program_of(cmd: &str) -> Option<String> {
     )
 }
 
-pub fn project_display(name: &str) -> &str {
+pub fn workspace_display(name: &str) -> &str {
     name.split_once('-').map_or(name, |(_, display)| display)
 }
 
@@ -264,7 +264,7 @@ pub fn ssh_display(name: &str, identity: Option<&SessionIdentity>) -> String {
 
 pub fn observed_display(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> String {
     match classify(name, labels, cmd) {
-        SessionKind::Workspace => project_display(name).to_string(),
+        SessionKind::Workspace => workspace_display(name).to_string(),
         SessionKind::Tab => tab_display(name, labels, None).unwrap_or_else(|| name.to_string()),
         SessionKind::Ssh => ssh_display(name, None),
         SessionKind::Other => name.to_string(),
@@ -299,7 +299,7 @@ pub fn session_info(
     let labels = &session.labels;
     let kind = classify(name, labels, &session.cmd);
     let display = match &kind {
-        SessionKind::Workspace => project_display(name).to_string(),
+        SessionKind::Workspace => workspace_display(name).to_string(),
         SessionKind::Tab => tab_display(name, labels, identity).unwrap_or_else(|| name.to_string()),
         SessionKind::Ssh => ssh_display(name, identity),
         SessionKind::Other => name.to_string(),
@@ -354,8 +354,8 @@ mod tests {
         tool.labels
             .insert("project".to_string(), "abcd1234-den".to_string());
         assert!(is_member(&tool, "abcd1234-den"), "labeled member");
-        assert_eq!(project_display("abcd1234-my-proj"), "my-proj");
-        assert_eq!(project_display("plain"), "plain");
+        assert_eq!(workspace_display("abcd1234-my-proj"), "my-proj");
+        assert_eq!(workspace_display("plain"), "plain");
     }
 
     #[test]
