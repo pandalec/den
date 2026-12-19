@@ -14,7 +14,7 @@ pub struct ScreenInfo {
     pub id: ScreenId,
     pub title: String,
     pub app_id: Option<String>,
-    pub workspace: Option<String>,
+    pub compositor_workspace: Option<String>,
     pub focused: bool,
     pub pid: Option<i32>,
 }
@@ -299,7 +299,7 @@ mod tests {
             id: ScreenId(id),
             title: "proj".to_string(),
             app_id: None,
-            workspace: None,
+            compositor_workspace: None,
             focused: false,
             pid: None,
         }

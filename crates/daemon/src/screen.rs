@@ -82,7 +82,7 @@ impl NiriState {
             id: ScreenId(window.id),
             title: window.title.clone().unwrap_or_default(),
             app_id: window.app_id.clone(),
-            workspace: window
+            compositor_workspace: window
                 .workspace_id
                 .and_then(|id| self.workspaces.get(&id).cloned()),
             focused: window.is_focused,
@@ -238,7 +238,7 @@ impl NiriScreen {
                 id: ScreenId(w.id),
                 title: w.title.clone().unwrap_or_default(),
                 app_id: w.app_id.clone(),
-                workspace: w
+                compositor_workspace: w
                     .workspace_id
                     .and_then(|id| workspace_names.get(&id).cloned()),
                 focused: w.is_focused,
@@ -518,7 +518,9 @@ mod tests {
             window: niri_window(4, Some("x"), Some(2)),
         };
         match state.apply(&event) {
-            Some(ScreenEvent::Opened(w)) => assert_eq!(w.workspace.as_deref(), Some("main")),
+            Some(ScreenEvent::Opened(w)) => {
+                assert_eq!(w.compositor_workspace.as_deref(), Some("main"))
+            }
             other => panic!("expected Opened, got {other:?}"),
         }
     }

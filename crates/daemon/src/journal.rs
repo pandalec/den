@@ -754,7 +754,7 @@ mod tests {
                 id: ScreenId(5),
                 title: "den".to_string(),
                 app_id: None,
-                workspace: None,
+                compositor_workspace: None,
                 focused: false,
                 pid: None,
             }])
@@ -781,7 +781,7 @@ mod tests {
                 id: ScreenId(5),
                 title: "den".to_string(),
                 app_id: None,
-                workspace: None,
+                compositor_workspace: None,
                 focused: false,
                 pid: None,
             }]))

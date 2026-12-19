@@ -682,7 +682,7 @@ mod tests {
                     id: ScreenId(3),
                     title: format!("spinner {i}"),
                     app_id: None,
-                    workspace: None,
+                    compositor_workspace: None,
                     focused: false,
                     pid: None,
                 }))
