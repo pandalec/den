@@ -187,10 +187,7 @@ pub struct Daemon<S: Sessions> {
     session_routes: route_book::RouteBook,
     pub shutdown: shutdown::Shutdown,
     notifier: Arc<dyn crate::notify::Notifier>,
-    socket_dir: std::sync::OnceLock<PathBuf>,
-    client_tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
-    client_rx:
-        std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
+    client_sockets: socket::ClientSockets,
     journal: Option<crate::journal::Journal>,
     pub timeouts: std::sync::RwLock<Timeouts>,
     correlate_scan: std::sync::Mutex<correlate::ScanBackoff>,
@@ -252,7 +249,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         bus: EventBus,
         host_state: HostRegistry,
     ) -> Self {
-        let (client_tx, client_rx) = tokio::sync::mpsc::unbounded_channel();
+        let client_sockets = socket::ClientSockets::new();
         let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
         let ConfigSource {
             config,
@@ -282,9 +279,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             session_routes: route_book::RouteBook::new(),
             shutdown: shutdown::Shutdown::new(),
             notifier: Arc::new(crate::notify::DesktopNotifier),
-            socket_dir: std::sync::OnceLock::new(),
-            client_tx,
-            client_rx: std::sync::Mutex::new(Some(client_rx)),
+            client_sockets,
             journal: None,
             timeouts: std::sync::RwLock::new(Timeouts::default()),
             correlate_scan: std::sync::Mutex::new(correlate::ScanBackoff::new()),
@@ -292,7 +287,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub fn start_background(self: &Arc<Self>) {
-        if let Some(mut clients) = self.client_rx.lock_or_recover().take() {
+        if let Some(mut clients) = self.client_sockets.take_rx() {
             let daemon = Arc::clone(self);
             let mut stopping = self.shutdown.stopping();
             tokio::spawn(async move {

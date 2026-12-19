@@ -130,14 +130,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 return self.session_routes.client_socket(host);
             }
         };
-        self.client_tx.send((host.to_string(), listener)).ok()?;
+        self.client_sockets.send(host.to_string(), listener).ok()?;
         self.session_routes
             .remember_client_socket(host, path.clone());
         Some(path)
     }
 
     fn client_socket_path(&self, host: &str) -> Option<PathBuf> {
-        let dir = self.socket_dir.get()?;
+        let dir = self.client_sockets.dir()?;
         let key = naming::argv_hash(&[host.to_string()]);
         Some(dir.join(format!("client-{key}.sock")))
     }
@@ -177,7 +177,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn drop_stale_client_sockets(&self) {
-        let Some(dir) = self.socket_dir.get().cloned() else {
+        let Some(dir) = self.client_sockets.dir().map(PathBuf::from) else {
             return;
         };
         let bound: Vec<PathBuf> = self.session_routes.bound_client_sockets();

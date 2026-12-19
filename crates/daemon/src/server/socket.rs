@@ -103,7 +103,7 @@ pub async fn serve<S: Sessions + 'static>(
     let uid = den_protocol::socket::current_uid().map_err(|e| ServeError::io("uid", e))?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
     if let Some(dir) = socket_path.parent() {
-        let _ = daemon.socket_dir.set(dir.to_path_buf());
+        let _ = daemon.client_sockets.set_dir(dir.to_path_buf());
     }
     daemon.start_background();
     daemon.bind_client_sockets().await;
@@ -303,6 +303,45 @@ pub(super) async fn stream_events(
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
         }
+    }
+}
+
+pub(super) struct ClientSockets {
+    dir: std::sync::OnceLock<PathBuf>,
+    tx: tokio::sync::mpsc::UnboundedSender<(String, UnixListener)>,
+    rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
+}
+
+impl ClientSockets {
+    pub(super) fn new() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            dir: std::sync::OnceLock::new(),
+            tx,
+            rx: std::sync::Mutex::new(Some(rx)),
+        }
+    }
+
+    pub(super) fn dir(&self) -> Option<&std::path::Path> {
+        self.dir.get().map(PathBuf::as_path)
+    }
+
+    pub(super) fn set_dir(&self, dir: PathBuf) -> Result<(), PathBuf> {
+        self.dir.set(dir)
+    }
+
+    pub(super) fn send(
+        &self,
+        host: String,
+        listener: UnixListener,
+    ) -> Result<(), tokio::sync::mpsc::error::SendError<(String, UnixListener)>> {
+        self.tx.send((host, listener))
+    }
+
+    pub(super) fn take_rx(
+        &self,
+    ) -> Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>> {
+        self.rx.lock_or_recover().take()
     }
 }
 

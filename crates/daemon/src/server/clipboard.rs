@@ -226,8 +226,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) fn clipboard_forwards(&self) -> Vec<String> {
-        self.clipboard
-            .forwards(self.socket_dir.get().map(PathBuf::as_path))
+        self.clipboard.forwards(self.client_sockets.dir())
     }
 
     pub(super) async fn clipboard_forward(
@@ -239,7 +238,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let probe = self.probe_host(host).await.ok().flatten()?;
         let runtime = probe.runtime_dir?;
-        let dir = self.socket_dir.get()?;
+        let dir = self.client_sockets.dir()?;
         let key = naming::argv_hash(&[host.to_string()]);
         let nonce = format!("{:016x}", rand::random::<u64>());
         let forward = crate::ssh::ClipboardForward {

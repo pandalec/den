@@ -935,7 +935,7 @@ async fn a_route_of_a_tab_still_attached_survives_a_restart() {
     std::fs::create_dir_all(&sockets).unwrap();
     let (route, seen) = fake_route("route-restart").await;
     let (before, journal) = remote_journaled_daemon_in(&state, vec![]).await;
-    before.socket_dir.set(sockets.clone()).unwrap();
+    before.client_sockets.set_dir(sockets.clone()).unwrap();
     before.bind_route("sess", route).await;
     journal.flush().await.unwrap();
     drop(before);
@@ -947,7 +947,7 @@ async fn a_route_of_a_tab_still_attached_survives_a_restart() {
     );
 
     let (after, _journal) = remote_journaled_daemon_in(&state, vec![]).await;
-    after.socket_dir.set(sockets.clone()).unwrap();
+    after.client_sockets.set_dir(sockets.clone()).unwrap();
     let mut config = Config::default();
     config.remote.clipboard = true;
     *after.config.write().unwrap() = std::sync::Arc::new(config);
@@ -967,14 +967,14 @@ async fn a_route_whose_socket_is_gone_is_forgotten() {
     std::fs::create_dir_all(&sockets).unwrap();
     let gone = sockets.join("nobody-listens.sock");
     let (before, journal) = remote_journaled_daemon_in(&state, vec![]).await;
-    before.socket_dir.set(sockets.clone()).unwrap();
+    before.client_sockets.set_dir(sockets.clone()).unwrap();
     before.bind_route("sess", gone.display().to_string()).await;
     journal.flush().await.unwrap();
     drop(before);
     drop(journal);
 
     let (after, journal) = remote_journaled_daemon_in(&state, vec![]).await;
-    after.socket_dir.set(sockets.clone()).unwrap();
+    after.client_sockets.set_dir(sockets.clone()).unwrap();
     after.recover_routes().await;
     journal.flush().await.unwrap();
     assert!(after.session_routes.routes_empty().await);
@@ -1007,7 +1007,7 @@ async fn the_den_routes_file_is_imported_once_with_the_liveness_filter() {
     .unwrap();
 
     let (daemon, journal) = remote_journaled_daemon_in(&state, vec![]).await;
-    daemon.socket_dir.set(sockets.clone()).unwrap();
+    daemon.client_sockets.set_dir(sockets.clone()).unwrap();
     daemon.recover_routes().await;
     journal.flush().await.unwrap();
 
@@ -1061,7 +1061,7 @@ async fn the_den_routes_file_is_imported_once_with_the_liveness_filter() {
 
     let entries_after_first = read.entries.len();
     let (second, journal) = remote_journaled_daemon_in(&state, vec![]).await;
-    second.socket_dir.set(sockets.clone()).unwrap();
+    second.client_sockets.set_dir(sockets.clone()).unwrap();
     second.recover_routes().await;
     journal.flush().await.unwrap();
     let read = den_protocol::journal::read_journal(journal.path()).unwrap();
@@ -1134,7 +1134,7 @@ async fn removing_a_host_takes_its_client_socket_away() {
     let daemon = remote_daemon(vec![]).await;
     let dir = crate::testutil::unique_dir("client-socket-removed");
     std::fs::create_dir_all(&dir).unwrap();
-    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.client_sockets.set_dir(dir.clone()).unwrap();
     daemon.bind_client_sockets().await;
     let (path, _) = daemon.client_socket_state("testhost").await;
     let path = path.expect("a socket path");
@@ -1155,7 +1155,7 @@ async fn a_registered_host_has_its_client_socket_without_any_open() {
     let daemon = remote_daemon(vec![]).await;
     let dir = crate::testutil::unique_dir("client-sockets");
     std::fs::create_dir_all(&dir).unwrap();
-    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.client_sockets.set_dir(dir.clone()).unwrap();
     daemon.bind_client_sockets().await;
     let (path, listening) = daemon.client_socket_state("testhost").await;
     let path = path.expect("a socket path");

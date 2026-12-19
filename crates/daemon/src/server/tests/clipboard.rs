@@ -12,7 +12,7 @@ async fn a_tab_left_open_across_a_restart_still_carries_its_clipboard() {
     let daemon = remote_daemon(vec![]).await;
     let dir = crate::testutil::unique_dir("clip-forwards");
     std::fs::create_dir_all(&dir).unwrap();
-    daemon.socket_dir.set(dir.clone()).unwrap();
+    daemon.client_sockets.set_dir(dir.clone()).unwrap();
     let tab = dir.join("clip-0123abcd-00000000000000ff.sock");
     let _live = UnixListener::bind(&tab).unwrap();
     let not_a_tab = dir.join("client-0123abcd.sock");

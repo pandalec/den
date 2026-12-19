@@ -1095,7 +1095,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn recover_routes(&self) {
-        let Some(dir) = self.socket_dir.get().cloned() else {
+        let Some(dir) = self.client_sockets.dir().map(PathBuf::from) else {
             return;
         };
         let Some(journal) = self.journal.clone() else {
