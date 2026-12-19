@@ -83,7 +83,7 @@ pub(super) async fn config_reload<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     let notes = daemon.reload_config()?;
     Ok(Reply::ok(ConfigReloadReply {
-        path: daemon.config_path.display().to_string(),
+        path: daemon.config_path().display().to_string(),
         notes,
     }))
 }

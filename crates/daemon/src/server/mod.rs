@@ -161,12 +161,64 @@ impl Tables {
     }
 }
 
+pub(super) struct ConfigHolder {
+    config: std::sync::RwLock<Arc<Config>>,
+    path: PathBuf,
+}
+
+impl ConfigHolder {
+    fn new(config: Config, path: PathBuf) -> Self {
+        Self {
+            config: std::sync::RwLock::new(Arc::new(config)),
+            path,
+        }
+    }
+
+    fn get(&self) -> Arc<Config> {
+        Arc::clone(&self.config.read().expect("config lock"))
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+
+    #[cfg(test)]
+    fn set_path(&mut self, path: PathBuf) {
+        self.path = path;
+    }
+
+    #[cfg(test)]
+    fn replace(&self, config: Config) {
+        *self.config.write().expect("config lock") = Arc::new(config);
+    }
+
+    fn reload(&self) -> Result<Vec<String>, ApiError> {
+        let fresh = Config::load(&self.path).map_err(|e| {
+            ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!("{}: {e}; keeping the current config", self.path.display()),
+            )
+        })?;
+        let mut notes = Vec::new();
+        let mut current = self.config.write().expect("config lock");
+        if fresh.wm.backend != current.wm.backend {
+            notes.push(format!(
+                "wm.backend changed to {:?}: takes effect after a daemon restart",
+                fresh.wm.backend.as_str()
+            ));
+        }
+        *current = Arc::new(fresh);
+        drop(current);
+        tracing::info!("config reloaded from {}", self.path.display());
+        Ok(notes)
+    }
+}
+
 pub struct Daemon<S: Sessions> {
     screen: Arc<dyn Screen>,
     sessions: Arc<S>,
     registry: RegistryActor,
-    config: std::sync::RwLock<Arc<Config>>,
-    config_path: PathBuf,
+    config_holder: ConfigHolder,
     started: std::time::Instant,
     table: session_table::SessionTable,
     reconciler: tokio::sync::Mutex<reconcile::Reconciler>,
@@ -254,12 +306,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             config,
             path: config_path,
         } = config;
+        let config_holder = ConfigHolder::new(config, config_path);
         Self {
             screen,
             sessions,
             registry,
-            config: std::sync::RwLock::new(Arc::new(config)),
-            config_path,
+            config_holder,
             started: std::time::Instant::now(),
             table: session_table::SessionTable::new(table),
             reconciler: tokio::sync::Mutex::new(reconcile::Reconciler::default()),
@@ -344,36 +396,25 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     #[cfg(test)]
     pub fn with_config_path(mut self, path: PathBuf) -> Self {
-        self.config_path = path;
+        self.config_holder.set_path(path);
         self
     }
 
     fn config(&self) -> Arc<Config> {
-        Arc::clone(&self.config.read().expect("config lock"))
+        self.config_holder.get()
+    }
+
+    fn config_path(&self) -> &Path {
+        self.config_holder.path()
+    }
+
+    #[cfg(test)]
+    pub fn replace_config(&self, config: Config) {
+        self.config_holder.replace(config);
     }
 
     fn reload_config(&self) -> Result<Vec<String>, ApiError> {
-        let fresh = Config::load(&self.config_path).map_err(|e| {
-            ApiError::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "{}: {e}; keeping the current config",
-                    self.config_path.display()
-                ),
-            )
-        })?;
-        let mut notes = Vec::new();
-        let mut current = self.config.write().expect("config lock");
-        if fresh.wm.backend != current.wm.backend {
-            notes.push(format!(
-                "wm.backend changed to {:?}: takes effect after a daemon restart",
-                fresh.wm.backend.as_str()
-            ));
-        }
-        *current = Arc::new(fresh);
-        drop(current);
-        tracing::info!("config reloaded from {}", self.config_path.display());
-        Ok(notes)
+        self.config_holder.reload()
     }
 
     #[cfg(test)]
