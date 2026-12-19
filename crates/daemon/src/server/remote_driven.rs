@@ -386,7 +386,7 @@ pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
 }
 
 pub(super) fn project_of(session: &ZmxSession) -> String {
-    naming::project_of_tool(&session.name)
+    naming::workspace_of_tab(&session.name)
         .map(str::to_string)
         .or_else(|| naming::label_workspace(&session.labels).map(str::to_string))
         .unwrap_or_else(|| session.name.clone())
@@ -708,7 +708,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             })
             .await
             .unwrap_or_else(|| {
-                naming::project_of_tool(session)
+                naming::workspace_of_tab(session)
                     .unwrap_or(session)
                     .to_string()
             });

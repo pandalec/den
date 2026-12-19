@@ -174,7 +174,7 @@ pub fn ssh_name(host: &str) -> String {
     format!("ssh-{}", slug(host))
 }
 
-pub fn project_of_tool(name: &str) -> Option<&str> {
+pub fn workspace_of_tab(name: &str) -> Option<&str> {
     let (project, tool) = name.rsplit_once(':')?;
     (!tool.is_empty() && !project.is_empty()).then_some(project)
 }
@@ -313,7 +313,7 @@ pub fn session_info(
         cwd: session.cwd.clone(),
         display_name: display,
         workspace: label_workspace(labels).map(str::to_string).or_else(|| {
-            project_of_tool(name)
+            workspace_of_tab(name)
                 .filter(|p| p.contains('-'))
                 .map(|p| p.to_string())
         }),

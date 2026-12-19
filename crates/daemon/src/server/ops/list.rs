@@ -93,7 +93,7 @@ fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
     for (host_key, s) in table.iter() {
         if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab
             && let Some(project) =
-                naming::project_of_tool(&s.name).or_else(|| naming::label_workspace(&s.labels))
+                naming::workspace_of_tab(&s.name).or_else(|| naming::label_workspace(&s.labels))
             && !tool_projects.contains(&(host_key, project))
         {
             tool_projects.push((host_key, project));
