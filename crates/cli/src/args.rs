@@ -55,6 +55,13 @@ pub(crate) enum Command {
     /// Reattach a session on a new screen
     Attach { session: String },
     /// List sessions
+    #[command(
+        after_long_help = "Columns: KIND (workspace, tab, ssh, other), STATE (attached, \
+         detached, or on <client> when a remote screen draws the session), WINDOW (yes = a window \
+         is active on this machine, no = none here, remote = the session lives on a host), TITLE, \
+         NAME (host/name for remote sessions). Rows sort by kind, then name. The --json output \
+         is unchanged by the text columns."
+    )]
     List {
         #[arg(short, long)]
         json: bool,

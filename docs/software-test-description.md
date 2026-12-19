@@ -212,11 +212,13 @@ yes`; socket mode 600; the second daemon refuses with the socket named; the
   1. open a scratch workspace, note the name the command reports
   2. `den list`, `den list --kind workspace|tab|ssh|other`, `den list -j`,
      `den list --host nosuchhost`
-  3. compare the address column with `zmx list`
-- Expected: one row per session with kind, state (`attached`, `detached` or
-  `on <client>`), a screen flag, display name and address; filters show only their
-  kind, `workspace` including one whose live sessions are tabs only; `-j` is an
-  array; an unknown host gives no rows and exit 0.
+  3. compare the NAME column with `zmx list`
+- Expected: a header row (KIND STATE WINDOW TITLE NAME), then one row per
+  session with kind, state (`attached`, `detached` or `on <client>`), a window
+  flag (`yes`, `no` or `remote`), display name and address, sorted by kind then
+  name; filters show only their kind, `workspace` including one whose live
+  sessions are tabs only; `-j` is an array; an unknown host gives only the
+  header row and exit 0.
 - Pass: sets agree with `zmx list`; no invented or missing row.
 
 #### SES-02 kill semantics - `auto`
@@ -574,13 +576,13 @@ NOSUCHVAR`.
   on `den-b` itself fail with
   `the screen that shows this session did not answer; nothing was changed` and
   exit 2, with no screen and no error from a terminal that is not there. `den list`
-  on `den-b` shows `?` in the screen column for every session, also in
-  `--json`, where `window_alive` is absent rather than `false`. With `den-a`'s
+  on `den-b` shows `no` in the WINDOW column for every session; in `--json`,
+  `window_alive` is absent rather than `false`. With `den-a`'s
   daemon stopped, the routed `den tab` ends in the same `unreachable-host`
   message and exit 2, and nothing is drawn on `den-b`.
 - Pass: `den-a` shows the host's workspace as its screen with the tabs; `den-b`
   drew no screen at any step; the two refusals carry `unreachable-host` and exit 2;
-  every row of `den-b`'s listing shows `?`.
+  every row of `den-b`'s listing shows `no` in the WINDOW column.
 - Recorded by hand (5.4): the runner does not arrange a dend outside the compositor
   session, so the commands, their exit codes and what both screens showed are
   recorded as in 5.3.
@@ -756,16 +758,16 @@ NOSUCHVAR`.
 
 #### REC-06 the screen re-binds after a restart - `auto --restart`
 
-- Objective: after a dend restart the screen column of `den list` is bound again
+- Objective: after a dend restart the WINDOW column of `den list` is bound again
   - the `DEN_LAUNCH` marker re-correlated through the pid bridge - the screen
   title stays a plain human name, and focus still works.
 - Procedure:
-  1. open a workspace with a tab; confirm the screen column is bound
-     (`window_alive` in `den list -j`, not `?`)
+  1. open a workspace with a tab; confirm the WINDOW column is bound
+     (`window_alive` in `den list -j`, not absent)
   2. restart dend (the harness restart helper, REC-01's pattern)
   3. wait one poll interval plus margin; read `den list -j`,
      `niri msg --json windows` and `den focus <workspace>`
-- Expected: the screen column is bound again; every title of the case's screens
+- Expected: the WINDOW column shows `yes` again; every title of the case's screens
   is a plain human name and never starts with `den:`; focus answers exit 0,
   opens no new screen and lands on the re-bound screen.
 - Pass: bound within one poll plus margin, plain titles, focus on the re-bound

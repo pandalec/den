@@ -16,8 +16,20 @@ def test_ses_01_listings(run):
         str(projects)[:160],
     )
     run.check("list --kind tab answers", run.local.den("list", "--kind", "tab").code == 0)
+    text = run.local.den("list")
+    lines = [line for line in text.out.splitlines() if line.strip()]
+    run.check(
+        "den list prints the header row first",
+        bool(lines) and lines[0].startswith("KIND") and "WINDOW" in lines[0],
+        text.first(),
+    )
     unknown = run.local.den("list", "--host", "nosuchhost")
-    run.check("list --host nosuchhost is empty", not unknown.out.strip(), unknown.first())
+    unknown_lines = [line for line in unknown.out.splitlines() if line.strip()]
+    run.check(
+        "list --host nosuchhost shows only the header row",
+        unknown.code == 0 and len(unknown_lines) == 1 and unknown_lines[0].startswith("KIND"),
+        unknown.first(),
+    )
     run.step()
     run.kill_workspace(project)
     gone = run.local.wait(lambda: not run.is_listed(project), timeout=10)

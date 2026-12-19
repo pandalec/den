@@ -56,8 +56,13 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
             None => print_reply(reply, json),
         },
         Command::List { .. } => {
-            let infos: Vec<den_protocol::SessionInfo> =
+            let mut infos: Vec<den_protocol::SessionInfo> =
                 serde_json::from_value(value.clone()).unwrap_or_default();
+            infos.sort_by(|a, b| list_sort_key(a).cmp(&list_sort_key(b)));
+            println!(
+                "{:<9} {:<9} {:<6} {:<24} NAME",
+                "KIND", "STATE", "WINDOW", "TITLE"
+            );
             for info in &infos {
                 println!("{}", list_line(info));
             }
@@ -158,11 +163,23 @@ const NO_STATUS_HINT: &str = "no status reported yet - tab sessions report one b
      OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tab that \
      is idle since dend started shows nothing)";
 
+fn list_sort_key(info: &den_protocol::SessionInfo) -> (u8, &str, &Option<String>) {
+    let rank = match info.kind {
+        den_protocol::SessionKind::Tab => 0,
+        den_protocol::SessionKind::Workspace => 1,
+        den_protocol::SessionKind::Ssh => 2,
+        den_protocol::SessionKind::Other => 3,
+    };
+    (rank, &info.name, &info.host)
+}
+
 fn list_line(info: &den_protocol::SessionInfo) -> String {
-    let screen = match info.screen_alive {
-        Some(true) => "win",
-        Some(false) => "-",
-        None => "?",
+    let window = match &info.host {
+        Some(_) => "remote",
+        None => match info.screen_alive {
+            Some(true) => "yes",
+            _ => "no",
+        },
     };
     let address = match &info.host {
         Some(host) => format!("{host}/{}", info.name),
@@ -173,10 +190,10 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
         None => String::new(),
     };
     format!(
-        "{:<8} {:<9} {:<4} {:<24} {}{mode}",
+        "{:<9} {:<9} {:<6} {:<24} {}{mode}",
         kind_display(info.kind),
         view_state(info),
-        screen,
+        window,
         info.display_name,
         address
     )
@@ -226,7 +243,7 @@ pub(crate) fn event_line(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{event_line, list_line};
+    use super::{event_line, list_line, list_sort_key};
 
     fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
         den_protocol::SessionInfo {
@@ -254,8 +271,27 @@ mod tests {
             "{remote}"
         );
         assert!(
-            remote.starts_with("tab      detached  ?    neovim"),
+            remote.starts_with("tab       detached  remote neovim"),
             "{remote}"
+        );
+    }
+
+    #[test]
+    fn list_rows_sort_by_kind_then_name() {
+        let mut tab = info("bbbb-zeta:nvim", None);
+        tab.kind = den_protocol::SessionKind::Tab;
+        let mut alpha = info("aaaa-alpha", None);
+        alpha.kind = den_protocol::SessionKind::Workspace;
+        let mut zeta = info("bbbb-zeta", None);
+        zeta.kind = den_protocol::SessionKind::Workspace;
+        let mut remote = info("cccc-remote", Some("panda@box"));
+        remote.kind = den_protocol::SessionKind::Workspace;
+        let mut infos = [zeta, tab, remote, alpha];
+        infos.sort_by(|a, b| list_sort_key(a).cmp(&list_sort_key(b)));
+        let names: Vec<&str> = infos.iter().map(|i| i.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["bbbb-zeta:nvim", "aaaa-alpha", "bbbb-zeta", "cccc-remote"]
         );
     }
 

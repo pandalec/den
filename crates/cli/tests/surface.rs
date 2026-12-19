@@ -59,6 +59,16 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             r#"[{"attached":true,"created":1700000000,"display":"nvim","kind":"tool","name":"abcd1234-den:nvim"}]"#,
         ),
         (
+            "list-sort",
+            &["list"],
+            concat!(
+                r#"[{"attached":true,"created":1,"display":"zeta","kind":"project","name":"bbbb-zeta"},"#,
+                r#"{"attached":true,"created":2,"display":"nvim","kind":"tool","name":"bbbb-zeta:nvim","window_alive":true},"#,
+                r#"{"attached":false,"created":3,"display":"alpha","kind":"project","name":"aaaa-alpha"},"#,
+                r#"{"attached":true,"created":4,"display":"remote-ws","host":"panda@box","kind":"project","name":"cccc-remote","window_alive":true}]"#
+            ),
+        ),
+        (
             "list-json",
             &["list", "--json"],
             r#"[{"attached":true,"created":1700000000,"display":"den","kind":"project","name":"abcd1234-den"}]"#,
@@ -218,12 +228,23 @@ fn the_command_surface_and_its_text_output_are_pinned() {
 const GOLDEN_SURFACE: &str = r#"### list
 code 0
 --stdout--
-workspace attached  ?    den                      abcd1234-den
+KIND      STATE     WINDOW TITLE                    NAME
+workspace attached  no     den                      abcd1234-den
 --stderr--
 ### list-tab
 code 0
 --stdout--
-tab      attached  ?    nvim                     abcd1234-den:nvim
+KIND      STATE     WINDOW TITLE                    NAME
+tab       attached  no     nvim                     abcd1234-den:nvim
+--stderr--
+### list-sort
+code 0
+--stdout--
+KIND      STATE     WINDOW TITLE                    NAME
+tab       attached  yes    nvim                     bbbb-zeta:nvim
+workspace detached  no     alpha                    aaaa-alpha
+workspace attached  no     zeta                     bbbb-zeta
+workspace attached  remote remote-ws                panda@box/cccc-remote
 --stderr--
 ### list-json
 code 0

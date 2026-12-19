@@ -213,6 +213,12 @@ den list --kind workspace                       # workspaces only, local and rem
 den kill --workspace panda@server/<workspace>   # that workspace and all its tabs
 ```
 
+`den list` prints a header row so the columns are named: KIND, STATE, WINDOW,
+TITLE, NAME. WINDOW is `yes` when a window on this machine shows the session,
+`no` when none here does, and `remote` for a session that lives on a host
+(NAME then reads `<host>/<name>`). Rows sort by kind, then name. `den list -j`
+is unchanged and keeps the raw fields, including `window_alive`.
+
 `den host add` does these steps:
 
 1. It resolves the host the way ssh will (`ssh -G`) and scans its host keys.
@@ -339,9 +345,10 @@ A daemon on backend `none` never draws:
   and exit 2, and so does a request routed to a screen that is asleep.
 - `den attach-session`, `remote-argv` and the listings keep working: those
   are how a screen draws the server's sessions.
-- `den list` on the server shows `?` in the screen column for every session
-  instead of `-`: a screen is never known there, which is not the same as
-  closed (that would mean "re-attach it").
+- `den list` on the server shows `no` in the WINDOW column for every session:
+  a window is never known there, which is not the same as closed (that would
+  mean "re-attach it"; `den list -j` tells the two apart, `window_alive` is
+  absent rather than `false`).
 
 `den ssh --plain <host>` asks for the plain shell even on a host that runs
 den, which is the way back if the picker is not what you want.
@@ -642,7 +649,7 @@ just let the old ones end with their programs.
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dend not running`                     | start it: `den daemon` (from niri), then `den daemon status`                                                                                                   |
 | `wm.backend = "niri" but NIRI_SOCKET is not set` | dend was started outside the niri session with an explicit `niri` backend; start it from niri or import the environment (see [First run](../README.md#first-run)), or let `auto` fall back to `none` |
-| `den daemon status` says `"backend": "none"` on the wrong machine | dend found no `NIRI_SOCKET`, so it draws nothing there. Import the environment, restart dend from niri, and `den list` shows the screen flag again instead of `?` |
+| `den daemon status` says `"backend": "none"` on the wrong machine | dend found no `NIRI_SOCKET`, so it draws nothing there. Import the environment, restart dend from niri, and `den list` shows `yes` in the WINDOW column again instead of `no` |
 | `den open` does nothing visible        | `RUST_LOG=debug den daemon` in a terminal, watch the log; check that `ghostty` and `zmx` are on `PATH`                                                         |
 | a tab of a workspace never appears     | the terminal did not report the tab's screen id. den hands `ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,...` to the terminal it spawns so zmx records it; a terminal process started before that, or one that strips the variable, leaves dend blind. `den tab <name>` opens the tab afterwards, and restarting the terminal once fixes it |
 | `focus-unverified`                     | the compositor accepted the focus action but never reported the focus change; check `den daemon status` and the dend log, and report it with your niri version |
