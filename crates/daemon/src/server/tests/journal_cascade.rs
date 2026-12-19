@@ -106,7 +106,8 @@ async fn build_with_config(
         ),
     )
     .with_status_tracker(tracker)
-    .with_journal(journal);
+    .with_journal(journal)
+    .with_test_timeouts();
     Arc::new(daemon)
 }
 

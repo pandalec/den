@@ -77,19 +77,31 @@ fn no_screen() -> ApiError {
     )
 }
 
-fn settle_timeout() -> Duration {
-    if cfg!(test) {
-        Duration::ZERO
-    } else {
-        Duration::from_millis(1500)
+#[derive(Clone, Debug)]
+pub struct Timeouts {
+    pub settle: Duration,
+    pub open_settle: Duration,
+    pub attach_miss: Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            settle: Duration::from_millis(1500),
+            open_settle: Duration::from_secs(10),
+            attach_miss: Duration::from_millis(1500),
+        }
     }
 }
 
-fn open_settle_timeout() -> Duration {
-    if cfg!(test) {
-        Duration::ZERO
-    } else {
-        Duration::from_secs(10)
+#[cfg(test)]
+impl Timeouts {
+    pub fn test() -> Self {
+        Self {
+            settle: Duration::ZERO,
+            open_settle: Duration::ZERO,
+            attach_miss: Duration::from_millis(500),
+        }
     }
 }
 
@@ -180,6 +192,7 @@ pub struct Daemon<S: Sessions> {
     client_rx:
         std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<(String, UnixListener)>>>,
     journal: Option<crate::journal::Journal>,
+    pub timeouts: std::sync::RwLock<Timeouts>,
     correlate_scan: std::sync::Mutex<(
         std::time::Instant,
         u32,
@@ -277,6 +290,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             client_tx,
             client_rx: std::sync::Mutex::new(Some(client_rx)),
             journal: None,
+            timeouts: std::sync::RwLock::new(Timeouts::default()),
             correlate_scan: std::sync::Mutex::new((
                 std::time::Instant::now() - Duration::from_secs(3600),
                 0,
@@ -395,6 +409,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         self
     }
 
+    #[cfg(test)]
+    pub fn with_test_timeouts(self) -> Self {
+        *self.timeouts.write().unwrap() = Timeouts::test();
+        self
+    }
+
     pub fn with_clipboard(mut self, clipboard: Arc<dyn crate::clipboard::Clipboard>) -> Self {
         self.clipboard = clipboard::ClipboardBridge::new(clipboard);
         self
@@ -451,10 +471,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             .is_some_and(|journal| journal.writer_dead())
     }
 
-    /// Tests use a zero timeout: their session fake never gains the session,
-    /// so waiting would only slow them down.
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
-        let deadline = std::time::Instant::now() + settle_timeout();
+        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().settle;
         let mut wait = Duration::from_millis(25);
         loop {
             if self.listing_matches(wanted).await {
@@ -485,9 +503,8 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     // The window's command creates the session only after the launch returns,
     // so an open that answers immediately races any kill issued right after it.
-    // Tests use a zero timeout: their fakes never gain the session.
     pub async fn settle_open_local(&self, name: &str) {
-        let deadline = std::time::Instant::now() + open_settle_timeout();
+        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().open_settle;
         let mut wait = Duration::from_millis(25);
         loop {
             // Refresh first: the table can still hold the session a reopen
@@ -518,7 +535,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub async fn settle_open_host(&self, host: &str, name: &str) {
-        let deadline = std::time::Instant::now() + open_settle_timeout();
+        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().open_settle;
         let mut wait = Duration::from_millis(50);
         loop {
             // Ask the host, never the table: after a reopen the table still

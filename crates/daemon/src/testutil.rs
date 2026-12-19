@@ -413,7 +413,8 @@ async fn daemon_in_dir(
             dir.join("hosts.toml"),
             host_tx,
         ),
-    );
+    )
+    .with_test_timeouts();
     let daemon = match &journal {
         Some(journal) => daemon.with_journal(journal.clone()),
         None => daemon,

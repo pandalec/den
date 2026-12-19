@@ -18,14 +18,6 @@ const RELAY_REPLY_WITHIN: Duration = Duration::from_secs(5);
 pub(super) const PENDING_TTL: Duration = Duration::from_secs(60);
 const MAX_MEMBERS: usize = 32;
 
-fn attach_miss_timeout() -> Duration {
-    if cfg!(test) {
-        Duration::from_millis(500)
-    } else {
-        Duration::from_millis(1500)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClientAttach {
     pub route: String,
@@ -596,7 +588,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.journal_expects(session).await {
             return None;
         }
-        let deadline = std::time::Instant::now() + attach_miss_timeout();
+        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().attach_miss;
         let mut wait = Duration::from_millis(25);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
