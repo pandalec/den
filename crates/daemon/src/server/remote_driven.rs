@@ -311,7 +311,9 @@ impl SessionTarget {
 }
 
 fn new_workspace_pid(name: &str) -> Option<u32> {
-    let pid = name.strip_prefix("ssh-newproject-")?;
+    let pid = name
+        .strip_prefix("ssh-newworkspace-")
+        .or_else(|| name.strip_prefix("ssh-newproject-"))?;
     if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -1978,14 +1980,22 @@ mod tests {
     #[test]
     fn only_the_exact_new_workspace_name_runs_the_picker() {
         assert_eq!(
+            SessionTarget::parse("ssh-newworkspace-4242"),
+            SessionTarget::NewWorkspace(4242)
+        );
+        assert_eq!(
             SessionTarget::parse("ssh-newproject-4242"),
             SessionTarget::NewWorkspace(4242)
         );
         for other in [
+            "ssh-newworkspace-",
+            "ssh-newworkspace-12x",
+            "ssh-newworkspace",
             "ssh-newproject-",
             "ssh-newproject-12x",
             "ssh-newproject",
             "ssh-desktop",
+            "ssh-newworkspace-1:tool",
             "ssh-newproject-1:tool",
         ] {
             assert_eq!(SessionTarget::parse(other), SessionTarget::Ssh, "{other:?}");
@@ -1998,13 +2008,13 @@ mod tests {
     }
 
     #[test]
-    fn a_new_project_name_is_the_picker_tab_of_that_pid() {
+    fn a_new_workspace_name_is_the_picker_tab_of_that_pid() {
         assert_eq!(
-            SessionTarget::parse("ssh-newproject-1:tool"),
+            SessionTarget::parse("ssh-newworkspace-1:tool"),
             SessionTarget::Ssh
         );
         assert_eq!(
-            SessionTarget::parse("ssh-newproject-4242"),
+            SessionTarget::parse("ssh-newworkspace-4242"),
             SessionTarget::NewWorkspace(4242)
         );
     }

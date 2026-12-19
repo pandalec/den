@@ -6,7 +6,7 @@ use std::io::Write;
 const NEW_WORKSPACE: &str = "+new";
 
 fn new_workspace_tab_session() -> String {
-    format!("ssh-newproject-{}", std::process::id())
+    format!("ssh-newworkspace-{}", std::process::id())
 }
 
 pub(crate) fn run_pick_workspace() -> std::process::ExitCode {
