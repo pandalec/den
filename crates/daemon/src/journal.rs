@@ -144,10 +144,24 @@ impl Journal {
             payload,
             at: now_unix_ms(),
         };
+        self.send_blocking(msg, kind);
+    }
+
+    fn send_blocking(&self, msg: Msg, kind: &str) {
         match self.tx.try_send(msg) {
             Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                tracing::warn!("the journal queue is full; a {kind} entry is dropped");
+            Err(mpsc::error::TrySendError::Full(msg)) => {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    tokio::task::block_in_place(|| {
+                        if let Err(e) = self.tx.blocking_send(msg) {
+                            tracing::warn!(
+                                "the journal writer is gone; a {kind} entry is dropped: {e}"
+                            );
+                        }
+                    });
+                } else if let Err(e) = self.tx.blocking_send(msg) {
+                    tracing::warn!("the journal writer is gone; a {kind} entry is dropped: {e}");
+                }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 tracing::warn!("the journal writer is gone; a {kind} entry is dropped");
@@ -206,8 +220,20 @@ impl Journal {
         };
         match self.tx.try_send(msg) {
             Ok(()) => {}
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                tracing::warn!("the journal queue is full; a batch of {count} entries is dropped");
+            Err(mpsc::error::TrySendError::Full(msg)) => {
+                if tokio::runtime::Handle::try_current().is_ok() {
+                    tokio::task::block_in_place(|| {
+                        if let Err(e) = self.tx.blocking_send(msg) {
+                            tracing::warn!(
+                                "the journal writer is gone; a batch of {count} entries is dropped: {e}"
+                            );
+                        }
+                    });
+                } else if let Err(e) = self.tx.blocking_send(msg) {
+                    tracing::warn!(
+                        "the journal writer is gone; a batch of {count} entries is dropped: {e}"
+                    );
+                }
             }
             Err(mpsc::error::TrySendError::Closed(_)) => {
                 tracing::warn!("the journal writer is gone; a batch of {count} entries is dropped");
@@ -616,8 +642,8 @@ mod tests {
         assert!(Journal::start(path).await.is_err());
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_full_queue_drops_entries_without_blocking() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_full_queue_blocks_until_capacity_without_dropping() {
         let dir = crate::testutil::unique_dir("journal-full");
         let path = dir.join("journal.log");
         let journal = Journal::start(path.clone()).await.unwrap();
@@ -626,10 +652,10 @@ mod tests {
         }
         journal.flush().await.unwrap();
         let read = den_protocol::journal::read_journal(&path).unwrap();
-        assert!(!read.entries.is_empty());
-        assert!(
-            read.entries.len() < 5000,
-            "the queue is bounded, so most entries were dropped"
+        assert_eq!(
+            read.entries.len(),
+            5000,
+            "no entries are dropped; the sender blocks for capacity"
         );
         for (i, entry) in read.entries.iter().enumerate() {
             assert_eq!(
