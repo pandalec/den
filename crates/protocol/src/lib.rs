@@ -312,16 +312,75 @@ impl From<std::io::Error> for ApiError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Ok(serde_json::Value),
+    SessionOpened(reply::SessionOpened),
+    SessionAttach(reply::SessionAttach),
+    Open(reply::OpenReply),
+    SessionFocus(reply::SessionFocus),
+    SessionStatus(reply::SessionStatus),
+    Send(reply::SendReply),
+    Capture(reply::CaptureReply),
+    Env(reply::EnvReply),
+    Dirs(reply::DirsReply),
+    ConfigReload(reply::ConfigReloadReply),
+    Kill(reply::KillReply),
+    Restore(reply::RestoreReply),
+    Claim(reply::ClaimReply),
+    RemoteTabGone(reply::RemoteTabGoneReply),
+    Clipboard(reply::ClipboardReply),
+    Mount(reply::MountReply),
+    RemoteArgv(reply::RemoteArgvReply),
+    Ping(reply::PingReply),
+    HostAdd(reply::HostAddReply),
+    HostStatus(reply::HostStatusReply),
+    HostRemove(reply::HostRemoveReply),
+    DenMode(reply::DenModeReply),
+    OpenRemoteWorkspace(reply::OpenRemoteWorkspaceReply),
+    RemotePanel(reply::RemotePanelReply),
     Err(ApiError),
+}
+
+impl Reply {
+    fn to_ok_value(&self) -> Result<serde_json::Value, serde_json::Error> {
+        match self {
+            Reply::Ok(v) => Ok(v.clone()),
+            Reply::SessionOpened(v) => serde_json::to_value(v),
+            Reply::SessionAttach(v) => serde_json::to_value(v),
+            Reply::Open(v) => serde_json::to_value(v),
+            Reply::SessionFocus(v) => serde_json::to_value(v),
+            Reply::SessionStatus(v) => serde_json::to_value(v),
+            Reply::Send(v) => serde_json::to_value(v),
+            Reply::Capture(v) => serde_json::to_value(v),
+            Reply::Env(v) => serde_json::to_value(v),
+            Reply::Dirs(v) => serde_json::to_value(v),
+            Reply::ConfigReload(v) => serde_json::to_value(v),
+            Reply::Kill(v) => serde_json::to_value(v),
+            Reply::Restore(v) => serde_json::to_value(v),
+            Reply::Claim(v) => serde_json::to_value(v),
+            Reply::RemoteTabGone(v) => serde_json::to_value(v),
+            Reply::Clipboard(v) => serde_json::to_value(v),
+            Reply::Mount(v) => serde_json::to_value(v),
+            Reply::RemoteArgv(v) => serde_json::to_value(v),
+            Reply::Ping(v) => serde_json::to_value(v),
+            Reply::HostAdd(v) => serde_json::to_value(v),
+            Reply::HostStatus(v) => serde_json::to_value(v),
+            Reply::HostRemove(v) => serde_json::to_value(v),
+            Reply::DenMode(v) => serde_json::to_value(v),
+            Reply::OpenRemoteWorkspace(v) => serde_json::to_value(v),
+            Reply::RemotePanel(v) => serde_json::to_value(v),
+            Reply::Err(_) => unreachable!("Err variant has no ok value"),
+        }
+    }
 }
 
 impl Serialize for Reply {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let wire = match self {
-            Reply::Ok(value) => serde_json::json!({ "ok": value }),
-            Reply::Err(error) => serde_json::json!({ "err": error }),
-        };
-        wire.serialize(serializer)
+        match self {
+            Reply::Err(error) => serde_json::json!({ "err": error }).serialize(serializer),
+            _ => {
+                let value = self.to_ok_value().map_err(serde::ser::Error::custom)?;
+                serde_json::json!({ "ok": value }).serialize(serializer)
+            }
+        }
     }
 }
 
@@ -345,6 +404,43 @@ impl<'de> Deserialize<'de> for Reply {
     }
 }
 
+macro_rules! impl_reply_from {
+    ($($variant:ident => $type:ty),* $(,)?) => {
+        $(impl From<$type> for Reply {
+            fn from(value: $type) -> Self {
+                Reply::$variant(value)
+            }
+        })*
+    };
+}
+
+impl_reply_from! {
+    SessionOpened => reply::SessionOpened,
+    SessionAttach => reply::SessionAttach,
+    Open => reply::OpenReply,
+    SessionFocus => reply::SessionFocus,
+    SessionStatus => reply::SessionStatus,
+    Send => reply::SendReply,
+    Capture => reply::CaptureReply,
+    Env => reply::EnvReply,
+    Dirs => reply::DirsReply,
+    ConfigReload => reply::ConfigReloadReply,
+    Kill => reply::KillReply,
+    Restore => reply::RestoreReply,
+    Claim => reply::ClaimReply,
+    RemoteTabGone => reply::RemoteTabGoneReply,
+    Clipboard => reply::ClipboardReply,
+    Mount => reply::MountReply,
+    RemoteArgv => reply::RemoteArgvReply,
+    Ping => reply::PingReply,
+    HostAdd => reply::HostAddReply,
+    HostStatus => reply::HostStatusReply,
+    HostRemove => reply::HostRemoveReply,
+    DenMode => reply::DenModeReply,
+    OpenRemoteWorkspace => reply::OpenRemoteWorkspaceReply,
+    RemotePanel => reply::RemotePanelReply,
+}
+
 impl Reply {
     pub fn ok<T: Serialize>(value: T) -> Self {
         Reply::Ok(serde_json::to_value(value).expect("serializable"))
@@ -352,16 +448,21 @@ impl Reply {
 
     pub fn decode<T: serde::de::DeserializeOwned>(self) -> Result<T, ApiError> {
         match self {
-            Reply::Ok(value) => serde_json::from_value(value)
-                .map_err(|e| ApiError::new(ErrorCode::Io, format!("reply decode failed: {e}"))),
             Reply::Err(e) => Err(e),
+            _ => {
+                let value = self.to_ok_value().map_err(|e| {
+                    ApiError::new(ErrorCode::Io, format!("reply encode failed: {e}"))
+                })?;
+                serde_json::from_value(value)
+                    .map_err(|e| ApiError::new(ErrorCode::Io, format!("reply decode failed: {e}")))
+            }
         }
     }
 
     pub fn ok_value(&self) -> Option<&serde_json::Value> {
         match self {
             Reply::Ok(value) => Some(value),
-            Reply::Err(_) => None,
+            _ => None,
         }
     }
 }

@@ -214,6 +214,7 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
     let session_of = |reply: Reply| match reply {
         Reply::Ok(value) => value["session"].as_str().unwrap().to_string(),
         Reply::Err(e) => panic!("expected ok, got {e:?}"),
+        _ => panic!("expected Ok variant"),
     };
     let open = |dir: &str| Request::Open {
         dir: Some(dir.to_string()),

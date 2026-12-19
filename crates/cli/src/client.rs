@@ -132,8 +132,8 @@ pub fn events_stream(
 
 pub fn exit_code(reply: &Reply) -> u8 {
     match reply {
-        Reply::Ok(_) => 0,
         Reply::Err(error) => error.exit_code(),
+        _ => 0,
     }
 }
 
@@ -152,6 +152,7 @@ pub fn print_reply(reply: &Reply, json: bool) {
                 eprintln!("  matches: {}", error.matches.join(", "));
             }
         }
+        _ => unreachable!("typed variants never deserialize on CLI side"),
     }
 }
 

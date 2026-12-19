@@ -86,6 +86,7 @@ fn print_host_remove(user_at_host: &str, reply: &Reply) -> std::process::ExitCod
             eprintln!("den: {}", error.message);
             std::process::ExitCode::from(error.exit_code())
         }
+        _ => unreachable!("typed variants never deserialize on CLI side"),
     }
 }
 
@@ -134,6 +135,7 @@ fn print_host_add(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
             eprintln!("den: {}", error.message);
             std::process::ExitCode::from(error.exit_code())
         }
+        _ => unreachable!("typed variants never deserialize on CLI side"),
     }
 }
 
@@ -148,6 +150,7 @@ pub(crate) fn run_host_status(user_at_host: Option<&str>, json: bool) -> std::pr
                 eprintln!("den: {}", error.message);
                 return std::process::ExitCode::from(error.exit_code());
             }
+            Ok(_) => unreachable!("typed variants never deserialize on CLI side"),
             Err(message) => {
                 eprintln!("den: {message}");
                 return std::process::ExitCode::FAILURE;

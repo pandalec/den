@@ -106,6 +106,7 @@ pub(crate) fn run_attach_session(session: &str) -> std::process::ExitCode {
             print_reply(&reply, false);
             std::process::ExitCode::from(exit_code(&reply))
         }
+        _ => unreachable!("typed variants never deserialize on CLI side"),
     }
 }
 
@@ -190,6 +191,7 @@ pub(crate) fn run_remote_attach(host: &str, session: &str) -> std::process::Exit
                 print_reply(&reply, false);
                 return std::process::ExitCode::from(exit_code(&reply));
             }
+            _ => unreachable!("typed variants never deserialize on CLI side"),
         };
         let Some((program, args)) = argv.split_first() else {
             eprintln!("den: the daemon sent no ssh command");
