@@ -39,16 +39,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(host) => host.to_string(),
             None => LOCAL_CHANNEL.to_string(),
         };
-        // Lock order is reconciler, then table, then cascade; the guard gates
-        // the whole application so an older listing changes nothing at all.
-        let mut reconciler = self.reconciler.lock().await;
-        if !reconciler.accept(&channel, listed_at) {
-            tracing::debug!("discarding an out-of-order observation of {channel}");
-            return Applied::Discarded;
-        }
-        let old = match host {
-            Some(host) => self.table.replace_host(host, listed.to_vec()).await,
-            None => self.table.replace_local(listed.to_vec()).await,
+        // Reconciler lock gates only accept+table swap; side effects run
+        // lock-free, serialized by the cascade lock in reconcile_journal.
+        let old = {
+            let mut reconciler = self.reconciler.lock().await;
+            if !reconciler.accept(&channel, listed_at) {
+                tracing::debug!("discarding an out-of-order observation of {channel}");
+                return Applied::Discarded;
+            }
+            match host {
+                Some(host) => self.table.replace_host(host, listed.to_vec()).await,
+                None => self.table.replace_local(listed.to_vec()).await,
+            }
         };
         let Some(old) = old else {
             self.reconcile_journal(host, listed).await;
