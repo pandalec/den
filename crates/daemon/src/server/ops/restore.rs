@@ -4,13 +4,13 @@ use den_protocol::reply::RestoreReply;
 
 pub(super) async fn run<S: Sessions + 'static>(
     daemon: &Daemon<S>,
-    project: Option<String>,
+    workspace: Option<String>,
     ownership: Ownership,
 ) -> Result<Reply, ApiError> {
-    let Some(project) = project else {
+    let Some(workspace) = workspace else {
         return Err(ApiError::new(ErrorCode::Io, "restore requires a workspace"));
     };
-    let target = daemon.resolve(&project).await?;
+    let target = daemon.resolve(&workspace).await?;
     let root = target
         .session
         .split(':')

@@ -138,7 +138,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Route::Local
     }
 
-    pub(super) async fn claims_back(&self, project: &str, ownership: Ownership) -> bool {
-        ownership == Ownership::Own && self.has_viewers(project).await
+    pub(super) async fn claims_back(&self, workspace: &str, ownership: Ownership) -> bool {
+        ownership == Ownership::Own && self.has_viewers(workspace).await
     }
 }
