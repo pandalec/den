@@ -28,6 +28,29 @@ pub enum Applied {
     Changed(Vec<ZmxSession>),
 }
 
+pub(super) struct RestoreQueue {
+    tx: tokio::sync::mpsc::UnboundedSender<Target>,
+    rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
+}
+
+impl RestoreQueue {
+    pub(super) fn new() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            tx,
+            rx: std::sync::Mutex::new(Some(rx)),
+        }
+    }
+
+    pub(super) fn send(&self, target: Target) {
+        let _ = self.tx.send(target);
+    }
+
+    pub(super) fn take_rx(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Target>> {
+        self.rx.lock_or_recover().take()
+    }
+}
+
 impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn apply_listing(
         &self,
@@ -243,7 +266,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) fn start_restore_worker(self: &Arc<Self>) {
-        let Some(mut rx) = self.restore_rx.lock_or_recover().take() else {
+        let Some(mut rx) = self.restore_queue.take_rx() else {
             return;
         };
         let daemon = Arc::clone(self);

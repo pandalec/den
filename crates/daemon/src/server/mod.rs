@@ -181,8 +181,7 @@ pub struct Daemon<S: Sessions> {
     pub clipboard: clipboard::ClipboardBridge,
     mount_leases: mount_leases::MountLeases,
     tab_launcher: tab_launcher::TabLauncher,
-    restore_tx: tokio::sync::mpsc::UnboundedSender<Target>,
-    restore_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Target>>>,
+    restore_queue: reconcile::RestoreQueue,
     restoring: std::sync::Mutex<std::collections::HashSet<String>>,
     session_routes: route_book::RouteBook,
     pub shutdown: shutdown::Shutdown,
@@ -250,7 +249,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         host_state: HostRegistry,
     ) -> Self {
         let client_sockets = socket::ClientSockets::new();
-        let (restore_tx, restore_rx) = tokio::sync::mpsc::unbounded_channel();
+        let restore_queue = reconcile::RestoreQueue::new();
         let ConfigSource {
             config,
             path: config_path,
@@ -273,8 +272,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             clipboard: clipboard::ClipboardBridge::new(Arc::new(crate::clipboard::WlClipboard)),
             mount_leases: mount_leases::MountLeases::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
-            restore_tx,
-            restore_rx: std::sync::Mutex::new(Some(restore_rx)),
+            restore_queue,
             restoring: std::sync::Mutex::new(std::collections::HashSet::new()),
             session_routes: route_book::RouteBook::new(),
             shutdown: shutdown::Shutdown::new(),
@@ -330,12 +328,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     fn queue_restore(&self, target: Target) {
-        let _ = self.restore_tx.send(target);
+        self.restore_queue.send(target);
     }
 
     #[cfg(test)]
     pub fn take_restore_worker(&self) -> Option<tokio::sync::mpsc::UnboundedReceiver<Target>> {
-        self.restore_rx.lock_or_recover().take()
+        self.restore_queue.take_rx()
     }
 
     async fn mark_spawned(&self, address: &str) {
