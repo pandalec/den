@@ -266,6 +266,43 @@ mod tests {
         assert!(stream.is_empty());
     }
 
+    #[test]
+    fn decode_frames_never_panics_on_arbitrary_input() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        for seed in 0..10_000u64 {
+            let mut hasher = DefaultHasher::new();
+            seed.hash(&mut hasher);
+            let mut state = hasher.finish();
+
+            let len = (state % 256) as usize;
+            let mut buf = Vec::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                buf.push((state >> 33) as u8);
+            }
+
+            let original_len = buf.len();
+            let result =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode_frames(&mut buf)));
+            assert!(result.is_ok(), "decode_frames panicked on seed {seed}");
+
+            if let Ok((frames, error)) = result
+                && error.is_none()
+            {
+                assert!(buf.len() <= original_len, "buffer grew");
+                for f in &frames {
+                    if let Frame::Output(payload) = f {
+                        assert!(payload.len() <= MAX_FRAME_LEN, "payload exceeds max");
+                    }
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn corrupt_stream_delivers_earlier_output_then_fails() {
         let dir = crate::testutil::unique_dir("zmx-corrupt");

@@ -808,6 +808,46 @@ mod tests {
     }
 
     #[test]
+    fn sh_quote_never_panics_on_arbitrary_input() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        for seed in 0..10_000u64 {
+            let mut hasher = DefaultHasher::new();
+            seed.hash(&mut hasher);
+            let mut state = hasher.finish();
+
+            let len = (state % 128) as usize;
+            let mut input = String::new();
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let byte = (state >> 33) as u8;
+                input.push(byte as char);
+            }
+
+            let result = std::panic::catch_unwind(|| sh_quote(&input));
+            assert!(result.is_ok(), "sh_quote panicked on {input:?}");
+
+            if let Ok(quoted) = result {
+                assert!(
+                    !quoted.is_empty() || input.is_empty(),
+                    "empty output for non-empty input"
+                );
+                if !input.is_empty() && !input.starts_with('~') && !input.starts_with('=') {
+                    let safe = input
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-/:=@%+,".contains(&b));
+                    if safe {
+                        assert_eq!(quoted, input, "safe string was quoted: {input:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn release_downloads_get_the_transfer_timeout() {
         let argv = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
         assert!(is_transfer_argv(&argv(&["scp", "-r", "a", "b: c"])));

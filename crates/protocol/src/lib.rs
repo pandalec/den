@@ -658,6 +658,45 @@ mod tests {
     }
 
     #[test]
+    fn validate_host_never_panics_on_arbitrary_input() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        for seed in 0..10_000u64 {
+            let mut hasher = DefaultHasher::new();
+            seed.hash(&mut hasher);
+            let mut state = hasher.finish();
+
+            let len = (state % 64) as usize;
+            let mut input = String::new();
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let byte = (state >> 33) as u8;
+                input.push(byte as char);
+            }
+
+            let result = std::panic::catch_unwind(|| validate_host(&input));
+            assert!(result.is_ok(), "validate_host panicked on {input:?}");
+
+            if let Ok(Ok(())) = result {
+                assert!(!input.is_empty(), "empty host accepted");
+                assert!(
+                    !input.starts_with('-'),
+                    "dash-prefixed host accepted: {input:?}"
+                );
+                assert!(
+                    !input
+                        .chars()
+                        .any(|c| c.is_whitespace() || c.is_control() || c == '/'),
+                    "host with whitespace/control/slash accepted: {input:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn normalize_dir_is_lexical_and_absolute_only() {
         let n = |p: &str| normalize_dir(Path::new(p)).map(|p| p.display().to_string());
         assert_eq!(n("/a/den/").as_deref(), Some("/a/den"));

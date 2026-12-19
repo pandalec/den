@@ -804,4 +804,66 @@ mod tests {
             "remote statuses grew to {remote}"
         );
     }
+
+    #[test]
+    fn osc_parsing_never_panics_on_arbitrary_input() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        for seed in 0..10_000u64 {
+            let mut hasher = DefaultHasher::new();
+            seed.hash(&mut hasher);
+            let mut state = hasher.finish();
+
+            let len = (state % 512) as usize;
+            let mut buf = Vec::with_capacity(len);
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                buf.push((state >> 33) as u8);
+            }
+
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let mut b = buf.clone();
+                extract_found(&mut b);
+                notification_from_osc(&buf);
+                status_from_osc(&buf);
+                clean_notification(&String::from_utf8_lossy(&buf));
+            }));
+            assert!(result.is_ok(), "OSC parsing panicked on seed {seed}");
+        }
+    }
+
+    #[test]
+    fn clean_notification_strips_control_chars_and_bounds_length() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        for seed in 0..10_000u64 {
+            let mut hasher = DefaultHasher::new();
+            seed.hash(&mut hasher);
+            let mut state = hasher.finish();
+
+            let len = (state % 1024) as usize;
+            let mut input = String::new();
+            for _ in 0..len {
+                state = state
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                input.push((state >> 33) as u8 as char);
+            }
+
+            let cleaned = clean_notification(&input);
+            assert!(
+                cleaned.chars().all(|c| !c.is_control()),
+                "control char in output: {cleaned:?}"
+            );
+            assert!(
+                cleaned.chars().count() <= MAX_NOTIFICATION_CHARS,
+                "output too long: {} chars",
+                cleaned.chars().count()
+            );
+        }
+    }
 }
