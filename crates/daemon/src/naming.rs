@@ -118,8 +118,8 @@ pub fn workspace_name(dir: &Path) -> String {
     workspace_name_in(dir, local_home().as_deref(), machine_key().as_deref())
 }
 
-pub fn tab_name(project: &str, tool: &str) -> String {
-    format!("{project}:{}", slug(tool))
+pub fn tab_name(workspace: &str, tab: &str) -> String {
+    format!("{workspace}:{}", slug(tab))
 }
 
 pub fn label_workspace(labels: &BTreeMap<String, String>) -> Option<&str> {
@@ -175,8 +175,8 @@ pub fn ssh_name(host: &str) -> String {
 }
 
 pub fn workspace_of_tab(name: &str) -> Option<&str> {
-    let (project, tool) = name.rsplit_once(':')?;
-    (!tool.is_empty() && !project.is_empty()).then_some(project)
+    let (workspace, tab) = name.rsplit_once(':')?;
+    (!tab.is_empty() && !workspace.is_empty()).then_some(workspace)
 }
 
 /// D-Bus name elements must not start with a digit (hence `s`); a colon
@@ -235,13 +235,13 @@ pub fn workspace_display(name: &str) -> &str {
     name.split_once('-').map_or(name, |(_, display)| display)
 }
 
-pub fn is_member(session: &crate::sessions::ZmxSession, project: &str) -> bool {
-    session.name == project
+pub fn is_member(session: &crate::sessions::ZmxSession, workspace: &str) -> bool {
+    session.name == workspace
         || session
             .name
-            .strip_prefix(project)
+            .strip_prefix(workspace)
             .is_some_and(|rest| rest.starts_with(':'))
-        || label_workspace(&session.labels) == Some(project)
+        || label_workspace(&session.labels) == Some(workspace)
 }
 
 pub fn tab_display(
