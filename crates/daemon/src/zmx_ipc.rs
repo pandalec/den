@@ -52,7 +52,7 @@ pub fn decode_frames(buf: &mut Vec<u8>) -> (Vec<Frame>, Option<io::Error>) {
 pub struct IpcTailStream {
     socket: UnixStream,
     buf: Vec<u8>,
-    pending: VecDeque<Vec<u8>>,
+    pending: VecDeque<(Vec<u8>, usize)>,
     closed: bool,
     error: Option<io::Error>,
 }
@@ -77,12 +77,12 @@ impl AsyncRead for IpcTailStream {
     ) -> Poll<io::Result<()>> {
         loop {
             let before = out.filled().len();
-            while let Some(mut chunk) = self.pending.pop_front() {
-                let n = chunk.len().min(out.remaining());
-                out.put_slice(&chunk[..n]);
-                if n < chunk.len() {
-                    chunk.drain(..n);
-                    self.pending.push_front(chunk);
+            while let Some((chunk, offset)) = self.pending.pop_front() {
+                let available = &chunk[offset..];
+                let n = available.len().min(out.remaining());
+                out.put_slice(&available[..n]);
+                if n < available.len() {
+                    self.pending.push_front((chunk, offset + n));
                 }
                 if out.remaining() == 0 {
                     return Poll::Ready(Ok(()));
@@ -116,7 +116,7 @@ impl AsyncRead for IpcTailStream {
                     }
                     for frame in frames {
                         if let Frame::Output(payload) = frame {
-                            this.pending.push_back(payload);
+                            this.pending.push_back((payload, 0));
                         }
                     }
                 }
