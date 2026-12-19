@@ -779,6 +779,26 @@ NOSUCHVAR`.
   `marker_and_pid_bridge_binds_a_plain_title`); the mechanism is documented
   under KI-02 in 5.2.
 
+#### REC-07 a third machine hosts a session alongside the move - `auto --remote --headless`
+
+- Objective: a headless third machine (den-c) hosts an ssh session while a
+  workspace moves between the two graphical machines (den-a, den-b); the
+  headless session is listed as remote and is unaffected by the move.
+- Procedure:
+  1. register the headless host if not already registered
+  2. `den host attach <headless> <session>` creates an ssh session on the
+     headless host; wait for it to appear in `den list -j` with the `host`
+     field set and `window_alive` absent
+  3. open a workspace on the local machine; confirm the headless session is
+     still listed
+  4. move the workspace to the remote graphical host (REC-05's pattern);
+     confirm the headless session is still listed and unchanged
+- Expected: the headless session appears as a remote row (host field set,
+  window_alive absent); it survives both the local open and the move.
+- Pass: all six checks green.
+- Automated: `REC-07` in `scripts/den_test/cases/test_move.py`, run with
+  `--remote USER@HOST --headless USER@HOST`.
+
 ### 4.12 ERR
 
 #### ERR-01 local error codes - `auto`
