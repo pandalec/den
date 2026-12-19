@@ -166,7 +166,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    pub(super) async fn tools_only_project(&self, wanted: &str) -> Option<Target> {
+    pub(super) async fn tabs_only_workspace(&self, wanted: &str) -> Option<Target> {
         let (host, project) = wanted.split_once('/')?;
         if project.is_empty()
             || project.contains(':')
@@ -194,7 +194,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    pub(super) async fn expand_projects(&self, targets: &[Target]) -> Vec<Target> {
+    pub(super) async fn expand_workspaces(&self, targets: &[Target]) -> Vec<Target> {
         self.table
             .with(|table| {
                 let mut expanded: Vec<Target> = Vec::new();
@@ -249,7 +249,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     /// A caller-named workspace (its `DEN_WORKSPACE`) is a routing hint, not
     /// authority: anything else fails closed; a workspace is never created from it.
-    pub(super) async fn known_project(&self, project: &str) -> Result<String, ApiError> {
+    pub(super) async fn known_workspace(&self, project: &str) -> Result<String, ApiError> {
         if den_protocol::zmx::session_socket(project).is_none()
             || project.contains(':')
             || project.chars().any(|c| c.is_control())

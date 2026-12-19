@@ -9,7 +9,7 @@ pub(super) async fn run<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     let target = match daemon.resolve(&session).await {
         Ok(target) => target,
-        Err(e) => match daemon.tools_only_project(&session).await {
+        Err(e) => match daemon.tabs_only_workspace(&session).await {
             Some(target) => target,
             None => return Err(e),
         },

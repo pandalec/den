@@ -294,7 +294,7 @@ pub(super) enum SessionTarget {
 
 impl SessionTarget {
     pub(super) fn parse(name: &str) -> Self {
-        if let Some(pid) = new_project_pid(name) {
+        if let Some(pid) = new_workspace_pid(name) {
             return SessionTarget::NewProject(pid);
         }
         if name.starts_with("ssh-") {
@@ -310,7 +310,7 @@ impl SessionTarget {
     }
 }
 
-fn new_project_pid(name: &str) -> Option<u32> {
+fn new_workspace_pid(name: &str) -> Option<u32> {
     let pid = name.strip_prefix("ssh-newproject-")?;
     if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -340,7 +340,7 @@ fn landing_attach_reply(session: &str, argv: Vec<String>) -> Reply {
 }
 
 fn existing_attach_reply(session: &str, found: &ZmxSession) -> Reply {
-    let project = project_of(found);
+    let project = workspace_of(found);
     let kind = naming::classify(&found.name, &found.labels, &found.cmd);
     let env = env_for(session, Some(&project), kind);
     Reply::ok(serde_json::json!({
@@ -385,7 +385,7 @@ pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-pub(super) fn project_of(session: &ZmxSession) -> String {
+pub(super) fn workspace_of(session: &ZmxSession) -> String {
     naming::workspace_of_tab(&session.name)
         .map(str::to_string)
         .or_else(|| naming::label_workspace(&session.labels).map(str::to_string))
@@ -453,7 +453,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    pub(super) async fn host_projects(&self, host: &str) -> Vec<(String, bool, usize)> {
+    pub(super) async fn host_workspaces(&self, host: &str) -> Vec<(String, bool, usize)> {
         self.table
             .with(|table| {
                 let Some(sessions) = table.host_table(host) else {
@@ -465,9 +465,10 @@ impl<S: Sessions + 'static> Daemon<S> {
                         SessionKind::Workspace | SessionKind::Tab => {}
                         SessionKind::Ssh | SessionKind::Other => continue,
                     }
-                    let entry = projects
-                        .entry(project_of(session))
-                        .or_insert((u64::MAX, false, 0));
+                    let entry =
+                        projects
+                            .entry(workspace_of(session))
+                            .or_insert((u64::MAX, false, 0));
                     entry.0 = entry.0.min(session.created);
                     entry.1 |= session.clients > 0;
                     entry.2 += 1;
@@ -514,7 +515,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             return None;
         }
         self.host_table_or_fetch(host).await;
-        let projects = self.host_projects(host).await;
+        let projects = self.host_workspaces(host).await;
         let projects: Vec<den_protocol::reply::RemoteWorkspace> = projects
             .into_iter()
             .map(
@@ -571,7 +572,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 vec!["den".to_string(), "pick-workspace".to_string()],
             )),
             SessionTarget::Tool { project, tool } => {
-                self.new_tool_attach_reply(session, &project, &tool).await
+                self.new_tab_attach_reply(session, &project, &tool).await
             }
             SessionTarget::Project => Err(ApiError::new(
                 ErrorCode::NoSession,
@@ -645,13 +646,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(())
     }
 
-    async fn new_tool_attach_reply(
+    async fn new_tab_attach_reply(
         &self,
         session: &str,
         project: &str,
         tool: &str,
     ) -> Result<Reply, ApiError> {
-        let project = self.known_project(project).await?;
+        let project = self.known_workspace(project).await?;
         let members = self
             .table
             .with(|table| self.project_members(table, &project))
@@ -704,7 +705,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 table
                     .host_table(host)
                     .and_then(|sessions| sessions.iter().find(|s| s.name == session))
-                    .map(project_of)
+                    .map(workspace_of)
             })
             .await
             .unwrap_or_else(|| {
@@ -803,7 +804,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(Reply::ok(den_protocol::reply::RemoteArgvReply { argv }))
     }
 
-    pub(super) async fn open_remote_project(
+    pub(super) async fn open_remote_workspace(
         &self,
         host: &str,
         project: &str,
@@ -913,7 +914,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         }
         let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
-        self.open_remote_project_window(host, project, &names, None)
+        self.open_remote_workspace_window(host, project, &names, None)
             .await?;
         Ok(Reply::ok(den_protocol::reply::RemotePanelReply {
             session: format!("{host}/{project}"),
@@ -1166,7 +1167,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .charge_host_screen_budget(host, members.len())?;
                 self.session_routes.mark_opened(host, &project);
                 self.session_routes.drop_project_tabs(host, &project);
-                self.open_remote_project_window(host, &project, &members, first_screen)
+                self.open_remote_workspace_window(host, &project, &members, first_screen)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
@@ -1320,7 +1321,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.is_opened(host, project)
     }
 
-    async fn open_remote_project_window(
+    async fn open_remote_workspace_window(
         &self,
         host: &str,
         project: &str,
@@ -1554,10 +1555,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     workspace: project,
                     argv,
                     env,
-                } => {
-                    self.routed_tool(&route, name, dir, project, argv, env)
-                        .await
-                }
+                } => self.routed_tab(&route, name, dir, project, argv, env).await,
                 Request::Focus { session } => self.routed_focus(&route, &session).await,
                 Request::Open {
                     dir, cmd, attach, ..
@@ -1620,7 +1618,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    async fn routed_tool(
+    async fn routed_tab(
         &self,
         route: &str,
         name: String,
@@ -1632,7 +1630,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tab requires a directory"))?;
         let path = local_dir(&dir)?;
         let project = match project {
-            Some(project) => self.known_project(&project).await?,
+            Some(project) => self.known_workspace(&project).await?,
             None => naming::workspace_name(&path),
         };
         let session = naming::tab_name(&project, &name);
@@ -1697,7 +1695,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(found) = self.local_session(&target.session).await else {
             return Err(RouteFail::Local);
         };
-        let project = project_of(&found);
+        let project = workspace_of(&found);
         if self.is_attached(&found) {
             self.send_route(
                 route,
@@ -1744,7 +1742,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             })
             .await;
         let members = if existing.is_empty() {
-            self.plan_new_project(&name, &path, &cmd)
+            self.plan_new_workspace(&name, &path, &cmd)
         } else {
             existing.clone()
         };
@@ -1763,7 +1761,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         ))
     }
 
-    pub(super) fn plan_new_project(
+    pub(super) fn plan_new_workspace(
         &self,
         project: &str,
         path: &Path,

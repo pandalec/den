@@ -549,7 +549,7 @@ async fn no_label_writer_emits_user_text() {
     }
 
     let (daemon, journal) = journaled_daemon_with_config(vec![], config).await;
-    daemon.plan_new_project(&project, Path::new(dir), &[]);
+    daemon.plan_new_workspace(&project, Path::new(dir), &[]);
     journal.flush().await.unwrap();
     let read = den_protocol::journal::read_journal(journal.path()).unwrap();
     let recorded: Vec<&serde_json::Value> = read

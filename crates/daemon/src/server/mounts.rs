@@ -186,12 +186,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.mount_leases.release(host);
     }
 
-    pub(super) async fn kill_project_sessions(
+    pub(super) async fn kill_workspace_sessions(
         &self,
         host: &str,
         project: &str,
     ) -> Result<(), ApiError> {
-        let (local, remote) = self.project_sessions(host, project).await;
+        let (local, remote) = self.workspace_sessions(host, project).await;
         let mut problems = Vec::new();
         if !local.is_empty()
             && let Err(e) = self.sessions.kill(&local).await
@@ -218,7 +218,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Ok(sessions) = self.host_state.remotes.list(host).await {
             self.host_poll_ok(host, sessions, listed_at).await;
         }
-        let (local_left, remote_left) = self.project_sessions(host, project).await;
+        let (local_left, remote_left) = self.workspace_sessions(host, project).await;
         if local_left.is_empty() && remote_left.is_empty() {
             tracing::debug!(
                 "{project}: kill said {} but nothing is left",
@@ -237,7 +237,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn open_mounted_project(
+    pub(super) async fn open_mounted_workspace(
         &self,
         host: &str,
         name: &str,
@@ -248,7 +248,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, ApiError> {
         let point = self.ensure_mount(host, resolved).await?;
         let alive = self.screen_alive(name).await;
-        let (local, remote) = self.project_sessions(host, name).await;
+        let (local, remote) = self.workspace_sessions(host, name).await;
         let running_locally = alive == Some(true) || !local.is_empty();
         if running_locally && !reopen {
             self.focus_or_reopen(&Target::local(name.to_string()))
@@ -270,7 +270,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         }
         if reopen {
-            self.kill_project_sessions(host, name).await?;
+            self.kill_workspace_sessions(host, name).await?;
         }
         let argv = if explicit_cmd {
             argv.to_vec()
@@ -303,7 +303,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    pub(super) async fn remount_project(&self, project: &str) {
+    pub(super) async fn remount_workspace(&self, project: &str) {
         let identities = self.journal_identities().await;
         let host = self
             .table
@@ -338,7 +338,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.keep_mount(&host);
     }
 
-    pub(super) async fn project_sessions(
+    pub(super) async fn workspace_sessions(
         &self,
         host: &str,
         project: &str,

@@ -60,7 +60,7 @@ async fn open_on_host<S: Sessions + 'static>(
         .unwrap_or_else(|| name.clone());
     if mode == den_protocol::config::HostMode::Mount {
         let reply = daemon
-            .open_mounted_project(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
+            .open_mounted_workspace(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
             .await?;
         daemon.settle_open_local(&name).await;
         return Ok(reply);
@@ -74,7 +74,7 @@ async fn open_on_host<S: Sessions + 'static>(
         // the session just ended, and "already open" would show the caller a dead one.
         let home = remote_home.as_deref().and_then(|p| p.to_str());
         daemon.retire_mirror(&host, &remote_path, home).await;
-        daemon.kill_project_sessions(&host, &name).await?;
+        daemon.kill_workspace_sessions(&host, &name).await?;
     }
     if !reopen && daemon.host_has_session(&host, &name).await {
         if let Err(e) = daemon.host_state.remotes.claim(&host, &name).await {

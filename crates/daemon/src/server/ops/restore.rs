@@ -37,7 +37,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             daemon.restore_members(None, &root).await
         }
         (None, _) => {
-            daemon.remount_project(&root).await;
+            daemon.remount_workspace(&root).await;
             daemon.restore_project(&root, None).await?
         }
         (Some(host), _) => {

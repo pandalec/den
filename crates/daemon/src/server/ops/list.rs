@@ -28,7 +28,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             let attached_projects: std::collections::HashSet<(Option<&str>, String)> = table
                 .iter()
                 .filter(|(_, s)| s.clients > 0)
-                .map(|(host, s)| (host, remote_driven::project_of(s)))
+                .map(|(host, s)| (host, remote_driven::workspace_of(s)))
                 .collect();
             let mut infos = Vec::new();
             for (host_key, session) in table.iter() {
@@ -62,9 +62,9 @@ pub(super) async fn run<S: Sessions + 'static>(
                 .filter(|i| i.kind == SessionKind::Workspace)
                 .map(|i| (i.host.as_deref(), i.name.as_str()))
                 .collect();
-            let tool_projects = tool_only_projects(table);
+            let tool_projects = tab_only_workspaces(table);
             let oldest = oldest_member(table, &tool_projects);
-            infos.extend(synthetic_projects(
+            infos.extend(synthetic_workspaces(
                 tool_projects,
                 &oldest,
                 &windows,
@@ -88,7 +88,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     ))
 }
 
-fn tool_only_projects(table: &Tables) -> Vec<(Option<&str>, &str)> {
+fn tab_only_workspaces(table: &Tables) -> Vec<(Option<&str>, &str)> {
     let mut tool_projects: Vec<(Option<&str>, &str)> = Vec::new();
     for (host_key, s) in table.iter() {
         if naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab
@@ -125,7 +125,7 @@ fn oldest_member<'a>(
     oldest
 }
 
-fn synthetic_projects<'a>(
+fn synthetic_workspaces<'a>(
     tool_projects: Vec<(Option<&'a str>, &'a str)>,
     oldest: &BTreeMap<&'a str, u64>,
     windows: &std::collections::HashMap<String, bool>,

@@ -75,7 +75,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tab requires a directory"))?;
     let path = local_dir(&dir)?;
     let workspace = match workspace {
-        Some(workspace) => daemon.known_project(&workspace).await?,
+        Some(workspace) => daemon.known_workspace(&workspace).await?,
         None => naming::workspace_name(&path),
     };
     let derived = argv.is_empty();

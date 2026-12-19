@@ -64,7 +64,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 workspace,
                 screen,
             } => {
-                self.open_remote_project(&host, &workspace, screen.as_deref())
+                self.open_remote_workspace(&host, &workspace, screen.as_deref())
                     .await
             }
             Request::Ssh {

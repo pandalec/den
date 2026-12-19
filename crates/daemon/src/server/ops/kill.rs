@@ -10,7 +10,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     for session in &sessions {
         match daemon.resolve(session).await {
             Ok(target) => targets.push(target),
-            Err(e) if workspace => match daemon.tools_only_project(session).await {
+            Err(e) if workspace => match daemon.tabs_only_workspace(session).await {
                 Some(target) => targets.push(target),
                 None => return Err(e),
             },
@@ -21,7 +21,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     // zmx session, so it is not among the expanded targets - its entry goes too.
     let roots = targets.clone();
     if workspace {
-        targets = daemon.expand_projects(&targets).await;
+        targets = daemon.expand_workspaces(&targets).await;
     }
     let mut local: Vec<String> = Vec::new();
     let mut remote: BTreeMap<String, Vec<String>> = BTreeMap::new();
