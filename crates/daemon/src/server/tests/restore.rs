@@ -41,7 +41,7 @@ async fn a_restore_of_members_puts_the_first_in_a_screen_and_the_rest_in_tabs() 
     )
     .await;
     let (restored, errors) = daemon
-        .restore_project("abcd1234-den", None)
+        .restore_workspace("abcd1234-den", None)
         .await
         .expect("restore");
     assert_eq!(
@@ -77,7 +77,7 @@ async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
     }];
     let daemon = tab_daemon_with_config(vec![], &project, config).await;
     let (restored, errors) = daemon
-        .restore_project(&project, Some(dir))
+        .restore_workspace(&project, Some(dir))
         .await
         .expect("restore");
     assert!(restored.is_empty(), "{restored:?}");
@@ -99,7 +99,7 @@ async fn a_restore_without_members_or_autostart_opens_the_workspace_itself() {
     let project = naming::workspace_name(dir);
     let daemon = tab_daemon_with_config(vec![], &project, Config::default()).await;
     let (restored, errors) = daemon
-        .restore_project(&project, Some(dir))
+        .restore_workspace(&project, Some(dir))
         .await
         .expect("restore");
     assert!(restored.is_empty(), "{restored:?}");

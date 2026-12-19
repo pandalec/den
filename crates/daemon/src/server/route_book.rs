@@ -432,16 +432,16 @@ impl RouteBook {
 
     pub fn charge_host_screen_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
         let mut budgets = self.client_budget.lock_or_recover();
-        charge_window(&mut budgets, host, cost, CLIENT_BUDGET, "screens")
+        charge_screen(&mut budgets, host, cost, CLIENT_BUDGET, "screens")
     }
 
     pub fn charge_host_op_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
         let mut budgets = self.client_op_budget.lock_or_recover();
-        charge_window(&mut budgets, host, cost, CLIENT_OP_BUDGET, "requests")
+        charge_screen(&mut budgets, host, cost, CLIENT_OP_BUDGET, "requests")
     }
 }
 
-fn charge_window(
+fn charge_screen(
     budgets: &mut HashMap<String, VecDeque<std::time::Instant>>,
     host: &str,
     cost: usize,

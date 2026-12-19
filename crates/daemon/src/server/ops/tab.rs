@@ -82,7 +82,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     let tab = TabSpec {
         session: naming::tab_name(&workspace, &name),
         command: if derived {
-            Daemon::<S>::tool_argv(&name)
+            Daemon::<S>::tab_argv(&name)
         } else {
             argv.clone()
         },
@@ -184,7 +184,7 @@ pub(super) async fn attach<S: Sessions + 'static>(
     session: String,
 ) -> Result<Reply, ApiError> {
     let target = daemon.resolve(&session).await?;
-    daemon.attach_window(&target).await?;
+    daemon.attach_screen(&target).await?;
     Ok(Reply::ok(SessionFocus {
         session: target.address(),
         host: target.host,

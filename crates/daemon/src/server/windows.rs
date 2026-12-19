@@ -72,7 +72,7 @@ enum ScreenKind<'a> {
 const SPAWN_GRACE: Duration = Duration::from_secs(5);
 
 impl<S: Sessions + 'static> Daemon<S> {
-    async fn launch_window(&self, spawn: ScreenSpawn<'_>) -> Result<(), ApiError> {
+    async fn launch_screen(&self, spawn: ScreenSpawn<'_>) -> Result<(), ApiError> {
         if !self.can_draw() {
             return Err(no_screen());
         }
@@ -165,10 +165,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    pub(super) async fn attach_window(&self, target: &Target) -> Result<(), ApiError> {
+    pub(super) async fn attach_screen(&self, target: &Target) -> Result<(), ApiError> {
         let address = target.address();
         let command = self.attach_argv(target).await;
-        self.launch_window(ScreenSpawn {
+        self.launch_screen(ScreenSpawn {
             address: &address,
             display: naming::workspace_display(&target.session),
             icon: None,
@@ -181,7 +181,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await
     }
 
-    pub(super) async fn launch_remote_window(
+    pub(super) async fn launch_remote_screen(
         &self,
         host: &str,
         session: &str,
@@ -191,7 +191,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<(), ApiError> {
         let address = format!("{host}/{session}");
         let command = self.remote_attach_argv(host, session, dir, cmd).await;
-        self.launch_window(ScreenSpawn {
+        self.launch_screen(ScreenSpawn {
             address: &address,
             display,
             icon: None,
@@ -334,7 +334,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         session.clients > 0
     }
 
-    pub(super) fn tool_argv(display: &str) -> Vec<String> {
+    pub(super) fn tab_argv(display: &str) -> Vec<String> {
         if display == "shell" {
             vec![std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string())]
         } else {
@@ -367,7 +367,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         None
     }
 
-    pub(super) async fn spawn_project_window(
+    pub(super) async fn spawn_workspace_screen(
         &self,
         project: &str,
         spawn: &WorkspaceSpawn<'_>,
@@ -402,7 +402,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         command.extend(attach);
         let env = env_for(session, Some(project), SessionKind::Tab);
-        self.launch_window(ScreenSpawn {
+        self.launch_screen(ScreenSpawn {
             // The launch belongs to the session the window attaches to, never
             // the workspace name: the reconciler's pending-launch guard and the
             // DEN_LAUNCH correlator both key on it.
@@ -422,7 +422,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await
     }
 
-    pub(super) fn project_members(&self, table: &Tables, project: &str) -> Vec<ZmxSession> {
+    pub(super) fn workspace_members(&self, table: &Tables, project: &str) -> Vec<ZmxSession> {
         let mut members: Vec<ZmxSession> = table
             .local
             .iter()
@@ -447,7 +447,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         crate::journal::now_unix_ms().saturating_sub(at) < ttl.as_millis() as u64
     }
 
-    pub(super) async fn restore_project(
+    pub(super) async fn restore_workspace(
         &self,
         project: &str,
         dir: Option<&Path>,
@@ -455,7 +455,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.mark_spawned(project).await;
         let members = self
             .table
-            .with(|table| self.project_members(table, project))
+            .with(|table| self.workspace_members(table, project))
             .await;
         if let Some(member) = members.iter().find(|m| self.is_attached(m))
             && self.present_tool_tab(&member.name).await
@@ -464,19 +464,19 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let config = self.config();
         let errors = match restore_plan(project, &members, dir, &config.workspace.autostart)? {
-            RestorePlan::Members => self.restore_member_windows(project, dir, &members).await,
+            RestorePlan::Members => self.restore_member_screens(project, dir, &members).await,
             RestorePlan::Autostart { first, dir } => {
-                self.restore_autostart_windows(project, dir, first).await?
+                self.restore_autostart_screens(project, dir, first).await?
             }
             RestorePlan::Launcher { dir } => {
-                self.restore_launcher_window(project, dir).await?;
+                self.restore_launcher_screen(project, dir).await?;
                 Vec::new()
             }
         };
         Ok((member_names(&members), errors))
     }
 
-    async fn restore_member_windows(
+    async fn restore_member_screens(
         &self,
         project: &str,
         dir: Option<&Path>,
@@ -493,7 +493,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .flatten();
         let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
         let argv = match &tool {
-            Some(t) => Self::tool_argv(t),
+            Some(t) => Self::tab_argv(t),
             None => Vec::new(),
         };
         let cwd_buf = dir
@@ -507,7 +507,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let host = first_identity.and_then(|i| i.host.as_deref());
         let mode = first_identity.and_then(|i| i.mode.as_deref());
         if let Err(e) = self
-            .spawn_project_window(
+            .spawn_workspace_screen(
                 project,
                 &WorkspaceSpawn {
                     session: &first.name,
@@ -531,7 +531,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             let display =
                 naming::tab_display(&member.name, &member.labels, identities.get(&member.name))
                     .unwrap_or_else(|| member.name.clone());
-            let command = Self::tool_argv(&display);
+            let command = Self::tab_argv(&display);
             if let Err(e) = self
                 .create_tab(
                     &Target::local(project.to_string()),
@@ -549,7 +549,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         errors
     }
 
-    async fn restore_autostart_windows(
+    async fn restore_autostart_screens(
         &self,
         project: &str,
         dir: &Path,
@@ -559,7 +559,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let runtime = crate::config::runtime_dir();
         let session = naming::tab_name(project, &first.name);
         let argv = first.argv_for(dir, &hash, &runtime);
-        self.spawn_project_window(
+        self.spawn_workspace_screen(
             project,
             &WorkspaceSpawn {
                 session: &session,
@@ -595,7 +595,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(errors)
     }
 
-    async fn restore_launcher_window(&self, project: &str, dir: &Path) -> Result<(), ApiError> {
+    async fn restore_launcher_screen(&self, project: &str, dir: &Path) -> Result<(), ApiError> {
         let display = naming::workspace_display(project).to_string();
         let command = self.config().launcher.command.argv();
         let env = env_for(project, Some(project), SessionKind::Workspace);
@@ -832,7 +832,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     member,
                     display,
                     None,
-                    &Self::tool_argv(display),
+                    &Self::tab_argv(display),
                     &TabExtras::default(),
                 )
                 .await
@@ -845,12 +845,12 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
         match target.session.split_once(':') {
-            Some((root, tool)) => self.focus_or_open_tool(target, root, tool).await,
-            None => self.focus_window(target).await,
+            Some((root, tool)) => self.focus_or_open_tab(target, root, tool).await,
+            None => self.focus_screen(target).await,
         }
     }
 
-    async fn focus_or_open_tool(
+    async fn focus_or_open_tab(
         &self,
         target: &Target,
         root: &str,
@@ -861,14 +861,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             session: root.to_string(),
         };
         if self.session_attached(target).await {
-            self.focus_window(&root_target).await?;
+            self.focus_screen(&root_target).await?;
             if target.host.is_none() {
                 self.present_tool_tab(&target.session).await;
             }
             return Ok(());
         }
         let cwd = self.table_cwd_of(target, root).await;
-        let command = Self::tool_argv(tool);
+        let command = Self::tab_argv(tool);
         self.create_tab(
             &root_target,
             &target.session,
@@ -880,7 +880,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await
     }
 
-    async fn focus_window(&self, target: &Target) -> Result<(), ApiError> {
+    async fn focus_screen(&self, target: &Target) -> Result<(), ApiError> {
         let address = target.address();
         match self.registry.focus_query(&address).await? {
             FocusDecision::FocusScreen(id) => {
@@ -904,7 +904,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             FocusDecision::Reattach | FocusDecision::Unknown => {
                 if !self.ssh_session(target).await {
                     tracing::debug!("focus {address}: no live screen, restoring workspace");
-                    self.restore_project(&target.session, None).await?;
+                    self.restore_workspace(&target.session, None).await?;
                     return Ok(());
                 }
                 if self.session_attached(target).await
@@ -915,7 +915,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     return Ok(());
                 }
                 tracing::debug!("focus {address}: no live screen, reattaching");
-                self.attach_window(target).await
+                self.attach_screen(target).await
             }
         }
     }
@@ -1029,7 +1029,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             })
             .unwrap_or_default();
         let command = zmx_attach_argv(session, labels, argv, true);
-        self.launch_window(ScreenSpawn {
+        self.launch_screen(ScreenSpawn {
             address: session,
             display,
             icon: Some(&program),

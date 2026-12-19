@@ -655,7 +655,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let project = self.known_workspace(project).await?;
         let members = self
             .table
-            .with(|table| self.project_members(table, &project))
+            .with(|table| self.workspace_members(table, &project))
             .await;
         let dir = members
             .iter()
@@ -670,7 +670,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let config = self.config();
         let argv = match config.workspace.autostart.iter().find(|t| t.name == tool) {
             Some(autostart) => autostart.argv_for(&dir, &hash, &crate::config::runtime_dir()),
-            None => Self::tool_argv(tool),
+            None => Self::tab_argv(tool),
         };
         ensure_socket_parents(&argv);
         let labels = naming::both_label_spellings_str(&[
@@ -1647,7 +1647,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         } else {
             if found.is_none() {
                 let command = if argv.is_empty() {
-                    Self::tool_argv(&name)
+                    Self::tab_argv(&name)
                 } else {
                     argv
                 };
@@ -1736,7 +1736,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let existing: Vec<String> = self
             .table
             .with(|table| {
-                let mut members = self.project_members(table, &name);
+                let mut members = self.workspace_members(table, &name);
                 members.sort_by_key(|s| (s.name != name, s.created));
                 members.into_iter().map(|s| s.name).collect()
             })

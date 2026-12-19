@@ -59,7 +59,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         }
         let host_label = naming::slug(&host);
         daemon
-            .launch_remote_window(&host, &name, &host_label, None, &[])
+            .launch_remote_screen(&host, &name, &host_label, None, &[])
             .await?;
         return Ok(Reply::ok(SessionOpened::new(target.address(), false)));
     }

@@ -38,7 +38,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         }
         (None, _) => {
             daemon.remount_workspace(&root).await;
-            daemon.restore_project(&root, None).await?
+            daemon.restore_workspace(&root, None).await?
         }
         (Some(host), _) => {
             daemon.focus_or_reopen(&root_target).await?;

@@ -281,7 +281,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             env: Vec::new(),
             labels: vec![("mode".to_string(), "mount".to_string())],
         };
-        self.spawn_project_window(
+        self.spawn_workspace_screen(
             name,
             &WorkspaceSpawn {
                 session: name,

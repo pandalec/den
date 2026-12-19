@@ -121,7 +121,7 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
 async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_guess() {
     let project = naming::workspace_name(Path::new("/home/p/x"));
     let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
-    let result = daemon.restore_project(&project, None).await;
+    let result = daemon.restore_workspace(&project, None).await;
     let Err(error) = result else {
         panic!("expected an error");
     };
@@ -513,7 +513,7 @@ async fn no_label_writer_emits_user_text() {
         "/tmp/x y.sock".to_string(),
     ];
     daemon
-        .spawn_project_window(
+        .spawn_workspace_screen(
             &project,
             &WorkspaceSpawn {
                 session: &tab_session,

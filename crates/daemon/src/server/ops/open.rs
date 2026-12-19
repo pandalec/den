@@ -89,7 +89,7 @@ async fn open_on_host<S: Sessions + 'static>(
         }));
     }
     daemon
-        .launch_remote_window(&host, &name, &display, Some(&remote_path), &argv)
+        .launch_remote_screen(&host, &name, &display, Some(&remote_path), &argv)
         .await?;
     daemon.settle_open_host(&host, &name).await;
     Ok(Reply::ok(OpenReply {
@@ -120,7 +120,7 @@ async fn open_here<S: Sessions + 'static>(
     }
     let members = daemon
         .table
-        .with(|table| daemon.project_members(table, &name))
+        .with(|table| daemon.workspace_members(table, &name))
         .await;
     if let Some(member) = members.iter().find(|m| daemon.is_attached(m))
         && daemon.present_tool_tab(&member.name).await
@@ -155,7 +155,7 @@ async fn open_here<S: Sessions + 'static>(
         return Ok(Reply::ok(SessionOpened::new(&name, false)));
     }
     let dir_arg = Some(path.as_path());
-    let (_, errors) = daemon.restore_project(&name, dir_arg).await?;
+    let (_, errors) = daemon.restore_workspace(&name, dir_arg).await?;
     for error in &errors {
         tracing::warn!("open {name}: {error}");
     }
@@ -183,7 +183,7 @@ async fn attach_first_member<S: Sessions + 'static>(
             let tool = first_tool(first);
             let argv = tool
                 .as_deref()
-                .map(Daemon::<S>::tool_argv)
+                .map(Daemon::<S>::tab_argv)
                 .unwrap_or_default();
             let mut labels = vec!["kind=project".to_string()];
             if tool.is_some() {

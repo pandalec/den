@@ -319,7 +319,7 @@ impl DenProbe {
             .map(|caps| caps.contains(den_protocol::Capabilities::ZMX))
     }
 
-    pub fn can_run_tools(&self) -> Option<bool> {
+    pub fn can_run_tabs(&self) -> Option<bool> {
         self.capabilities
             .map(|caps| caps.contains(den_protocol::Capabilities::TABS))
     }
@@ -1100,7 +1100,7 @@ mod tests {
         assert!(probe.speaks_our_protocol());
         assert!(probe.can_draw());
         assert_eq!(probe.has_zmx(), None);
-        assert_eq!(probe.can_run_tools(), None);
+        assert_eq!(probe.can_run_tabs(), None);
         assert!(probe.capabilities_summary().contains("older den"));
     }
 
@@ -1115,7 +1115,7 @@ mod tests {
         .unwrap();
         assert!(probe.can_draw());
         assert_eq!(probe.has_zmx(), Some(false));
-        assert_eq!(probe.can_run_tools(), Some(false));
+        assert_eq!(probe.can_run_tabs(), Some(false));
         assert_eq!(probe.has_user_session(), Some(true));
         assert_eq!(probe.arch.as_deref(), Some("aarch64"));
         assert_eq!(probe.capabilities_summary(), "draw, user-session");
