@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import os
 import pkgutil
 import sys
 import traceback
@@ -149,6 +150,17 @@ def main() -> int:
         cfg.out = Path(args.out)
     if not cfg.local.has("den"):
         print("den is not on PATH here: run this inside the test machine", file=sys.stderr)
+        return 2
+
+    hostname = cfg.local.run(["hostname"]).out.strip()
+    known_vms = {"den-a", "den-b", "den-c"}
+    if hostname not in known_vms and not os.environ.get("DEN_TEST_ALLOW_HOST"):
+        print(
+            f"refusing to run on host '{hostname}': the harness runs destructive steps "
+            f"(kills sessions, closes screens, edits config). Run inside a test VM "
+            f"(den-a, den-b, den-c) or set DEN_TEST_ALLOW_HOST=1 to override.",
+            file=sys.stderr,
+        )
         return 2
 
     if common.close_confirmation(cfg.local):
