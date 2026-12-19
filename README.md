@@ -257,7 +257,8 @@ A host has one of three roles, and only the first needs nothing installed:
 `den host add` reaches the third row in one step: it pins the host key you
 confirm (nothing to pin when ssh already knows the host), turns
 `loginctl enable-linger` on, gets `zmx` onto the host, installs the Ghostty
-terminfo entry, copies this machine's `den` and `dend` to `~/.local/bin`, and
+terminfo entry, downloads pinned release artifacts for `den` and `dend` to
+`~/.local/bin`, and
 installs a user unit `~/.config/systemd/user/den.service` that runs `dend`. On
 a host without a compositor it enables and starts that unit, so the host can
 be driven right away; on a host with a compositor session it installs the
@@ -305,15 +306,17 @@ weakened". No telemetry, no second credential store.
 - `den host add` is trust on first use with eyes open: it scans the host
   keys, you confirm one fingerprint, and den pins it - unless ssh already
   knows the host, where den pins nothing and ssh keeps deciding. Provisioning
-  happens only in that step, never silently later, and it copies this
-  machine's `den` and `dend` there: the host runs the same build you do. An
+  happens only in that step, never silently later, and it downloads pinned
+  release artifacts for `den` and `dend` (checksum-verified before install):
+  the host runs the same release you do. An
   existing `den` on the host is left alone rather than replaced, and a host of
   another architecture gets no binaries at all. `zmx` is the one binary den
   fetches from the network, pinned like the rest of what it downloads.
 - The one new trust edge is the reverse socket of the den-to-den mode: a
   host reaches a per-host socket of your local dend. That socket speaks only
   workspace and tab names (`open-project`, `ensure-tab`, `focus-tab`,
-  `close`), never a command line or a host name, the local dend builds every
+  `close`, `status`, `clipboard`, `notify`), never a command line or a host
+  name, the local dend builds every
   command itself, and the host is the socket it arrived on, so one host
   cannot act for another. Anything running as you on the host, root
   included, can use it; a compromised host can ask your screen to show its

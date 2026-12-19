@@ -48,7 +48,7 @@ marked optional.
 | `host-status`   | `user_at_host`                                                            | what a host has against what `host-add` would put there: one row per item, one ssh round trip |
 | `dirs`          | -                                                                         | folder scan for pickers                                               |
 | `send`          | `session`, `text`?                                                        | type text into a session                                              |
-| `capture`       | `session`, `screen`? (bool), `format`? (`vt` or `html`)                   | scrollback or what is currently visible                               |
+| `capture`       | `session`, `visible`? (bool, alias `screen`), `format`? (`vt` or `html`)                   | scrollback or what is currently visible                               |
 | `events`        | `since`? (seq)                                                            | switch the connection to the event stream                             |
 | `config-reload` | -                                                                         | re-read `den.toml`                                                    |
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
