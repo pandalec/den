@@ -978,7 +978,7 @@ async fn a_route_whose_socket_is_gone_is_forgotten() {
     after.recover_routes().await;
     journal.flush().await.unwrap();
     assert!(after.session_routes.routes_empty().await);
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert!(
         read.entries.iter().any(|e| {
             e["type"].as_str() == Some("route_dropped") && e["session"].as_str() == Some("sess")
@@ -1011,7 +1011,7 @@ async fn the_den_routes_file_is_imported_once_with_the_liveness_filter() {
     daemon.recover_routes().await;
     journal.flush().await.unwrap();
 
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let imported: Vec<&serde_json::Value> = read
         .entries
         .iter()
@@ -1064,7 +1064,7 @@ async fn the_den_routes_file_is_imported_once_with_the_liveness_filter() {
     second.client_sockets.set_dir(sockets.clone()).unwrap();
     second.recover_routes().await;
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert_eq!(
         read.entries
             .iter()
@@ -1112,7 +1112,7 @@ async fn a_large_den_routes_import_never_drops_entries() {
             .await
             .unwrap()
     );
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert_eq!(
         read.entries.len(),
         301,

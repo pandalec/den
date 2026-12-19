@@ -4,7 +4,7 @@ use std::path::Path;
 /// Runs before the writer opens the file; any read problem means "leave the
 /// file alone" (`Journal::start` refuses it), never rewrite what was unread.
 pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
-    let read = match den_protocol::journal::read_journal(path) {
+    let read = match den_journal::read_journal(path) {
         Ok(read) => read,
         Err(_) => return Ok(false),
     };
@@ -17,8 +17,8 @@ pub fn compact_journal(path: &Path) -> std::io::Result<bool> {
         .retain(|_, spec| spec.expires_at > now_unix_ms());
     let mut out: Vec<u8> = Vec::new();
     let header = serde_json::to_vec(&serde_json::json!({
-        "type": den_protocol::journal::HEADER_TYPE,
-        "version": den_protocol::journal::JOURNAL_VERSION,
+        "type": den_journal::HEADER_TYPE,
+        "version": den_journal::JOURNAL_VERSION,
     }))
     .map_err(std::io::Error::other)?;
     out.extend_from_slice(&header);
@@ -116,7 +116,7 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
 
-        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let before = den_journal::read_journal(&path).unwrap();
         let claims_before = crate::server::replay_claims(&before.entries);
         let pending_before = crate::server::replay_pending(&before.entries, now);
         let restoring_before = crate::server::replay_restoring(&before.entries);
@@ -125,7 +125,7 @@ mod tests {
 
         assert!(compact_journal(&path).unwrap());
 
-        let after = den_protocol::journal::read_journal(&path).unwrap();
+        let after = den_journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 1);
         assert_eq!(
             after.entries[0]["claims"],
@@ -188,7 +188,7 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
 
-        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let before = den_journal::read_journal(&path).unwrap();
         let opened_before = crate::server::replay_opened(&before.entries);
         let installs_before = crate::ssh::replay_host_installs(&before.entries);
         assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
@@ -196,7 +196,7 @@ mod tests {
 
         assert!(compact_journal(&path).unwrap());
 
-        let after = den_protocol::journal::read_journal(&path).unwrap();
+        let after = den_journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 1);
         assert_eq!(
             after.entries[0]["opened"],
@@ -247,13 +247,13 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
 
-        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let before = den_journal::read_journal(&path).unwrap();
         let spawned_before = crate::server::replay_spawned(&before.entries);
         assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
 
         assert!(compact_journal(&path).unwrap());
 
-        let after = den_protocol::journal::read_journal(&path).unwrap();
+        let after = den_journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 1);
         assert_eq!(
             after.entries[0]["spawned"],
@@ -288,14 +288,14 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
 
-        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let before = den_journal::read_journal(&path).unwrap();
         let identities_before = crate::server::replay_identities(&before.entries);
         assert_eq!(identities_before.len(), 1);
         assert!(before.entries.len() > COMPACT_AFTER_ENTRIES);
 
         assert!(compact_journal(&path).unwrap());
 
-        let after = den_protocol::journal::read_journal(&path).unwrap();
+        let after = den_journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 1);
         assert_eq!(
             after.entries[0]["identities"]["abcd1234-proj"]["host"].as_str(),
@@ -364,7 +364,7 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
 
-        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let before = den_journal::read_journal(&path).unwrap();
         let state_before = Registry::replay(&before.entries);
         let routes_before = crate::server::replay_routes(&before.entries);
         let sessions_before = crate::server::replay_sessions(&before.entries);
@@ -388,7 +388,7 @@ mod tests {
             2,
             "header and one snapshot that folds everything: got {raw}"
         );
-        let after = den_protocol::journal::read_journal(&path).unwrap();
+        let after = den_journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 1);
         assert_eq!(after.entries[0]["type"].as_str(), Some(SNAPSHOT_TYPE));
         assert_eq!(after.entries[0]["seq"], 1);
@@ -451,7 +451,7 @@ mod tests {
             serde_json::json!({ "channel": "screens", "after": "compaction" }),
         );
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(read.entries.last().unwrap()["seq"], 2);
         assert_eq!(
             Registry::replay(&read.entries).entries().count(),
@@ -524,7 +524,7 @@ mod tests {
         }
         std::fs::write(&path, &lines).unwrap();
 
-        let before = den_protocol::journal::read_journal(&path).unwrap();
+        let before = den_journal::read_journal(&path).unwrap();
         let pending_before = crate::server::replay_pending_closes(&before.entries);
         assert_eq!(
             pending_before,
@@ -536,7 +536,7 @@ mod tests {
 
         let raw = std::fs::read_to_string(&path).unwrap();
         assert_eq!(raw.lines().count(), 2, "got {raw}");
-        let after = den_protocol::journal::read_journal(&path).unwrap();
+        let after = den_journal::read_journal(&path).unwrap();
         assert_eq!(after.entries.len(), 1);
         assert_eq!(
             after.entries[0]["closes"],

@@ -99,7 +99,7 @@ async fn marker_and_pid_bridge_binds_a_plain_title() {
         "the plain title played no part in the binding"
     );
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert!(
         read.entries
             .iter()
@@ -280,7 +280,7 @@ async fn the_class_app_id_binds_without_any_marker() {
         FocusDecision::FocusScreen(ScreenId(9))
     );
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert!(
         read.entries
             .iter()

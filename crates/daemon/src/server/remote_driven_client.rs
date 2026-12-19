@@ -78,7 +78,7 @@ fn bind_one_private_socket(path: &Path) -> std::io::Result<UnixListener> {
 
 async fn sweep_stale_client_sockets(dir: &Path, keep: &[PathBuf]) -> Vec<PathBuf> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let Ok(uid) = den_protocol::socket::current_uid() else {
+    let Ok(uid) = den_socket::current_uid() else {
         return Vec::new();
     };
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -192,7 +192,7 @@ pub(super) async fn serve_client_socket<S: Sessions + 'static>(
     host: String,
     listener: UnixListener,
 ) {
-    let Ok(uid) = den_protocol::socket::current_uid() else {
+    let Ok(uid) = den_socket::current_uid() else {
         return;
     };
     let serving = Arc::new(tokio::sync::Semaphore::new(socket::MAX_CONNECTIONS));

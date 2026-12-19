@@ -255,7 +255,7 @@ fn open_request(
 ) -> Result<Request, String> {
     let dir = resolve_dir(dir)?;
     let mode = match mode {
-        Some(value) => Some(value.parse::<den_protocol::config::HostMode>()?),
+        Some(value) => Some(value.parse::<den_config::HostMode>()?),
         None => None,
     };
     Ok(Request::Open {
@@ -364,7 +364,7 @@ fn routed(request: Request, from: Option<&str>) -> Request {
 }
 
 fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
-    use den_protocol::config::Config;
+    use den_config::Config;
     let path = match path {
         Some(path) => path.to_path_buf(),
         None => match Config::path() {
@@ -392,10 +392,10 @@ fn run_config_check(path: Option<&std::path::Path>) -> std::process::ExitCode {
 }
 
 fn run_doctor(json: bool) -> std::process::ExitCode {
-    let path = den_protocol::journal::journal_path();
-    let read = match den_protocol::journal::read_journal(&path) {
+    let path = den_journal::journal_path();
+    let read = match den_journal::read_journal(&path) {
         Ok(read) => Some(read),
-        Err(den_protocol::journal::JournalReadError::NotFound(_)) => None,
+        Err(den_journal::JournalReadError::NotFound(_)) => None,
         Err(e) => {
             eprintln!("den: {}: {e}", path.display());
             return std::process::ExitCode::FAILURE;
@@ -410,15 +410,9 @@ fn run_doctor(json: bool) -> std::process::ExitCode {
                 read.torn_tail,
                 true,
             ),
-            None => (
-                Vec::new(),
-                0,
-                den_protocol::journal::JOURNAL_VERSION,
-                false,
-                false,
-            ),
+            None => (Vec::new(), 0, den_journal::JOURNAL_VERSION, false, false),
         };
-        let observations = den_protocol::journal::fold_observations(&entries);
+        let observations = den_journal::fold_observations(&entries);
         let dump = serde_json::json!({
             "journal": entries,
             "observations": observations,
@@ -537,7 +531,7 @@ fn run_gate(cmd: &[String]) -> std::process::ExitCode {
 }
 
 fn session_has_client(session: &str) -> bool {
-    use den_protocol::zmx;
+    use den_zmx as zmx;
     let Some(path) = zmx::session_socket(session) else {
         return false;
     };

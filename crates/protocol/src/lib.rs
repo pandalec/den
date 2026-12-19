@@ -1,9 +1,5 @@
-pub mod config;
-pub mod journal;
 pub mod reply;
-pub mod socket;
 pub mod util;
-pub mod zmx;
 
 pub use util::{normalize_dir, split_remote_dir, validate_host};
 
@@ -71,7 +67,7 @@ pub enum Request {
         #[serde(default)]
         attach: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        mode: Option<crate::config::HostMode>,
+        mode: Option<den_config::HostMode>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reopen: bool,
     },
@@ -443,7 +439,7 @@ pub struct SessionInfo {
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<crate::config::HostMode>,
+    pub mode: Option<den_config::HostMode>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

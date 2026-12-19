@@ -1,7 +1,7 @@
 use super::*;
 use crate::mount::{self, LEASE};
+use den_config::{HostMode, MountRoot};
 use den_protocol::MountState;
-use den_protocol::config::{HostMode, MountRoot};
 use std::path::PathBuf;
 
 pub(super) fn session_here(

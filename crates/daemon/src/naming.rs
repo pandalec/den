@@ -562,7 +562,7 @@ mod tests {
         };
         let info = session_info(&mounted, None, None, Some(&identity));
         assert_eq!(info.host.as_deref(), Some("panda@den-b"));
-        assert_eq!(info.mode, Some(den_protocol::config::HostMode::Mount));
+        assert_eq!(info.mode, Some(den_config::HostMode::Mount));
 
         let identities = BTreeMap::from([("abcd1234-proj".to_string(), identity)]);
         assert_eq!(

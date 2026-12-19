@@ -293,7 +293,7 @@ async fn open_ssh_mode_on_an_unregistered_host_is_a_typed_error() {
             dir: Some("other.host:~/Git/den".to_string()),
             cmd: vec![],
             attach: false,
-            mode: Some(den_protocol::config::HostMode::Ssh),
+            mode: Some(den_config::HostMode::Ssh),
             reopen: false,
         },
     )
@@ -362,7 +362,7 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
             dir: Some("testhost:~/Git/den".to_string()),
             cmd: vec![],
             attach: false,
-            mode: Some(den_protocol::config::HostMode::Ssh),
+            mode: Some(den_config::HostMode::Ssh),
             reopen: true,
         },
     )
@@ -407,7 +407,7 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
             dir: Some("testhost:~/Git/den".to_string()),
             cmd: vec![],
             attach: false,
-            mode: Some(den_protocol::config::HostMode::Ssh),
+            mode: Some(den_config::HostMode::Ssh),
             reopen: true,
         },
     )
@@ -448,7 +448,7 @@ async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
             dir: Some("testhost:~/Git/den".to_string()),
             cmd: vec![],
             attach: false,
-            mode: Some(den_protocol::config::HostMode::Ssh),
+            mode: Some(den_config::HostMode::Ssh),
             reopen: true,
         },
     )
@@ -551,7 +551,7 @@ async fn no_label_writer_emits_user_text() {
     let (daemon, journal) = journaled_daemon_with_config(vec![], config).await;
     daemon.plan_new_workspace(&project, Path::new(dir), &[]);
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let recorded: Vec<&serde_json::Value> = read
         .entries
         .iter()

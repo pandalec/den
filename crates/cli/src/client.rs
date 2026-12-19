@@ -40,8 +40,8 @@ fn lost(e: &std::io::Error) -> DaemonDown {
 }
 
 fn connect() -> Result<UnixStream, DaemonDown> {
-    let path = den_protocol::socket::socket_path().map_err(|e| DaemonDown::why(e.to_string()))?;
-    match den_protocol::socket::check_socket(&path) {
+    let path = den_socket::socket_path().map_err(|e| DaemonDown::why(e.to_string()))?;
+    match den_socket::check_socket(&path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(DaemonDown::down()),
         Err(e) => return Err(DaemonDown::why(e.to_string())),

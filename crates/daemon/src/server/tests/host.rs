@@ -537,7 +537,7 @@ async fn host_status_imports_the_on_host_manifest_once() {
             "a fresh import is not drift: {status:?}"
         );
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         let installs: Vec<_> = read
             .entries
             .iter()
@@ -640,7 +640,7 @@ async fn host_remove_imports_the_on_host_manifest() {
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let kinds: Vec<&str> = read
         .entries
         .iter()

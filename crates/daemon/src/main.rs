@@ -29,8 +29,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config_path = Config::path().map_err(|e| format!("config: {e}"))?;
     let config =
         Config::load(&config_path).map_err(|e| format!("config {}: {e}", config_path.display()))?;
-    let socket = den_protocol::socket::socket_path().map_err(|e| format!("socket: {e}"))?;
-    den_protocol::socket::prepare_socket_dir(&socket).map_err(|e| format!("socket: {e}"))?;
+    let socket = den_socket::socket_path().map_err(|e| format!("socket: {e}"))?;
+    den_socket::prepare_socket_dir(&socket).map_err(|e| format!("socket: {e}"))?;
 
     if socket.exists() && UnixStream::connect(&socket).is_ok() {
         return Err(format!(
@@ -44,7 +44,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         den_daemon::screen::for_backend(config.wm.backend).map_err(|e| format!("screen: {e}"))?;
 
     let bus = EventBus::default();
-    let journal = den_daemon::journal::start_state(&den_protocol::journal::state_dir())
+    let journal = den_daemon::journal::start_state(&den_journal::state_dir())
         .await
         .map_err(|e| format!("{e}"))?;
     let registry = RegistryActor::start(journal.clone(), bus.clone()).await;

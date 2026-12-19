@@ -9,7 +9,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     dir: Option<String>,
     cmd: Vec<String>,
     attach: bool,
-    mode: Option<den_protocol::config::HostMode>,
+    mode: Option<den_config::HostMode>,
     reopen: bool,
     ownership: Ownership,
 ) -> Result<Reply, ApiError> {
@@ -34,7 +34,7 @@ async fn open_on_host<S: Sessions + 'static>(
     remote: RemoteDir,
     argv: Vec<String>,
     explicit_cmd: bool,
-    mode: Option<den_protocol::config::HostMode>,
+    mode: Option<den_config::HostMode>,
     reopen: bool,
 ) -> Result<Reply, ApiError> {
     let host = remote.host;
@@ -44,7 +44,7 @@ async fn open_on_host<S: Sessions + 'static>(
     let name = naming::workspace_name_in(&path, remote_home.as_deref(), remote.machine.as_deref());
     let registered = daemon.host_state.hosts.read().await.contains(&host);
     let mode = daemon.mode_for(&host, mode).await;
-    if mode == den_protocol::config::HostMode::Ssh && !registered {
+    if mode == den_config::HostMode::Ssh && !registered {
         return Err(ApiError::new(
             ErrorCode::NotProvisioned,
             format!(
@@ -58,7 +58,7 @@ async fn open_on_host<S: Sessions + 'static>(
         .file_name()
         .map(|d| d.to_string_lossy().to_string())
         .unwrap_or_else(|| name.clone());
-    if mode == den_protocol::config::HostMode::Mount {
+    if mode == den_config::HostMode::Mount {
         let reply = daemon
             .open_mounted_workspace(&host, &name, &remote_path, &argv, explicit_cmd, reopen)
             .await?;

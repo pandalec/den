@@ -197,7 +197,7 @@ impl From<ApiError> for RouteFail {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RouteImportError {
     #[error("the journal cannot be read for the den-routes import: {0}")]
-    Read(#[from] den_protocol::journal::JournalReadError),
+    Read(#[from] den_journal::JournalReadError),
     #[error("the imported routes could not be flushed to the journal")]
     Flush,
 }
@@ -208,9 +208,9 @@ pub(super) async fn import_legacy_routes(
     journal: &crate::journal::Journal,
     legacy: &Path,
 ) -> Result<bool, RouteImportError> {
-    let read = match den_protocol::journal::read_journal(journal.path()) {
+    let read = match den_journal::read_journal(journal.path()) {
         Ok(read) => read,
-        Err(den_protocol::journal::JournalReadError::NotFound(_)) => return Ok(false),
+        Err(den_journal::JournalReadError::NotFound(_)) => return Ok(false),
         Err(e) => return Err(RouteImportError::Read(e)),
     };
     if read.entries.iter().any(|e| {
@@ -372,7 +372,7 @@ fn pending_attach_reply(session: &str, spec: NextAttach) -> Reply {
 }
 
 pub(super) fn check_session_name(name: &str) -> Result<(), ApiError> {
-    if den_protocol::zmx::session_socket(name).is_none()
+    if den_zmx::session_socket(name).is_none()
         || name.starts_with('-')
         || name.len() > 200
         || !name
@@ -1110,7 +1110,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if let Err(e) = import_legacy_routes(&journal, &legacy).await {
             tracing::warn!("the den-routes file could not be imported: {e}");
         }
-        let candidates = match den_protocol::journal::read_journal(journal.path()) {
+        let candidates = match den_journal::read_journal(journal.path()) {
             Ok(read) => super::replay_routes(&read.entries),
             Err(e) => {
                 tracing::warn!("the journal could not be replayed for route recovery: {e}");

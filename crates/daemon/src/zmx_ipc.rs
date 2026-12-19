@@ -5,9 +5,9 @@ use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::net::UnixStream;
 
-use den_protocol::zmx::{HEADER_LEN, TAG_OUTPUT};
+use den_zmx::{HEADER_LEN, TAG_OUTPUT};
 #[cfg(test)]
-use den_protocol::zmx::{PROTOCOL_VERSION, TAG_TAIL};
+use den_zmx::{PROTOCOL_VERSION, TAG_TAIL};
 
 const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
 
@@ -27,7 +27,7 @@ pub fn decode_frames(buf: &mut Vec<u8>) -> (Vec<Frame>, Option<io::Error>) {
     while buf.len() - at >= HEADER_LEN {
         let mut header = [0u8; HEADER_LEN];
         header.copy_from_slice(&buf[at..at + HEADER_LEN]);
-        let len = den_protocol::zmx::payload_len(&header);
+        let len = den_zmx::payload_len(&header);
         if len > MAX_FRAME_LEN {
             buf.clear();
             let error = io::Error::new(
@@ -77,7 +77,7 @@ impl IpcTailStream {
         while self.buf.len() - at >= HEADER_LEN {
             let mut header = [0u8; HEADER_LEN];
             header.copy_from_slice(&self.buf[at..at + HEADER_LEN]);
-            let len = den_protocol::zmx::payload_len(&header);
+            let len = den_zmx::payload_len(&header);
             if len > MAX_FRAME_LEN {
                 self.buf.clear();
                 return Some(io::Error::new(
@@ -182,11 +182,11 @@ const SUBSCRIBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// Subscribes with a deadline: a zmx that accepts the connection and then says
 /// nothing must not hold status updates for every other session.
 pub async fn subscribe_tail(session: &str) -> Option<IpcTailStream> {
-    let path = den_protocol::zmx::session_socket(session)?;
+    let path = den_zmx::session_socket(session)?;
     let subscribe = async {
         let mut socket = UnixStream::connect(path).await.ok()?;
         socket
-            .write_all(&den_protocol::zmx::header(den_protocol::zmx::TAG_TAIL))
+            .write_all(&den_zmx::header(den_zmx::TAG_TAIL))
             .await
             .ok()?;
         Some(IpcTailStream::new(socket))
@@ -396,7 +396,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let mut connected = connected;
         connected
-            .write_all(&den_protocol::zmx::header(TAG_TAIL))
+            .write_all(&den_zmx::header(TAG_TAIL))
             .await
             .unwrap();
         let stream = IpcTailStream::new(connected);
@@ -425,7 +425,7 @@ mod tests {
             let (mut conn, _) = listener.accept().await.unwrap();
             let mut header = [0u8; 8];
             conn.read_exact(&mut header).await.unwrap();
-            assert_eq!(header, den_protocol::zmx::header(TAG_TAIL));
+            assert_eq!(header, den_zmx::header(TAG_TAIL));
             conn.write_all(&fixture).await.unwrap();
             conn.shutdown().await.unwrap();
         });
@@ -434,7 +434,7 @@ mod tests {
         use tokio::io::AsyncWriteExt;
         let mut connected = connected;
         connected
-            .write_all(&den_protocol::zmx::header(TAG_TAIL))
+            .write_all(&den_zmx::header(TAG_TAIL))
             .await
             .unwrap();
         let stream = IpcTailStream::new(connected);

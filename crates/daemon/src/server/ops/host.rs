@@ -308,7 +308,7 @@ async fn import_host_installs<S: Sessions + 'static>(
     if journal.flush().await.is_err() {
         return;
     }
-    let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
+    let Ok(read) = den_journal::read_journal(journal.path()) else {
         return;
     };
     let recorded = crate::ssh::replay_host_installs(&read.entries).contains_key(host);
@@ -333,7 +333,7 @@ async fn manifest_drift_item<S: Sessions + 'static>(
     if journal.flush().await.is_err() {
         return None;
     }
-    let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
+    let Ok(read) = den_journal::read_journal(journal.path()) else {
         return None;
     };
     let installs = crate::ssh::replay_host_installs(&read.entries);

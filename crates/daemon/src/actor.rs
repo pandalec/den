@@ -88,7 +88,7 @@ impl Drop for StoppedOnDrop {
 
 impl RegistryActor {
     pub async fn start(journal: crate::journal::Journal, bus: EventBus) -> Self {
-        let registry = match den_protocol::journal::read_journal(journal.path()) {
+        let registry = match den_journal::read_journal(journal.path()) {
             Ok(read) => Registry::replay(&read.entries),
             Err(e) => {
                 tracing::warn!("the journal could not be replayed ({e}); starting empty");
@@ -540,7 +540,7 @@ mod tests {
         assert_eq!(actor.alive_query("abcd1234-den").await, Some(true));
 
         actor.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
@@ -672,7 +672,7 @@ mod tests {
         let token = actor.launch("abcd1234-den").await.unwrap();
         actor.bind_launch(token, "abcd1234-den", ScreenId(3)).await;
         actor.flush().await.unwrap();
-        let before = den_protocol::journal::read_journal(journal.path())
+        let before = den_journal::read_journal(journal.path())
             .unwrap()
             .entries
             .len();
@@ -695,7 +695,7 @@ mod tests {
         }
         actor.flush().await.unwrap();
         assert_eq!(
-            den_protocol::journal::read_journal(journal.path())
+            den_journal::read_journal(journal.path())
                 .unwrap()
                 .entries
                 .len(),
@@ -704,7 +704,7 @@ mod tests {
         );
         actor.screen_event(ScreenEvent::Closed(ScreenId(3))).await;
         actor.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(read.entries.len(), before + 1);
         assert_eq!(
             read.entries.last().unwrap()["type"].as_str(),
@@ -723,7 +723,7 @@ mod tests {
 
         journal.set_fail_writes(false);
         actor.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert!(
             read.entries
                 .iter()

@@ -250,7 +250,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// A caller-named workspace (its `DEN_WORKSPACE`) is a routing hint, not
     /// authority: anything else fails closed; a workspace is never created from it.
     pub(super) async fn known_workspace(&self, workspace: &str) -> Result<String, ApiError> {
-        if den_protocol::zmx::session_socket(workspace).is_none()
+        if den_zmx::session_socket(workspace).is_none()
             || workspace.contains(':')
             || workspace.chars().any(|c| c.is_control())
         {

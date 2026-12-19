@@ -2,7 +2,7 @@ pub use crate::journal_compact::compact_journal;
 pub use crate::journal_import::import_legacy_registry;
 use crate::journal_writer::{Msg, writer_loop};
 use crate::naming::SessionIdentity;
-use den_protocol::journal::{JournalRead, JournalReadError};
+use den_journal::{JournalRead, JournalReadError};
 use std::collections::BTreeSet;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ pub struct Journal {
 
 impl Journal {
     pub async fn start(path: PathBuf) -> Result<Self, JournalStartError> {
-        let existing = match den_protocol::journal::read_journal(&path) {
+        let existing = match den_journal::read_journal(&path) {
             Ok(read) => Some(read),
             Err(JournalReadError::NotFound(_)) => None,
             Err(source) => return Err(JournalStartError::Read { path, source }),
@@ -321,7 +321,7 @@ impl Journal {
 }
 
 pub async fn start_state(state_dir: &Path) -> Result<Journal, StateStartError> {
-    let path = state_dir.join(den_protocol::journal::JOURNAL_FILE);
+    let path = state_dir.join(den_journal::JOURNAL_FILE);
     let compact_path = path.clone();
     match tokio::task::spawn_blocking(move || compact_journal(&compact_path)).await {
         Ok(Ok(_)) => {}
@@ -374,8 +374,8 @@ fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
 fn write_header(file: &mut std::fs::File) -> std::io::Result<()> {
     use std::io::Write;
     let header = serde_json::to_vec(&serde_json::json!({
-        "type": den_protocol::journal::HEADER_TYPE,
-        "version": den_protocol::journal::JOURNAL_VERSION,
+        "type": den_journal::HEADER_TYPE,
+        "version": den_journal::JOURNAL_VERSION,
     }))
     .map_err(std::io::Error::other)?;
     file.write_all(&header)?;
@@ -421,7 +421,7 @@ mod tests {
             raw.lines().next(),
             Some("{\"type\":\"journal_header\",\"version\":1}")
         );
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert!(read.header);
         assert_eq!(read.version, 1);
         assert_eq!(read.seq_last, 3);
@@ -472,7 +472,7 @@ mod tests {
             .wait_for_seq(base + 3)
             .await
             .expect("the batch becomes durable");
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(read.entries.len(), 3);
         for (i, entry) in read.entries.iter().enumerate() {
             assert_eq!(entry["seq"], base + (i as u64) + 1);
@@ -495,10 +495,7 @@ mod tests {
         journal.append_batch(vec![]);
         journal.flush().await.unwrap();
         assert_eq!(
-            den_protocol::journal::read_journal(&path)
-                .unwrap()
-                .entries
-                .len(),
+            den_journal::read_journal(&path).unwrap().entries.len(),
             3,
             "an empty batch appends nothing"
         );
@@ -544,7 +541,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(later >= first, "the latest spawn wins");
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(
             read.entries
                 .iter()
@@ -599,7 +596,7 @@ mod tests {
         second.append("launch_registered", serde_json::json!({ "session": "b" }));
         second.flush().await.unwrap();
 
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(read.seq_last, 2);
         assert_eq!(read.entries[0]["seq"], 1);
         assert_eq!(read.entries[1]["seq"], 2);
@@ -626,7 +623,7 @@ mod tests {
 
         let raw = std::fs::read_to_string(&path).unwrap();
         assert!(raw.ends_with('\n'));
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert!(!read.torn_tail);
         assert_eq!(read.entries.len(), 2);
         assert_eq!(read.entries[0]["seq"], 1);
@@ -651,7 +648,7 @@ mod tests {
             journal.append("observation", serde_json::json!({ "i": i }));
         }
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(
             read.entries.len(),
             5000,
@@ -677,7 +674,7 @@ mod tests {
             let path = path.clone();
             tokio::task::spawn_blocking(move || {
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    match den_protocol::journal::read_journal(&path) {
+                    match den_journal::read_journal(&path) {
                         Ok(_) | Err(JournalReadError::NotFound(_)) => {}
                         Err(e) => panic!("a reader saw {e}"),
                     }
@@ -710,7 +707,7 @@ mod tests {
         );
         journal.set_fail_writes(false);
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(read.entries.len(), 1);
         assert_eq!(read.entries[0]["type"].as_str(), Some("launch_registered"));
         assert_eq!(read.entries[0]["seq"], 1);
@@ -730,7 +727,7 @@ mod tests {
         actor.count().await;
         journal.flush().await.unwrap();
 
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
@@ -770,10 +767,7 @@ mod tests {
         actor.bind_launch(token, "abcd1234-den", ScreenId(5)).await;
         actor.count().await;
         journal.flush().await.unwrap();
-        let before = den_protocol::journal::read_journal(&path)
-            .unwrap()
-            .entries
-            .len();
+        let before = den_journal::read_journal(&path).unwrap().entries.len();
 
         actor
             .reconcile(vec![ScreenInfo {
@@ -787,7 +781,7 @@ mod tests {
             .await;
         actor.count().await;
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(
             read.entries.len(),
             before,
@@ -797,7 +791,7 @@ mod tests {
         actor.reconcile(vec![]).await;
         actor.count().await;
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let last = read.entries.last().unwrap();
         assert_eq!(last["type"].as_str(), Some("screen_unbound"));
         assert_eq!(last["session"].as_str(), Some("abcd1234-den"));
@@ -814,7 +808,7 @@ mod tests {
             .await;
         actor.count().await;
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         assert_eq!(
             read.entries.len(),
             before + 1,
@@ -824,7 +818,7 @@ mod tests {
         actor.bind_launch(token, "abcd1234-den", ScreenId(5)).await;
         actor.count().await;
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let last = read.entries.last().unwrap();
         assert_eq!(last["type"].as_str(), Some("screen_bound"));
         assert_eq!(last["screen"], 5);
@@ -876,7 +870,7 @@ mod tests {
             serde_json::json!({ "session": "x", "screen": 5 }),
         );
         journal.flush().await.unwrap();
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(read.entries.len(), 2);
         assert!(!read.torn_tail);
     }

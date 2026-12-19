@@ -2,7 +2,7 @@ pub mod actor;
 pub mod bus;
 pub mod caps;
 pub mod clipboard;
-pub use den_protocol::config;
+pub use den_config as config;
 mod env;
 pub mod fsutil;
 pub mod hosts;

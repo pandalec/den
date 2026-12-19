@@ -50,7 +50,7 @@ async fn screen_and_route_mutations_are_shadowed_to_the_journal() {
         .await;
     journal.flush().await.unwrap();
 
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let kinds: Vec<&str> = read
         .entries
         .iter()
@@ -109,7 +109,7 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     journal.flush().await.unwrap();
 
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let kinds: Vec<&str> = read
         .entries
         .iter()
@@ -143,7 +143,7 @@ async fn a_spawn_is_recorded_in_the_journal_and_queried_back() {
     let (daemon, journal) = journaled_daemon(vec![]).await;
     daemon.mark_spawned("abcd1234-den:vibe").await;
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert!(
         read.entries.iter().any(|e| {
             e["type"].as_str() == Some("tab_spawned")
@@ -251,7 +251,7 @@ async fn settle_local_waits_for_the_listing_to_agree() {
         "the table now shows the session"
     );
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert!(
         read.entries.iter().any(|e| {
             e["type"].as_str() == Some("session_opened")
@@ -291,7 +291,7 @@ async fn a_tab_spawn_emits_session_opened_before_settle() {
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     let journal = daemon.journal.clone().expect("tab_daemon is journaled");
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let tool = format!("{project}:lazygit");
     assert!(
         read.entries.iter().any(|e| {
@@ -378,7 +378,7 @@ async fn a_crash_mid_restore_is_cleared_at_startup() {
     .unwrap();
     let (daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let finished: Vec<&serde_json::Value> = read
         .entries
         .iter()
@@ -409,7 +409,7 @@ async fn a_finished_restore_leaves_nothing_to_clear() {
     .unwrap();
     let (_daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     assert_eq!(
         read.entries
             .iter()
@@ -432,7 +432,7 @@ async fn restore_marks_are_journaled() {
         );
     }
     journal.flush().await.unwrap();
-    let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
     let kinds: Vec<&str> = read
         .entries
         .iter()

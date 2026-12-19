@@ -1,9 +1,7 @@
 use crate::testutil::*;
 
 fn entries(journal: &crate::journal::Journal) -> Vec<serde_json::Value> {
-    den_protocol::journal::read_journal(journal.path())
-        .unwrap()
-        .entries
+    den_journal::read_journal(journal.path()).unwrap().entries
 }
 
 fn kinds(journal: &crate::journal::Journal) -> Vec<String> {

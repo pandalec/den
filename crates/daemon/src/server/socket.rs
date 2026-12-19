@@ -100,7 +100,7 @@ pub async fn serve<S: Sessions + 'static>(
     let listener = UnixListener::bind(socket_path).map_err(|e| ServeError::io("bind", e))?;
     let perms = std::fs::Permissions::from_mode(0o600);
     std::fs::set_permissions(socket_path, perms).map_err(|e| ServeError::io("permissions", e))?;
-    let uid = den_protocol::socket::current_uid().map_err(|e| ServeError::io("uid", e))?;
+    let uid = den_socket::current_uid().map_err(|e| ServeError::io("uid", e))?;
     daemon.bus.publish(|seq| Event::DaemonStarted { seq });
     if let Some(dir) = socket_path.parent() {
         let _ = daemon.client_sockets.set_dir(dir.to_path_buf());

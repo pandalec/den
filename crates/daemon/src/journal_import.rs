@@ -1,5 +1,5 @@
 use crate::journal::{IMPORT_ORIGIN, ImportError, Journal, LEGACY_REGISTRY_FILE, MIGRATED_TYPE};
-use den_protocol::journal::JournalReadError;
+use den_journal::JournalReadError;
 use std::path::Path;
 
 /// The `migrated` marker entry is the exactly-once guarantee; the legacy file
@@ -8,7 +8,7 @@ pub async fn import_legacy_registry(
     journal: &Journal,
     legacy_path: &Path,
 ) -> Result<bool, ImportError> {
-    let read = match den_protocol::journal::read_journal(journal.path()) {
+    let read = match den_journal::read_journal(journal.path()) {
         Ok(read) => read,
         Err(JournalReadError::NotFound(_)) => return Ok(false),
         Err(e) => return Err(ImportError::Read(e)),
@@ -123,7 +123,7 @@ mod tests {
         let journal = Journal::start(dir.join("journal.log")).await.unwrap();
 
         assert!(import_legacy_registry(&journal, &legacy).await.unwrap());
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
@@ -187,7 +187,7 @@ mod tests {
             !import_legacy_registry(&journal, &legacy).await.unwrap(),
             "a second start does not re-import"
         );
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(read.entries.len(), entries_after_first);
     }
 
@@ -203,7 +203,7 @@ mod tests {
         let journal = Journal::start(dir.join("journal.log")).await.unwrap();
 
         assert!(import_legacy_registry(&journal, &legacy).await.unwrap());
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(
             read.entries.len(),
             301,
@@ -231,7 +231,7 @@ mod tests {
         assert!(!legacy.exists());
         let moved = quarantined_copy(&dir).expect("the quarantined copy exists");
         assert_eq!(std::fs::read_to_string(&moved).unwrap(), "{ truncated");
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert!(read.entries.is_empty(), "nothing was imported");
     }
 
@@ -248,7 +248,7 @@ mod tests {
             "the migrated marker blocks a re-import even if the file reappears"
         );
         assert!(legacy.exists(), "a skipped import leaves the file alone");
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(
             read.entries
                 .iter()
@@ -282,7 +282,7 @@ mod tests {
         let (legacy, _) = seeded_registry_json(&dir);
         let journal = start_state(&dir).await.unwrap();
         assert!(!legacy.exists());
-        let read = den_protocol::journal::read_journal(journal.path()).unwrap();
+        let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(
             read.entries
                 .iter()

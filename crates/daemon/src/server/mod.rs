@@ -456,7 +456,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// A crash mid-restore leaves a `restore_started` without its finish; after a
     /// restart nothing is in flight, so each dangling mark is cleared, not resumed.
     fn clear_dangling_restores(&self, journal: &crate::journal::Journal) {
-        let Ok(read) = den_protocol::journal::read_journal(journal.path()) else {
+        let Ok(read) = den_journal::read_journal(journal.path()) else {
             return;
         };
         for workspace in replay_restoring(&read.entries) {

@@ -1,4 +1,4 @@
-use den_protocol::config::MountRoot;
+use den_config::MountRoot;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

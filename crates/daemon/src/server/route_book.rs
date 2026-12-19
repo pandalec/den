@@ -45,7 +45,7 @@ impl RouteBook {
     }
 
     pub fn set_journal(&self, journal: crate::journal::Journal) {
-        if let Ok(read) = den_protocol::journal::read_journal(journal.path()) {
+        if let Ok(read) = den_journal::read_journal(journal.path()) {
             let state = crate::journal_state::JournalState::replay(&read.entries);
             *self.claimed.lock_or_recover() = state.claims;
             let mut pending = state.pending;
@@ -627,7 +627,7 @@ mod tests {
         .await;
         journal.flush().await.unwrap();
 
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
@@ -674,7 +674,7 @@ mod tests {
             .await;
         journal.flush().await.unwrap();
 
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
@@ -903,7 +903,7 @@ mod tests {
         );
         journal.flush().await.unwrap();
 
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
@@ -962,7 +962,7 @@ mod tests {
         book.forget_opened("testhost", "bbbb2222-den");
         journal.flush().await.unwrap();
 
-        let read = den_protocol::journal::read_journal(&path).unwrap();
+        let read = den_journal::read_journal(&path).unwrap();
         let kinds: Vec<&str> = read
             .entries
             .iter()
