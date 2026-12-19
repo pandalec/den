@@ -342,7 +342,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    pub(super) async fn project_screen(&self, project: &str) -> Option<String> {
+    pub(super) async fn workspace_screen(&self, project: &str) -> Option<String> {
         let candidates: Vec<String> = self
             .table
             .with(|table| {
@@ -632,7 +632,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut last_err = None;
         for _ in 0..10 {
             let attempt = match &project.host {
-                None => Ok(self.project_screen(workspace_name).await),
+                None => Ok(self.workspace_screen(workspace_name).await),
                 Some(host) => self
                     .host_state
                     .remotes

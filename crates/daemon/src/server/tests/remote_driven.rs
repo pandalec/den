@@ -133,7 +133,7 @@ async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
             .contains("attach-session abcd1234-den:yazi")
     );
     assert_eq!(
-        daemon.remote_project_screen("testhost", "abcd1234-den"),
+        daemon.remote_workspace_screen("testhost", "abcd1234-den"),
         Some("0x77".to_string())
     );
     let reply = ask(
@@ -146,7 +146,7 @@ async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
     .await;
     assert!(matches!(reply, Reply::Ok(_)));
     assert_eq!(
-        daemon.remote_project_screen("testhost", "abcd1234-den"),
+        daemon.remote_workspace_screen("testhost", "abcd1234-den"),
         None
     );
 }

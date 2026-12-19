@@ -53,7 +53,7 @@ const SPAWNED_STILL_DRAWN: std::time::Duration = std::time::Duration::from_secs(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LocalTabScreen {
-    pub project: String,
+    pub workspace: String,
     pub screen: String,
     pub pid: Option<u32>,
 }
@@ -699,7 +699,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         screen: &str,
         pid: Option<u32>,
     ) {
-        let project = self
+        let workspace = self
             .table
             .with(|table| {
                 table
@@ -713,12 +713,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .unwrap_or(session)
                     .to_string()
             });
-        self.session_routes.mark_opened(host, &project);
+        self.session_routes.mark_opened(host, &workspace);
         self.session_routes.add_tab(
             host,
             session,
             LocalTabScreen {
-                project,
+                workspace,
                 screen: screen.to_string(),
                 pid,
             },
@@ -729,8 +729,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.forget_tab(host, session);
     }
 
-    pub(super) fn remote_project_screen(&self, host: &str, project: &str) -> Option<String> {
-        self.session_routes.project_screen(host, project)
+    pub(super) fn remote_workspace_screen(&self, host: &str, project: &str) -> Option<String> {
+        self.session_routes.workspace_screen(host, project)
     }
 
     pub(super) fn remote_session_screen(&self, host: &str, session: &str) -> Option<String> {
@@ -877,7 +877,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.registered_host(host).await?;
         let shown = self.session_routes.is_opened(host, project);
         if shown
-            && let Some(screen) = self.remote_project_screen(host, project)
+            && let Some(screen) = self.remote_workspace_screen(host, project)
             && let Some(argv) = crate::terminal::current().present_argv(
                 &crate::naming::screen_class(&format!("{host}/{project}")),
                 &screen,
@@ -930,7 +930,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         project: &str,
         member: &str,
     ) -> Result<(), ApiError> {
-        let screen = self.remote_project_screen(host, project);
+        let screen = self.remote_workspace_screen(host, project);
         self.open_remote_tab_on(host, member, screen.as_deref())
             .await
     }
@@ -1166,7 +1166,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 self.session_routes
                     .charge_host_screen_budget(host, members.len())?;
                 self.session_routes.mark_opened(host, &project);
-                self.session_routes.drop_project_tabs(host, &project);
+                self.session_routes.drop_workspace_tabs(host, &project);
                 self.open_remote_workspace_window(host, &project, &members, first_screen)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
@@ -1235,7 +1235,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         format!("workspace {project} is not open here"),
                     ));
                 }
-                let tabs = self.session_routes.take_project_tabs(host, &project);
+                let tabs = self.session_routes.take_workspace_tabs(host, &project);
                 self.session_routes.forget_opened(host, &project);
                 for (session, pid) in &tabs {
                     close_wrapper(pid, host, session).await;
@@ -1338,7 +1338,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let mut wait = Duration::from_millis(100);
         for _ in 0..10 {
-            if self.remote_project_screen(host, project).is_some() {
+            if self.remote_workspace_screen(host, project).is_some() {
                 break;
             }
             tokio::time::sleep(wait).await;

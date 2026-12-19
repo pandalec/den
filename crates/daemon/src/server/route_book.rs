@@ -122,13 +122,13 @@ impl RouteBook {
         }
     }
 
-    pub async fn routes_of(&self, project: &str) -> Vec<String> {
+    pub async fn routes_of(&self, workspace: &str) -> Vec<String> {
         let mut routes: Vec<String> = self
             .session_routes
             .lock()
             .await
             .iter()
-            .filter(|(session, _)| member_name(session, project))
+            .filter(|(session, _)| member_name(session, workspace))
             .map(|(_, route)| route.clone())
             .collect();
         routes.sort();
@@ -158,23 +158,23 @@ impl RouteBook {
             .collect()
     }
 
-    pub async fn viewers_of(&self, project: &str) -> Vec<(String, ClientAttach)> {
+    pub async fn viewers_of(&self, workspace: &str) -> Vec<(String, ClientAttach)> {
         let mut sessions: Vec<(String, ClientAttach)> = self
             .viewers()
             .await
             .into_iter()
-            .filter(|(session, _)| member_name(session, project))
+            .filter(|(session, _)| member_name(session, workspace))
             .collect();
         sessions.sort_by(|a, b| a.0.cmp(&b.0));
         sessions
     }
 
-    pub async fn has_viewer_of(&self, project: &str) -> bool {
+    pub async fn has_viewer_of(&self, workspace: &str) -> bool {
         self.tab_viewers
             .lock()
             .await
             .keys()
-            .any(|session| member_name(session, project))
+            .any(|session| member_name(session, workspace))
     }
 
     pub async fn add_viewer(&self, session: &str, viewer: ClientAttach) {
@@ -260,24 +260,24 @@ impl RouteBook {
         }
     }
 
-    pub async fn mark_claimed(&self, project: &str) {
-        let inserted = self.claimed.lock_or_recover().insert(project.to_string());
+    pub async fn mark_claimed(&self, workspace: &str) {
+        let inserted = self.claimed.lock_or_recover().insert(workspace.to_string());
         if inserted {
             self.shadow_entry(&JournalEntry::ClaimPlaced {
-                workspace: project.to_string(),
+                workspace: workspace.to_string(),
             });
         }
     }
 
-    pub async fn is_claimed(&self, project: &str) -> bool {
-        self.claimed.lock_or_recover().contains(project)
+    pub async fn is_claimed(&self, workspace: &str) -> bool {
+        self.claimed.lock_or_recover().contains(workspace)
     }
 
-    pub async fn lift_claim(&self, project: &str) -> bool {
-        let lifted = self.claimed.lock_or_recover().remove(project);
+    pub async fn lift_claim(&self, workspace: &str) -> bool {
+        let lifted = self.claimed.lock_or_recover().remove(workspace);
         if lifted {
             self.shadow_entry(&JournalEntry::ClaimLifted {
-                workspace: project.to_string(),
+                workspace: workspace.to_string(),
             });
         }
         lifted
@@ -311,34 +311,34 @@ impl RouteBook {
         (spec.expires_at > crate::journal::now_unix_ms()).then_some(spec)
     }
 
-    pub fn mark_opened(&self, host: &str, project: &str) {
+    pub fn mark_opened(&self, host: &str, workspace: &str) {
         let inserted = self
             .opened
             .lock_or_recover()
-            .insert((host.to_string(), project.to_string()));
+            .insert((host.to_string(), workspace.to_string()));
         if inserted {
             self.shadow_entry(&JournalEntry::WorkspaceOpened {
                 host: host.to_string(),
-                workspace: project.to_string(),
+                workspace: workspace.to_string(),
             });
         }
     }
 
-    pub fn is_opened(&self, host: &str, project: &str) -> bool {
+    pub fn is_opened(&self, host: &str, workspace: &str) -> bool {
         self.opened
             .lock_or_recover()
-            .contains(&(host.to_string(), project.to_string()))
+            .contains(&(host.to_string(), workspace.to_string()))
     }
 
-    pub fn forget_opened(&self, host: &str, project: &str) {
+    pub fn forget_opened(&self, host: &str, workspace: &str) {
         let removed = self
             .opened
             .lock_or_recover()
-            .remove(&(host.to_string(), project.to_string()));
+            .remove(&(host.to_string(), workspace.to_string()));
         if removed {
             self.shadow_entry(&JournalEntry::WorkspaceForgotten {
                 host: host.to_string(),
-                workspace: project.to_string(),
+                workspace: workspace.to_string(),
             });
         }
     }
@@ -361,28 +361,28 @@ impl RouteBook {
             .contains_key(&(host.to_string(), session.to_string()))
     }
 
-    pub fn drop_project_tabs(&self, host: &str, project: &str) {
+    pub fn drop_workspace_tabs(&self, host: &str, workspace: &str) {
         self.host_tab_screens
             .lock_or_recover()
-            .retain(|(h, _), tab| !(h == host && tab.project == project));
+            .retain(|(h, _), tab| !(h == host && tab.workspace == workspace));
     }
 
-    pub fn take_project_tabs(&self, host: &str, project: &str) -> Vec<(String, u32)> {
+    pub fn take_workspace_tabs(&self, host: &str, workspace: &str) -> Vec<(String, u32)> {
         let mut tabs = self.host_tab_screens.lock_or_recover();
         let mine: Vec<(String, u32)> = tabs
             .iter()
-            .filter(|((h, _), tab)| h == host && tab.project == project)
+            .filter(|((h, _), tab)| h == host && tab.workspace == workspace)
             .filter_map(|((_, session), tab)| Some((session.clone(), tab.pid?)))
             .collect();
-        tabs.retain(|(h, _), tab| !(h == host && tab.project == project));
+        tabs.retain(|(h, _), tab| !(h == host && tab.workspace == workspace));
         mine
     }
 
-    pub fn project_screen(&self, host: &str, project: &str) -> Option<String> {
+    pub fn workspace_screen(&self, host: &str, workspace: &str) -> Option<String> {
         self.host_tab_screens
             .lock_or_recover()
             .iter()
-            .find(|((h, _), tab)| h == host && tab.project == project)
+            .find(|((h, _), tab)| h == host && tab.workspace == workspace)
             .map(|(_, tab)| tab.screen.clone())
     }
 
