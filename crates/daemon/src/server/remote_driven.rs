@@ -277,10 +277,10 @@ pub(super) async fn import_legacy_routes(
     Ok(true)
 }
 
-pub(super) fn member_name(session: &str, project: &str) -> bool {
-    session == project
+pub(super) fn member_name(session: &str, workspace: &str) -> bool {
+    session == workspace
         || session
-            .strip_prefix(project)
+            .strip_prefix(workspace)
             .is_some_and(|rest| rest.starts_with(':') && rest.len() > 1)
 }
 
