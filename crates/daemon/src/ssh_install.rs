@@ -326,6 +326,7 @@ const HOST_DEN_UNIT: &str = "\
 Description=den session daemon (dend)
 
 [Service]
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=%h/.local/bin/dend
 Restart=on-failure
 RestartSec=2
