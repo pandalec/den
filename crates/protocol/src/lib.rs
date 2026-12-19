@@ -353,6 +353,21 @@ impl Reply {
     pub fn ok<T: Serialize>(value: T) -> Self {
         Reply::Ok(serde_json::to_value(value).expect("serializable"))
     }
+
+    pub fn decode<T: serde::de::DeserializeOwned>(self) -> Result<T, ApiError> {
+        match self {
+            Reply::Ok(value) => serde_json::from_value(value)
+                .map_err(|e| ApiError::new(ErrorCode::Io, format!("reply decode failed: {e}"))),
+            Reply::Err(e) => Err(e),
+        }
+    }
+
+    pub fn ok_value(&self) -> Option<&serde_json::Value> {
+        match self {
+            Reply::Ok(value) => Some(value),
+            Reply::Err(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

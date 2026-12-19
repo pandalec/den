@@ -246,7 +246,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.reconciler.lock().await.discarded
     }
 
-    pub(super) fn mark_restoring(&self, workspace: &str) -> Option<Restoring<'_>> {
+    pub(super) fn mark_restoring(&self, workspace: &str) -> Option<Restoring> {
         {
             let mut set = self.restoring.lock_or_recover();
             if !set.insert(workspace.to_string()) {
@@ -259,8 +259,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             });
         }
         Some(Restoring {
-            set: &self.restoring,
-            journal: self.journal.as_ref(),
+            set: std::sync::Arc::clone(&self.restoring),
+            journal: self.journal.clone(),
             workspace: workspace.to_string(),
         })
     }
@@ -527,16 +527,16 @@ pub fn snapshot_restoring(restoring: &HashSet<String>) -> serde_json::Value {
 
 /// Held for the length of a restore: the drop unmarks the workspace and records
 /// the finish, so a dropped restore future never leaves its workspace marked.
-pub(super) struct Restoring<'a> {
-    set: &'a std::sync::Mutex<HashSet<String>>,
-    journal: Option<&'a crate::journal::Journal>,
+pub(super) struct Restoring {
+    set: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
+    journal: Option<crate::journal::Journal>,
     workspace: String,
 }
 
-impl Drop for Restoring<'_> {
+impl Drop for Restoring {
     fn drop(&mut self) {
         self.set.lock_or_recover().remove(&self.workspace);
-        if let Some(journal) = self.journal {
+        if let Some(journal) = &self.journal {
             journal.append_entry(&crate::journal_entry::JournalEntry::RestoreFinished {
                 workspace: self.workspace.clone(),
                 origin: None,
