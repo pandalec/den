@@ -8,7 +8,7 @@
 # Needs a release whose tarball also carries den.service, howto.md and
 # protocol.md (the first one after 0.3.1).
 pkgname=den-session-bin
-pkgver=0.10.1
+pkgver=0.10.2
 pkgrel=1
 pkgdesc="Durable session environments for niri: sessions that survive windows, daemons and compositors (prebuilt)"
 arch=(x86_64 aarch64)
