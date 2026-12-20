@@ -1,10 +1,10 @@
-# den software test report 0.10.1
+# den software test report 0.10.2
 
 Date: 2026-12-20
 Guests: den-a (ssh 127.0.0.1:2222), den-b (ssh 127.0.0.1:2223).
-Build under test: commit `a567150` (packaging pkgver bump on top of `990030e`
-terminal backend configurability), working tree binaries `target/release/den`
-and `target/release/dend`, version 0.10.1, installed as `/usr/bin/den` and
+Build under test: commit `4554e93` (packaging pkgver bump on top of `2e348e7`
+orphaned window adoption), working tree binaries `target/release/den`
+and `target/release/dend`, version 0.10.2, installed as `/usr/bin/den` and
 `/usr/bin/dend` on den-a and den-b.
 Harness: `scripts/den_test/run.py` (Python), run inside den-a's niri session through
 `scripts/vm-den-test.sh exec a`.
@@ -12,13 +12,12 @@ Reviewer: run driven by Mistral Vibe at the maintainer's request.
 
 ## Why this run exists
 
-0.10.1 makes the terminal backend configurable via a `[terminal]` section in
-den.toml, completing the two-axis abstraction: the compositor (Screen trait)
-was already configurable via `[wm] backend`, and now the terminal emulator
-(Terminal trait) is configurable via `[terminal] backend`. The `Terminal::current()`
-function now reads from a `OnceLock` initialized at daemon startup, replacing
-the hardcoded `&Ghostty`. Adding a second terminal backend is now a matter of
-adding an enum variant and implementation.
+0.10.2 fixes #62: when dend restarts (package update, crash), ghostty owner
+processes that hold the D-Bus names for each workspace's class are orphaned
+or killed. Existing den windows become invisible to the new daemon, which
+spawns duplicate windows instead of adopting the existing ones. On startup,
+den now scans for `den.s*` windows, matches them to live zmx sessions by
+app_id, and ensures each matching class has a running owner process.
 
 ## Passes
 
@@ -28,9 +27,13 @@ adding an enum variant and implementation.
 | remote | `run.py --remote panda@den-b` | 63 | 50 | 0 | 13 |
 | restart | `run.py --remote panda@den-b --restart` | 63 | 58 | 0 | 5 |
 
-Run: 20261220T123847
+Note: the first remote lane run had one flake (STA-02, "workspace session has
+no screen" under lane load - a known timing-sensitive case). STA-02 passed in
+isolation and the full remote lane passed on re-run.
 
-Version under test: den 0.10.1
+Run: 20261220T143113
+
+Version under test: den 0.10.2
 
 Modus: restart=1 remote=panda@den-b only=all
 
