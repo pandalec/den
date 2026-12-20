@@ -41,6 +41,8 @@ pub struct Config {
     #[serde(default)]
     pub wm: WmConfig,
     #[serde(default)]
+    pub terminal: TerminalConfig,
+    #[serde(default)]
     pub launcher: LauncherConfig,
     #[serde(default)]
     pub tab_title: TabTitleConfig,
@@ -165,6 +167,27 @@ impl Backend {
             Backend::Auto => "auto",
             Backend::Niri => "niri",
             Backend::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct TerminalConfig {
+    pub backend: TerminalBackend,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalBackend {
+    #[default]
+    Ghostty,
+}
+
+impl TerminalBackend {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TerminalBackend::Ghostty => "ghostty",
         }
     }
 }
@@ -418,6 +441,15 @@ mod tests {
         }
         assert_eq!(Config::default().wm.backend, Backend::Auto);
         assert!(Config::parse("[wm]\nbackend = \"headless\"\n").is_err());
+    }
+
+    #[test]
+    fn terminal_backend_parses_and_defaults_to_ghostty() {
+        let config = Config::parse("[terminal]\nbackend = \"ghostty\"\n").unwrap();
+        assert_eq!(config.terminal.backend, TerminalBackend::Ghostty);
+        assert_eq!(config.terminal.backend.as_str(), "ghostty");
+        assert_eq!(Config::default().terminal.backend, TerminalBackend::Ghostty);
+        assert!(Config::parse("[terminal]\nbackend = \"alacritty\"\n").is_err());
     }
 
     #[test]

@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "den-cli"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -255,7 +255,7 @@ dependencies = [
 
 [[package]]
 name = "den-config"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde",
  "thiserror",
@@ -264,7 +264,7 @@ dependencies = [
 
 [[package]]
 name = "den-daemon"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "async-trait",
  "den-config",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "den-journal"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "serde_json",
  "thiserror",
@@ -296,7 +296,7 @@ dependencies = [
 
 [[package]]
 name = "den-protocol"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "den-config",
  "serde",
@@ -306,11 +306,11 @@ dependencies = [
 
 [[package]]
 name = "den-socket"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "den-zmx"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "digest"

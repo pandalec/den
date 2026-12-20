@@ -42,6 +42,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let screen: Arc<dyn Screen> =
         den_daemon::screen::for_backend(config.wm.backend).map_err(|e| format!("screen: {e}"))?;
+    den_daemon::terminal::init(config.terminal.backend);
 
     let bus = EventBus::default();
     let journal = den_daemon::journal::start_state(&den_journal::state_dir())

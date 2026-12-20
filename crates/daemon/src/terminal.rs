@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 pub trait Terminal: Send + Sync {
     fn name(&self) -> &'static str;
 
@@ -34,8 +36,20 @@ pub trait Terminal: Send + Sync {
     fn terminfo(&self) -> Option<&'static str>;
 }
 
+static CURRENT: OnceLock<Arc<dyn Terminal>> = OnceLock::new();
+
+pub fn for_backend(backend: crate::config::TerminalBackend) -> Arc<dyn Terminal> {
+    match backend {
+        crate::config::TerminalBackend::Ghostty => Arc::new(Ghostty),
+    }
+}
+
+pub fn init(backend: crate::config::TerminalBackend) {
+    let _ = CURRENT.set(for_backend(backend));
+}
+
 pub fn current() -> &'static dyn Terminal {
-    &Ghostty
+    CURRENT.get().map(|t| t.as_ref()).unwrap_or(&Ghostty)
 }
 
 pub struct Ghostty;
@@ -271,5 +285,16 @@ mod tests {
         for bad in ["", "a b", "x;y", "--title=x", "-x", "a\nb", &"a".repeat(65)] {
             assert!(!is_screen_id(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn for_backend_returns_ghostty() {
+        let terminal = for_backend(crate::config::TerminalBackend::Ghostty);
+        assert_eq!(terminal.name(), "ghostty");
+    }
+
+    #[test]
+    fn current_defaults_to_ghostty_without_init() {
+        assert_eq!(current().name(), "ghostty");
     }
 }
