@@ -36,6 +36,8 @@ def test_err_01_local_error_codes(run):
     ambiguous = run.local.den("focus", "testdir")
     run.expect_code("ambiguous (two workspaces named testdir)", 3, ambiguous)
     run.expect_code("invalid-argument (host name)", 1, run.local.den("host", "add", "bad host name"))
+    run.kill_workspace(first)
+    run.kill_workspace(second)
 
 
 def test_err_03_host_key_errors(run):
