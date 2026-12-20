@@ -3,30 +3,65 @@ from __future__ import annotations
 import json
 
 
-def test_evt_01_event_stream(run):
-    root = run.workspace_dir("a")
-    opener = run.local.shell(f"sleep 1; den open {root} >/dev/null 2>&1 &")
-    del opener
-    first = run.stream_head("den events -j", 3)
-    parsed = None
-    for line in first:
+def parse_events(text: str) -> tuple[list[dict], list[str]]:
+    lines = [line for line in text.splitlines() if line.strip()]
+    if text and not text.endswith("\n") and lines:
+        lines = lines[:-1]
+    events = []
+    bad = []
+    for line in lines:
         try:
             event = json.loads(line)
         except json.JSONDecodeError:
+            bad.append(line)
             continue
-        if isinstance(event, dict) and ("seq" in event or "type" in event):
-            parsed = event
-            break
+        if (
+            not isinstance(event, dict)
+            or not isinstance(event.get("seq"), int)
+            or not isinstance(event.get("type"), str)
+        ):
+            bad.append(line)
+            continue
+        events.append(event)
+    return events, bad
+
+
+def test_evt_01_event_stream(run):
+    project = run.open_workspace(run.workspace_dir("a"))
+    run.check("the workspace is open", bool(project), project or "no name")
+    text = run.stream_until("den events -j", project, span=15)
+    events, bad = parse_events(text)
     run.check(
-        "events emits NDJSON with seq/type",
-        parsed is not None,
-        (first or ["no line"])[0][:160],
+        "events emits NDJSON with seq and type on every line",
+        bool(events) and not bad,
+        (bad or text.splitlines() or ["no line"])[0][:160],
     )
-    since = run.stream_head("den events --since 1", 2)
-    run.check("events --since answers", bool(since), (since or ["no line"])[0][:160])
-    for row in run.local.den_list():
-        if row.get("name", "").endswith("-a"):
-            run.kill_workspace(row["name"])
+    run.check(
+        "the open is visible as an event",
+        any(
+            event.get("session") == project
+            and event.get("type") in {"window-opened", "session-updated"}
+            for event in events
+        ),
+        project,
+    )
+    mark = max(event["seq"] for event in events)
+    other = run.open_workspace(run.workspace_dir("b"))
+    run.check("a second workspace is open", bool(other), other or "no name")
+    replay = run.stream_until(f"den events --since {mark}", other, span=15)
+    later, bad_later = parse_events(replay)
+    run.check(
+        "events --since replays only later events",
+        bool(later) and not bad_later and all(event["seq"] > mark for event in later),
+        f"since {mark}: {(replay.splitlines() or ['no line'])[0][:160]}",
+    )
+    run.check(
+        "the replay reaches the later open",
+        any(event.get("session") == other for event in later),
+        other,
+    )
+    run.kill_workspace(project)
+    run.kill_workspace(other)
 
 
 def test_cfg_01_config_validation(run):

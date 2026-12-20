@@ -118,9 +118,63 @@ def test_pnl_01_client_socket_operations(run):
         run.local.screen_count() == once,
         f"{once} -> {run.local.screen_count()}",
     )
-    run.check("the sessions outlive the closed tabs", bool(run.local.den_list()), "no rows")
+    run.check(
+        "the sessions outlive the closed tabs",
+        bool(run.session_names(project)),
+        f"no rows for {project}",
+    )
     run.local.den("kill", "--workspace", "--force", project)
     run.host.shell(f"den kill --workspace --force '{project}'")
+
+
+def test_pnl_02_focus_tab_and_notify(run):
+    if not run.cfg.remote or not run.local.has("socat"):
+        run.skip_mode("needs --remote USER@HOST and socat")
+        return
+    directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/panel2-{run.cfg.stamp}"
+    run.host.shell(f"mkdir -p '{directory}'")
+    project = run.open_remote_workspace(directory)
+    run.check("the host's workspace is drawn here", bool(project), project or "no workspace")
+    if not project:
+        return
+
+    def host_members() -> list[str]:
+        return [
+            row["name"].split("/", 1)[-1]
+            for row in run.local.den_list()
+            if row.get("host") == run.cfg.remote
+            and row.get("name", "").endswith(f"panel2-{run.cfg.stamp}")
+        ]
+
+    members = run.local.wait(host_members, timeout=15) or []
+    run.check("the host's workspace reaches this listing", bool(members), "no row for the host's workspace")
+    if not members or not run.client_socket():
+        run.local.den("kill", "--workspace", "--force", project)
+        run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
+        return
+    first = members[0]
+    reply = run.client_request(json.dumps({"op": "focus-tab", "session": first}))
+    run.check("focus-tab answers ok", '"ok"' in reply, reply.strip()[:120])
+    unknown = run.client_request(json.dumps({"op": "focus-tab", "session": "nosuchsession"}))
+    run.check(
+        "focus-tab for an unknown session is not-found",
+        '"not-found"' in unknown,
+        unknown.strip()[:120],
+    )
+    notified = run.client_request(
+        json.dumps({"op": "notify", "session": first, "body": "test"})
+    )
+    run.check("notify answers ok", '"ok"' in notified, notified.strip()[:120])
+    empty = run.client_request(
+        json.dumps({"op": "notify", "session": first, "body": ""})
+    )
+    run.check(
+        "notify with an empty body is invalid-argument",
+        '"invalid-argument"' in empty,
+        empty.strip()[:120],
+    )
+    run.local.den("kill", "--workspace", "--force", project)
+    run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
 
 
 def test_cfg_02_config_reload_and_colours(run):
@@ -185,17 +239,19 @@ def test_rob_02_budgets_and_viewers(run):
             if row.get("host") and row.get("name", "").endswith(f"budget-{run.cfg.stamp}")
         ]
 
-    if not run.local.wait(lambda: len(rows()) >= 8, timeout=10):
-        run.skip(
-            f"only {len(rows())} member(s) listed: the host refuses den tab for a workspace "
-            "it does not draw itself (KI-07)"
-        )
+    listed = run.local.wait(lambda: len(rows()) >= 8, timeout=10)
+    run.check(
+        "the host's tabs reach this listing",
+        bool(listed),
+        f"only {len(rows())} member(s) listed",
+    )
     members = [row["name"].split("/", 1)[-1] for row in rows()][:8]
     socket = run.client_socket()
-    if not socket or not members:
-        run.skip("no client socket or no member to spend the budget on")
-        run.kill_workspace(project)
-        return
+    run.check(
+        "a client socket and members to spend the budget on exist",
+        bool(socket) and bool(members),
+        f"socket={socket or 'none'} members={len(members)}",
+    )
     rounds = 60 // max(len(members), 1) + 3
     refused = 0
     for _ in range(rounds):

@@ -93,6 +93,23 @@ def test_ses_03_input_and_capture(run):
     )
     html = run.local.shell(f"den capture --html {shell} | head -1")
     run.check("capture --html answers markup", html.out.strip().startswith("<"), html.first())
+    env = run.local.den("env", shell, "DEN_WORKSPACE")
+    run.expect_code("env DEN_WORKSPACE answers", 0, env)
+    run.check("env DEN_WORKSPACE returns a value", bool(env.out.strip()), env.first())
+    missing = run.local.den("env", shell, "NOSUCHVAR")
+    run.expect_code("env NOSUCHVAR exits 1", 1, missing)
+    run.check("env NOSUCHVAR names the variable", "NOSUCHVAR" in missing.text, missing.first())
+    if run.cfg.remote:
+        directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/env-{run.cfg.stamp}"
+        run.host.shell(f"mkdir -p '{directory}'")
+        remote_project = run.open_remote_workspace(directory)
+        if remote_project:
+            remote_env = run.local.den(
+                "env", f"{run.cfg.remote}/{remote_project}", "DEN_WORKSPACE"
+            )
+            run.expect_code("env on a remote session is unsupported", 1, remote_env)
+            run.local.den("kill", "--workspace", "--force", remote_project)
+            run.host.shell(f"den kill --workspace --force '{remote_project}' >/dev/null 2>&1 || true")
     run.kill_workspace(project)
 
 
@@ -103,8 +120,13 @@ def test_ses_04_session_kinds_and_gate(run):
     kinds = {name: row.get("kind") for name, row in rows.items() if name == project or name.startswith(project + ":")}
     run.check("the workspace row has a kind", bool(kinds), str(kinds)[:160])
     run.check(
+        "every row of the workspace carries a kind",
+        bool(kinds) and all(kinds.values()),
+        str(kinds)[:160],
+    )
+    run.check(
         "the kinds are the documented ones",
-        all(kind in {"project", "tool", "ssh"} for kind in kinds.values() if kind),
+        all(kind in {"project", "tool", "ssh"} for kind in kinds.values()),
         str(kinds)[:160],
     )
     gate_name = f"gate-{run.cfg.stamp}"

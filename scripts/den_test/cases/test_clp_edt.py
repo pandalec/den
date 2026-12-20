@@ -95,6 +95,24 @@ def test_clp_02_images_both_ways(run):
             ]
             detail += "; the host's client sockets: " + ("; ".join(sockets) or "none")
         run.check("an image copied on the host reached this clipboard", arrived, detail)
+        local_image = run.cfg.work("clip") / "pixel-local.png"
+        write_png(local_image, b"local")
+        run.local.shell(f"wl-copy --type image/png < {local_image} >/dev/null 2>&1")
+
+        def host_offered() -> str:
+            uid = run.host.shell("id -u").out.strip() or "1000"
+            display = run.host.shell('printf %s "${WAYLAND_DISPLAY:-wayland-1}"').out.strip()
+            return run.host.shell(
+                f"export XDG_RUNTIME_DIR=/run/user/{uid} WAYLAND_DISPLAY={display or 'wayland-1'}; "
+                "wl-paste --list-types 2>/dev/null"
+            ).out
+
+        arrived_back = bool(run.host.wait(lambda: "image/png" in host_offered(), timeout=10))
+        run.check(
+            "an image copied here reached the host's clipboard",
+            arrived_back,
+            f"the host clipboard offers: {host_offered().strip() or 'nothing'}",
+        )
         if project:
             run.local.den("kill", "--workspace", "--force", project)
             run.host.shell(f"den kill --workspace --force '{project}'")
@@ -117,13 +135,10 @@ def test_clp_03_images_after_a_restart(run):
         image = run.cfg.work("clip") / "pixel.png"
         write_png(image, b"one")
         run.remote_clip_put(image)
-        if not run.local.wait(
+        arrived = run.local.wait(
             lambda: "image/png" in run.local.shell("wl-paste --list-types 2>/dev/null").out, timeout=25
-        ):
-            run.skip("no image crosses before the restart either, so the restart proves nothing")
-            return
-        run.step()
-        run.ok("an image copied on the host arrives here before the restart")
+        )
+        run.check("an image copied on the host arrives here before the restart", bool(arrived))
         run.check("the daemon on the host stopped and came back", run.remote_restart())
         forwards = run.local.shell(f'ls "{run.local.prep()["XDG_RUNTIME_DIR"]}"/clip-*.sock 2>/dev/null | wc -l')
         run.check("clipboard forward sockets are on this screen", int(forwards.out.strip() or 0) >= 1, forwards.out.strip())

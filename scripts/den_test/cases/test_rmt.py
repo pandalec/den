@@ -54,11 +54,11 @@ def test_rmt_02_ssh_sessions(run):
     ssh_rows = [
         row
         for row in (run.host.den_json("list", "-j", "--kind", "ssh") or [])
-        if row.get("name", "").startswith("ssh-")
+        if row.get("name") == name
     ]
     run.check(
-        "a second den ssh did not leave two ssh sessions",
-        len(ssh_rows) <= 1,
+        "a second den ssh reused the one session",
+        len(ssh_rows) == 1,
         ", ".join(row.get("name", "") for row in ssh_rows) or "none",
     )
     for row in ssh_rows:
@@ -98,10 +98,13 @@ def test_rmt_04_mount_path(run):
         run.skip_mode("needs --remote USER@HOST")
         return
     home = remote_home(run)
-    path = run.local.den("mount", f"{run.cfg.remote}:{home}").out.splitlines()
-    if not path:
-        run.skip(f"den mount could not mount {run.cfg.remote}:{home}")
-        return
+    proc = run.local.den("mount", f"{run.cfg.remote}:{home}")
+    path = proc.out.splitlines()
+    run.check(
+        f"den mount mounts {run.cfg.remote}:{home}",
+        proc.code == 0 and bool(path),
+        proc.first(),
+    )
     target = path[-1].strip()
     run.check("den mount printed a directory", bool(target), target or "nothing")
     run.check("den mount is idempotent", run.local.den("mount", f"{run.cfg.remote}:{home}").out.splitlines()[-1].strip() == target)
@@ -112,10 +115,12 @@ def test_rmt_05_open_modes(run):
     if not run.cfg.remote:
         run.skip_mode("needs --remote USER@HOST")
         return
+    if not run.local.has("sshfs"):
+        run.skip_mode("mount mode needs sshfs on this machine")
+        return
     directory = remote_dir(run, "modes")
     marker = f"modes-{run.cfg.stamp}"
     mount = run.local.den("open", "--mode", "mount", f"{run.cfg.remote}:{directory}")
-    run.check("mount mode answers", mount.code == 0, mount.first())
     mounted = run.local.wait(
         lambda: any(
             row.get("mode") == "mount" and row.get("name", "").endswith(marker)
@@ -123,13 +128,8 @@ def test_rmt_05_open_modes(run):
         ),
         timeout=10,
     )
-    run.check(
-        "mount mode gives a local workspace over the mount"
-        if mounted
-        else "mount mode opened the workspace",
-        mounted or mount.code == 0,
-        marker,
-    )
+    run.check("mount mode answers", mount.code == 0, mount.first())
+    run.check("mount mode gives a local workspace over the mount", bool(mounted), marker)
     ssh = run.local.den("open", "--mode", "ssh", f"{run.cfg.remote}:{directory}")
     run.check("ssh mode answers", ssh.code == 0, ssh.first())
     run.check(
@@ -198,12 +198,7 @@ def test_rmt_06_reconnect_after_a_drop(run):
     if not session:
         return
     wrappers = run.local.shell("pgrep -af 'den (remote-attach|host attach|attach-session)'").out.strip()
-    if not wrappers:
-        run.skip("no remote tab wrapper is running here, so there is nothing to reconnect")
-        run.kill_workspace(session)
-        run.host.shell(f"den kill --workspace --force '{session}'")
-        run.close_screens()
-        return
+    run.check("a remote tab wrapper is running here", bool(wrappers), "no wrapper process")
     # A drop on the host must not take the tab here with it: the wrapper keeps
     # its ssh and reconnects, or at least stays alive while the link is gone.
     run.host.run(["pkill", "-f", "den (remote-attach|host attach)"])
@@ -285,11 +280,7 @@ def test_rmt_10_no_route_on_the_host(run):
         before == after,
         f"{before} -> {after}, exit {focused.code}: {focused.first()}",
     )
-    if focused.code == 2:
-        run.step()
-        run.ok("and it reports unreachable-host (exit 2)")
-    else:
-        run.skip(f"exit {focused.code} instead of 2 (KI-01): {focused.first()}")
+    run.expect_code("and it reports unreachable-host", 2, focused)
     run.kill_started()
 
 
@@ -387,18 +378,18 @@ def test_rmt_08_routed_open_and_tool(run):
         )
     run.local.den("send", inner, f"den focus {routed}\r")
     landed = run.local.wait(lambda: tail in run.local.focused_title(), timeout=15)
-    if landed:
-        run.step()
-        run.ok(f"a focus from inside the session focused {routed} here")
-    else:
-        run.skip(f"the focus from inside the session did not land here ({run.local.focused_title()})")
+    run.check(
+        f"a focus from inside the session focused {routed} here",
+        bool(landed),
+        run.local.focused_title(),
+    )
     run.local.den("send", inner, "den tab probe . -- sh\r")
     probe = f"{project}:probe"
-    if run.wait_listed(probe, timeout=20):
-        run.step()
-        run.ok(f"a tab asked for from inside the session opened here as {probe}")
-    else:
-        run.skip("the routed tab did not open here")
+    run.check(
+        f"a tab asked for from inside the session opened here as {probe}",
+        bool(run.wait_listed(probe, timeout=20)),
+        "the routed tab did not open here",
+    )
     for name in (project, routed or "none"):
         run.local.den("kill", "--workspace", "--force", name)
         run.host.shell(f"den kill --workspace --force '{name}' >/dev/null 2>&1 || true")
@@ -428,7 +419,7 @@ def test_rmt_12_bare_server_install(run):
             ' if [ -e "$f" ]; then echo "there $f"; else echo "gone $f"; fi; done;'
             f' echo "terminfo $(ls {home}/.terminfo/*/* 2>/dev/null | wc -l)";'
             ' loginctl show-user "$USER" --property=Linger;'
-            ' systemctl --user is-active den.service 2>/dev/null || true'
+            ' echo "unit $(systemctl --user is-active den.service 2>/dev/null || true)"'
         ).out
 
     def clean(text: str) -> bool:
@@ -439,6 +430,12 @@ def test_rmt_12_bare_server_install(run):
             and "terminfo 0" in text
             and "Linger=no" in text
         )
+
+    def unit_state(text: str) -> str:
+        for line in text.splitlines():
+            if line.startswith("unit "):
+                return line[len("unit "):].strip()
+        return ""
 
     before = state()
     if not clean(before):
@@ -483,7 +480,7 @@ def test_rmt_12_bare_server_install(run):
     run.check("linger is on now", "Linger=yes" in after, after.replace("\n", " | "))
     run.check(
         "dend runs there without a compositor",
-        "active" in after,
+        unit_state(after) == "active",
         after.replace("\n", " | "),
     )
     version = bare.shell(f"{den} --version")
@@ -544,7 +541,7 @@ def test_rmt_12_bare_server_install(run):
     )
     run.check(
         "the server's dend stopped with its unit",
-        "inactive" in final or "failed" in final or "unknown" in final,
+        unit_state(final) in {"inactive", "failed", "unknown"},
         final.replace("\n", " | "),
     )
     hosts = run.local.shell('cat "$HOME/.config/den/hosts.toml" 2>/dev/null').out

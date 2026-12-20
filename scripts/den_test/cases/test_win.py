@@ -106,21 +106,32 @@ def test_win_03_titles_and_launcher(run):
 
 
 def test_win_04_takeover_and_claim(run):
-    if not run.cfg.remote:
-        run.skip_mode("needs --remote USER@HOST")
-        return
-    run.check("open the workspace on this host", bool(run.open_workspace(run.workspace_dir("a"))))
-    listed = run.host.den_json("list", "-j")
+    session = run.open_workspace(run.workspace_dir("a"))
     run.check(
-        "the other PC answers den list -j with an array", isinstance(listed, list), repr(listed)[:80]
+        "the workspace is open, listed and shown",
+        bool(session) and run.wait_listed(session) and run.wait_shown(session),
+        session,
     )
-    run.skip("let the other screen claim it and claim it back; see DEN-STD-001 WIN-04")
-    for name in [
-        row.get("name")
-        for row in run.local.den_list()
-        if row.get("name", "").endswith("-a")
-    ]:
-        run.kill_workspace(name)
+    if not session:
+        return
+    if run.cfg.remote:
+        listed = run.host.den_json("list", "-j")
+        run.check(
+            "the other PC answers den list -j with an array",
+            isinstance(listed, list),
+            repr(listed)[:80],
+        )
+    before = run.local.screen_count()
+    claimed = run.local.den("claim", session)
+    run.check("claim answers", claimed.code == 0, claimed.first())
+    closed = run.local.wait(lambda: run.local.screen_count() < before, timeout=10)
+    run.check(
+        "the local screen closes",
+        bool(closed),
+        f"{before} -> {run.local.screen_count()}",
+    )
+    run.check("the sessions survive", run.wait_listed(session, timeout=10))
+    run.kill_workspace(session)
     run.close_screens()
 
 
@@ -132,7 +143,7 @@ def test_win_05_focus_with_no_active_output(run):
     session = run.open_workspace(run.workspace_dir("a"))
     run.check("the workspace is open", bool(session) and run.wait_listed(session), session)
     if not session or not output:
-        run.skip("no output name to switch off")
+        run.skip("no output name to switch off", gap=True)
         return
     run.local.run(["niri", "msg", "output", output, "off"])
     time.sleep(1.5)

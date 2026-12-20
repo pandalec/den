@@ -1,6 +1,12 @@
 from __future__ import annotations
 
 
+def slug(text: str) -> str:
+    return "".join(
+        ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in text
+    )
+
+
 def test_tool_01_tool_basics(run):
     root = run.workspace_dir("a")
     project = run.open_workspace(root)
@@ -23,10 +29,16 @@ def test_tool_01_tool_basics(run):
         run.local.den("tab", "viewer", str(root), "--", "sh", "-c", "sleep 60").code == 0,
     )
     hostile = run.local.den("tab", "a; rm -rf /", str(root), "--", "sh", "-c", "sleep 30")
+    slugged = f"{project}:{slug('a; rm -rf /')}"
     run.check(
         "a hostile tab name is slugified",
-        not any(ch in hostile.text.splitlines()[0] for ch in ";") if hostile.text else True,
+        hostile.code == 0 and f"opened {slugged}" in hostile.text,
         hostile.first(),
+    )
+    run.check(
+        "the session exists under its sanitized name",
+        run.wait_listed(slugged, timeout=15),
+        slugged,
     )
     empty = run.local.den("tab", "", str(root), "--", "sh", "-c", "sleep 30")
     run.check("an empty tab name is rejected", "needs a name" in empty.text, empty.first())

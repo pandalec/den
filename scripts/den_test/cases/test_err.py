@@ -18,16 +18,19 @@ def test_err_01_local_error_codes(run):
     run.expect_code("not-found (focus)", 1, run.local.den("focus", "nosuchsession"))
     run.expect_code("not-found (capture)", 1, run.local.den("capture", "nosuchsession"))
     run.expect_code("invalid-argument (open a file)", 1, run.local.den("open", "/etc/hostname"))
-    run.open_workspace(run.workspace_dir("x") / "ws")
-    run.open_workspace(run.workspace_dir("y") / "ws")
+    first = run.open_workspace(run.workspace_dir("x") / "ws")
+    second = run.open_workspace(run.workspace_dir("y") / "ws")
+    run.check(
+        "the two workspaces named ws are open",
+        bool(first)
+        and bool(second)
+        and first != second
+        and run.wait_listed(first)
+        and run.wait_listed(second),
+        f"{first or 'no name'} {second or 'no name'}",
+    )
     ambiguous = run.local.den("focus", "ws")
-    if ambiguous.code == 3:
-        run.step()
-        run.ok("ambiguous (two workspaces named ws) (exit 3)")
-    elif ambiguous.code == 1 and "no session matches" in ambiguous.text:
-        run.skip("the two workspaces named ws could not be created here")
-    else:
-        run.expect_code("ambiguous (two workspaces named ws)", 3, ambiguous)
+    run.expect_code("ambiguous (two workspaces named ws)", 3, ambiguous)
     run.expect_code("invalid-argument (host name)", 1, run.local.den("host", "add", "bad host name"))
 
 
@@ -64,9 +67,48 @@ def test_err_02_remote_error_codes(run):
     run.expect_code("host add to a host that does not answer", 2, add)
     run.check("the failed add wrote nothing to hosts.toml", digest(hosts_file()) == before)
     opened = run.local.den("open", "--mode", "ssh", "panda@den-z:/tmp")
-    if opened.code == 2:
+    run.expect_code("an open onto a host that does not answer is unreachable-host", 2, opened)
+    run.skip("the claim-refusal half needs the move of RMT-07, which needs the viewer of REC-02", gap=True)
+
+
+def test_err_05_unasserted_error_codes(run):
+    run.expect_code(
+        "invalid-argument (mount bogus target)", 1, run.local.den("mount", "bogus-target")
+    )
+    run.expect_code("restore without a workspace exits 1", 1, run.local.den("restore"))
+    run.expect_code(
+        "invalid-argument (tab with a nonexistent program)",
+        1,
+        run.local.den("tab", "nonexistent-program", str(run.workspace_dir("err5"))),
+    )
+    config = Path(os.environ.get("HOME", "~")).expanduser() / ".ssh" / "config"
+    text = config.read_text() if config.exists() else ""
+    if "Host den-z" not in text:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text + ssh_config_entry())
+    unregistered = run.local.den("open", "--mode", "ssh", "panda@den-z:/tmp")
+    if unregistered.code == 1:
         run.step()
-        run.ok("an open onto a host that does not answer is exit 2 unreachable-host")
+        run.ok("open --mode ssh to an unregistered host is not-provisioned (exit 1)")
     else:
-        run.skip(f"an open onto a host that does not answer gives exit {opened.code}, not 2 (KI-06)")
-    run.skip("the claim-refusal half needs the move of RMT-07, which needs the viewer of REC-02")
+        run.skip(
+            f"open --mode ssh to an unregistered host gives exit {unregistered.code}, not 1",
+            gap=True,
+        )
+    if not run.cfg.restart:
+        run.skip_mode("the dead registered host needs --restart (daemon restart)")
+        return
+    hosts_path = hosts_file()
+    saved = hosts_path.read_text() if hosts_path.exists() else None
+    try:
+        hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        hosts_path.write_text('hosts = ["panda@den-z"]\n')
+        run.check("the daemon restarts with the dead host registered", run.dend_restart())
+        dead = run.local.den("ssh", "panda@den-z")
+        run.expect_code("ssh to a dead registered host is unreachable-host", 2, dead)
+    finally:
+        if saved is None:
+            hosts_path.unlink(missing_ok=True)
+        else:
+            hosts_path.write_text(saved)
+        run.dend_restart()

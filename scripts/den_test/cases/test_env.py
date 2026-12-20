@@ -75,8 +75,18 @@ def test_env_02_cli_surface(run):
     run.check("den --version names the version", version.startswith("den "), version)
     helped = run.local.den("--help")
     run.check("--help lists the commands", "open" in helped.out and "tab" in helped.out, helped.first())
-    for command in ("open", "tab", "list", "kill", "focus", "capture", "status", "ssh"):
+    for command in (
+        "open", "tab", "list", "kill", "focus", "capture", "status", "ssh",
+        "env", "claim", "completions", "mount", "attach-session",
+    ):
         run.check(f"help of {command} answers", run.local.den(command, "--help").code == 0)
+    bash_compl = run.local.shell("den completions bash | bash -n")
+    run.expect_code("completions bash parses", 0, bash_compl)
+    if run.local.has("fish"):
+        fish_compl = run.local.shell("den completions fish | fish -n")
+        run.expect_code("completions fish parses", 0, fish_compl)
+    else:
+        run.skip_mode("fish is not installed")
     unknown = run.local.den("nosuchcommand")
     run.expect_code("an unknown subcommand is refused by the argument parser", 2, unknown)
 

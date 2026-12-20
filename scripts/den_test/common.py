@@ -419,14 +419,14 @@ class Run:
     def step(self) -> None:
         self.steps += 1
 
-    def _record(self, status: str, note: str, abort: bool = True, errors_ok: bool = False) -> None:
+    def _record(self, status: str, note: str, abort: bool = True, errors_ok: bool = False, force: bool = False) -> None:
         if self.steps == self.last_step:
             self.steps += 1
         self.last_step = self.steps
         self.results.append(Result(self.case, status, note, self.steps))
         if status == FAIL:
             self.status = FAIL
-        elif status == SKIP and self.status != FAIL:
+        elif status == SKIP and self.status != FAIL and (self.status is None or force):
             self.status = SKIP
         elif status == OK and self.status is None:
             self.status = "PASS"
@@ -485,9 +485,9 @@ class Run:
         self.step()
         self._record(FAIL, note)
 
-    def skip(self, note: str) -> None:
+    def skip(self, note: str, gap: bool = False) -> None:
         self.step()
-        self._record(SKIP, f"gap: {note}")
+        self._record(SKIP, f"gap: {note}", force=gap)
 
     def skip_mode(self, note: str) -> None:
         self.step()
