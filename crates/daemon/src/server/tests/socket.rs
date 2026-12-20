@@ -153,6 +153,111 @@ async fn socket_round_trip_and_permissions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_malformed_request_line_is_answered_and_the_connection_stays_up() {
+    let dir = crate::testutil::unique_dir("sock-malformed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+
+    let stream = crate::testutil::connect(&path).await;
+    let (rd, mut wr) = stream.into_split();
+    let mut lines = BufReader::new(rd).lines();
+    wr.write_all(b"this is not json\n").await.unwrap();
+    let line = lines.next_line().await.unwrap().unwrap();
+    let reply: Reply = serde_json::from_str(&line).unwrap();
+    let Reply::Err(error) = reply else {
+        panic!("expected an error reply, got {reply:?}");
+    };
+    assert!(
+        error.message.contains("malformed request"),
+        "{}",
+        error.message
+    );
+
+    let request = serde_json::to_string(&Request::Ping).unwrap();
+    wr.write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let line = lines.next_line().await.unwrap().unwrap();
+    let reply: Reply = serde_json::from_str(&line).unwrap();
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_line_over_the_cap_is_refused_without_a_reply() {
+    let dir = crate::testutil::unique_dir("sock-toolong");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let huge = vec![b'x'; (24 << 20) + 1];
+    let _ = stream.write_all(&huge).await;
+    let mut lines = BufReader::new(stream).lines();
+    let reply = lines.next_line().await;
+    assert!(
+        !matches!(reply, Ok(Some(_))),
+        "an over-long line must be refused without a reply, got {reply:?}"
+    );
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let request = serde_json::to_string(&Request::Ping).unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let line = BufReader::new(stream)
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let reply: Reply = serde_json::from_str(&line).unwrap();
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_utf8_line_drops_the_connection_without_a_reply() {
+    let dir = crate::testutil::unique_dir("sock-utf8");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+
+    let mut stream = crate::testutil::connect(&path).await;
+    stream.write_all(b"\xff\xfe\xfd\n").await.unwrap();
+    let mut lines = BufReader::new(stream).lines();
+    let reply = lines.next_line().await;
+    assert!(
+        !matches!(reply, Ok(Some(_))),
+        "invalid utf-8 must drop the connection silently, got {reply:?}"
+    );
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let request = serde_json::to_string(&Request::Ping).unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let line = BufReader::new(stream)
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let reply: Reply = serde_json::from_str(&line).unwrap();
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn second_daemon_refuses_to_claim() {
     let dir = crate::testutil::unique_dir("claim");
     std::fs::create_dir_all(&dir).unwrap();

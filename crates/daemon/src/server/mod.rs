@@ -244,6 +244,8 @@ pub struct Daemon<S: Sessions> {
     correlate_scan: std::sync::Mutex<correlate::ScanBackoff>,
     #[cfg(test)]
     pub adopt_owner_calls: std::sync::Mutex<Vec<String>>,
+    #[cfg(test)]
+    pub mount_point_override: std::sync::Mutex<Option<PathBuf>>,
 }
 
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
@@ -337,6 +339,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             correlate_scan: std::sync::Mutex::new(correlate::ScanBackoff::new()),
             #[cfg(test)]
             adopt_owner_calls: std::sync::Mutex::new(Vec::new()),
+            #[cfg(test)]
+            mount_point_override: std::sync::Mutex::new(None),
         }
     }
 

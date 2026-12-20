@@ -3,10 +3,10 @@ pub use crate::ssh_forward::{
     ClipboardForward, RouteForward, remote_tab_command, ssh_open_tab_argv, ssh_tab_argv,
 };
 pub use crate::ssh_install::{
-    DEN_RELEASE_REPO, HostFacts, ProvisionInfo, den_asset, den_fetch_command, den_pin_path_in,
-    den_release_arch, parse_den_fetch_output, parse_den_version, parse_zmx_fetch_output,
-    parse_zmx_version, read_zmx_pin, release_arch, write_zmx_pin, zmx_asset, zmx_fetch_command,
-    zmx_pin_path_in,
+    Checksum, DEN_RELEASE_REPO, DEN_SPEC, HostFacts, ProvisionInfo, ReleaseSpec, ZMX_SPEC,
+    den_asset, den_release_arch, fetch_command, parse_den_version, parse_fetch_output,
+    parse_zmx_version, pin_path_in, read_pin, release_arch, release_asset, release_url, write_pin,
+    zmx_asset,
 };
 pub use crate::ssh_manifest::{
     ManifestEntry, UndoInfo, folds_host_install_entry, parse_manifest, replay_host_installs,

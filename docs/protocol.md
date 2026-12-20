@@ -21,7 +21,11 @@ byte-identical.
   private `<tmp>/den-<uid>/den.sock` (mode 0700, owner-checked).
 - Only the owning user can connect. dend checks the peer uid of every
   connection and drops all others. There is no other authentication.
+- dend serves 128 connections at once. Beyond that, new connections are
+  refused.
 - One JSON object per line, UTF-8, `\n` terminated, in both directions.
+- A request line is at most 24 MiB. A line over the cap gets no reply:
+  dend closes the connection.
 - A connection is request and reply. Send one request line, then read one
   reply line, and repeat. A malformed request gets an `io` error reply. The
   connection stays open.
@@ -37,15 +41,17 @@ marked optional.
 | --------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `list`          | `kind`?, `host`?                                                          | merged local + remote session table                                   |
 | `focus`         | `session`                                                                 | focus the session's screen, or reattach it                            |
-| `open`          | `dir`?, `cmd`? (array), `attach`? (bool)                                  | workspace session for `dir` (absolute, or `host:path`): focus or create |
+| `open`          | `dir`?, `cmd`? (array), `attach`? (bool), `mode`? (`auto`, `ssh` or `mount`), `reopen`? (bool) | workspace session for `dir` (absolute, or `host:path`): focus or create |
+| `mount`         | `target` (`host:path`)                                                    | mount a remote host directory locally via sshfs (alias `mount-path`)  |
 | `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tab session as a tab of the workspace screen                           |
 | `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: workspace picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a screen |
 | `attach`        | `session`                                                                 | force a new screen or tab for the session                             |
 | `restore`       | `project`?                                                                | reattach all sessions of a workspace                                    |
 | `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |
 | `status`        | `session`?                                                                | idle / working / blocked state of tab sessions                       |
-| `host-add`      | `user_at_host`, `fingerprint`?                                            | register and provision a remote host                                  |
+| `host-add`      | `user_at_host`, `fingerprint`?, `zmx`? (path to a zmx binary to copy)     | register and provision a remote host                                  |
 | `host-status`   | `user_at_host`                                                            | what a host has against what `host-add` would put there: one row per item, one ssh round trip |
+| `host-remove`   | `user_at_host`, `keep`? (bool)                                            | unregister a host and remove what `host-add` provisioned; `keep`: only unregister |
 | `dirs`          | -                                                                         | folder scan for pickers                                               |
 | `send`          | `session`, `text`?                                                        | type text into a session                                              |
 | `capture`       | `session`, `visible`? (bool, alias `screen`), `format`? (`vt` or `html`)                   | scrollback or what is currently visible                               |
@@ -92,11 +98,13 @@ The payload of `ok` depends on the op:
 | `list`                | array of session objects (below)                                                                                                   |
 | `focus`, `attach`     | `{"session", "host"}`                                                                                                              |
 | `open`, `tool`, `ssh` | `{"session", "existing"}`; remote targets add `"host"`; `open` with `"attach": true` may return an `attach` object instead (below) |
+| `mount`               | `{"path", "host", "mode"}`; `path` is the local mount point, `mode` is `"mount"`                                                   |
 | `restore`             | `{"restored": [...], "errors": [...]}`                                                                                             |
 | `kill`                | `{"killed": [...]}`                                                                                                                |
 | `status`              | without `session`: `{"<session>": "<status>"}`; with: `{"session", "status"}`                                                      |
 | `host-add`            | `{"host", "registered", "linger", "zmx_pushed", "den_pushed", "den_version", "den_note", "terminfo_pushed", "warnings"}`; `den_note` says how the binaries got there (`fetched 0.10.1 for arm64`, `copied ...`, `kept`) |
 | `host-status`         | `{"host", "registered", "arch"?, "items": [{"item", "wanted", "present", "version"?, "drift"?}], "drift"}`; `drift` counts the items with a `drift`, and a caller gates on it being 0 |
+| `host-remove`         | `{"host", "unregistered", "removed": [...], "kept": [...], "warnings": [...]}`; `kept` lists what was there before den             |
 | `dirs`                | `{"dirs": [...]}`                                                                                                                  |
 | `send`                | `{"sent": true}`                                                                                                                   |
 | `capture`             | `{"capture": "<text>"}`                                                                                                            |

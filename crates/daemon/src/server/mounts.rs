@@ -44,6 +44,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: &str,
         resolved: &str,
     ) -> Result<PathBuf, ApiError> {
+        #[cfg(test)]
+        let override_point = self.mount_point_override.lock_or_recover().clone();
+        #[cfg(not(test))]
+        let override_point: Option<PathBuf> = None;
+        if let Some(point) = override_point {
+            return Ok(point);
+        }
         mount::ensure(
             &self.host_state.remotes,
             host,

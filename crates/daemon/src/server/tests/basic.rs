@@ -425,3 +425,43 @@ async fn the_dirs_reply_carries_one_list_of_paths() {
     assert_eq!(object.len(), 1, "{value}");
     assert!(object["dirs"].is_array(), "{value}");
 }
+
+#[tokio::test]
+async fn env_on_a_remote_session_is_unsupported() {
+    let daemon = remote_daemon(vec![]).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 1)])
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Env {
+            session: "testhost/abcd1234-den".to_string(),
+            key: "FOO".to_string(),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected an error, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(
+        error.message.contains("remote env reads"),
+        "{}",
+        error.message
+    );
+}
+
+#[tokio::test]
+async fn events_is_not_a_normal_request() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let reply = ask(&daemon, Request::Events { since: None }).await;
+    let Reply::Err(error) = reply else {
+        panic!("expected an error, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(
+        error.message.contains("dedicated connection"),
+        "{}",
+        error.message
+    );
+}

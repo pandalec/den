@@ -1,5 +1,5 @@
 use crate::ssh::{
-    REMOTE_ZMX, RemoteError, SshTransport, den_remote_command, pin_host_key, sh_quote, ssh_opts,
+    REMOTE_DEN, REMOTE_ZMX, RemoteError, SshTransport, pin_host_key, sh_quote, ssh_opts,
     stdout_string,
 };
 use crate::ssh_manifest::{
@@ -7,6 +7,150 @@ use crate::ssh_manifest::{
     undo_script,
 };
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy)]
+pub struct ReleaseSpec {
+    pub name: &'static str,
+    pub repo: &'static str,
+    pub asset: fn(&str, &str) -> String,
+    pub bins: &'static [&'static str],
+    pub version_arg: &'static str,
+    pub parse_version: fn(&str) -> Option<String>,
+    pub checksum: Checksum,
+    pub remote: &'static str,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Checksum {
+    ChecksumsTxt,
+    AssetSha256,
+}
+
+pub const DEN_SPEC: ReleaseSpec = ReleaseSpec {
+    name: "den",
+    repo: DEN_RELEASE_REPO,
+    asset: den_asset,
+    bins: &["den", "dend"],
+    version_arg: "--version",
+    parse_version: parse_den_version,
+    checksum: Checksum::ChecksumsTxt,
+    remote: REMOTE_DEN,
+};
+
+pub const ZMX_SPEC: ReleaseSpec = ReleaseSpec {
+    name: "zmx",
+    repo: "neurosnap/zmx",
+    asset: zmx_asset,
+    bins: &["zmx"],
+    version_arg: "version",
+    parse_version: parse_zmx_version,
+    checksum: Checksum::AssetSha256,
+    remote: REMOTE_ZMX,
+};
+
+pub fn release_asset(spec: &ReleaseSpec, version: &str, arch: &str) -> String {
+    (spec.asset)(version, arch)
+}
+
+pub fn release_url(spec: &ReleaseSpec, version: &str) -> String {
+    format!(
+        "https://github.com/{}/releases/download/v{version}",
+        spec.repo
+    )
+}
+
+pub fn pin_path_in(spec: &ReleaseSpec, cache: &Path, version: &str, arch: &str) -> PathBuf {
+    cache
+        .join(spec.name)
+        .join(version)
+        .join(format!("{arch}.sha256"))
+}
+
+pub fn read_pin(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let hash = text.trim();
+    (hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+pub fn write_pin(path: &Path, hash: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, format!("{hash}\n"))
+}
+
+pub fn parse_fetch_output(spec: &ReleaseSpec, text: &str) -> (Option<String>, Option<String>) {
+    let sha = text
+        .lines()
+        .map(str::trim)
+        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|l| l.to_ascii_lowercase());
+    (sha, (spec.parse_version)(text))
+}
+
+fn install_script(spec: &ReleaseSpec) -> String {
+    let mut script = String::new();
+    for bin in spec.bins {
+        script.push_str(&format!(
+            "{bin}=$(find . -type f -name {bin} | head -n 1)\n"
+        ));
+    }
+    script.push_str("mkdir -p \"$HOME/.local/bin\"\n");
+    for bin in spec.bins {
+        script.push_str(&format!("cp \"${bin}\" \"$HOME/.local/bin/{bin}\"\n"));
+    }
+    let targets = spec
+        .bins
+        .iter()
+        .map(|bin| format!("\"$HOME/.local/bin/{bin}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    script.push_str(&format!("chmod 755 {targets}\n"));
+    script.push_str("printf '%s\\n' \"$hash\"\n");
+    script.push_str(&format!(
+        "env \"$HOME/.local/bin/{}\" {}",
+        spec.bins[0], spec.version_arg
+    ));
+    script
+}
+
+pub fn fetch_command(spec: &ReleaseSpec, version: &str, arch: &str, pin: Option<&str>) -> String {
+    let asset = sh_quote(&release_asset(spec, version, arch));
+    let url = sh_quote(&release_url(spec, version));
+    let check = match pin {
+        Some(pin) => format!(
+            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
+            sh_quote(pin)
+        ),
+        None => match spec.checksum {
+            Checksum::ChecksumsTxt => "get \"$u/checksums.txt\" checksums.txt\n\
+                 if ! grep -q \"$hash  $f\" checksums.txt && ! grep -q \"$hash \" checksums.txt; \
+                 then echo 'checksum mismatch' >&2; exit 3; fi"
+                .to_string(),
+            Checksum::AssetSha256 => "get \"$u/$f.sha256\" \"$f.sha256\"\n\
+                 if [ \"$hash\" != \"$(cut -d' ' -f1 \"$f.sha256\")\" ]; then echo 'checksum \
+                 mismatch' >&2; exit 3; fi"
+                .to_string(),
+        },
+    };
+    format!(
+        "set -e\n\
+         d=$(mktemp -d)\n\
+         trap 'rm -rf \"$d\"' EXIT\n\
+         cd \"$d\"\n\
+         f={asset}\n\
+         u={url}\n\
+         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
+         get \"$u/$f\" \"$f\"\n\
+         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
+         {check}\n\
+         tar -xzf \"$f\"\n\
+         {install}",
+        install = install_script(spec),
+    )
+}
+
 pub fn release_arch(uname_m: &str) -> Option<&'static str> {
     match uname_m.trim() {
         "x86_64" | "amd64" => Some("x86_64"),
@@ -27,64 +171,6 @@ pub fn den_release_arch(uname_m: &str) -> Option<&'static str> {
 
 pub fn den_asset(version: &str, arch: &str) -> String {
     format!("den-v{version}-linux-{arch}.tar.gz")
-}
-
-fn den_release_url(version: &str) -> String {
-    format!("https://github.com/{DEN_RELEASE_REPO}/releases/download/v{version}")
-}
-
-pub fn den_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
-    cache
-        .join("den")
-        .join(version)
-        .join(format!("{arch}.sha256"))
-}
-
-/// The hash is checked before anything is unpacked; with no pin the release's
-/// `checksums.txt` is the reference the first host learns and later hosts are checked against.
-pub fn den_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
-    let asset = sh_quote(&den_asset(version, arch));
-    let url = sh_quote(&den_release_url(version));
-    let check = match pin {
-        Some(pin) => format!(
-            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
-            sh_quote(pin)
-        ),
-        None => "get \"$u/checksums.txt\" checksums.txt\n\
-                 if ! grep -q \"$hash  $f\" checksums.txt && ! grep -q \"$hash \" checksums.txt; \
-                 then echo 'checksum mismatch' >&2; exit 3; fi"
-            .to_string(),
-    };
-    format!(
-        "set -e\n\
-         d=$(mktemp -d)\n\
-         trap 'rm -rf \"$d\"' EXIT\n\
-         cd \"$d\"\n\
-         f={asset}\n\
-         u={url}\n\
-         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
-         get \"$u/$f\" \"$f\"\n\
-         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
-         {check}\n\
-         tar -xzf \"$f\"\n\
-         den=$(find . -type f -name den | head -n 1)\n\
-         dend=$(find . -type f -name dend | head -n 1)\n\
-         mkdir -p \"$HOME/.local/bin\"\n\
-         cp \"$den\" \"$HOME/.local/bin/den\"\n\
-         cp \"$dend\" \"$HOME/.local/bin/dend\"\n\
-         chmod 755 \"$HOME/.local/bin/den\" \"$HOME/.local/bin/dend\"\n\
-         printf '%s\\n' \"$hash\"\n\
-         env \"$HOME/.local/bin/den\" --version"
-    )
-}
-
-pub fn parse_den_fetch_output(text: &str) -> (Option<String>, Option<String>) {
-    let sha = text
-        .lines()
-        .map(str::trim)
-        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
-        .map(|l| l.to_ascii_lowercase());
-    (sha, parse_den_version(text))
 }
 
 pub fn parse_den_version(text: &str) -> Option<String> {
@@ -109,31 +195,6 @@ pub fn zmx_asset(version: &str, arch: &str) -> String {
     format!("zmx-{version}-linux-{arch}.tar.gz")
 }
 
-fn zmx_release_url(version: &str) -> String {
-    format!("https://github.com/neurosnap/zmx/releases/download/v{version}")
-}
-
-pub fn zmx_pin_path_in(cache: &Path, version: &str, arch: &str) -> PathBuf {
-    cache
-        .join("zmx")
-        .join(version)
-        .join(format!("{arch}.sha256"))
-}
-
-pub fn read_zmx_pin(path: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let hash = text.trim();
-    (hash.len() == 64 && hash.chars().all(|c| c.is_ascii_hexdigit()))
-        .then(|| hash.to_ascii_lowercase())
-}
-
-pub fn write_zmx_pin(path: &Path, hash: &str) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(path, format!("{hash}\n"))
-}
-
 fn checksum_for_asset(text: &str, asset: &str) -> Option<String> {
     text.lines().find_map(|line| {
         let mut fields = line.split_whitespace();
@@ -144,64 +205,12 @@ fn checksum_for_asset(text: &str, asset: &str) -> Option<String> {
     })
 }
 
-/// Installs zmx from the upstream release; the checksum is verified before the tarball is unpacked.
-pub fn zmx_fetch_command(version: &str, arch: &str, pin: Option<&str>) -> String {
-    let asset = sh_quote(&zmx_asset(version, arch));
-    let url = sh_quote(&zmx_release_url(version));
-    // The release's `.sha256` names the file by its build path, so the hash
-    // is compared as a string, not through `sha256sum -c`.
-    let check = match pin {
-        Some(pin) => format!(
-            "if [ \"$hash\" != {} ]; then echo 'checksum mismatch' >&2; exit 3; fi",
-            sh_quote(pin)
-        ),
-        None => "get \"$u/$f.sha256\" \"$f.sha256\"\n\
-                 if [ \"$hash\" != \"$(cut -d' ' -f1 \"$f.sha256\")\" ]; then echo 'checksum \
-                 mismatch' >&2; exit 3; fi"
-            .to_string(),
-    };
-    format!(
-        "set -e\n\
-         d=$(mktemp -d)\n\
-         trap 'rm -rf \"$d\"' EXIT\n\
-         cd \"$d\"\n\
-         f={asset}\n\
-         u={url}\n\
-         get() {{ if command -v curl >/dev/null 2>&1; then curl -fsSL --max-time 300 -o \"$2\" \"$1\"; else wget -q -O \"$2\" \"$1\"; fi; }}\n\
-         get \"$u/$f\" \"$f\"\n\
-         hash=$(sha256sum \"$f\" | cut -d' ' -f1)\n\
-         {check}\n\
-         tar -xzf \"$f\"\n\
-         m=$(find . -type f -name zmx | head -n 1)\n\
-         mkdir -p \"$HOME/.local/bin\"\n\
-         cp \"$m\" \"$HOME/.local/bin/zmx\"\n\
-         chmod 755 \"$HOME/.local/bin/zmx\"\n\
-         printf '%s\\n' \"$hash\"\n\
-         env \"$HOME/.local/bin/zmx\" version"
-    )
-}
-
-pub fn parse_zmx_fetch_output(text: &str) -> (Option<String>, Option<String>) {
-    let sha = text
-        .lines()
-        .map(str::trim)
-        .find(|l| l.len() == 64 && l.chars().all(|c| c.is_ascii_hexdigit()))
-        .map(|l| l.to_ascii_lowercase());
-    (sha, parse_zmx_version(text))
-}
-
 #[derive(Debug, Clone, Default)]
-struct DenInstall {
-    den_pushed: bool,
-    den_version: Option<String>,
-    service_installed: bool,
-    service_started: bool,
-    note: String,
-}
-
-struct ZmxInstall {
+struct Install {
     pushed: bool,
     version: Option<String>,
+    service_installed: bool,
+    service_started: bool,
     note: String,
 }
 
@@ -434,8 +443,8 @@ impl SshTransport {
             zmx_version: zmx.version,
             zmx_note: Some(zmx.note),
             terminfo_pushed,
-            den_pushed: den.den_pushed,
-            den_version: den.den_version,
+            den_pushed: den.pushed,
+            den_version: den.version,
             den_note: Some(den.note),
             service_installed: den.service_installed,
             service_started: den.service_started,
@@ -492,8 +501,8 @@ impl SshTransport {
         host: &str,
         warnings: &mut Vec<String>,
         manifest: &mut Vec<String>,
-    ) -> DenInstall {
-        let mut install = DenInstall::default();
+    ) -> Install {
+        let mut install = Install::default();
         let bins = ["~/.local/bin/den", "~/.local/bin/dend"];
         let unit = "~/.config/systemd/user/den.service";
         let existed = self.path_exists(host, &[bins[0], bins[1], unit]).await;
@@ -521,8 +530,8 @@ impl SshTransport {
                 .await;
             install.note = note;
             if let Some(version) = from_binaries {
-                install.den_pushed = true;
-                install.den_version = Some(version);
+                install.pushed = true;
+                install.version = Some(version);
             }
         }
         manifest.push(manifest_line("file", unit, existed[2]));
@@ -626,7 +635,7 @@ impl SshTransport {
         {
             true => (
                 "copied (the host could not fetch its release)".to_string(),
-                self.remote_den_version(host).await,
+                self.remote_version(host, &DEN_SPEC).await,
             ),
             false => ("none".to_string(), None),
         }
@@ -655,24 +664,28 @@ impl SshTransport {
         None
     }
 
-    async fn fetch_den(&self, host: &str, version: &str, arch: &str) -> Result<String, String> {
-        let pin_path = den_pin_path_in(&self.cache, version, arch);
-        let pin = match read_zmx_pin(&pin_path) {
-            Some(pin) => Some(pin),
-            None => {
-                let url = format!("{}/checksums.txt", den_release_url(version));
-                let fetched = self
-                    .local_checksum_pin(&url, &den_asset(version, arch))
-                    .await;
-                if let Some(pin) = &fetched
-                    && let Err(e) = write_zmx_pin(&pin_path, pin)
-                {
-                    tracing::warn!("could not record the den checksum: {e}");
-                }
-                fetched
-            }
+    async fn fetch_pin(&self, spec: &ReleaseSpec, version: &str, arch: &str) -> Option<String> {
+        let pin_path = pin_path_in(spec, &self.cache, version, arch);
+        if let Some(pin) = read_pin(&pin_path) {
+            return Some(pin);
+        }
+        let asset = release_asset(spec, version, arch);
+        let url = match spec.checksum {
+            Checksum::ChecksumsTxt => format!("{}/checksums.txt", release_url(spec, version)),
+            Checksum::AssetSha256 => format!("{}/{asset}.sha256", release_url(spec, version)),
         };
-        let command = den_fetch_command(version, arch, pin.as_deref());
+        let fetched = self.local_checksum_pin(&url, &asset).await;
+        if let Some(pin) = &fetched
+            && let Err(e) = write_pin(&pin_path, pin)
+        {
+            tracing::warn!("could not record the {} checksum: {e}", spec.name);
+        }
+        fetched
+    }
+
+    async fn fetch_den(&self, host: &str, version: &str, arch: &str) -> Result<String, String> {
+        let pin = self.fetch_pin(&DEN_SPEC, version, arch).await;
+        let command = fetch_command(&DEN_SPEC, version, arch, pin.as_deref());
         let output = self
             .must_succeed(&self.remote(host, &command), None)
             .await
@@ -688,7 +701,7 @@ impl SshTransport {
                     e.message()
                 ),
             })?;
-        let (_, remote_version) = parse_den_fetch_output(&stdout_string(&output));
+        let (_, remote_version) = parse_fetch_output(&DEN_SPEC, &stdout_string(&output));
         let remote_version = remote_version.unwrap_or_else(|| version.to_string());
         if remote_version != version {
             tracing::warn!("{host} reports den {remote_version} after installing {version}");
@@ -807,25 +820,27 @@ impl SshTransport {
         Ok(info)
     }
 
-    async fn provision_zmx(&self, host: &str, explicit: Option<&str>) -> (ZmxInstall, Vec<String>) {
+    async fn provision_zmx(&self, host: &str, explicit: Option<&str>) -> (Install, Vec<String>) {
         let local = self.local_zmx_version().await;
         let (plan, mut warnings) = self.zmx_plan(host, explicit, local.as_deref()).await;
         let (install, mut from_install) = match plan {
             ZmxPlan::Present { version } => (
-                ZmxInstall {
+                Install {
                     pushed: false,
                     version: Some(version),
                     note: "present".to_string(),
+                    ..Install::default()
                 },
                 Vec::new(),
             ),
             ZmxPlan::Copy { path } => self.copy_zmx_onto(host, &path, local.as_deref()).await,
             ZmxPlan::Fetch { version, arch } => self.fetch_zmx(host, &version, &arch).await,
             ZmxPlan::GiveUp { note, warning } => (
-                ZmxInstall {
+                Install {
                     pushed: false,
                     version: None,
                     note: note.to_string(),
+                    ..Install::default()
                 },
                 vec![warning],
             ),
@@ -848,7 +863,7 @@ impl SshTransport {
                 Vec::new(),
             );
         }
-        if let Some(version) = self.remote_zmx_version(host).await {
+        if let Some(version) = self.remote_version(host, &ZMX_SPEC).await {
             let warnings = version_gap(host, local, Some(&version))
                 .into_iter()
                 .collect();
@@ -901,59 +916,48 @@ impl SshTransport {
         host: &str,
         path: &str,
         local: Option<&str>,
-    ) -> (ZmxInstall, Vec<String>) {
+    ) -> (Install, Vec<String>) {
         match self.copy_zmx(host, path).await {
             Ok(()) => {
-                let version = self.remote_zmx_version(host).await;
+                let version = self.remote_version(host, &ZMX_SPEC).await;
                 let warnings = version_gap(host, local, version.as_deref())
                     .into_iter()
                     .collect();
                 (
-                    ZmxInstall {
+                    Install {
                         pushed: true,
                         version,
                         note: format!("copied from {path}"),
+                        ..Install::default()
                     },
                     warnings,
                 )
             }
             Err(e) => (
-                ZmxInstall {
+                Install {
                     pushed: false,
                     version: None,
                     note: "copy failed".to_string(),
+                    ..Install::default()
                 },
                 vec![format!("could not copy {path} to {host}: {e}")],
             ),
         }
     }
 
-    async fn fetch_zmx(&self, host: &str, version: &str, arch: &str) -> (ZmxInstall, Vec<String>) {
-        let pin_path = zmx_pin_path_in(&self.cache, version, arch);
-        let pin = match read_zmx_pin(&pin_path) {
-            Some(pin) => Some(pin),
-            None => {
-                let asset = zmx_asset(version, arch);
-                let url = format!("{}/{asset}.sha256", zmx_release_url(version));
-                let fetched = self.local_checksum_pin(&url, &asset).await;
-                if let Some(pin) = &fetched
-                    && let Err(e) = write_zmx_pin(&pin_path, pin)
-                {
-                    tracing::warn!("could not record the zmx checksum: {e}");
-                }
-                fetched
-            }
-        };
-        let command = zmx_fetch_command(version, arch, pin.as_deref());
+    async fn fetch_zmx(&self, host: &str, version: &str, arch: &str) -> (Install, Vec<String>) {
+        let pin = self.fetch_pin(&ZMX_SPEC, version, arch).await;
+        let command = fetch_command(&ZMX_SPEC, version, arch, pin.as_deref());
         let output = match self.must_succeed(&self.remote(host, &command), None).await {
             Ok(output) => output,
             Err(e) => {
                 if let Some(pin) = &pin {
                     return (
-                        ZmxInstall {
+                        Install {
                             pushed: false,
                             version: None,
                             note: "checksum mismatch".to_string(),
+                            ..Install::default()
                         },
                         vec![format!(
                             "{host}: the zmx tarball did not match the checksum {pin} this machine \
@@ -965,7 +969,7 @@ impl SshTransport {
                 return self.copy_zmx_instead(host, arch, e.message()).await;
             }
         };
-        let (_, remote_version) = parse_zmx_fetch_output(&stdout_string(&output));
+        let (_, remote_version) = parse_fetch_output(&ZMX_SPEC, &stdout_string(&output));
         let mut warnings = Vec::new();
         if let Some(remote_version) = &remote_version
             && remote_version != version
@@ -975,34 +979,32 @@ impl SshTransport {
             ));
         }
         (
-            ZmxInstall {
+            Install {
                 pushed: true,
                 version: remote_version,
                 note: format!("fetched {version} for {arch}"),
+                ..Install::default()
             },
             warnings,
         )
     }
 
-    async fn copy_zmx_instead(
-        &self,
-        host: &str,
-        arch: &str,
-        why: &str,
-    ) -> (ZmxInstall, Vec<String>) {
-        let missing = ZmxInstall {
+    async fn copy_zmx_instead(&self, host: &str, arch: &str, why: &str) -> (Install, Vec<String>) {
+        let missing = Install {
             pushed: false,
             version: None,
             note: "missing".to_string(),
+            ..Install::default()
         };
         match self.local_arch().await {
             Some(local) if release_arch(&local) == Some(arch) => {
                 match self.copy_local_zmx(host).await {
                     Ok(()) => (
-                        ZmxInstall {
+                        Install {
                             pushed: true,
-                            version: self.remote_zmx_version(host).await,
+                            version: self.remote_version(host, &ZMX_SPEC).await,
                             note: "copied (the host could not download)".to_string(),
+                            ..Install::default()
                         },
                         Vec::new(),
                     ),
@@ -1045,12 +1047,15 @@ impl SshTransport {
             .flatten()
     }
 
-    async fn remote_zmx_version(&self, host: &str) -> Option<String> {
+    async fn remote_version(&self, host: &str, spec: &ReleaseSpec) -> Option<String> {
         let output = self
-            .must_succeed(&self.remote(host, &format!("{REMOTE_ZMX} version")), None)
+            .must_succeed(
+                &self.remote(host, &format!("{} {}", spec.remote, spec.version_arg)),
+                None,
+            )
             .await
             .ok()?;
-        parse_zmx_version(&stdout_string(&output))
+        (spec.parse_version)(&stdout_string(&output))
     }
 
     async fn local_arch(&self) -> Option<String> {
@@ -1185,17 +1190,6 @@ impl SshTransport {
         (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
     }
 
-    async fn remote_den_version(&self, host: &str) -> Option<String> {
-        let output = self
-            .must_succeed(
-                &self.remote(host, &den_remote_command(&["--version"])),
-                None,
-            )
-            .await
-            .ok()?;
-        parse_den_version(&stdout_string(&output))
-    }
-
     async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> (bool, Vec<String>) {
         let Some(name) = crate::terminal::current().terminfo() else {
             return (false, Vec::new());
@@ -1270,7 +1264,7 @@ mod tests {
 
     #[test]
     fn the_fetch_command_names_the_release_this_repo_publishes() {
-        let command = den_fetch_command("0.8.1", "amd64", None);
+        let command = fetch_command(&DEN_SPEC, "0.8.1", "amd64", None);
         assert!(
             command.contains("https://github.com/pandalec/den/releases/download/v0.8.1"),
             "{command}"
@@ -1280,11 +1274,14 @@ mod tests {
             "{command}"
         );
         assert!(command.contains("checksums.txt"), "{command}");
-        assert_eq!(den_asset("0.8.1", "arm64"), "den-v0.8.1-linux-arm64.tar.gz");
+        assert_eq!(
+            release_asset(&DEN_SPEC, "0.8.1", "arm64"),
+            "den-v0.8.1-linux-arm64.tar.gz"
+        );
         assert_eq!(den_release_arch("aarch64"), Some("arm64"));
         assert_eq!(den_release_arch("x86_64"), Some("amd64"));
         assert_eq!(den_release_arch("riscv64"), None);
-        let pinned = den_fetch_command("0.8.1", "amd64", Some("abc123"));
+        let pinned = fetch_command(&DEN_SPEC, "0.8.1", "amd64", Some("abc123"));
         assert!(pinned.contains("abc123"), "{pinned}");
         assert!(!pinned.contains("checksums.txt"), "{pinned}");
     }
@@ -1310,7 +1307,7 @@ mod tests {
     fn fetch_command_is_usable_shell_with_and_without_a_pin() {
         let pin = "a".repeat(64);
         for value in [None, Some(pin.as_str())] {
-            let command = zmx_fetch_command("1.0.2", "aarch64", value);
+            let command = fetch_command(&ZMX_SPEC, "1.0.2", "aarch64", value);
             let out = std::process::Command::new("sh")
                 .args(["-n", "-c", &command])
                 .output()
@@ -1326,10 +1323,10 @@ mod tests {
             );
             assert!(command.contains("releases/download/v1.0.2"), "{command}");
         }
-        let pinned = zmx_fetch_command("1.0.2", "aarch64", Some(&pin));
+        let pinned = fetch_command(&ZMX_SPEC, "1.0.2", "aarch64", Some(&pin));
         assert!(pinned.contains(&pin), "{pinned}");
         assert!(pinned.contains("checksum mismatch"), "{pinned}");
-        let unpinned = zmx_fetch_command("1.0.2", "aarch64", None);
+        let unpinned = fetch_command(&ZMX_SPEC, "1.0.2", "aarch64", None);
         assert!(unpinned.contains("$f.sha256"), "{unpinned}");
     }
 
@@ -1343,7 +1340,7 @@ mod tests {
         let arch = release_arch(&String::from_utf8_lossy(&human.stdout)).expect("arch");
         let home = crate::testutil::unique_dir("zmx-fetch");
         std::fs::create_dir_all(&home).expect("home");
-        let command = zmx_fetch_command("1.0.2", arch, None);
+        let command = fetch_command(&ZMX_SPEC, "1.0.2", arch, None);
         let out = std::process::Command::new("sh")
             .args(["-c", &command])
             .env("HOME", &home)
@@ -1355,13 +1352,13 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        let (sha, version) = parse_zmx_fetch_output(&String::from_utf8_lossy(&out.stdout));
+        let (sha, version) = parse_fetch_output(&ZMX_SPEC, &String::from_utf8_lossy(&out.stdout));
         let sha = sha.expect("tarball hash printed");
         assert_eq!(version.as_deref(), Some("1.0.2"));
         assert!(home.join(".local/bin/zmx").is_file());
         assert!(!home.join("den").exists(), "left something behind");
 
-        let pinned = zmx_fetch_command("1.0.2", arch, Some(&sha));
+        let pinned = fetch_command(&ZMX_SPEC, "1.0.2", arch, Some(&sha));
         let again = std::process::Command::new("sh")
             .args(["-c", &pinned])
             .env("HOME", &home)
@@ -1374,7 +1371,7 @@ mod tests {
             String::from_utf8_lossy(&again.stderr)
         );
 
-        let wrong = zmx_fetch_command("1.0.2", arch, Some(&"0".repeat(64)));
+        let wrong = fetch_command(&ZMX_SPEC, "1.0.2", arch, Some(&"0".repeat(64)));
         let refused = std::process::Command::new("sh")
             .args(["-c", &wrong])
             .env("HOME", &home)
@@ -1418,14 +1415,14 @@ mod tests {
 
     #[test]
     fn the_pin_lives_under_the_cache_for_version_and_arch() {
-        let path = zmx_pin_path_in(Path::new("/tmp/cache/den"), "1.0.2", "aarch64");
+        let path = pin_path_in(&ZMX_SPEC, Path::new("/tmp/cache/den"), "1.0.2", "aarch64");
         assert!(path.ends_with("den/zmx/1.0.2/aarch64.sha256"), "{path:?}");
         assert_eq!(
-            parse_zmx_fetch_output(&format!("{}\nzmx\t\t1.0.2\n", "b".repeat(64))).0,
+            parse_fetch_output(&ZMX_SPEC, &format!("{}\nzmx\t\t1.0.2\n", "b".repeat(64))).0,
             Some("b".repeat(64))
         );
         assert_eq!(
-            parse_zmx_fetch_output("zmx\t\t1.0.2\n").1,
+            parse_fetch_output(&ZMX_SPEC, "zmx\t\t1.0.2\n").1,
             Some("1.0.2".into())
         );
     }
@@ -1641,8 +1638,8 @@ mod tests {
         let install = remotes
             .provision_den("panda@server", &mut warnings, &mut manifest)
             .await;
-        assert!(install.den_pushed);
-        assert_eq!(install.den_version.as_deref(), Some("0.8.1"));
+        assert!(install.pushed);
+        assert_eq!(install.version.as_deref(), Some("0.8.1"));
         assert!(install.note.contains("arm64"), "{}", install.note);
         assert!(
             manifest.concat().contains("file\t~/.local/bin/den\t0"),
@@ -1677,7 +1674,7 @@ mod tests {
         let install = remotes
             .provision_den("panda@server", &mut warnings, &mut manifest)
             .await;
-        assert!(!install.den_pushed);
+        assert!(!install.pushed);
         assert!(
             warnings
                 .iter()
@@ -1721,8 +1718,8 @@ mod tests {
         let install = remotes
             .provision_den("panda@server", &mut warnings, &mut manifest)
             .await;
-        assert!(install.den_pushed);
-        assert_eq!(install.den_version.as_deref(), Some("0.8.0"));
+        assert!(install.pushed);
+        assert_eq!(install.version.as_deref(), Some("0.8.0"));
         assert!(install.service_installed);
         assert!(install.service_started);
         assert!(
@@ -1765,7 +1762,7 @@ mod tests {
         let install = remotes
             .provision_den("panda@server", &mut warnings, &mut manifest)
             .await;
-        assert!(!install.den_pushed);
+        assert!(!install.pushed);
         assert!(!install.service_installed);
         assert!(
             warnings
@@ -1812,7 +1809,7 @@ mod tests {
         let install = remotes
             .provision_den("panda@server", &mut warnings, &mut manifest)
             .await;
-        assert!(install.den_pushed, "the deleted binary comes back");
+        assert!(install.pushed, "the deleted binary comes back");
         assert!(
             warnings.iter().any(|w| w.contains("gets it replaced")),
             "the replaced one is said out loud: {warnings:?}"
