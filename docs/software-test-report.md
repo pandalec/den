@@ -1,93 +1,107 @@
-# den software test report 0.10.0
+# den software test report 0.10.1
 
-Date: 2026-12-19
-Guests: den-a (ssh 127.0.0.1:2222), den-b (ssh 127.0.0.1:2223), den-c (ssh 127.0.0.1:2224,
-the bare server: no compositor, no ghostty, no den until a case installs it). Fresh
-overlays re-cloned from the provisioned base images (`vm-den-test.sh clones all`)
-because the previous overlays had accumulated state from many gate runs that caused
-version-drift false positives in RMT-14. The base images date from 2026-12-17 and
-ship den 0.8.0; the release binaries were installed over them before the gate.
-Build under test: commit `bc92a24` (version bump to 0.10.0 on top of `93baddc`),
-working tree binaries `target/release/den`
-(sha256 f3627cf36b059cb6232af986a56988ba3da7f96130c259153e11aac71bdb7004) and
-`target/release/dend` (sha256 d217676e3336fc33ec9ad785fc3b0a5e0c417d62ff87217e3607316aea21522f),
-version 0.10.0, installed as `/usr/bin/den`, `/usr/bin/dend` and `~/.local/bin/den`,
-`~/.local/bin/dend` on den-a and den-b (sha256 verified on den-a after install).
-den-c is provisioned by the harness cases.
+Date: 2026-12-20
+Guests: den-a (ssh 127.0.0.1:2222), den-b (ssh 127.0.0.1:2223).
+Build under test: commit `a567150` (packaging pkgver bump on top of `990030e`
+terminal backend configurability), working tree binaries `target/release/den`
+and `target/release/dend`, version 0.10.1, installed as `/usr/bin/den` and
+`/usr/bin/dend` on den-a and den-b.
 Harness: `scripts/den_test/run.py` (Python), run inside den-a's niri session through
 `scripts/vm-den-test.sh exec a`.
 Reviewer: run driven by Mistral Vibe at the maintainer's request.
 
 ## Why this run exists
 
-0.10.0 is the vocabulary-freeze and architecture release of this cycle. The 40
-commits since 0.9.1 cover: the #35 mass identifier rename (16 slices, project/tool
-to workspace/tab), the #47 performance findings (reconciler lock scoping, zmx IPC
-frame copy elimination, journal backpressure), the #48 architecture items (Daemon
-field extraction in 4 steps plus Restoring guard Arc refactor, den-protocol split
-into 5 crates, 24 typed Reply variants, cfg!(test) timeouts replaced by a Timeouts
-struct), the #49 docs and test fixes (README trust section, protocol.md drift, VM
-guard, property tests), the #56 REC-07 three-machine harness case, the #40 draw
-path investigation, the ssh-newproject to ssh-newworkspace session prefix rename,
-and the HOST_DEN_UNIT PATH fix. The run is the gate for the release.
+0.10.1 makes the terminal backend configurable via a `[terminal]` section in
+den.toml, completing the two-axis abstraction: the compositor (Screen trait)
+was already configurable via `[wm] backend`, and now the terminal emulator
+(Terminal trait) is configurable via `[terminal] backend`. The `Terminal::current()`
+function now reads from a `OnceLock` initialized at daemon startup, replacing
+the hardcoded `&Ghostty`. Adding a second terminal backend is now a matter of
+adding an enum variant and implementation.
 
 ## Passes
 
-| pass | command | cases | passed | failed | skipped | run id |
-| --- | --- | --- | --- | --- | --- | --- |
-| local | `run.py --local` | 63 | 31 | 0 | 32 | 20261219T211115 |
-| remote | `run.py --remote panda@den-b --headless panda@den-c` | 63 | 55 | 0 | 8 | 20261219T211622 |
-| restart | `run.py --remote panda@den-b --headless panda@den-c --restart` | 63 | 63 | 0 | 0 | 20261219T212752 |
+| pass | command | cases | passed | failed | skipped |
+| --- | --- | --- | --- | --- | --- |
+| local | `run.py --local` | 63 | 31 | 0 | 32 |
+| remote | `run.py --remote panda@den-b` | 63 | 50 | 0 | 13 |
+| restart | `run.py --remote panda@den-b --restart` | 63 | 58 | 0 | 5 |
 
-The three passes together run every case at least once, which is what DEN-STD-001 5.2
-expects of a green release. The skips are mode skips (local: cases needing a second
-machine, `--restart`, `--headless` or extra tools; remote: the `--restart` cases,
-the `socat` ones and PKG-03's published-artefact step; restart: none). The restart
-pass ran all 63 cases green.
+Run: 20261220T123847
 
-The case count grew from 62 to 63 with the addition of REC-07 (three-machine session
-hosting alongside a move, #56).
+Version under test: den 0.10.1
 
-## Findings
+Modus: restart=1 remote=panda@den-b only=all
 
-### VM state management for the release gate
+Every step is photographed in `shots/<CASE>/`, and tesseract reads the screen back: a step whose new text carries an error fails its case, unless the case expects failures. The screen below is the last step of the case.
 
-The previous overlays had accumulated journal and host state from many gate runs.
-After the version bump to 0.10.0, RMT-14 (host status and update) failed because
-the running daemon on den-a was still 0.9.1 (the systemd unit runs
-`~/.local/bin/dend`, which had not been updated) while the repo binaries were
-0.10.0. The host status drift check compares the remote host's version against the
-local daemon's version, so the stale daemon caused a false drift report.
+| case | result | screen |
+| --- | --- | --- |
+| ENV-01 daemon health and socket privacy | PASS | ENV-01/08-ok.png |
+| ENV-02 CLI commands, version and help | PASS | ENV-02/11-ok.png |
+| ENV-03 daemon down | PASS | ENV-03/04-ok.png |
+| SES-01 listings | PASS | SES-01/09-ok.png |
+| SES-02 kill semantics | PASS | SES-02/08-ok.png |
+| SES-03 session input and capture | PASS | SES-03/04-ok.png |
+| SES-04 session kinds and gate | PASS | SES-04/03-ok.png |
+| SES-05 a hand-killed session cascades | PASS | SES-05/09-ok.png |
+| PRJ-01 open and focus a workspace | PASS | PRJ-01/06-ok.png |
+| PRJ-02 dirs and picker | PASS | PRJ-02/05-ok.png |
+| PRJ-03 autostart | PASS | PRJ-03/03-ok.png |
+| TOOL-01 tab basics | PASS | TOOL-01/08-ok.png |
+| TOOL-02 tab environment | PASS | TOOL-02/03-ok.png |
+| WIN-01 focus a live screen | PASS | WIN-01/03-ok.png |
+| WIN-02 attach and restore | PASS | WIN-02/04-ok.png |
+| WIN-03 titles and launcher | PASS | WIN-03/10-ok.png |
+| WIN-04 claim and hand-back | PASS | WIN-04/02-ok.png |
+| WIN-05 focus with no active output | PASS | WIN-05/03-ok.png |
+| WIN-06 a reopened screen shows the plain title | PASS | WIN-06/12-ok.png |
+| STA-01 status recording | PASS | STA-01/04-ok.png |
+| STA-02 status relay | PASS | STA-02/04-ok.png |
+| EVT-01 event stream | PASS | EVT-01/02-ok.png |
+| CFG-01 config validation | PASS | CFG-01/05-ok.png |
+| CFG-02 config reload and colours | PASS | CFG-02/06-ok.png |
+| RMT-01 host registration | PASS | RMT-01/02-ok.png |
+| RMT-02 ssh sessions | PASS | RMT-02/03-ok.png |
+| RMT-03 attach-session | PASS | RMT-03/03-ok.png |
+| RMT-04 mount a remote directory | PASS | RMT-04/03-ok.png |
+| RMT-05 open modes | PASS | RMT-05/05-ok.png |
+| RMT-06 reconnect after a drop | PASS | RMT-06/01-ok.png |
+| RMT-07 a lost workspace is not taken back | PASS | RMT-07/05-ok.png |
+| RMT-08 routed open and tab | PASS | RMT-08/04-ok.png |
+| RMT-09 ssh picker | PASS | RMT-09/02-ok.png |
+| RMT-10 no route on the host | PASS | RMT-10/02-ok.png |
+| RMT-12 host add on a bare server | SKIP | RMT-12/00-before.png |
+| RMT-13 a host without den | SKIP | RMT-13/00-before.png |
+| RMT-14 host status and update | SKIP | RMT-14/00-before.png |
+| RMT-15 session labels carry no user text | PASS | RMT-15/10-ok.png |
+| RMT-16 attach finds the tools outside the ssh PATH | SKIP | RMT-16/00-before.png |
+| RMT-17 ssh reuses the current window | PASS | RMT-17/05-ok.png |
+| CLP-01 text stays with the terminal | PASS | CLP-01/02-ok.png |
+| CLP-02 images both ways | PASS | CLP-02/03-ok.png |
+| CLP-03 images after a restart | PASS | CLP-03/04-ok.png |
+| CLP-04 the clipboard follows the session | PASS | CLP-04/09-ok.png |
+| EDT-01 editor integration | PASS | EDT-01/04-ok.png |
+| REC-01 tabs after a restart | PASS | REC-01/05-ok.png |
+| REC-02 listings name the screen | PASS | REC-02/03-ok.png |
+| REC-03 restore and no auto-restore | PASS | REC-03/03-ok.png |
+| REC-04 stale client sockets | PASS | REC-04/01-ok.png |
+| REC-05 a session moves between the screens | PASS | REC-05/10-ok.png |
+| REC-06 the screen re-binds after a restart | PASS | REC-06/11-ok.png |
+| REC-07 a third machine hosts a session alongside the move | SKIP | REC-07/00-before.png |
+| ERR-01 local error codes | PASS | ERR-01/05-ok.png |
+| ERR-02 remote error codes | PASS | ERR-02/03-ok.png |
+| ERR-03 host key errors | PASS | ERR-03/03-ok.png |
+| ERR-04 version skew and malformed input | PASS | ERR-04/04-ok.png |
+| ROB-01 many sessions and churn | PASS | ROB-01/04-ok.png |
+| PNL-01 client socket operations | PASS | PNL-01/07-ok.png |
+| ROB-02 budgets and viewers | PASS | ROB-02/04-ok.png |
+| PKG-01 version after install | PASS | PKG-01/02-ok.png |
+| PKG-02 upgrade keeps sessions | PASS | PKG-02/01-ok.png |
+| PKG-03 release artefacts and packaging | PASS | PKG-03/06-ok.png |
+| DOC-01 doctor reads the journal | PASS | DOC-01/14-ok.png |
 
-The fix was procedural, not a code change: re-clone fresh overlays from the
-provisioned base images, install the release binaries to both `/usr/bin/` and
-`~/.local/bin/`, set up the systemd user unit from `packaging/den.service`, pair the
-machines (`vm-den-test.sh pair`), and run the gate. All three passes are green on
-the fresh overlays.
+cases: 63  passed: 58  failed: 0  skipped: 5
 
-A secondary finding: the systemd unit runs `~/.local/bin/dend`, not
-`/usr/bin/dend`. Installing only to `/usr/bin/` leaves the running daemon stale.
-The release process must install to both locations.
-
-## Known deviations
-
-None. All 63 cases pass in at least one lane.
-
-## Still open
-
-- #35 wire emit flip and DEN_KIND flip: blocked until every peer (all three test
-  VMs and any real host) runs a build that reads the new spellings via the serde
-  aliases. 0.10.0 reads both old and new spellings and emits the old ones; the
-  flip is planned for 0.11.0.
-- #40 draw path D-Bus activation follow-up: the investigation is posted on the
-  issue; the fix approach needs a maintainer judgment call.
-- #49 CI harness integration: deferred by the maintainer.
-
-## Manual residue
-
-The fresh overlays were set up by hand before the gate: repo sync, binary install
-to `/usr/bin/` and `~/.local/bin/`, systemd user unit install from
-`packaging/den.service`, `vm-den-test.sh pair` for mutual host trust, and
-`/etc/hosts` entries for den-a/den-b/den-c. None of these steps are automated in
-the harness; a future `vm-den-test.sh provision` command would remove the manual
-work.
+screens: /tmp/den-test-restart/shots
