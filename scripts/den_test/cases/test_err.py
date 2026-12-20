@@ -18,14 +18,14 @@ def test_err_01_local_error_codes(run):
     run.expect_code("not-found (focus)", 1, run.local.den("focus", "nosuchsession"))
     run.expect_code("not-found (capture)", 1, run.local.den("capture", "nosuchsession"))
     run.expect_code("invalid-argument (open a file)", 1, run.local.den("open", "/etc/hostname"))
-    first_dir = run.workspace_dir("x") / "ws"
+    first_dir = run.workspace_dir("x") / "testdir"
     first_dir.mkdir(parents=True, exist_ok=True)
     first = run.open_workspace(first_dir)
-    second_dir = run.workspace_dir("y") / "ws"
+    second_dir = run.workspace_dir("y") / "testdir"
     second_dir.mkdir(parents=True, exist_ok=True)
     second = run.open_workspace(second_dir)
     run.check(
-        "the two workspaces named ws are open",
+        "the two workspaces named testdir are open",
         bool(first)
         and bool(second)
         and first != second
@@ -33,8 +33,8 @@ def test_err_01_local_error_codes(run):
         and run.wait_listed(second),
         f"{first or 'no name'} {second or 'no name'}",
     )
-    ambiguous = run.local.den("focus", "ws")
-    run.expect_code("ambiguous (two workspaces named ws)", 3, ambiguous)
+    ambiguous = run.local.den("focus", "testdir")
+    run.expect_code("ambiguous (two workspaces named testdir)", 3, ambiguous)
     run.expect_code("invalid-argument (host name)", 1, run.local.den("host", "add", "bad host name"))
 
 
