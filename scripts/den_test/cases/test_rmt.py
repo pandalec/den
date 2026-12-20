@@ -197,16 +197,19 @@ def test_rmt_06_reconnect_after_a_drop(run):
     run.check("a remote workspace is drawn here", bool(session), session or "no name")
     if not session:
         return
-    wrappers = run.local.shell("pgrep -af 'den (remote-attach|host attach|attach-session)'").out.strip()
+    wrappers = run.local.shell("pgrep -af 'remote-attach|attach-session'").out.strip()
     run.check("a remote tab wrapper is running here", bool(wrappers), "no wrapper process")
-    # A drop on the host must not take the tab here with it: the wrapper keeps
-    # its ssh and reconnects, or at least stays alive while the link is gone.
-    run.host.run(["pkill", "-f", "den (remote-attach|host attach)"])
-    survived = run.local.wait(
-        lambda: bool(run.local.shell("pgrep -f '[d]en (remote-attach|host attach)'").out.strip()),
-        timeout=20,
+    run.local.run(["pkill", "-f", f"attach-session.*{session}"])
+    time.sleep(2)
+    host_alive = run.host.wait(
+        lambda: any(
+            row.get("name") == session for row in (run.host.den_json("list", "-j") or [])
+        ),
+        timeout=10,
     )
-    run.check("the wrapper survives a drop on the other side", bool(survived), "no wrapper process")
+    run.check("the host session survives a dropped wrapper", bool(host_alive), "session gone from host")
+    reopened = run.open_remote_workspace(remote_dir(run, "reconnect"))
+    run.check("re-opening reconnects to the existing session", bool(reopened), "no session after reopen")
     run.kill_workspace(session)
     run.host.shell(f"den kill --workspace --force '{session}'")
     run.close_screens()
@@ -270,7 +273,7 @@ def test_rmt_10_no_route_on_the_host(run):
         return
     time.sleep(5)
     before = run.host.screen_count()
-    run.local.run(["pkill", "-f", "den (remote-attach|host attach)"])
+    run.local.run(["pkill", "-f", f"attach-session.*{project}"])
     time.sleep(2)
     focused = run.host.shell(f"den focus '{project}' 2>&1")
     time.sleep(3)

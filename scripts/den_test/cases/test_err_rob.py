@@ -236,7 +236,7 @@ def test_rob_02_budgets_and_viewers(run):
         return [
             row
             for row in run.local.den_list()
-            if row.get("host") and row.get("name", "").endswith(f"budget-{run.cfg.stamp}")
+            if row.get("host") and f"budget-{run.cfg.stamp}" in row.get("name", "")
         ]
 
     listed = run.local.wait(lambda: len(rows()) >= 8, timeout=10)

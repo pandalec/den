@@ -1248,6 +1248,38 @@ impl<S: Sessions + 'static> Daemon<S> {
                 {
                     return Ok(Reply::ok(serde_json::json!({ "focused": session })));
                 }
+                let workspace = session.split(':').next().unwrap_or(&session).to_string();
+                if workspace != session
+                    && self.is_opened(host, &workspace)
+                    && self
+                        .open_remote_tab(host, &workspace, &session)
+                        .await
+                        .is_ok()
+                {
+                    let mut wait = Duration::from_millis(100);
+                    for _ in 0..20 {
+                        if let Some(screen) = self.remote_session_screen(host, &session) {
+                            let Some(argv) = crate::terminal::current().present_argv(
+                                &crate::naming::screen_class(&format!("{host}/{session}")),
+                                &screen,
+                            ) else {
+                                return Err(ApiError::new(
+                                    ErrorCode::Unsupported,
+                                    "this terminal cannot bring a tab forward",
+                                ));
+                            };
+                            self.sessions
+                                .launch("", None, &[], &argv)
+                                .await
+                                .map_err(|e| {
+                                    ApiError::new(ErrorCode::SpawnFailed, e.to_string())
+                                })?;
+                            return Ok(Reply::ok(serde_json::json!({ "focused": session })));
+                        }
+                        tokio::time::sleep(wait).await;
+                        wait = (wait * 2).min(Duration::from_millis(400));
+                    }
+                }
                 Err(ApiError::new(
                     ErrorCode::NotFound,
                     format!("no tab of {session} here"),

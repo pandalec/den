@@ -666,13 +666,21 @@ class Run:
                 return True
         return False
 
-    def client_socket(self) -> str:
+    def client_socket(self, host: str = "") -> str:
+        import hashlib
+
         runtime = self.local.prep()["XDG_RUNTIME_DIR"]
+        target = host or self.cfg.remote or ""
+        if target:
+            key = hashlib.sha256(target.encode()).hexdigest()[:8]
+            path = Path(runtime) / f"client-{key}.sock"
+            if path.exists():
+                return str(path)
         sockets = sorted(Path(runtime).glob("client-*.sock"))
         return str(sockets[0]) if sockets else ""
 
-    def client_request(self, payload: str) -> str:
-        socket = self.client_socket()
+    def client_request(self, payload: str, host: str = "") -> str:
+        socket = self.client_socket(host)
         if not socket:
             return ""
         return self.local.run(
