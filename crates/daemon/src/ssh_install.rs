@@ -1125,7 +1125,10 @@ impl SshTransport {
         }
         let mut script = String::new();
         for path in paths {
-            script.push_str(&format!("if [ -e {} ]; then echo 1; else echo 0; fi\n", sh_quote(path)));
+            script.push_str(&format!(
+                "if [ -e {} ]; then echo 1; else echo 0; fi\n",
+                sh_quote(path)
+            ));
         }
         match self
             .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))

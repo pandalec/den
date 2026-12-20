@@ -1,6 +1,6 @@
+use super::remote_driven::WRAPPER_SCAN;
 use crate::server::*;
 use crate::testutil::*;
-use super::remote_driven::WRAPPER_SCAN;
 
 #[tokio::test]
 async fn list_merges_remote_sessions_with_host_tag() {

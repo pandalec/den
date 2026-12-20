@@ -917,9 +917,7 @@ mod tests {
     fn an_existing_journal_file_is_tightened_to_owner_only_permissions() {
         use std::os::unix::fs::PermissionsExt;
         let dir = crate::testutil::unique_dir("journal-permissions");
-        let mode_of = |path: &Path| {
-            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
-        };
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
         let path = dir.join("journal.log");
         std::fs::write(&path, "{\"type\":\"journal_header\",\"version\":1}\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();

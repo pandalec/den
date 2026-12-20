@@ -1,6 +1,6 @@
+use super::remote_driven::WRAPPER_SCAN;
 use crate::server::*;
 use crate::testutil::*;
-use super::remote_driven::WRAPPER_SCAN;
 
 #[tokio::test]
 async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
