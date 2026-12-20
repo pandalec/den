@@ -138,22 +138,22 @@ def test_pnl_02_focus_tab_and_notify(run):
     if not project:
         return
 
-    def host_members() -> list[str]:
-        return [
-            row["name"].split("/", 1)[-1]
-            for row in run.local.den_list()
-            if row.get("host") == run.cfg.remote
-            and row.get("name", "").endswith(f"panel2-{run.cfg.stamp}")
-        ]
+    tab = run.host.den("tab", "probe", directory)
+    run.check("a tab opens on the host", tab.code == 0, tab.text[:120])
 
-    members = run.local.wait(host_members, timeout=15) or []
-    run.check("the host's workspace reaches this listing", bool(members), "no row for the host's workspace")
-    if not members or not run.client_socket():
+    def host_tab() -> str:
+        for row in run.local.den_list():
+            if row.get("host") == run.cfg.remote and ":" in row.get("name", ""):
+                return row["name"].split("/", 1)[-1]
+        return ""
+
+    session = run.local.wait(host_tab, timeout=15) or ""
+    run.check("the host's tab reaches this listing", bool(session), "no tab row for the host")
+    if not session or not run.client_socket():
         run.local.den("kill", "--workspace", "--force", project)
         run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
         return
-    first = members[0]
-    reply = run.client_request(json.dumps({"op": "focus-tab", "session": first}))
+    reply = run.client_request(json.dumps({"op": "focus-tab", "session": session}))
     run.check("focus-tab answers ok", '"ok"' in reply, reply.strip()[:120])
     unknown = run.client_request(json.dumps({"op": "focus-tab", "session": "nosuchsession"}))
     run.check(
@@ -162,11 +162,11 @@ def test_pnl_02_focus_tab_and_notify(run):
         unknown.strip()[:120],
     )
     notified = run.client_request(
-        json.dumps({"op": "notify", "session": first, "body": "test"})
+        json.dumps({"op": "notify", "session": session, "body": "test"})
     )
     run.check("notify answers ok", '"ok"' in notified, notified.strip()[:120])
     empty = run.client_request(
-        json.dumps({"op": "notify", "session": first, "body": ""})
+        json.dumps({"op": "notify", "session": session, "body": ""})
     )
     run.check(
         "notify with an empty body is invalid-argument",
