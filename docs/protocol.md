@@ -95,7 +95,7 @@ The payload of `ok` depends on the op:
 | `restore`             | `{"restored": [...], "errors": [...]}`                                                                                             |
 | `kill`                | `{"killed": [...]}`                                                                                                                |
 | `status`              | without `session`: `{"<session>": "<status>"}`; with: `{"session", "status"}`                                                      |
-| `host-add`            | `{"host", "registered", "linger", "zmx_pushed", "den_pushed", "den_version", "den_note", "terminfo_pushed", "warnings"}`; `den_note` says how the binaries got there (`fetched 0.8.1 for arm64`, `copied ...`, `kept`) |
+| `host-add`            | `{"host", "registered", "linger", "zmx_pushed", "den_pushed", "den_version", "den_note", "terminfo_pushed", "warnings"}`; `den_note` says how the binaries got there (`fetched 0.10.1 for arm64`, `copied ...`, `kept`) |
 | `host-status`         | `{"host", "registered", "arch"?, "items": [{"item", "wanted", "present", "version"?, "drift"?}], "drift"}`; `drift` counts the items with a `drift`, and a caller gates on it being 0 |
 | `dirs`                | `{"dirs": [...]}`                                                                                                                  |
 | `send`                | `{"sent": true}`                                                                                                                   |

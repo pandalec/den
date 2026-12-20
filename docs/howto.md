@@ -168,6 +168,7 @@ typos. Run `den config check` after every edit.
 | key                                                 | default  | meaning                                                      |
 | --------------------------------------------------- | -------- | ------------------------------------------------------------ |
 | `[wm] backend`                                      | `"auto"` | `auto`, `niri` or `none`; `auto` takes the compositor it finds and falls back to `none` |
+| `[terminal] backend`                                | `"ghostty"` | terminal emulator backend; `ghostty` is the only implementation today |
 | `[launcher] command`                                | `"nvim"` | program for new workspace sessions: string or array            |
 | `[tab_title] mode`                                  | `"tab"`  | `keep`, `tab` or `icon` (the older `tool` is still read)     |
 | `[tab_title.icons]`                                 | empty    | map of tab name to icon text                                |
@@ -175,9 +176,9 @@ typos. Run `den config check` after every edit.
 | `[remote] clipboard`                                | `false`  | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
 | `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened (the older `[[project.autostart]]` is still read) |
 
-`den config reload` applies everything except `[wm] backend`, which the daemon
-reads once at startup: a reload reports it as a note, and changing it needs a
-daemon restart.
+`den config reload` applies everything except `[wm] backend` and
+`[terminal] backend`, which the daemon reads once at startup: a reload
+reports them as notes, and changing either needs a daemon restart.
 
 Other files that den uses:
 
@@ -275,8 +276,8 @@ exit code is non-zero while anything drifted, so a script can gate on it:
 ```bash
 den host status panda@server
 # panda@server [x86_64]
-#   den     want 0.8.1  have missing: `den host update panda@server` puts it back
-#   dend    want 0.8.1  have installed (dend 0.8.1)
+#   den     want 0.10.1  have missing: `den host update panda@server` puts it back
+#   dend    want 0.10.1  have installed (dend 0.10.1)
 #   zmx     want installed  have installed (zmx 0.4.0)
 #   unit    want den.service  have active
 #   linger  want on  have on

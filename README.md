@@ -336,11 +336,12 @@ weakened". No telemetry, no second credential store.
 
 - den implements one compositor (niri) and one terminal (Ghostty). Each
   sits behind a small trait (`screen.rs`, `terminal.rs`), so another
-  backend is a new implementation of that trait. `[wm] backend` in den.toml
-  selects which one the daemon uses; `niri` is the only compositor
-  implementation today, and `none` is the backend of a host without one.
-  A change needs a daemon restart. A terminal must be able to open a tab in
-  an existing screen.
+  backend is a new implementation of that trait. `[wm] backend` and
+  `[terminal] backend` in den.toml select which ones the daemon uses;
+  `niri` is the only compositor implementation today, `none` is the
+  backend of a host without one, and `ghostty` is the only terminal
+  implementation today. A change needs a daemon restart. A terminal must
+  be able to open a tab in an existing screen.
 - A daemon on backend `none` is a session host: it never draws, so `den list`
   there reports every screen as `?` (unknown) rather than closed, and the
   working/blocked status and copied images of its sessions only reach a
