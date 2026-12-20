@@ -390,6 +390,101 @@ async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
 }
 
 #[tokio::test]
+async fn focus_tab_falls_back_to_the_launch_registry_for_a_direct_ssh_window() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let dir = crate::testutil::unique_dir("focus-tab-direct-ssh");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .expect("the journal starts");
+    let registry = RegistryActor::start(journal, EventBus::default()).await;
+    let reg_for_cb = registry.clone();
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(move |id| {
+            let reg = reg_for_cb.clone();
+            tokio::spawn(async move {
+                reg.screen_event(ScreenEvent::FocusChanged { id: Some(id) })
+                    .await;
+            });
+        }),
+    });
+    let (host_tx, _) = watch::channel(vec!["testhost".to_string()]);
+    let daemon = Arc::new(Daemon::new(
+        screen.clone(),
+        Arc::new(FakeSessions {
+            table: vec![],
+            launches: Mutex::new(vec![]),
+            launch_envs: Mutex::new(vec![]),
+            kills: Mutex::new(vec![]),
+            screen: Mutex::new(std::collections::HashMap::new()),
+            env_var_errors: Mutex::new(vec![]),
+            detach_after: Mutex::new(None),
+            lists: Mutex::new(0),
+            fail_kill_once: Mutex::new(false),
+            gone_after_kill: Mutex::new(false),
+        }),
+        registry,
+        ConfigSource {
+            config: Config::default(),
+            path: dir.join("den.toml"),
+        },
+        vec![],
+        EventBus::default(),
+        HostRegistry::new(
+            SshTransport::with_runner(Arc::new(FakeRunner)),
+            RwLock::new(Hosts {
+                hosts: vec!["testhost".to_string()],
+            }),
+            dir.join("hosts.toml"),
+            host_tx,
+        ),
+    ));
+    let token = daemon
+        .registry
+        .launch("testhost/abcd1234-den")
+        .await
+        .unwrap();
+    daemon
+        .registry
+        .bind_launch(token, "testhost/abcd1234-den", ScreenId(7))
+        .await;
+
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(*screen.focused.lock().unwrap(), vec![ScreenId(7)]);
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "the registry fallback focuses the screen itself, no present-surface launch"
+    );
+}
+
+#[tokio::test]
+async fn focus_tab_without_a_wrapper_or_a_registry_binding_is_still_refused() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: "abcd1234-den".to_string(),
+            },
+        )
+        .await;
+    assert!(reply.is_err(), "{reply:?}");
+}
+
+#[tokio::test]
 async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings_it_forward() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
@@ -825,6 +920,50 @@ async fn focusing_a_session_a_client_views_claims_the_workspace_back() {
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
     exit_within(&mut attach, 5);
     assert!(!daemon.has_viewers("abcd1234-den").await);
+}
+
+#[tokio::test]
+async fn focusing_a_session_whose_viewer_route_is_gone_is_unreachable() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let project = "abcd1234-den";
+    let tool = "abcd1234-den:lazygit";
+    let daemon = tab_daemon(vec![session(project, 1), session(tool, 1)], project).await;
+    let mut attach = fake_zmx_attach(tool);
+    let dead = crate::testutil::unique_dir("dead-route").join("nobody.sock");
+    daemon
+        .attach_session(
+            tool,
+            Some(dead.display().to_string()),
+            Some("notebook".into()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: project.to_string(),
+        },
+    )
+    .await;
+    let Reply::Err(error) = &reply else {
+        panic!("a viewer whose route is gone must refuse the focus: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
+    assert_eq!(error.exit_code(), 2);
+    assert!(error.message.contains("notebook"), "{error:?}");
+    assert!(
+        daemon.sessions.launches.lock().unwrap().is_empty(),
+        "nothing may be drawn on the host"
+    );
+    assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
+    assert!(daemon.has_viewers(project).await, "the viewer was dropped");
+    assert!(
+        daemon.session_routes.route(tool).await.is_some(),
+        "the route was dropped"
+    );
+    attach.kill().unwrap();
+    let _ = attach.wait();
 }
 
 #[tokio::test]

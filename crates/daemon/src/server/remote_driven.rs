@@ -1074,6 +1074,20 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.has_viewer_of(project).await
     }
 
+    pub(super) async fn unreachable_viewer_client(&self, project: &str) -> Option<String> {
+        let viewers = self.session_routes.viewers_of(project).await;
+        let mut client = None;
+        for (_, viewer) in &viewers {
+            if client.is_none() {
+                client = viewer.client.clone();
+            }
+            if socket_state(Path::new(&viewer.route)).await == SocketState::Live {
+                return None;
+            }
+        }
+        client.or_else(|| (!viewers.is_empty()).then(|| "a client screen".to_string()))
+    }
+
     fn publish_session_updated(&self, session: &str) {
         self.bus.publish(|seq| Event::SessionUpdated {
             seq,
@@ -1209,26 +1223,35 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             ClientRequest::FocusTab { session } => {
                 check_session_name(&session)?;
-                let Some(screen) = self.screen_after_recovery(host, &session).await else {
-                    return Err(ApiError::new(
-                        ErrorCode::NotFound,
-                        format!("no tab of {session} here"),
-                    ));
-                };
-                let Some(argv) = crate::terminal::current().present_argv(
-                    &crate::naming::screen_class(&format!("{host}/{session}")),
-                    &screen,
-                ) else {
-                    return Err(ApiError::new(
-                        ErrorCode::Unsupported,
-                        "this terminal cannot bring a tab forward",
-                    ));
-                };
-                self.sessions
-                    .launch("", None, &[], &argv)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-                Ok(Reply::ok(serde_json::json!({ "focused": session })))
+                if let Some(screen) = self.screen_after_recovery(host, &session).await {
+                    let Some(argv) = crate::terminal::current().present_argv(
+                        &crate::naming::screen_class(&format!("{host}/{session}")),
+                        &screen,
+                    ) else {
+                        return Err(ApiError::new(
+                            ErrorCode::Unsupported,
+                            "this terminal cannot bring a tab forward",
+                        ));
+                    };
+                    self.sessions
+                        .launch("", None, &[], &argv)
+                        .await
+                        .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+                    return Ok(Reply::ok(serde_json::json!({ "focused": session })));
+                }
+                self.correlate_launches().await;
+                let address = format!("{host}/{session}");
+                if let Ok(FocusDecision::FocusScreen(id)) =
+                    self.registry.focus_query(&address).await
+                    && self.screen.focus(id).await.is_ok()
+                    && self.wait_focus_verified(id).await
+                {
+                    return Ok(Reply::ok(serde_json::json!({ "focused": session })));
+                }
+                Err(ApiError::new(
+                    ErrorCode::NotFound,
+                    format!("no tab of {session} here"),
+                ))
             }
             ClientRequest::Close { workspace: project } => {
                 check_session_name(&project)?;

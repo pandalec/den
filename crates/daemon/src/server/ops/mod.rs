@@ -138,10 +138,23 @@ impl<S: Sessions + 'static> Daemon<S> {
                 });
             }
         }
-        if ownership == Ownership::Own && target.host.is_none() && self.has_viewers(root()).await {
-            return Ok(Route::ClaimBack {
-                root: root().to_string(),
-            });
+        if ownership == Ownership::Own && target.host.is_none() {
+            if let Some(client) = self.unreachable_viewer_client(root()).await {
+                return Err(ApiError::new(
+                    ErrorCode::UnreachableHost,
+                    format!(
+                        "{} is drawn on {client} but that screen did not answer; nothing was \
+                         changed: reconnect it from {client} with `den ssh`, or take the \
+                         workspace back here with `den open`",
+                        root()
+                    ),
+                ));
+            }
+            if self.has_viewers(root()).await {
+                return Ok(Route::ClaimBack {
+                    root: root().to_string(),
+                });
+            }
         }
         Ok(Route::Local)
     }
