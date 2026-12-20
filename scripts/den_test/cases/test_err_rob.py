@@ -138,7 +138,7 @@ def test_pnl_02_focus_tab_and_notify(run):
     if not project:
         return
 
-    tab = run.host.den("tab", "probe", directory)
+    tab = run.host.den("tab", "probe", directory, "--", "sh", "-c", "sleep 300")
     run.check("a tab opens on the host", tab.code == 0, tab.text[:120])
 
     def host_tab() -> str:
