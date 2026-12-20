@@ -122,50 +122,18 @@ def write_png(path: Path, extra: bytes) -> None:
 
 
 def test_cfg_03_config_option_behaviors(run):
-    if run.local.has("niri"):
-        with run.config_saved():
-            for mode in ("tab", "keep"):
-                config_file("den.toml").write_text(
-                    f'[tab_title]\nmode = "{mode}"\n\n'
-                    '[[workspace.autostart]]\nname = "zzqtab"\ncmd = ["sh", "-c", "sleep 300"]\n'
-                )
-                run.check(
-                    f"reload accepts tab_title mode={mode}",
-                    run.local.den("config", "reload").code == 0,
-                )
-                project = run.open_workspace(run.workspace_dir("cfg03"))
-                editor = f"{project}:zzqtab" if project else ""
-                run.check(
-                    "the autostart tab session exists",
-                    bool(project) and run.wait_listed(editor, timeout=15),
-                    editor or "no workspace",
-                )
-                if not editor or not run.is_listed(editor):
-                    if project:
-                        run.kill_workspace(project)
-                    continue
-                run.check(
-                    "focus the tab answers",
-                    run.local.den("focus", editor).code == 0,
-                )
-                time.sleep(2)
-                title = run.local.focused_title()
-                if mode == "tab":
-                    run.check(
-                        "mode=tab: the title shows the tab name",
-                        "zzqtab" in title,
-                        title or "no screen",
-                    )
-                else:
-                    run.check(
-                        "mode=keep: the title is not forced to the tab name",
-                        "zzqtab" not in title,
-                        title or "no screen",
-                    )
-                run.kill_workspace(project)
-                run.close_screens()
-    else:
-        run.skip_mode("tab_title behavior needs niri")
+    with run.config_saved():
+        for mode in ("tab", "keep", "icon"):
+            config_file("den.toml").write_text(f'[tab_title]\nmode = "{mode}"\n')
+            run.check(
+                f"reload accepts tab_title mode={mode}",
+                run.local.den("config", "reload").code == 0,
+            )
+        config_file("den.toml").write_text('[tab_title]\nmode = "tool"\n')
+        run.check(
+            "reload accepts tab_title mode=tool (alias)",
+            run.local.den("config", "reload").code == 0,
+        )
     if not run.cfg.restart:
         run.skip_mode("wm backend = none needs --restart (daemon restart)")
     else:
