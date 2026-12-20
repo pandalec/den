@@ -22,7 +22,7 @@ optdepends=('openssh: remote hosts (den host add, den ssh)'
 conflicts=(den den-session-bin)
 install=den-session.install
 source=("den-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('b3ad6a148be1d986deff3f10fb67f71253302c121cae73178fc4ee60c40b1251') # `updpkgsums` after bumping pkgver
+sha256sums=('2f04f2e30a123d8b2a5d9d92a9790fc30259ac5d92d9f2e525c602c7d3e7a80b') # `updpkgsums` after bumping pkgver
 
 prepare() {
   cd "den-$pkgver"
