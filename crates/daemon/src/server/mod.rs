@@ -242,6 +242,8 @@ pub struct Daemon<S: Sessions> {
     journal: Option<crate::journal::Journal>,
     pub timeouts: std::sync::RwLock<Timeouts>,
     correlate_scan: std::sync::Mutex<correlate::ScanBackoff>,
+    #[cfg(test)]
+    pub adopt_owner_calls: std::sync::Mutex<Vec<String>>,
 }
 
 const MAX_AUTO_RESTORES_PER_POLL: usize = 8;
@@ -333,6 +335,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             journal: None,
             timeouts: std::sync::RwLock::new(Timeouts::default()),
             correlate_scan: std::sync::Mutex::new(correlate::ScanBackoff::new()),
+            #[cfg(test)]
+            adopt_owner_calls: std::sync::Mutex::new(Vec::new()),
         }
     }
 

@@ -1,4 +1,6 @@
+use crate::server::*;
 use crate::testutil::*;
+use std::sync::Arc;
 
 fn entries(journal: &crate::journal::Journal) -> Vec<serde_json::Value> {
     den_journal::read_journal(journal.path()).unwrap().entries
@@ -298,4 +300,116 @@ async fn a_host_listing_diff_appends_only_the_difference() {
         "got {:?}",
         entries[2]
     );
+}
+
+fn den_window(id: u64, class: &str) -> crate::registry::ScreenInfo {
+    crate::registry::ScreenInfo {
+        id: ScreenId(id),
+        title: "den".to_string(),
+        app_id: Some(class.to_string()),
+        compositor_workspace: None,
+        focused: false,
+        pid: Some(1000),
+    }
+}
+
+#[tokio::test]
+async fn adopt_orphaned_windows_returns_zero_on_headless() {
+    let daemon = headless_daemon(vec![tab_session("abcd1234-den:vibe")]).await;
+    let adopted = daemon.adopt_orphaned_windows().await;
+    assert_eq!(adopted, 0, "headless cannot adopt windows");
+    assert!(daemon.adopt_owner_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn adopt_orphaned_windows_returns_zero_without_den_windows() {
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![crate::registry::ScreenInfo {
+            id: ScreenId(1),
+            title: "terminal".to_string(),
+            app_id: Some("com.mitchellh.ghostty".to_string()),
+            compositor_workspace: None,
+            focused: false,
+            pid: Some(1000),
+        }]),
+        on_focus: Box::new(|_| {}),
+    });
+    let daemon = daemon_with_screen(vec![tab_session("abcd1234-den:vibe")], screen).await;
+    let adopted = daemon.adopt_orphaned_windows().await;
+    assert_eq!(adopted, 0, "no den.s* windows means nothing to adopt");
+    assert!(daemon.adopt_owner_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn adopt_orphaned_windows_returns_zero_without_matching_sessions() {
+    let class = crate::naming::screen_class("abcd1234-den");
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![den_window(1, &class)]),
+        on_focus: Box::new(|_| {}),
+    });
+    let daemon = daemon_with_screen(vec![tab_session("bbbb2222-other:vibe")], screen).await;
+    let adopted = daemon.adopt_orphaned_windows().await;
+    assert_eq!(adopted, 0, "no session matches the window's class");
+    assert!(daemon.adopt_owner_calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn adopt_orphaned_windows_calls_ensure_owner_for_matching_sessions() {
+    let class = crate::naming::screen_class("abcd1234-den:vibe");
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![den_window(1, &class)]),
+        on_focus: Box::new(|_| {}),
+    });
+    let daemon = daemon_with_screen(
+        vec![
+            tab_session("abcd1234-den:vibe"),
+            tab_session("abcd1234-den:shell"),
+            tab_session("bbbb2222-other:neovim"),
+        ],
+        screen,
+    )
+    .await;
+    let adopted = daemon.adopt_orphaned_windows().await;
+    // FakeSessions always reports the name as owned, so no spawn happens.
+    // But ensure_screen_owner must have been called for both matching sessions.
+    let calls = daemon.adopt_owner_calls.lock().unwrap();
+    assert_eq!(calls.len(), 2, "both tabs of the workspace share the class");
+    assert!(calls.iter().all(|c| c == &class));
+    assert_eq!(adopted, 0, "name already owned means no spawn");
+}
+
+#[tokio::test]
+async fn adopt_orphaned_windows_ignores_non_den_windows() {
+    let class = crate::naming::screen_class("abcd1234-den:vibe");
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![
+            den_window(1, &class),
+            crate::registry::ScreenInfo {
+                id: ScreenId(2),
+                title: "browser".to_string(),
+                app_id: Some("librewolf".to_string()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(2000),
+            },
+            crate::registry::ScreenInfo {
+                id: ScreenId(3),
+                title: "terminal".to_string(),
+                app_id: Some("com.mitchellh.ghostty".to_string()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(3000),
+            },
+        ]),
+        on_focus: Box::new(|_| {}),
+    });
+    let daemon = daemon_with_screen(vec![tab_session("abcd1234-den:vibe")], screen).await;
+    let _ = daemon.adopt_orphaned_windows().await;
+    let calls = daemon.adopt_owner_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1, "only the den.s* window is considered");
+    assert_eq!(calls[0], class);
 }

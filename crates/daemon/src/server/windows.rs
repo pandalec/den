@@ -330,6 +330,53 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    /// On daemon startup, ghostty windows from the previous daemon may still
+    /// exist in the compositor while their owner processes were killed or
+    /// orphaned. Without an owner holding the D-Bus name, new tabs cannot be
+    /// added to those windows and den would spawn a duplicate window instead.
+    ///
+    /// This scans the compositor for `den.s*` windows, matches them to live
+    /// zmx sessions by app_id, and ensures each matching class has a running
+    /// owner process. The periodic app_id correlation then binds the sessions
+    /// to the adopted windows.
+    pub async fn adopt_orphaned_windows(&self) -> usize {
+        if !self.can_draw() {
+            return 0;
+        }
+        let Ok(windows) = self.screen.snapshot().await else {
+            return 0;
+        };
+        let mut den_classes: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for w in &windows {
+            if let Some(app_id) = &w.app_id
+                && app_id.starts_with("den.s")
+            {
+                den_classes.insert(app_id.clone());
+            }
+        }
+        if den_classes.is_empty() {
+            return 0;
+        }
+        let sessions = self.table.with(|t| t.local.clone()).await;
+        let mut adopted = 0;
+        for session in &sessions {
+            let class = crate::naming::screen_class(&session.name);
+            if den_classes.contains(&class) {
+                #[cfg(test)]
+                self.adopt_owner_calls.lock().unwrap().push(class.clone());
+                if let Ok(spawned) = self.ensure_screen_owner(&class).await
+                    && spawned
+                {
+                    tracing::info!(
+                        "adopted orphaned window for {session:?}: respawned owner for {class}"
+                    );
+                    adopted += 1;
+                }
+            }
+        }
+        adopted
+    }
+
     pub(super) fn is_attached(&self, session: &ZmxSession) -> bool {
         session.clients > 0
     }
