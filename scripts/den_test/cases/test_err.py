@@ -18,8 +18,12 @@ def test_err_01_local_error_codes(run):
     run.expect_code("not-found (focus)", 1, run.local.den("focus", "nosuchsession"))
     run.expect_code("not-found (capture)", 1, run.local.den("capture", "nosuchsession"))
     run.expect_code("invalid-argument (open a file)", 1, run.local.den("open", "/etc/hostname"))
-    first = run.open_workspace(run.workspace_dir("x") / "ws")
-    second = run.open_workspace(run.workspace_dir("y") / "ws")
+    first_dir = run.workspace_dir("x") / "ws"
+    first_dir.mkdir(parents=True, exist_ok=True)
+    first = run.open_workspace(first_dir)
+    second_dir = run.workspace_dir("y") / "ws"
+    second_dir.mkdir(parents=True, exist_ok=True)
+    second = run.open_workspace(second_dir)
     run.check(
         "the two workspaces named ws are open",
         bool(first)

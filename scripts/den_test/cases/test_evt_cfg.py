@@ -48,7 +48,7 @@ def test_evt_01_event_stream(run):
     mark = max(event["seq"] for event in events)
     other = run.open_workspace(run.workspace_dir("b"))
     run.check("a second workspace is open", bool(other), other or "no name")
-    replay = run.stream_until(f"den events --since {mark}", other, span=15)
+    replay = run.stream_until(f"den events -j --since {mark}", other, span=15)
     later, bad_later = parse_events(replay)
     run.check(
         "events --since replays only later events",

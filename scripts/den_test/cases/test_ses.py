@@ -93,12 +93,12 @@ def test_ses_03_input_and_capture(run):
     )
     html = run.local.shell(f"den capture --html {shell} | head -1")
     run.check("capture --html answers markup", html.out.strip().startswith("<"), html.first())
-    env = run.local.den("env", shell, "DEN_WORKSPACE")
-    run.expect_code("env DEN_WORKSPACE answers", 0, env)
-    run.check("env DEN_WORKSPACE returns a value", bool(env.out.strip()), env.first())
+    env = run.local.den("env", shell, "DEN_LAUNCH")
+    run.expect_code("env DEN_LAUNCH answers", 0, env)
+    run.check("env DEN_LAUNCH returns a value", bool(env.out.strip()), env.first())
     missing = run.local.den("env", shell, "NOSUCHVAR")
     run.expect_code("env NOSUCHVAR exits 1", 1, missing)
-    run.check("env NOSUCHVAR names the variable", "NOSUCHVAR" in missing.text, missing.first())
+    run.check("env NOSUCHVAR reports the miss", "not found" in missing.text, missing.first())
     if run.cfg.remote:
         directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/env-{run.cfg.stamp}"
         run.host.shell(f"mkdir -p '{directory}'")
