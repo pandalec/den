@@ -1,5 +1,6 @@
 use crate::server::*;
 use crate::testutil::*;
+use super::remote_driven::WRAPPER_SCAN;
 
 #[tokio::test]
 async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
@@ -197,6 +198,7 @@ async fn a_route_that_never_answers_does_not_hold_the_status_relay() {
 
 #[tokio::test]
 async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:vibe";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -349,6 +351,7 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
 
 #[tokio::test]
 async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:vibe";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -379,6 +382,7 @@ async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
 
 #[tokio::test]
 async fn a_screen_that_attaches_to_a_silent_session_gets_nothing() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:vibe";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],

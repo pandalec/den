@@ -240,57 +240,22 @@ pub fn parse_watch_line(line: &str) -> Option<Image> {
 }
 
 pub fn encode_base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let mut b = [0u8; 3];
-        b[..chunk.len()].copy_from_slice(chunk);
-        let n = u32::from(b[0]) << 16 | u32::from(b[1]) << 8 | u32::from(b[2]);
-        let chars = chunk.len() + 1;
-        for (i, shift) in [18, 12, 6, 0].into_iter().enumerate() {
-            if i < chars {
-                out.push(ALPHABET[(n >> shift & 0x3f) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(data)
 }
 
 /// `None` for anything that is not [`encode_base64`]'s output; a payload over
 /// [`MAX_IMAGE_BYTES`] is refused before allocating.
 pub fn decode_base64(encoded: &str) -> Option<Vec<u8>> {
-    let encoded = encoded.trim_end_matches('=');
-    let padding = encoded.len() % 4;
-    if padding == 1 {
+    use base64::Engine;
+    let estimated = encoded.len() / 4 * 3;
+    if estimated > MAX_IMAGE_BYTES {
         return None;
     }
-    let len = encoded.len() / 4 * 3 + padding.saturating_sub(1);
-    if len > MAX_IMAGE_BYTES {
-        return None;
-    }
-    let mut out = Vec::with_capacity(len);
-    let mut acc: u32 = 0;
-    let mut bits = 0;
-    for byte in encoded.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(value);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .ok()
+        .filter(|v| v.len() <= MAX_IMAGE_BYTES)
 }
 
 #[cfg(test)]

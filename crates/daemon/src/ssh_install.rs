@@ -264,6 +264,11 @@ impl HostFacts {
                 continue;
             };
             let value = value.trim();
+            let value = value
+                .chars()
+                .filter(|c| !c.is_control() || *c == '\t')
+                .collect::<String>();
+            let value = value.trim();
             let flag = match value {
                 "1" | "yes" | "true" => Some(true),
                 "0" | "no" | "false" => Some(false),
@@ -1120,7 +1125,7 @@ impl SshTransport {
         }
         let mut script = String::new();
         for path in paths {
-            script.push_str(&format!("if [ -e {path} ]; then echo 1; else echo 0; fi\n"));
+            script.push_str(&format!("if [ -e {} ]; then echo 1; else echo 0; fi\n", sh_quote(path)));
         }
         match self
             .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
@@ -2066,5 +2071,92 @@ terminfo 0
         assert_eq!(quiet.unit_active, Some(false));
         assert_eq!(quiet.terminfo, None, "not asked, not answered");
         assert!(!quiet.den_present);
+    }
+
+    #[test]
+    fn host_facts_strip_control_characters_from_their_values() {
+        let facts = HostFacts::parse(
+            "arch x86_64\x1b]52;c;evil\x07\nden_version den 0.8.1\x1b[0m\nzmx_present 1\x07\n",
+            false,
+        );
+        assert_eq!(facts.arch.as_deref(), Some("x86_64]52;c;evil"));
+        assert_eq!(facts.den_version.as_deref(), Some("den 0.8.1[0m"));
+        assert!(facts.zmx_present);
+        for value in [facts.arch.as_deref(), facts.den_version.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            assert!(
+                !value.chars().any(char::is_control),
+                "no control character survives in {value:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn path_exists_quotes_special_characters_in_its_probe_script() {
+        struct Capture {
+            script: Arc<Mutex<Vec<u8>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::ssh::CommandRunner for Capture {
+            async fn run(
+                &self,
+                _argv: &[String],
+                stdin: Option<Vec<u8>>,
+            ) -> Result<std::process::Output, String> {
+                if let Some(stdin) = stdin {
+                    *self.script.lock().unwrap() = stdin;
+                }
+                use std::os::unix::process::ExitStatusExt;
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: b"0\n0\n0\n".to_vec(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        let script = Arc::new(Mutex::new(Vec::new()));
+        let remotes = SshTransport::with_runner_and_cache(
+            Arc::new(Capture {
+                script: script.clone(),
+            }),
+            crate::testutil::unique_dir("path-exists-quote"),
+        );
+        let found = remotes
+            .path_exists(
+                "panda@server",
+                &["~/my dir/den", "~/.local/bin/de;n", "~/.local/bin/it's"],
+            )
+            .await;
+        assert_eq!(found, vec![false, false, false]);
+        let script = String::from_utf8(script.lock().unwrap().clone()).unwrap();
+        assert!(
+            script.contains("if [ -e ~/'my dir/den' ]; then echo 1; else echo 0; fi\n"),
+            "{script}"
+        );
+        assert!(
+            script.contains("if [ -e ~/'.local/bin/de;n' ]; then echo 1; else echo 0; fi\n"),
+            "{script}"
+        );
+        assert!(
+            script.contains("if [ -e ~/'.local/bin/it'\"'\"'s' ]; then echo 1; else echo 0; fi\n"),
+            "{script}"
+        );
+        let dir = crate::testutil::unique_dir("path-exists-sh-n");
+        let file = dir.join("probe.sh");
+        std::fs::write(&file, &script).unwrap();
+        let out = std::process::Command::new("sh")
+            .arg("-n")
+            .arg(&file)
+            .output()
+            .expect("sh must exist to syntax-check the probe");
+        assert!(
+            out.status.success(),
+            "sh -n rejected the probe: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }

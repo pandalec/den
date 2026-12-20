@@ -591,7 +591,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.journal_expects(session).await {
             return None;
         }
-        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().attach_miss;
+        let deadline = std::time::Instant::now() + self.timeouts.read_or_recover().attach_miss;
         let mut wait = Duration::from_millis(25);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
@@ -1196,8 +1196,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                             &crate::naming::screen_class(&format!("{host}/{session}")),
                             &screen,
                         )
+                        && let Err(e) = self.sessions.launch("", None, &[], &argv).await
                     {
-                        let _ = self.sessions.launch("", None, &[], &argv).await;
+                        tracing::warn!("present existing tab {host}/{session}: launch failed: {e}");
                     }
                     return Ok(Reply::ok(
                         serde_json::json!({ "tab": session, "existing": true }),
@@ -1923,10 +1924,15 @@ async fn hangup(pid: u32) -> bool {
 
 async fn wait_pids_reaped(pids: &[u32]) {
     for _ in 0..GONE_POLLS {
-        let alive = pids.iter().any(|pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/stat"))
-                .is_ok_and(|stat| !stat.contains(") Z "))
-        });
+        let batch = pids.to_vec();
+        let alive = tokio::task::spawn_blocking(move || {
+            batch.iter().any(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| !stat.contains(") Z "))
+            })
+        })
+        .await
+        .unwrap_or(false);
         if !alive {
             return;
         }
@@ -1936,7 +1942,11 @@ async fn wait_pids_reaped(pids: &[u32]) {
 }
 
 async fn close_wrapper(pid: &u32, host: &str, session: &str) {
-    let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+    let cmdline = format!("/proc/{pid}/cmdline");
+    let Ok(raw) = tokio::task::spawn_blocking(move || std::fs::read(cmdline))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    else {
         return;
     };
     let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
@@ -1945,7 +1955,10 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
     }
     // Read the parent before the wrapper is gone: the first tab's wrapper is a
     // child of the login shell, which would stay behind as an empty prompt.
-    let shell = terminal_shell_of(*pid);
+    let wrapper = *pid;
+    let shell = tokio::task::spawn_blocking(move || terminal_shell_of(wrapper))
+        .await
+        .unwrap_or_default();
     let _ = hangup(*pid).await;
     if let Some(shell) = shell {
         let _ = hangup(shell).await;

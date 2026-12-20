@@ -1,5 +1,6 @@
 use crate::server::*;
 use crate::testutil::*;
+use super::remote_driven::WRAPPER_SCAN;
 
 #[tokio::test]
 async fn list_merges_remote_sessions_with_host_tag() {
@@ -253,6 +254,7 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
 
 #[tokio::test]
 async fn list_names_the_screen_that_views_a_session() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = format!("{project}:lazygit");
     let mut member = session(&tool, 1);

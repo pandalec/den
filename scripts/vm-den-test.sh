@@ -219,10 +219,13 @@ pair_one() {
         say "den-$name: no host key from $peer"
         return 1
     fi
-    guest_ssh "$port" "
+    if ! guest_ssh "$port" "
         ssh-keygen -R $peer -f ~/.ssh/known_hosts >/dev/null 2>&1 || true
-        den host add $USER_NAME@$peer --fingerprint '$fingerprint' >/dev/null
-        rm -f ~/.ssh/known_hosts.old" >/dev/null 2>&1
+        den host add $USER_NAME@$peer --fingerprint '$fingerprint' &&
+        rm -f ~/.ssh/known_hosts.old"; then
+        say "den-$name: den host add $USER_NAME@$peer failed"
+        return 1
+    fi
     say "den-$name: $peer registered"
 }
 

@@ -186,7 +186,13 @@ def main() -> int:
         except common.CaseFailed:
             pass
         except Exception:
-            run.fail("the case itself raised: " + traceback.format_exc(limit=2).replace("\n", " "))
+            try:
+                run.fail(
+                    "the case itself raised: "
+                    + traceback.format_exc(limit=2).replace("\n", " ")
+                )
+            except common.CaseFailed:
+                pass
         finally:
             run.finish()
         executed += 1

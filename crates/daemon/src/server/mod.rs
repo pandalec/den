@@ -9,7 +9,7 @@ use crate::screen::Screen;
 use crate::sessions::{Sessions, ZmxSession, ensure_socket_parents, zmx_attach_argv};
 use crate::ssh::{RemoteError, SshTransport, ssh_attach_argv};
 use crate::status::{StatusTracker, ZmxIpcTailSpawner};
-use crate::sync::LockExt;
+use crate::sync::{LockExt, RwLockExt};
 use den_protocol::{
     ApiError, DaemonStatusInfo, ErrorCode, Event, PROTOCOL_VERSION, Reply, Request, SessionInfo,
     SessionKind,
@@ -175,7 +175,7 @@ impl ConfigHolder {
     }
 
     fn get(&self) -> Arc<Config> {
-        Arc::clone(&self.config.read().expect("config lock"))
+        Arc::clone(&self.config.read_or_recover())
     }
 
     fn path(&self) -> &Path {
@@ -189,7 +189,7 @@ impl ConfigHolder {
 
     #[cfg(test)]
     fn replace(&self, config: Config) {
-        *self.config.write().expect("config lock") = Arc::new(config);
+        *self.config.write_or_recover() = Arc::new(config);
     }
 
     fn reload(&self) -> Result<Vec<String>, ApiError> {
@@ -200,7 +200,7 @@ impl ConfigHolder {
             )
         })?;
         let mut notes = Vec::new();
-        let mut current = self.config.write().expect("config lock");
+        let mut current = self.config.write_or_recover();
         if fresh.wm.backend != current.wm.backend {
             notes.push(format!(
                 "wm.backend changed to {:?}: takes effect after a daemon restart",
@@ -441,7 +441,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     #[cfg(test)]
     pub fn with_test_timeouts(self) -> Self {
-        *self.timeouts.write().unwrap() = Timeouts::test();
+        *self.timeouts.write_or_recover() = Timeouts::test();
         self
     }
 
@@ -502,7 +502,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub async fn settle_local(&self, wanted: &[(String, bool)]) -> bool {
-        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().settle;
+        let deadline = std::time::Instant::now() + self.timeouts.read_or_recover().settle;
         let mut wait = Duration::from_millis(25);
         loop {
             if self.listing_matches(wanted).await {
@@ -534,7 +534,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     // The window's command creates the session only after the launch returns,
     // so an open that answers immediately races any kill issued right after it.
     pub async fn settle_open_local(&self, name: &str) {
-        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().open_settle;
+        let deadline = std::time::Instant::now() + self.timeouts.read_or_recover().open_settle;
         let mut wait = Duration::from_millis(25);
         loop {
             // Refresh first: the table can still hold the session a reopen
@@ -565,7 +565,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub async fn settle_open_host(&self, host: &str, name: &str) {
-        let deadline = std::time::Instant::now() + self.timeouts.read().unwrap().open_settle;
+        let deadline = std::time::Instant::now() + self.timeouts.read_or_recover().open_settle;
         let mut wait = Duration::from_millis(50);
         loop {
             // Ask the host, never the table: after a reopen the table still

@@ -120,8 +120,8 @@ impl Journal {
         let fail_writes = journal.fail_writes.clone();
         let writer_dead = journal.writer_dead.clone();
         tokio::spawn(async move {
+            let _stopped_guard = crate::actor::StoppedOnDrop(writer_dead);
             writer_loop(file, boot, seq, rx, fail_writes, durable_tx, state).await;
-            writer_dead.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         Ok(journal)
     }
@@ -349,26 +349,48 @@ fn prepare(path: &Path, existing: Option<&JournalRead>) -> std::io::Result<()> {
         }
         Some(read) if !read.header => {
             let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+            tighten_permissions(&file)?;
             write_header(&mut file)
         }
         Some(read) => {
             if read.ends_with_newline {
+                tighten_existing(path)?;
                 return Ok(());
             }
             if read.torn_tail {
                 // A crash can leave a half-written last line; appending after it would glue
                 // the next entry onto the torn bytes, so the tail is cut back to the last newline.
                 let file = std::fs::OpenOptions::new().write(true).open(path)?;
+                tighten_permissions(&file)?;
                 file.set_len(read.tail_offset)?;
                 file.sync_all()
             } else {
                 use std::io::Write;
                 let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+                tighten_permissions(&file)?;
                 file.write_all(b"\n")?;
                 file.sync_all()
             }
         }
     }
+}
+
+fn tighten_permissions(file: &std::fs::File) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = file.metadata()?;
+    if meta.permissions().mode() & 0o777 != 0o600 {
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+fn tighten_existing(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::metadata(path)?;
+    if meta.permissions().mode() & 0o777 != 0o600 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
 }
 
 fn write_header(file: &mut std::fs::File) -> std::io::Result<()> {
@@ -873,5 +895,52 @@ mod tests {
         let read = den_journal::read_journal(journal.path()).unwrap();
         assert_eq!(read.entries.len(), 2);
         assert!(!read.torn_tail);
+    }
+
+    #[tokio::test]
+    async fn a_panicking_writer_task_still_sets_the_writer_dead_flag() {
+        let writer_dead = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = writer_dead.clone();
+        let task = tokio::spawn(async move {
+            let _stopped_guard = crate::actor::StoppedOnDrop(flag);
+            panic!("the writer task panics");
+        });
+        let err = task.await.unwrap_err();
+        assert!(err.is_panic(), "the guarded task panicked");
+        assert!(
+            writer_dead.load(std::sync::atomic::Ordering::Relaxed),
+            "the StoppedOnDrop guard sets the flag even when the guarded task panics"
+        );
+    }
+
+    #[test]
+    fn an_existing_journal_file_is_tightened_to_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testutil::unique_dir("journal-permissions");
+        let mode_of = |path: &Path| {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        };
+        let path = dir.join("journal.log");
+        std::fs::write(&path, "{\"type\":\"journal_header\",\"version\":1}\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&path), 0o644);
+        let read = den_journal::read_journal(&path).unwrap();
+        prepare(&path, Some(&read)).unwrap();
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "a loose journal file is tightened to 0o600"
+        );
+        let empty = dir.join("empty.log");
+        std::fs::write(&empty, "").unwrap();
+        std::fs::set_permissions(&empty, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode_of(&empty), 0o644);
+        let read = den_journal::read_journal(&empty).unwrap();
+        prepare(&empty, Some(&read)).unwrap();
+        assert_eq!(
+            mode_of(&empty),
+            0o600,
+            "a loose header-less journal file is tightened to 0o600 too"
+        );
     }
 }

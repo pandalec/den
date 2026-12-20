@@ -458,13 +458,6 @@ impl Reply {
             }
         }
     }
-
-    pub fn ok_value(&self) -> Option<&serde_json::Value> {
-        match self {
-            Reply::Ok(value) => Some(value),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -241,10 +241,18 @@ pub async fn ensure(
     let point = mountpoint(host, root);
     let path = local_path(&point, root, resolved, Some(&home))
         .ok_or_else(|| format!("{resolved} is not below the mounted {source} of {host}"))?;
-    if is_mounted(&point) {
+    let probe = point.clone();
+    if tokio::task::spawn_blocking(move || is_mounted(&probe))
+        .await
+        .unwrap_or(false)
+    {
         return Ok(path);
     }
-    std::fs::create_dir_all(&point).map_err(|e| format!("{}: {e}", point.display()))?;
+    let dir = point.clone();
+    tokio::task::spawn_blocking(move || std::fs::create_dir_all(&dir))
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+        .map_err(|e| format!("{}: {e}", point.display()))?;
     let argv = sshfs_argv(host, &point, &source);
     let mounted = crate::process::output(
         crate::process::command(&argv).map_err(|e| e.to_string())?,
@@ -255,7 +263,8 @@ pub async fn ensure(
     match mounted {
         Ok(output) if output.status.success() => {}
         Ok(output) => {
-            let _ = std::fs::remove_dir(&point);
+            let dir = point.clone();
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir(&dir)).await;
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
             let hint = if stderr.contains("Host key verification failed")
                 || stderr.contains("Permission denied")
@@ -272,7 +281,8 @@ pub async fn ensure(
             ));
         }
         Err(e) => {
-            let _ = std::fs::remove_dir(&point);
+            let dir = point.clone();
+            let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir(&dir)).await;
             let message = match &e {
                 crate::process::ProcessError::Spawn { .. } => {
                     format!("sshfs is not installed here: {e}")
@@ -286,13 +296,18 @@ pub async fn ensure(
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut wait = Duration::from_millis(50);
     while std::time::Instant::now() < deadline {
-        if is_mounted(&point) {
+        let probe = point.clone();
+        if tokio::task::spawn_blocking(move || is_mounted(&probe))
+            .await
+            .unwrap_or(false)
+        {
             return Ok(path);
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(Duration::from_millis(400));
     }
-    let _ = std::fs::remove_dir(&point);
+    let dir = point.clone();
+    let _ = tokio::task::spawn_blocking(move || std::fs::remove_dir(&dir)).await;
     Err(format!(
         "{host} did not answer: {} did not appear",
         point.display()

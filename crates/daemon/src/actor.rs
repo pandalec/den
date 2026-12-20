@@ -78,7 +78,7 @@ pub struct RegistryActor {
     stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-struct StoppedOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+pub(crate) struct StoppedOnDrop(pub(crate) std::sync::Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for StoppedOnDrop {
     fn drop(&mut self) {

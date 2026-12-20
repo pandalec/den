@@ -13,11 +13,6 @@ pub fn socket_path() -> io::Result<PathBuf> {
     }
 }
 
-pub fn client_socket_path(key: &str) -> io::Result<PathBuf> {
-    let socket = socket_path()?;
-    Ok(parent(&socket)?.join(format!("client-{key}.sock")))
-}
-
 pub fn current_uid() -> io::Result<u32> {
     Ok(std::fs::metadata("/proc/self")?.uid())
 }

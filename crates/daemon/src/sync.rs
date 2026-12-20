@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Poison is ignored on purpose: a panicked task must not take down every
 /// later request; the guarded data (caches, maps, counters) stays usable.
@@ -10,6 +10,21 @@ pub trait LockExt<T> {
 impl<T> LockExt<T> for Mutex<T> {
     fn lock_or_recover(&self) -> MutexGuard<'_, T> {
         self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub trait RwLockExt<T> {
+    fn read_or_recover(&self) -> RwLockReadGuard<'_, T>;
+    fn write_or_recover(&self) -> RwLockWriteGuard<'_, T>;
+}
+
+impl<T> RwLockExt<T> for RwLock<T> {
+    fn read_or_recover(&self) -> RwLockReadGuard<'_, T> {
+        self.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write_or_recover(&self) -> RwLockWriteGuard<'_, T> {
+        self.write().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -49,5 +64,20 @@ mod tests {
         assert!(lock.lock().is_err(), "the lock must be poisoned");
         *lock.lock_or_recover() += 1;
         assert_eq!(*lock.lock_or_recover(), 2);
+    }
+
+    #[test]
+    fn a_poisoned_rwlock_is_still_usable() {
+        let lock = Arc::new(RwLock::new(1));
+        let poisoner = lock.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.write().unwrap();
+            panic!("poison the lock");
+        })
+        .join();
+        assert!(lock.read().is_err(), "the lock must be poisoned");
+        assert!(lock.write().is_err(), "the lock must be poisoned");
+        *lock.write_or_recover() += 1;
+        assert_eq!(*lock.read_or_recover(), 2);
     }
 }

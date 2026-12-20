@@ -161,12 +161,6 @@ fn for_backend_with(
 }
 
 impl NiriScreen {
-    pub fn from_env() -> Result<Self, ScreenError> {
-        let path = std::env::var_os("NIRI_SOCKET")
-            .ok_or_else(|| ScreenError::Unavailable("NIRI_SOCKET is not set".into()))?;
-        Ok(Self::new(path))
-    }
-
     pub fn new(socket_path: impl Into<PathBuf>) -> Self {
         Self {
             socket_path: socket_path.into(),

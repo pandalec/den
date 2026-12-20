@@ -152,7 +152,7 @@ pub fn print_reply(reply: &Reply, json: bool) {
                 eprintln!("  matches: {}", error.matches.join(", "));
             }
         }
-        _ => unreachable!("typed variants never deserialize on CLI side"),
+        _ => eprintln!("den: unexpected reply from daemon (version mismatch?)"),
     }
 }
 

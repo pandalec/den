@@ -23,9 +23,16 @@ pub fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
             let kind = fields.next()?.trim();
             let name = fields.next()?.trim();
             let existed = fields.next()?.trim();
+            let clean = |s: &str| {
+                s.chars()
+                    .filter(|c| !c.is_control() || *c == '\t')
+                    .collect::<String>()
+            };
+            let kind = clean(kind);
+            let name = clean(name);
             (!kind.is_empty() && !name.is_empty()).then(|| ManifestEntry {
-                kind: kind.to_string(),
-                name: name.to_string(),
+                kind,
+                name,
                 existed: existed == "1",
             })
         })
@@ -305,5 +312,28 @@ mod tests {
 
         let kept = undo_script(&parse_manifest("linger\tuser\t1\n"));
         assert!(!kept.contains("disable-linger"), "{kept}");
+    }
+
+    #[test]
+    fn manifest_fields_are_stripped_of_control_characters() {
+        let entries = parse_manifest(
+            "file\t~/.local/bin/de\x1bn\x07\t0\nli\x1bnger\tus\x07er\t0\nfile\t\x1b\x07\t0\n",
+        );
+        assert_eq!(
+            entries,
+            vec![
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.local/bin/den".into(),
+                    existed: false,
+                },
+                ManifestEntry {
+                    kind: "linger".into(),
+                    name: "user".into(),
+                    existed: false,
+                },
+            ],
+            "control characters are stripped and a name left empty drops the line: {entries:?}"
+        );
     }
 }

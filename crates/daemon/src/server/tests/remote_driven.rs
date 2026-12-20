@@ -4,7 +4,7 @@ use crate::testutil::*;
 
 /// These tests scan the real /proc and two spawn live wrapper processes;
 /// serialized so a foreign wrapper is never adopted mid-test.
-static WRAPPER_SCAN: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+pub(crate) static WRAPPER_SCAN: std::sync::LazyLock<tokio::sync::Mutex<()>> =
     std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[tokio::test]
@@ -392,6 +392,7 @@ async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
 #[tokio::test]
 async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings_it_forward() {
     use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     client_open(&daemon, "abcd1234-den");
     daemon
@@ -682,6 +683,7 @@ async fn opening_a_workspace_here_claims_it_back_from_the_client_screen() {
 
 #[tokio::test]
 async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = format!("{project}:lazygit");
     let mut master = session(&project, 1);
@@ -741,6 +743,7 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
 async fn tabs_are_restored_here_right_after_a_claim() {
     // The client's attaches end asynchronously: the host must see its tab sessions
     // free before it restores, or it skips every tab as "attached" and opens one.
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -794,6 +797,7 @@ async fn a_workspace_the_host_draws_again_lifts_the_claim() {
 
 #[tokio::test]
 async fn focusing_a_session_a_client_views_claims_the_workspace_back() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -825,6 +829,7 @@ async fn focusing_a_session_a_client_views_claims_the_workspace_back() {
 
 #[tokio::test]
 async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let project = "abcd1234-den";
     let tool = "abcd1234-den:lazygit";
     let mut master = session(project, 1);
@@ -852,6 +857,7 @@ async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
 
 #[tokio::test]
 async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -882,6 +888,7 @@ async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
 
 #[tokio::test]
 async fn a_viewer_whose_attach_is_gone_is_forgotten() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -906,6 +913,7 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
 
 #[tokio::test]
 async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -1254,6 +1262,7 @@ async fn a_route_that_stays_silent_is_only_down() {
 
 #[tokio::test]
 async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
         vec![session("abcd1234-den", 1), session(tool, 1)],
@@ -1318,6 +1327,7 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
 
 #[tokio::test]
 async fn a_reused_pid_is_not_signalled() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let tool = "abcd1234-den:lazygit";
     let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
     let mut attach = fake_zmx_attach(tool);
@@ -1358,6 +1368,7 @@ async fn a_failed_open_keeps_the_claim_mark() {
 #[tokio::test]
 async fn claim_back_signals_only_a_real_zmx_attach() {
     // Pids are reused: a recorded pid that is some other process is left alone.
+    let _scan = WRAPPER_SCAN.lock().await;
     let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tool = format!("{project}:lazygit");
     let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
@@ -1396,6 +1407,7 @@ fn client_names_are_plain_host_names() {
 #[tokio::test]
 async fn a_host_cannot_open_more_than_its_budget_of_tabs_per_minute() {
     use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     client_open(&daemon, "abcd1234-den");
     let mut refused = false;
@@ -1422,6 +1434,7 @@ async fn a_host_cannot_open_more_than_its_budget_of_tabs_per_minute() {
 #[tokio::test]
 async fn a_registered_tab_keeps_its_workspace_addressable_after_a_dend_restart() {
     use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let reply = ask(
         &daemon,

@@ -426,7 +426,7 @@ class Run:
         self.results.append(Result(self.case, status, note, self.steps))
         if status == FAIL:
             self.status = FAIL
-        elif status == SKIP and self.status is None:
+        elif status == SKIP and self.status != FAIL:
             self.status = SKIP
         elif status == OK and self.status is None:
             self.status = "PASS"
