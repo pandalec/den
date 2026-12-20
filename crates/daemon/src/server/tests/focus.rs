@@ -2,7 +2,7 @@ use crate::server::*;
 use crate::testutil::*;
 
 #[tokio::test]
-async fn focus_remote_session_reattaches_here_over_ssh() {
+async fn focus_remote_session_whose_host_does_not_speak_our_protocol_is_unreachable() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     daemon
         .set_host_table("testhost", vec![session("abcd1234-den", 0)])
@@ -14,19 +14,35 @@ async fn focus_remote_session_reattaches_here_over_ssh() {
         },
     )
     .await;
-    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let Reply::Err(error) = reply else {
+        panic!("expected an error, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::UnreachableHost, "{error:?}");
+    assert_eq!(error.exit_code(), 2);
     let launches = daemon.sessions.launches.lock().unwrap();
-    assert_eq!(launches.len(), 1);
-    let argv = &launches[0];
-    assert_eq!(argv[0], "ghostty");
-    let ssh_idx = argv.iter().position(|a| a == "ssh").unwrap();
-    assert_eq!(argv[ssh_idx + 1], "-t", "the tab needs a tty, got {argv:?}");
-    assert!(argv.contains(&"testhost".to_string()));
-    let command = argv.last().unwrap();
-    assert!(
-        command.contains("attach-session abcd1234-den"),
-        "the tab attaches through the host's den, got {command}"
-    );
+    assert!(launches.is_empty(), "no local launch for a gone route");
+}
+
+#[tokio::test]
+async fn focus_remote_session_whose_host_is_ssh_unreachable_is_unreachable() {
+    let daemon = remote_daemon(vec![("ping --json", unreachable_output())]).await;
+    daemon
+        .set_host_table("testhost", vec![session("abcd1234-den", 0)])
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "testhost/abcd1234-den".to_string(),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("expected an error, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::UnreachableHost, "{error:?}");
+    assert_eq!(error.exit_code(), 2);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(launches.is_empty(), "no local launch for a gone route");
 }
 
 #[tokio::test]

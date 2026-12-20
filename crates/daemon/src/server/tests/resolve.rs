@@ -17,7 +17,7 @@ async fn resolution_local_wins_then_remote_suffix() {
     };
     assert_eq!(value["session"], "aaaa1111-lazygit");
 
-    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     daemon
         .set_host_table("testhost", vec![session("bbbb2222-lazygit", 0)])
         .await;

@@ -1458,3 +1458,70 @@ async fn a_registered_tab_keeps_its_workspace_addressable_after_a_dend_restart()
         .await;
     assert!(r.is_ok(), "{r:?}");
 }
+
+#[tokio::test]
+async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
+    use den_protocol::ClientRequest as C;
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let project = naming::workspace_name_in(
+        std::path::Path::new("/home/panda/Git/den"),
+        Some(std::path::Path::new("/home/panda")),
+        Some("hostbox"),
+    );
+    let listing: &'static str = Box::leak(
+        format!(
+            "name={project}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\tkind=project\n"
+        )
+        .into_boxed_str(),
+    );
+    let daemon = remote_daemon(vec![
+        (
+            command,
+            ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+        ),
+        ("zmx", ok_output(listing)),
+    ])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_config::HostMode::Ssh),
+            reopen: false,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert!(
+        daemon.session_routes.is_opened("testhost", &project),
+        "opening over ssh mode must mark the workspace as opened on this screen"
+    );
+    let before = daemon.sessions.launches.lock().unwrap().len();
+    let tabbed = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: project.clone(),
+                session: format!("{project}:probe"),
+            },
+        )
+        .await;
+    assert!(
+        tabbed.is_ok(),
+        "a routed tab for the opened workspace was refused: {tabbed:?}"
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert!(
+        launches.len() > before,
+        "the routed tab did not launch a wrapper on this screen"
+    );
+    let probe = format!("{project}:probe");
+    assert!(
+        launches[before].iter().any(|a| a.contains(&probe)),
+        "the wrapper attaches to the new tab: {:?}",
+        launches[before]
+    );
+}

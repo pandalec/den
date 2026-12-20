@@ -147,13 +147,18 @@ def test_win_05_focus_with_no_active_output(run):
         return
     run.local.run(["niri", "msg", "output", output, "off"])
     time.sleep(1.5)
-    focused = run.local.den("focus", session)
+    focused = run.local.run(["timeout", "25", "den", "focus", session])
     run.local.run(["niri", "msg", "output", output, "on"])
     time.sleep(1.5)
     run.check(
-        "focus without an active output does not hang",
-        focused.code != 124,
+        "focus without an active output fails with exit 1, not a hang",
+        focused.code == 1,
         f"exit {focused.code} after 25 s",
+    )
+    run.check(
+        "the refusal is the focus-unverified message",
+        "no focus event followed" in focused.text,
+        focused.first(),
     )
     run.check(
         "focus with the output back on succeeds",

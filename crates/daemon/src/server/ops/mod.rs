@@ -112,30 +112,38 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    pub(super) async fn route_for(&self, target: &Target, ownership: Ownership) -> Route {
+    pub(super) async fn route_for(
+        &self,
+        target: &Target,
+        ownership: Ownership,
+    ) -> Result<Route, ApiError> {
         let root = || target.session.split(':').next().unwrap_or(&target.session);
-        if let Some(host) = &target.host
-            && self.is_remote_driven(host).await
-        {
+        if let Some(host) = &target.host {
+            if !self.is_remote_driven(host).await {
+                return Err(ApiError::new(
+                    ErrorCode::UnreachableHost,
+                    format!("host {host} is unreachable"),
+                ));
+            }
             if !self.host_has_session(host, &target.session).await {
-                return Route::RemotePanel {
+                return Ok(Route::RemotePanel {
                     host: host.clone(),
                     session: target.session.clone(),
-                };
+                });
             }
             if ownership == Ownership::Own {
-                return Route::RemotePanel {
+                return Ok(Route::RemotePanel {
                     host: host.clone(),
                     session: root().to_string(),
-                };
+                });
             }
         }
         if ownership == Ownership::Own && target.host.is_none() && self.has_viewers(root()).await {
-            return Route::ClaimBack {
+            return Ok(Route::ClaimBack {
                 root: root().to_string(),
-            };
+            });
         }
-        Route::Local
+        Ok(Route::Local)
     }
 
     pub(super) async fn claims_back(&self, workspace: &str, ownership: Ownership) -> bool {

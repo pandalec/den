@@ -8,8 +8,8 @@ Companion to: DEN-STP-001 (Software Test Plan)
 
 Structure follows the MIL-STD-498 data item "Software Test Description": Scope,
 Referenced documents, Test preparations, Test descriptions, Notes. Version 2.0
-merges the 117 single-assertion cases of 1.0 into 54 cases that follow a user
-workflow end to end; `scripts/den_test/run.py` runs 53 of them and reports each one
+merges the 117 single-assertion cases of 1.0 into 68 cases that follow a user
+workflow end to end; `scripts/den_test/run.py` runs 67 of them and reports each one
 under its case ID, and RMT-11 is recorded by hand (5.4).
 
 ## 1. Scope
@@ -33,13 +33,13 @@ means.
 | WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
 | STA   | tab status and its relay                                                | 2     |
 | EVT   | event stream                                                            | 1     |
-| CFG   | `den.toml`: validation, reload, colours                                 | 2     |
-| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset | 15    |
+| CFG   | `den.toml`: validation, reload, colours, option behaviors               | 3     |
+| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset, window reuse | 17    |
 | CLP   | clipboard text and images                                               | 4     |
-| REC   | restart and upgrade recovery                                            | 6     |
-| ERR   | error codes, exit codes, host keys, version skew                        | 4     |
+| REC   | restart and upgrade recovery, session moves                             | 7     |
+| ERR   | error codes, exit codes, host keys, version skew, error paths           | 6     |
 | EDT   | editor integration                                                      | 1     |
-| PNL   | client socket operations                                                | 1     |
+| PNL   | client socket operations                                                | 2     |
 | ROB   | load, churn, limits                                                     | 2     |
 | PKG   | release artefacts and packaging                                         | 3     |
 | DOC   | doctor: the journal read-out                                            | 1     |
@@ -452,6 +452,24 @@ NOSUCHVAR`.
   none without it.
 - Pass: no restart needed except for the backend.
 
+#### CFG-03 config option behaviors - `auto` (parts need `--restart`, `--remote`)
+
+- Objective: the config options change behavior as documented - the tab title
+  modes, the `wm.backend` escape hatch, and the clipboard bridge being off by
+  default.
+- Procedure:
+  1. set `[tab_title] mode = "tab"`, reload, open a workspace with an autostart
+     tab, focus the tab and read the title; repeat with `mode = "keep"`
+  2. set `[wm] backend = "none"`, restart dend, read `den daemon status` and
+     `den ping`; restore the config and restart again
+  3. with the clipboard bridge at its default (off), copy an image on the host
+     of a remote workspace and check this machine's clipboard
+- Expected: mode `tab` puts the tab name in the title and mode `keep` does not;
+  `daemon status` reports `"backend": "none"` and ping reports `compositor no`;
+  with the bridge off the image does not cross.
+- Pass: each option's documented behavior holds.
+- Automated: `CFG-03` in `scripts/den_test/cases/test_evt_cfg.py`.
+
 ### 4.9 RMT
 
 #### RMT-01 host registration - `auto+remote`
@@ -673,6 +691,37 @@ NOSUCHVAR`.
   (`every_label_den_writes_survives_zmx_validation`), plus the fake-zmx
   charset validation in `crates/daemon/src/testutil.rs`.
 
+#### RMT-16 attach finds the tools outside the ssh PATH - `auto+headless`
+
+- Objective: `den host attach` works on a server whose ssh PATH does not contain
+  `~/.local/bin`, which is where `den host add` puts den, dend and zmx.
+- Preparation: `den-c` as RMT-12 leaves it, reached as `--headless panda@den-c`;
+  its ssh PATH does not include `~/.local/bin`.
+- Procedure: confirm the server's ssh PATH lacks `~/.local/bin`; register and
+  provision the host if needed (`den host add <user>@den-c --fingerprint <fp>`);
+  run `den host attach <user>@den-c <session>` in a pty.
+- Expected: the session is created on the server, the attach does not fail to
+  exec zmx (no `could not attach`, no `No such file or directory`), and the
+  landed session runs den all the way to the picker.
+- Pass: the attach works despite the sparse ssh PATH.
+- Automated: `RMT-16` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--headless USER@HOST`.
+
+#### RMT-17 ssh reuses the current window - `auto+remote`
+
+- Objective: `den ssh`, picked from inside a workspace screen, reuses that window
+  instead of opening a new one.
+- Procedure: open a local workspace and read its `GHOSTTY_SURFACE_ID`; open a
+  remote workspace on the host and find its display name in `den list`; run
+  `den ssh <host>` in a pty with `GHOSTTY_SURFACE_ID` set to the local screen and
+  `FZF_DEFAULT_OPTS=--filter=<display>` so the picker chooses without a person.
+- Expected: the picker attaches the remote workspace through this terminal (the
+  host lists it as `viewed_from` this machine) and `den ssh` spawns no new window
+  (the screen count is unchanged).
+- Pass: the remote workspace is drawn on the current screen, no new window.
+- Automated: `RMT-17` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--remote USER@HOST`.
+
 ### 4.10 CLP
 
 #### CLP-01 text stays with the terminal - `auto`
@@ -755,6 +804,20 @@ NOSUCHVAR`.
 - Expected: sockets without a listener are gone, the registered host's socket is
   bound.
 - Pass: no orphan socket file.
+
+#### REC-05 a session moves between the screens - `auto+remote`
+
+- Objective: a workspace session moves between the two graphical screens and is
+  drawn on exactly one of them at a time.
+- Procedure: open a remote workspace on this machine; then for three rounds:
+  `den open` the same directory on the host so the session moves there, confirm
+  the host draws it and this screen let go; open it again here, confirm this
+  screen draws it and the host hands it over (`viewed_from` names this machine).
+- Expected: each round the session is drawn on exactly one screen - the newest
+  opener owns it and the other lets go.
+- Pass: one screen draws the session after every move, in both directions.
+- Automated: `REC-05` in `scripts/den_test/cases/test_move.py`, run with
+  `--remote USER@HOST`.
 
 #### REC-06 the screen re-binds after a restart - `auto --restart`
 
@@ -843,6 +906,34 @@ NOSUCHVAR`.
   fall back to plain).
 - Pass: no hang, no panic, state still correct.
 
+#### ERR-05 unasserted error codes - `auto` (one part needs `--restart`)
+
+- Objective: the error codes no other case asserts behave as documented.
+- Procedure: `den mount bogus-target`; `den restore` with no workspace;
+  `den tab nonexistent-program <dir>`; `den open --mode ssh <unregistered-host>:<path>`;
+  then register a dead host (`den-z`, an ssh alias at a closed port), restart
+  dend and `den ssh <dead-host>`.
+- Expected: `invalid-argument` exit 1 for the bad mount target, the bare restore
+  and the nonexistent program; `not-provisioned` exit 1 for the unregistered
+  host; `unreachable-host` exit 2 for the dead registered host.
+- Pass: exact exit codes.
+- Automated: `ERR-05` in `scripts/den_test/cases/test_err.py`.
+
+#### ERR-06 host and config error paths - `auto`
+
+- Objective: a broken `hosts.toml` and a bad config reload fail loudly and leave
+  the daemon working.
+- Procedure: write a broken `hosts.toml`, then `den host remove --keep <host>`;
+  `den host remove --keep` an unregistered host; `den config reload` with a valid
+  `den.toml`, then an invalid one, then valid again; `den ping` after the bad
+  reload.
+- Expected: the broken hosts file is an io error, exit 1, naming `hosts.toml`;
+  removing an unregistered host warns but exits 0; the valid reload is accepted,
+  the invalid one exits 1 and keeps the old config, the daemon still answers, and
+  the valid reload is accepted again.
+- Pass: each path behaves as stated and the daemon survives.
+- Automated: `ERR-06` in `scripts/den_test/cases/test_err.py`.
+
 ### 4.13 EDT
 
 #### EDT-01 editor integration - `auto`
@@ -868,6 +959,20 @@ NOSUCHVAR`.
 - Expected: members open as tabs, `ensure-tab` never duplicates and focuses, `close`
   closes the tabs and leaves the sessions running.
 - Pass: counts as stated, sessions survive.
+
+#### PNL-02 focus-tab and notify - `auto+remote`
+
+- Objective: the client socket operations `focus-tab` and `notify` behave as
+  documented, including their error codes.
+- Procedure: with a remote workspace drawn here and a tab on the host, send
+  `focus-tab` for the tab and for an unknown session; send `notify` with a body
+  and with an empty body (panel or `socat`).
+- Expected: `focus-tab` answers ok and focuses; `focus-tab` for an unknown
+  session is `not-found`; `notify` answers ok; `notify` with an empty body is
+  `invalid-argument`.
+- Pass: each reply carries the documented code.
+- Automated: `PNL-02` in `scripts/den_test/cases/test_err_rob.py`, run with
+  `--remote USER@HOST` (needs `socat`).
 
 ### 4.15 ROB
 
@@ -950,12 +1055,13 @@ NOSUCHVAR`.
 
 ### 5.1 Automation status
 
-53 of the 54 cases run from `scripts/den_test/run.py`, which writes the draft
+67 of the 68 cases run from `scripts/den_test/run.py`, which writes the draft
 report with PASS/FAIL/SKIP per case and the reason for a skip. RMT-11 is the
 exception: it needs a dend that runs outside a compositor session, which the
-runner does not arrange, so it is recorded by hand (5.4). On the VM pair that was measured
-as 29 passed and 24 skipped with `--local`, 46 and 7 with `--remote`, 53 and none in
-the restart pass, so the passes together cover every case.
+runner does not arrange, so it is recorded by hand (5.4). The pass table below is a
+historical measurement of the previous 53-case set on the VM pair (before RMT-11,
+REC-05, RMT-16, RMT-17, ERR-05, ERR-06, PNL-02 and CFG-03 were added); re-measure it
+on the next full pass.
 
 | pass            | command                                  | passed | skipped |
 | --------------- | ---------------------------------------- | ------ | ------- |
@@ -963,9 +1069,9 @@ the restart pass, so the passes together cover every case.
 | remote          | `run.py --remote USER@HOST`              | 46     | 7       |
 | restart         | `run.py --remote USER@HOST --restart`    | 53     | 0       |
 
-A `mode` skip means the pass cannot run the case by nature: 17 need the other
-machine and 7 more need the restart pass, so the three passes together cover all 53
-automated cases. The table was measured before RMT-11 was added.
+A `mode` skip means the pass cannot run the case by nature: the remote cases need
+the other machine, the recovery cases need the restart pass and the headless cases
+need the bare server, so the passes together cover all 67 automated cases.
 A `gap` skip means the case could have run and a precondition was missing (`socat`,
 `nvim`, a second workspace name).
 

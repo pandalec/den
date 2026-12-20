@@ -22,7 +22,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         session: root.clone(),
     };
     if ownership == Ownership::Own {
-        match daemon.route_for(&root_target, ownership).await {
+        match daemon.route_for(&root_target, ownership).await? {
             Route::RemotePanel { host, session } => {
                 return daemon.open_remote_from_panel(&host, &session).await;
             }

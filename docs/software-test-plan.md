@@ -306,19 +306,25 @@ registry or the packaging.
    restart, upgrade and failure-injection cases of L5 and L6 run in that pass.
 5. L6 on the machine that received the package, in the same restart pass.
 
-A normal release is three commands, each under twenty minutes:
+A normal release is four commands, each under twenty minutes:
 
 ```bash
 scripts/den_test/run.py --local
 scripts/den_test/run.py --remote <user>@<client-host>
 scripts/den_test/run.py --remote <user>@<client-host> --restart
+scripts/den_test/run.py --remote <user>@<client-host> --headless <user>@<server-host>
 ```
+
+The `--headless` pass runs the bare-server cases (RMT-12, RMT-13, RMT-14, RMT-16,
+REC-07) against a third machine with no compositor.
 
 ### 5.3 The runner and its output
 
-The 53 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
-and the runner decides from its flags which of them it can do here. Measured on the
-VM pair:
+The 67 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
+and the runner decides from its flags which of them it can do here. The pass table
+below is a historical measurement of the previous 53-case set on the VM pair
+(before RMT-11, REC-05, RMT-16, RMT-17, ERR-05, ERR-06, PNL-02 and CFG-03 were
+added); re-measure it on the next full pass:
 
 | pass    | command                                 | cases | passed | failed | skipped |
 | ------- | --------------------------------------- | ----- | ------ | ------ | ------- |
@@ -326,9 +332,10 @@ VM pair:
 | remote  | `run.py --remote panda@den-b`           | 53    | 46     | 0      | 7       |
 | restart | `run.py --remote panda@den-b --restart` | 53    | 53     | 0      | 0       |
 
-The 29 of the local pass are what one machine can verify alone: 17 cases need the
-other machine and 7 more need the pass that stops the daemon, so without the flags
-they record a `mode` skip that names what was missing. A `gap` skip is the other
+A `mode` skip means the pass cannot run the case by nature: the remote cases need
+the other machine, the recovery cases need the pass that stops the daemon and the
+headless cases need the bare server, so without the flags they record a `mode` skip
+that names what was missing. A `gap` skip is the other
 kind: the case could have run and one of its preconditions was not there (`socat`,
 `nvim`, a second workspace name).
 
@@ -383,7 +390,7 @@ cannot be verified there, see KI-01 in DEN-STD-001 5.2.
 
 ### 5.5 What is left for a person
 
-All 53 automated cases are in the runner, so there is no list to work through by
+All 67 automated cases are in the runner, so there is no list to work through by
 hand. RMT-11 (a session host without a compositor) is the one case recorded by hand,
 because the runner keeps both machines inside their compositor session (DEN-STD-001
 5.4).
@@ -457,8 +464,8 @@ a copy.
 | L6 packaging           | with the release artefacts                                                 | release owner                    |
 
 Estimated effort with the automation in place: L1 about 5 minutes, `--local` about
-10 minutes for 29 cases plus reading the report, `--remote` about 15 minutes for 17
-more, the restart pass about 20 minutes for the last 7. A normal release is therefore
+10 minutes plus reading the report, `--remote` about 15 minutes, the restart pass
+about 20 minutes and the headless pass a few minutes more. A normal release is therefore
 under an hour with both machines present, and the two-machine passes are the only
 part that needs both of them. These are order-of-magnitude, not commitments.
 
@@ -485,7 +492,8 @@ Run the release test for den <version> and produce the report.
    For every FAIL: quote the step, run the failing command yourself, and tell me
    whether it is a code defect, an environment problem, or a wrong expectation in
    the docs. Do not change code yet.
-3. scripts/den_test/run.py --remote <client-user@client-host> and then with --restart.
+3. scripts/den_test/run.py --remote <client-user@client-host>, then with --restart,
+   and then with --headless <server-user@server-host>.
 4. For every SKIP with a `gap` note, tell me the precondition it wanted and what you
    would need to supply it.
 5. Write docs/software-test-report.md from the draft: summary table, every
@@ -496,7 +504,7 @@ Ask me before anything that would kill a session you did not create, restart the
 daemon, or write outside /tmp.
 ```
 
-What an agent can do on its own: L1, all three passes, reading `den list -j`,
+What an agent can do on its own: L1, all four passes, reading `den list -j`,
 `niri msg --json`, `ss`, `wl-paste`, comparing versions and checksums, writing the
 report. What it cannot: answer a prompt that needs a person at a keyboard, or judge
 whether the screen showed what a step line claims.

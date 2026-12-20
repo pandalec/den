@@ -63,10 +63,29 @@ def test_rec_03_restore_and_no_auto_restore(run):
         run.skip_mode("needs --restart")
         return
     project = run.open_workspace(run.workspace_dir("a"))
-    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
+    run.check(
+        "the workspace is open, listed and shown",
+        bool(project) and run.wait_listed(project) and run.wait_shown(project),
+        project,
+    )
     if not project:
         return
-    run.check("restore after the restart answers", run.local.den("restore", project).code == 0)
+    before = run.local.screen_count()
+    run.close_screens()
+    closed = run.local.screen_count()
+    run.check(
+        "the workspace screen is closed",
+        closed < before,
+        f"{before} -> {closed}",
+    )
+    run.check("dend stopped and came back", run.dend_restart())
+    restored = run.local.den("restore", project)
+    run.check("restore after the restart answers", restored.code == 0, restored.first())
+    run.check(
+        "restore brings a screen back",
+        bool(run.local.wait(lambda: run.local.screen_count() > closed, timeout=15)),
+        f"{closed} -> {run.local.screen_count()}",
+    )
     run.check(
         "no local session claims a remote viewer",
         not any(row.get("viewed_from") for row in run.local.den_list()),
@@ -84,6 +103,15 @@ def test_rec_04_stale_client_sockets(run):
     stale = [socket for socket in sockets if str(socket) not in listening]
     run.check(
         "every client socket has a listener",
+        not stale,
+        ", ".join(str(socket) for socket in stale) or f"{len(sockets)} sockets",
+    )
+    run.check("dend stopped and came back", run.dend_restart())
+    sockets = sorted(runtime.glob("den-client-*.sock"))
+    listening = run.local.run(["ss", "-x"]).out
+    stale = [socket for socket in sockets if str(socket) not in listening]
+    run.check(
+        "every client socket still has a listener after the restart",
         not stale,
         ", ".join(str(socket) for socket in stale) or f"{len(sockets)} sockets",
     )
@@ -181,13 +209,27 @@ def test_pkg_02_upgrade_keeps_sessions(run):
     if not run.cfg.restart:
         run.skip_mode("needs --restart")
         return
+    project = run.open_workspace(run.workspace_dir("a"))
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
+    if not project:
+        return
+    before = sorted(run.session_names(project))
+    run.check("there is something to restart", bool(before), " ".join(before))
+    run.check("dend stopped and came back", run.dend_restart())
     status = run.local.den_json("daemon", "status") or {}
     uptime = status.get("uptime_secs")
     run.check(
-        "the daemon restarted recently, as an upgrade should",
+        "the daemon is new, as an upgrade would leave it",
         isinstance(uptime, int) and uptime < 900,
         f"uptime {uptime}s",
     )
+    after = sorted(run.session_names(project))
+    run.check(
+        "the session survived the restart",
+        before == after,
+        f"{before} -> {after}",
+    )
+    run.kill_workspace(project)
 
 
 def test_pkg_03_release_artefacts_and_packaging(run):

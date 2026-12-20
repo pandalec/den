@@ -14,7 +14,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             None => return Err(e),
         },
     };
-    match daemon.route_for(&target, ownership).await {
+    match daemon.route_for(&target, ownership).await? {
         Route::RemotePanel { host, session } => {
             return daemon.open_remote_from_panel(&host, &session).await;
         }

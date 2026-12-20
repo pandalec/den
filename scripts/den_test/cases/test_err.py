@@ -4,6 +4,8 @@ import hashlib
 import os
 from pathlib import Path
 
+from common import config_file
+
 
 def hosts_file() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
@@ -118,3 +120,60 @@ def test_err_05_unasserted_error_codes(run):
         else:
             hosts_path.write_text(saved)
         run.dend_restart()
+
+
+def test_err_06_host_and_config_error_paths(run):
+    hosts_path = hosts_file()
+    saved = hosts_path.read_text() if hosts_path.exists() else None
+    try:
+        hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        hosts_path.write_text('hosts = ["broken"\n')
+        broken = run.local.den("host", "remove", "--keep", "nobody@127.0.0.1")
+        run.expect_code("host remove with a broken hosts.toml is an io error", 1, broken)
+        run.check(
+            "the io error names hosts.toml",
+            "hosts.toml" in broken.text,
+            broken.first(),
+        )
+    finally:
+        if saved is None:
+            hosts_path.unlink(missing_ok=True)
+        else:
+            hosts_path.write_text(saved)
+    gone = run.local.den("host", "remove", "--keep", "nobody@127.0.0.1")
+    run.check(
+        "host remove of an unregistered host warns but exits 0",
+        gone.code == 0 and "warning" in gone.text.lower() and "not in hosts.toml" in gone.text,
+        f"exit {gone.code}: {gone.first()}",
+    )
+    config = config_file("den.toml")
+    saved_config = config.read_text() if config.exists() else None
+    try:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('[tab_title]\nmode = "tab"\n')
+        run.check(
+            "reload accepts a valid config",
+            run.local.den("config", "reload").code == 0,
+        )
+        config.write_text('[tab_title]\nmode = "bogus"\n')
+        bad = run.local.den("config", "reload")
+        run.check(
+            "reload of an invalid file fails and keeps the old config",
+            bad.code == 1 and "keeping" in bad.text.lower(),
+            f"exit {bad.code}: {bad.first()}",
+        )
+        run.check(
+            "the daemon still answers after the bad reload",
+            run.local.den("ping").code == 0,
+        )
+        config.write_text('[tab_title]\nmode = "tab"\n')
+        run.check(
+            "reload accepts the valid config again",
+            run.local.den("config", "reload").code == 0,
+        )
+    finally:
+        if saved_config is None:
+            config.unlink(missing_ok=True)
+        else:
+            config.write_text(saved_config)
+        run.local.den("config", "reload")

@@ -81,6 +81,7 @@ async fn open_on_host<S: Sessions + 'static>(
             tracing::warn!("claim {name} on {host}: {}", e.message());
         }
         daemon.focus_or_reopen(&target).await?;
+        daemon.session_routes.mark_opened(&host, &name);
         return Ok(Reply::ok(OpenReply {
             session: target.address(),
             existing: true,
@@ -91,6 +92,7 @@ async fn open_on_host<S: Sessions + 'static>(
     daemon
         .launch_remote_screen(&host, &name, &display, Some(&remote_path), &argv)
         .await?;
+    daemon.session_routes.mark_opened(&host, &name);
     daemon.settle_open_host(&host, &name).await;
     Ok(Reply::ok(OpenReply {
         session: target.address(),
