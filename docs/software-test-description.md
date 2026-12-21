@@ -936,8 +936,11 @@ NOSUCHVAR`.
   then register a dead host (`den-z`, an ssh alias at a closed port), restart
   dend and `den ssh <dead-host>`.
 - Expected: `invalid-argument` exit 1 for the bad mount target, the bare restore
-  and the nonexistent program; `not-provisioned` exit 1 for the unregistered
-  host; `unreachable-host` exit 2 for the dead registered host.
+  and the nonexistent program; `not-provisioned` exit 1 for a reachable
+  unregistered host; `unreachable-host` exit 2 for the dead registered host.
+  The remote path is resolved over ssh before the registration check runs, so
+  an unreachable unregistered host reports the ssh error (exit 2) instead of
+  `not-provisioned`; the case records that variant as a gap, not a failure.
 - Pass: exact exit codes.
 - Automated: `ERR-05` in `scripts/den_test/cases/test_err.py`.
 
