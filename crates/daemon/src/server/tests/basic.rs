@@ -54,7 +54,7 @@ async fn config_reload_swaps_valid_config_and_keeps_it_on_errors() {
     assert!(error.message.contains("keeping the current config"));
     assert_eq!(daemon.config().launcher.command.argv(), ["helix"]);
 
-    std::fs::write(&path, "[wm]\nbackend = \"niri\"\n").unwrap();
+    std::fs::write(&path, "[screen]\nbackend = \"niri\"\n").unwrap();
     let Reply::Ok(value) = ask(&daemon, Request::ConfigReload).await else {
         panic!("expected ok");
     };

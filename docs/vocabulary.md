@@ -30,7 +30,7 @@ kept as deprecated aliases for one release):
 | `den claim [workspace]`, `den restore [workspace]` | `den claim [project]`, `den restore [project]` |
 | `[workspace]`, `[[workspace.autostart]]` in den.toml | `[project]`, `[[project.autostart]]` |
 | tab_title mode `tab` | tab_title mode `tool` |
-| `DEN_WORKSPACE` | `DEN_PROJECT` (both are set this release) |
+| `DEN_WORKSPACE` | `DEN_PROJECT` (no longer set since 0.10.6; the CLI still reads it as a fallback) |
 
 `DEN_LAUNCH` (new this release, no older spelling) is the per-launch marker in
 a session's environment that binds a launch to its screen. It replaces the
@@ -45,9 +45,11 @@ was `den path`, kept as an alias).
 Wire names (op tags, field names, kind values, error codes, event tags) are
 pinned for compat with peers older than this release and keep the older
 spellings on the wire; see [protocol.md](protocol.md). The command formerly known
-as `den remote-attach` is `den host attach`; the old spelling stays as a hidden
-deprecated alias, and the daemon still emits the old spelling in attach argv
-until every peer has upgraded (the emit flip is tracked in #35).
+as `den remote-attach` is `den host attach`; the old spelling was removed in
+0.10.6 and the daemon emits the new spelling in attach argv. Read-aliases for
+the remaining wire spellings are in place; the emit flip itself is tracked in
+#35. Since 0.10.6 the compositor backend section is `[screen]` (`[wm]` is
+still read as an alias) and `DEN_KIND` emits the frozen kind values.
 
 Rules that follow from the list:
 

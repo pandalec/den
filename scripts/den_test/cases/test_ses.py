@@ -21,7 +21,7 @@ def test_ses_01_listings(run):
     lines = [line for line in text.out.splitlines() if line.strip()]
     run.check(
         "den list prints the header row first",
-        bool(lines) and lines[0].startswith("KIND") and "WINDOW" in lines[0],
+        bool(lines) and lines[0].startswith("KIND") and "SCREEN" in lines[0],
         text.first(),
     )
     unknown = run.local.den("list", "--host", "nosuchhost")

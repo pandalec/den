@@ -213,7 +213,7 @@ yes`; socket mode 600; the second daemon refuses with the socket named; the
   2. `den list`, `den list --kind workspace|tab|ssh|other`, `den list -j`,
      `den list --host nosuchhost`
   3. compare the NAME column with `zmx list`
-- Expected: a header row (KIND STATE WINDOW TITLE NAME), then one row per
+- Expected: a header row (KIND STATE SCREEN TITLE NAME), then one row per
   session with kind, state (`attached`, `detached` or `on <client>`), a window
   flag (`yes`, `no` or `remote`), display name and address, sorted by kind then
   name; filters show only their kind, `workspace` including one whose live
@@ -457,7 +457,7 @@ NOSUCHVAR`.
 
 - Objective: bad config fails loudly, a good one loads.
 - Procedure: `den config check`; then files with an unknown key, an unknown
-  `[wm] backend`, an unknown title mode, an invalid `[remote.colors]` value.
+  `[screen] backend`, an unknown title mode, an invalid `[remote.colors]` value.
 - Expected: the default file passes; each bad file exits 1 naming the key, the
   running daemon keeps its config.
 - Pass: four rejections, each naming its key.
@@ -465,24 +465,24 @@ NOSUCHVAR`.
 #### CFG-02 config reload and colours - `auto+remote`
 
 - Objective: changes apply without a restart, and the one exception says so.
-- Procedure: change `[tab_title] mode`, reload, open a tab; set `[wm] backend`,
+- Procedure: change `[tab_title] mode`, reload, open a tab; set `[screen] backend`,
   reload; set `[remote.colors]` for `<client>`, open a remote workspace,
   `den host attach <client> <workspace>` and read the escape it writes; remove
   the entry, read again.
 - Expected: `reloaded <path>` and the new mode in effect; a note that
-  `wm.backend` needs a restart; `OSC 11` carries the tint with the entry and carries
+  `screen.backend` needs a restart; `OSC 11` carries the tint with the entry and carries
   none without it.
 - Pass: no restart needed except for the backend.
 
 #### CFG-03 config option behaviors - `auto` (parts need `--restart`, `--remote`)
 
 - Objective: the config options change behavior as documented - the tab title
-  modes, the `wm.backend` escape hatch, and the clipboard bridge being off by
+  modes, the `screen.backend` escape hatch, and the clipboard bridge being off by
   default.
 - Procedure:
   1. set `[tab_title] mode = "tab"`, reload, open a workspace with an autostart
      tab, focus the tab and read the title; repeat with `mode = "keep"`
-  2. set `[wm] backend = "none"`, restart dend, read `den daemon status` and
+  2. set `[screen] backend = "none"`, restart dend, read `den daemon status` and
      `den ping`; restore the config and restart again
   3. with the clipboard bridge at its default (off), copy an image on the host
      of a remote workspace and check this machine's clipboard
@@ -616,13 +616,13 @@ NOSUCHVAR`.
   on `den-b` itself fail with
   `the screen that shows this session did not answer; nothing was changed` and
   exit 2, with no screen and no error from a terminal that is not there. `den list`
-  on `den-b` shows `no` in the WINDOW column for every session; in `--json`,
+  on `den-b` shows `no` in the SCREEN column for every session; in `--json`,
   `window_alive` is absent rather than `false`. With `den-a`'s
   daemon stopped, the routed `den tab` ends in the same `unreachable-host`
   message and exit 2, and nothing is drawn on `den-b`.
 - Pass: `den-a` shows the host's workspace as its screen with the tabs; `den-b`
   drew no screen at any step; the two refusals carry `unreachable-host` and exit 2;
-  every row of `den-b`'s listing shows `no` in the WINDOW column.
+  every row of `den-b`'s listing shows `no` in the SCREEN column.
 - Recorded by hand (5.4): the runner does not arrange a dend outside the compositor
   session, so the commands, their exit codes and what both screens showed are
   recorded as in 5.3.
@@ -843,16 +843,16 @@ NOSUCHVAR`.
 
 #### REC-06 the screen re-binds after a restart - `auto --restart`
 
-- Objective: after a dend restart the WINDOW column of `den list` is bound again
+- Objective: after a dend restart the SCREEN column of `den list` is bound again
   - the `DEN_LAUNCH` marker re-correlated through the pid bridge - the screen
   title stays a plain human name, and focus still works.
 - Procedure:
-  1. open a workspace with a tab; confirm the WINDOW column is bound
+  1. open a workspace with a tab; confirm the SCREEN column is bound
      (`window_alive` in `den list -j`, not absent)
   2. restart dend (the harness restart helper, REC-01's pattern)
   3. wait one poll interval plus margin; read `den list -j`,
      `niri msg --json windows` and `den focus <workspace>`
-- Expected: the WINDOW column shows `yes` again; every title of the case's screens
+- Expected: the SCREEN column shows `yes` again; every title of the case's screens
   is a plain human name and never starts with `den:`; focus answers exit 0,
   opens no new screen and lands on the re-bound screen.
 - Pass: bound within one poll plus margin, plain titles, focus on the re-bound

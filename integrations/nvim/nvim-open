@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# nvim-open - open files in the Neovim of the current den project.
+# nvim-open - open files in the Neovim of the current den workspace.
 #
 # For tools started by den (yazi, lazygit, scooter, ...): they have no
-# handle on the editor, but den exports DEN_PROJECT into every tool, and the
-# project's Neovim listens on a socket derived from it (see below). This
+# handle on the editor, but den exports DEN_WORKSPACE into every tool, and the
+# workspace's Neovim listens on a socket derived from it (see below). This
 # script resolves that socket and asks den.nvim's `edit` to open the
 # files there.
 #
@@ -14,11 +14,11 @@
 #
 # Finding Neovim, first match wins:
 #   1. $NVIM, when it is a socket (den.nvim passes it with
-#      `den tool --env NVIM=...` for tools it starts itself)
+#      `den tab --env NVIM=...` for tools it starts itself)
 #   2. $XDG_RUNTIME_DIR/nvim/<hash>.sock, where <hash> is the part of
-#      $DEN_PROJECT before the first "-". This is the socket a project
-#      autostart entry creates:
-#        [[project.autostart]]
+#      $DEN_WORKSPACE (older sessions set $DEN_PROJECT) before the first "-".
+#      This is the socket a workspace autostart entry creates:
+#        [[workspace.autostart]]
 #        name = "neovim"
 #        cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
 #
@@ -54,8 +54,9 @@ fallback() {
 
 candidates=()
 [[ -n ${NVIM:-} ]] && candidates+=("$NVIM")
-if [[ -n ${DEN_PROJECT:-} ]]; then
-  hash=${DEN_PROJECT%%-*}
+workspace=${DEN_WORKSPACE:-${DEN_PROJECT:-}}
+if [[ -n $workspace ]]; then
+  hash=${workspace%%-*}
   if [[ $hash =~ ^[0-9a-f]{8}$ ]]; then
     candidates+=("${XDG_RUNTIME_DIR:-/run}/nvim/$hash.sock")
   fi

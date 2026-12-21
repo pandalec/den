@@ -245,7 +245,7 @@ the test cases in DEN-STD-001.
 | `den claim [WORKSPACE]`                          | F-21       | close this machine's screen when another screen claimed the workspace |
 | `den gate [-- CMD]`                              | F-22       | hold until the session has a client, then exec                   |
 | `den attach-session SESSION`                     | F-23       | create or attach by name (what a remote tab runs)                |
-| `den host attach HOST SESSION`                   | F-24       | keep one tab attached, reconnect after a drop (old spelling `den remote-attach`, deprecated) |
+| `den host attach HOST SESSION`                   | F-24       | keep one tab attached, reconnect after a drop |
 | `den config check [PATH]`, `den config reload`   | F-25       | validate and reload `den.toml`                                   |
 | `den daemon`, `den daemon status`                | F-26       | start the daemon or query its health                             |
 | `den completions bash\|fish`                     | F-27       | shell completions                                                |
@@ -350,7 +350,7 @@ target/test-reports/pytest/shots/<CASE>/<step>.png   the screen of each step
 It is deliberately conservative:
 
 - it creates its own workspace in a temp dir and only kills sessions it created;
-- it clears `DEN_SESSION`, `DEN_WORKSPACE`, `DEN_PROJECT`, `DEN_ROUTE` and friends
+- it clears `DEN_SESSION`, `DEN_WORKSPACE`, `DEN_ROUTE` and friends
   for its own calls, so it cannot be routed into a running session;
 - it backs up `den.toml` and `hosts.toml` and restores them on exit, including on
   Ctrl-C;

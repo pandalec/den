@@ -140,7 +140,7 @@ def test_rec_06_marker_re_correlation_after_restart(run):
         return False
 
     run.check(
-        "the WINDOW column is bound before the restart",
+        "the SCREEN column is bound before the restart",
         bool(run.local.wait(lambda: bound(project), timeout=15)),
         project,
     )
@@ -148,7 +148,7 @@ def test_rec_06_marker_re_correlation_after_restart(run):
     run.check("the open drew a screen", bool(drawn_ids), f"{len(drawn_ids)} new screens")
     run.check("dend stopped and came back", run.dend_restart())
     run.check(
-        "the WINDOW column is bound again within one poll plus margin",
+        "the SCREEN column is bound again within one poll plus margin",
         bool(run.local.wait(lambda: bound(project), timeout=10)),
         project,
     )

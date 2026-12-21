@@ -200,8 +200,8 @@ Exit codes: 0 ok, 1 error, 2 host unreachable (also what a usage error from
 the argument parser returns), 3 ambiguous address (den prints the matches).
 
 Inside a den-managed session `DEN_SESSION` and `DEN_KIND` are set, and
-`DEN_WORKSPACE` too unless the session is an ssh shell (the older
-`DEN_PROJECT` is still set this release). So a program there can call
+`DEN_WORKSPACE` too unless the session is an ssh shell (older sessions also
+set `DEN_PROJECT`, which the CLI reads as a fallback). So a program there can call
 `den tab lazygit` and get a tab in its own workspace's screen (the tab starts
 in the current directory).
 
@@ -336,7 +336,7 @@ weakened". No telemetry, no second credential store.
 
 - den implements one compositor (niri) and one terminal (Ghostty). Each
   sits behind a small trait (`screen.rs`, `terminal.rs`), so another
-  backend is a new implementation of that trait. `[wm] backend` and
+  backend is a new implementation of that trait. `[screen] backend` and
   `[terminal] backend` in den.toml select which ones the daemon uses;
   `niri` is the only compositor implementation today, `none` is the
   backend of a host without one, and `ghostty` is the only terminal

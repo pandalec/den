@@ -191,7 +191,7 @@ def test_edt_01_editor_integration(run):
     )
     run.check("the workspace's neovim listens on its socket", bool(run.local.wait(lambda: run.local.shell(f"test -S '{socket}'").code == 0, timeout=10)), socket)
     opened = run.local.shell(
-        f"DEN_PROJECT='{project}' '{nvim_open()}' '{target}'",
+        f"DEN_WORKSPACE='{project}' '{nvim_open()}' '{target}'",
         
     )
     shown = run.local.shell(f"nvim --server '{socket}' --remote-expr 'expand(\"%:p\")'").out.strip()
@@ -207,7 +207,7 @@ def test_edt_01_editor_integration(run):
     ):
         run.fail("the headless neovim did not go away")
     failed = run.local.shell(
-        f"DEN_PROJECT='{project}' '{nvim_open()}' '{target}'",
+        f"DEN_WORKSPACE='{project}' '{nvim_open()}' '{target}'",
         
     )
     run.check("with no neovim answering nvim-open fails loudly", failed.code != 0, f"exit {failed.code}")

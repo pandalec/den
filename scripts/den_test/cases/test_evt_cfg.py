@@ -94,7 +94,7 @@ def test_cfg_01_config_validation(run):
     run.check("the default config checks", run.local.den("config", "check").code == 0)
     cases = {
         "unknown key is rejected": '[launcher]\ncomand = "nvim"\n',
-        "unknown backend is rejected": '[wm]\nbackend = "sway"\n',
+        "unknown backend is rejected": '[screen]\nbackend = "sway"\n',
         "unknown terminal backend is rejected": '[terminal]\nbackend = "unknown"\n',
         "unknown title mode is rejected": '[tab_title]\nmode = "banner"\n',
         "invalid colour is rejected": '[remote.colors]\n"box" = "red"\n',
@@ -141,8 +141,8 @@ def test_cfg_03_config_option_behaviors(run):
         saved = path.read_text() if path.exists() else None
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('[wm]\nbackend = "none"\n')
-            run.check("the daemon restarts with wm.backend = none", run.dend_restart())
+            path.write_text('[screen]\nbackend = "none"\n')
+            run.check("the daemon restarts with screen.backend = none", run.dend_restart())
             status = run.local.den_json("daemon", "status") or {}
             run.check(
                 "daemon status reports backend none",

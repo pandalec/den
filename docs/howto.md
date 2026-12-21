@@ -167,7 +167,7 @@ typos. Run `den config check` after every edit.
 
 | key                                                 | default  | meaning                                                      |
 | --------------------------------------------------- | -------- | ------------------------------------------------------------ |
-| `[wm] backend`                                      | `"auto"` | `auto`, `niri` or `none`; `auto` takes the compositor it finds and falls back to `none` |
+| `[screen] backend`                                      | `"auto"` | `auto`, `niri` or `none`; `auto` takes the compositor it finds and falls back to `none` |
 | `[terminal] backend`                                | `"ghostty"` | terminal emulator backend; `ghostty` is the only implementation today |
 | `[launcher] command`                                | `"nvim"` | program for new workspace sessions: string or array            |
 | `[tab_title] mode`                                  | `"tab"`  | `keep`, `tab` or `icon` (the older `tool` is still read)     |
@@ -176,7 +176,7 @@ typos. Run `den config check` after every edit.
 | `[remote] clipboard`                                | `false`  | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
 | `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened (the older `[[project.autostart]]` is still read) |
 
-`den config reload` applies everything except `[wm] backend` and
+`den config reload` applies everything except `[screen] backend` and
 `[terminal] backend`, which the daemon reads once at startup: a reload
 reports them as notes, and changing either needs a daemon restart.
 
@@ -331,9 +331,9 @@ loginctl enable-linger "$USER"
 
 That is the reverse of a desktop, where dend must inherit `NIRI_SOCKET` and
 `WAYLAND_DISPLAY` from niri (see [First run](../README.md#first-run)). On
-the server there is nothing to inherit: `wm.backend = "auto"` finds no
+the server there is nothing to inherit: `screen.backend = "auto"` finds no
 `NIRI_SOCKET` and falls back to `none`, with one line in the log. You can
-also say `[wm] backend = "none"` yourself.
+also say `[screen] backend = "none"` yourself.
 
 A daemon on backend `none` never draws:
 
@@ -346,7 +346,7 @@ A daemon on backend `none` never draws:
   and exit 2, and so does a request routed to a screen that is asleep.
 - `den attach-session`, `remote-argv` and the listings keep working: those
   are how a screen draws the server's sessions.
-- `den list` on the server shows `no` in the WINDOW column for every session:
+- `den list` on the server shows `no` in the SCREEN column for every session:
   a window is never known there, which is not the same as closed (that would
   mean "re-attach it"; `den list -j` tells the two apart, `window_alive` is
   absent rather than `false`).
@@ -557,7 +557,7 @@ client that reads the socket sees the same shapes - see
 Other commands, mostly for clients and wrappers: `den attach <session>`
 (reattach in a new screen), `den env <session> <key>`, `den dirs`,
 `den ping`, `den claim <workspace>`, and `den attach-session`,
-`den host attach` (old spelling `den remote-attach`, deprecated) and `den gate`,
+`den host attach` and `den gate`,
 which remote tabs and autostart entries
 run (`den pick-workspace` is the same kind of command, hidden from the help).
 
@@ -567,8 +567,8 @@ the process list for a moment. Do not send secrets on a shared machine.
 ## Making tabs talk to your editor
 
 den starts your tabs and tells each one which workspace it belongs to
-(`DEN_WORKSPACE`, `DEN_SESSION`; the older `DEN_PROJECT` is still set this
-release). It does not connect one tab to another. "Open this file from yazi
+(`DEN_WORKSPACE`, `DEN_SESSION`; older sessions also set `DEN_PROJECT`,
+which the CLI still reads as a fallback). It does not connect one tab to another. "Open this file from yazi
 in my Neovim" is a small convention between the two programs. It keeps
 working when dend is down.
 
@@ -585,9 +585,9 @@ The pattern has three steps:
    ```
 
 2. **Tabs inherit the workspace variables.** Everything that you start with
-   `den tab` gets `DEN_WORKSPACE` (and `DEN_PROJECT` too this release, which
-   is what the scripts under [integrations/](../integrations/) read today).
-   So `DEN_PROJECT=0123abcd-den` maps to
+   `den tab` gets `DEN_WORKSPACE` (older sessions set `DEN_PROJECT` too; the
+   scripts under [integrations/](../integrations/) read both).
+   So `DEN_WORKSPACE=0123abcd-den` maps to
    `$XDG_RUNTIME_DIR/nvim/0123abcd.sock`.
 3. **A script turns "open this" into a call on that socket.**
    [integrations/nvim/nvim-open](../integrations/nvim/nvim-open) does exactly
@@ -649,8 +649,8 @@ just let the old ones end with their programs.
 | symptom                                | check                                                                                                                                                          |
 | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `dend not running`                     | start it: `den daemon` (from niri), then `den daemon status`                                                                                                   |
-| `wm.backend = "niri" but NIRI_SOCKET is not set` | dend was started outside the niri session with an explicit `niri` backend; start it from niri or import the environment (see [First run](../README.md#first-run)), or let `auto` fall back to `none` |
-| `den daemon status` says `"backend": "none"` on the wrong machine | dend found no `NIRI_SOCKET`, so it draws nothing there. Import the environment, restart dend from niri, and `den list` shows `yes` in the WINDOW column again instead of `no` |
+| `screen.backend = "niri" but NIRI_SOCKET is not set` | dend was started outside the niri session with an explicit `niri` backend; start it from niri or import the environment (see [First run](../README.md#first-run)), or let `auto` fall back to `none` |
+| `den daemon status` says `"backend": "none"` on the wrong machine | dend found no `NIRI_SOCKET`, so it draws nothing there. Import the environment, restart dend from niri, and `den list` shows `yes` in the SCREEN column again instead of `no` |
 | `den open` does nothing visible        | `RUST_LOG=debug den daemon` in a terminal, watch the log; check that `ghostty` and `zmx` are on `PATH`                                                         |
 | a tab of a workspace never appears     | the terminal did not report the tab's screen id. den hands `ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,...` to the terminal it spawns so zmx records it; a terminal process started before that, or one that strips the variable, leaves dend blind. `den tab <name>` opens the tab afterwards, and restarting the terminal once fixes it |
 | `focus-unverified`                     | the compositor accepted the focus action but never reported the focus change; check `den daemon status` and the dend log, and report it with your niri version |

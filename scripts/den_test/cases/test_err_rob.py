@@ -192,9 +192,9 @@ def test_cfg_02_config_reload_and_colours(run):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('[tab_title]\nmode = "tab"\n')
         run.check("reload accepts a valid config", run.local.den("config", "reload").code == 0)
-        path.write_text('[wm]\nbackend = "niri"\n')
+        path.write_text('[screen]\nbackend = "niri"\n')
         note = run.local.den("config", "reload")
-        run.check("reload notes that wm.backend needs a restart", "note" in note.text.lower(), note.first())
+        run.check("reload notes that screen.backend needs a restart", "note" in note.text.lower(), note.first())
         directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/tint-{run.cfg.stamp}"
         run.host.shell(f"mkdir -p '{directory}'")
         member = run.open_remote_workspace(directory)
