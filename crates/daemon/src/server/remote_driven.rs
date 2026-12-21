@@ -320,6 +320,18 @@ fn new_workspace_pid(name: &str) -> Option<u32> {
     Some(pid.parse().unwrap_or(u32::MAX))
 }
 
+/// A new-workspace session runs `den pick-workspace` here, which needs fzf.
+fn new_workspace_picker_error(target: &SessionTarget, fzf: bool) -> Option<ApiError> {
+    if fzf || !matches!(target, SessionTarget::NewWorkspace(_)) {
+        return None;
+    }
+    Some(ApiError::new(
+        ErrorCode::NotProvisioned,
+        "no fzf on this host: the new-workspace picker needs it; install fzf here, or open \
+         a workspace with `den open <host>:<path>`",
+    ))
+}
+
 fn shell_program() -> String {
     std::env::var("SHELL")
         .ok()
@@ -548,6 +560,11 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, ApiError> {
         check_session_name(session)?;
         let target = SessionTarget::parse(session);
+        // Before register_viewer: without fzf no picker can run here, and no
+        // screen may open for one.
+        if let Some(error) = new_workspace_picker_error(&target, crate::caps::fzf_on_path()) {
+            return Err(error);
+        }
         if let Some(route) = route {
             self.register_viewer(session, route, client, peer_pid)
                 .await?;
@@ -2021,6 +2038,22 @@ async fn close_wrapper(pid: &u32, host: &str, session: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_workspace_without_fzf_is_refused_and_nothing_else_is() {
+        let new = SessionTarget::NewWorkspace(4242);
+        let refused = new_workspace_picker_error(&new, false).expect("refused without fzf");
+        assert_eq!(refused.code, ErrorCode::NotProvisioned);
+        assert!(refused.message.contains("fzf"));
+        assert!(new_workspace_picker_error(&new, true).is_none());
+        assert!(new_workspace_picker_error(&SessionTarget::Ssh, false).is_none());
+        assert!(new_workspace_picker_error(&SessionTarget::Workspace, false).is_none());
+        let tab = SessionTarget::Tab {
+            workspace: "w".to_string(),
+            tab: "t".to_string(),
+        };
+        assert!(new_workspace_picker_error(&tab, false).is_none());
+    }
 
     #[test]
     fn session_names_are_one_plain_token() {

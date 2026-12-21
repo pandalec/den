@@ -3,8 +3,8 @@ use crate::ssh::{
     stdout_string,
 };
 use crate::ssh_manifest::{
-    HOST_MANIFEST, ManifestEntry, UndoInfo, manifest_block, manifest_line, parse_manifest,
-    undo_script,
+    HOST_MANIFEST, ManifestEntry, UndoInfo, dedupe_manifest, manifest_block, manifest_line,
+    parse_manifest, undo_script,
 };
 use std::path::{Path, PathBuf};
 
@@ -258,6 +258,7 @@ pub struct HostFacts {
     pub dend_version: Option<String>,
     pub zmx_present: bool,
     pub zmx_version: Option<String>,
+    pub fzf_present: bool,
     pub unit_present: bool,
     pub unit_active: Option<bool>,
     pub terminfo: Option<bool>,
@@ -292,6 +293,7 @@ impl HostFacts {
                 "dend_version" if !value.is_empty() => facts.dend_version = Some(value.to_string()),
                 "zmx_present" => facts.zmx_present = flag == Some(true),
                 "zmx_version" if !value.is_empty() => facts.zmx_version = Some(value.to_string()),
+                "fzf_present" => facts.fzf_present = flag == Some(true),
                 "unit_present" => facts.unit_present = flag == Some(true),
                 "unit_active" if !value.is_empty() => {
                     facts.unit_active = Some(value == "active");
@@ -323,6 +325,7 @@ echo "zmx_version $({zmx} version 2>&1 | head -1)"
 if [ -x {den} ]; then echo "den_present 1"; else echo "den_present 0"; fi
 if [ -x {dend} ]; then echo "dend_present 1"; else echo "dend_present 0"; fi
 if [ -x {zmx} ] || command -v zmx >/dev/null 2>&1; then echo "zmx_present 1"; else echo "zmx_present 0"; fi
+if command -v fzf >/dev/null 2>&1 || [ -x "$HOME/.local/bin/fzf" ]; then echo "fzf_present 1"; else echo "fzf_present 0"; fi
 if [ -e "$HOME/.config/systemd/user/den.service" ]; then echo "unit_present 1"; else echo "unit_present 0"; fi
 echo "unit_active $(systemctl --user is-active den.service 2>/dev/null | head -1)"
 echo "graphical $(systemctl --user is-active graphical-session.target 2>/dev/null | head -1)"
@@ -417,13 +420,14 @@ impl SshTransport {
             .unwrap_or(false);
         let (zmx, zmx_warnings) = self.provision_zmx(host, zmx_path).await;
         warnings.extend(zmx_warnings);
-        if zmx.pushed {
+        if zmx.pushed || zmx_existed {
             manifest.push(manifest_line("file", "~/.local/bin/zmx", zmx_existed));
         }
 
-        let (terminfo_pushed, terminfo_files) = self.push_terminfo(host, &mut warnings).await;
+        let (terminfo_pushed, terminfo_files, terminfo_existed) =
+            self.push_terminfo(host, &mut warnings).await;
         for entry in terminfo_files {
-            manifest.push(manifest_line("file", &entry, false));
+            manifest.push(manifest_line("file", &entry, terminfo_existed));
         }
 
         let den = self.provision_den(host, &mut warnings, &mut manifest).await;
@@ -435,6 +439,21 @@ impl SshTransport {
                 parse_manifest(&manifest.concat())
             }
         };
+
+        match self
+            .facts(host, crate::terminal::current().terminfo())
+            .await
+        {
+            Ok(facts) if facts.den_present && !facts.fzf_present => warnings.push(format!(
+                "no fzf on {host}: the new-workspace picker of `den ssh {host}` needs it; \
+                 install fzf there"
+            )),
+            Ok(_) => {}
+            Err(e) => warnings.push(format!(
+                "{host}: could not check the installed tools: {}",
+                e.message()
+            )),
+        }
 
         Ok(ProvisionInfo {
             linger,
@@ -786,7 +805,7 @@ impl SshTransport {
                 None,
             )
             .await?;
-        let entries = parse_manifest(&stdout_string(&output));
+        let entries = dedupe_manifest(parse_manifest(&stdout_string(&output)));
         let script = undo_script(&entries);
         self.must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
             .await
@@ -798,7 +817,19 @@ impl SshTransport {
             })?;
 
         let files: Vec<&ManifestEntry> = entries.iter().filter(|e| e.kind == "file").collect();
-        let refs: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
+        let managed = [
+            "~/.local/bin/den",
+            "~/.local/bin/dend",
+            "~/.local/bin/zmx",
+            "~/.config/systemd/user/den.service",
+        ];
+        let unrecorded: Vec<&str> = managed
+            .iter()
+            .copied()
+            .filter(|path| !files.iter().any(|e| e.name == *path))
+            .collect();
+        let mut refs: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
+        refs.extend(unrecorded.iter().copied());
         let still_there = self.path_exists(host, &refs).await;
         let mut info = UndoInfo::default();
         for (entry, there) in files.iter().zip(still_there.iter()) {
@@ -809,6 +840,20 @@ impl SshTransport {
                     .push(format!("could not remove {}", entry.name)),
                 (false, false) => info.removed.push(entry.name.clone()),
             }
+        }
+        for (path, there) in unrecorded.iter().zip(still_there[files.len()..].iter()) {
+            if !*there {
+                continue;
+            }
+            let hint = if path.ends_with("den.service") {
+                " Stop it with `systemctl --user disable --now den.service`."
+            } else {
+                ""
+            };
+            info.warnings.push(format!(
+                "{path} is still on {host} but den has no record of installing it, so it \
+                 stays.{hint} Remove it by hand if den put it there."
+            ));
         }
         if entries.is_empty() {
             info.warnings.push(format!(
@@ -1152,16 +1197,32 @@ impl SshTransport {
     }
 
     async fn append_manifest(&self, host: &str, lines: &[String]) -> Result<String, String> {
-        let command =
-            format!("mkdir -p ~/.local/state/den && cat >> {HOST_MANIFEST} && cat {HOST_MANIFEST}");
-        let output = self
+        let current = self
             .must_succeed(
-                &self.remote(host, &command),
-                Some(lines.concat().into_bytes()),
+                &self.remote(host, &format!("cat {HOST_MANIFEST} 2>/dev/null || true")),
+                None,
             )
             .await
             .map_err(|e| e.message().to_string())?;
-        Ok(stdout_string(&output))
+        let mut merged = parse_manifest(&stdout_string(&current));
+        merged.extend(parse_manifest(&lines.concat()));
+        let text: String = dedupe_manifest(merged)
+            .iter()
+            .map(|e| manifest_line(&e.kind, &e.name, e.existed))
+            .collect();
+        self.must_succeed(
+            &self.remote(
+                host,
+                &format!(
+                    "mkdir -p ~/.local/state/den && cat > {HOST_MANIFEST}.new \
+                     && mv {HOST_MANIFEST}.new {HOST_MANIFEST}"
+                ),
+            ),
+            Some(text.clone().into_bytes()),
+        )
+        .await
+        .map_err(|e| e.message().to_string())?;
+        Ok(text)
     }
 
     async fn has_graphical_session(&self, host: &str) -> bool {
@@ -1190,9 +1251,13 @@ impl SshTransport {
         (output.status.success() && !path.is_empty()).then(|| PathBuf::from(path))
     }
 
-    async fn push_terminfo(&self, host: &str, warnings: &mut Vec<String>) -> (bool, Vec<String>) {
+    async fn push_terminfo(
+        &self,
+        host: &str,
+        warnings: &mut Vec<String>,
+    ) -> (bool, Vec<String>, bool) {
         let Some(name) = crate::terminal::current().terminfo() else {
-            return (false, Vec::new());
+            return (false, Vec::new(), false);
         };
         let terminfo = match self
             .runner
@@ -1205,9 +1270,16 @@ impl SshTransport {
             Ok(output) if output.status.success() => output.stdout,
             _ => {
                 warnings.push(format!("{name} terminfo not found locally; skipped"));
-                return (false, Vec::new());
+                return (false, Vec::new(), false);
             }
         };
+        let existed = self
+            .must_succeed(
+                &self.remote(host, &format!("infocmp {} >/dev/null 2>&1", sh_quote(name))),
+                None,
+            )
+            .await
+            .is_ok();
         let _ = self
             .must_succeed(
                 &self.remote(
@@ -1222,9 +1294,9 @@ impl SshTransport {
             .await
         {
             warnings.push(format!("terminfo push failed: {}", e.message()));
-            return (false, Vec::new());
+            return (false, Vec::new(), false);
         }
-        (true, self.written_terminfo(host).await)
+        (true, self.written_terminfo(host).await, existed)
     }
 
     /// `tic` reports nothing, so the marker file says which files are new.
@@ -1599,6 +1671,150 @@ mod tests {
             "{:?}",
             info.warnings
         );
+    }
+
+    #[tokio::test]
+    async fn undo_reports_each_path_once_when_the_manifest_repeats_lines() {
+        let rounds = Arc::new(Mutex::new(0usize));
+        let seen = rounds.clone();
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((
+                        0,
+                        "file\t~/.local/bin/den\t0\n\
+                         file\t~/.config/systemd/user/den.service\t0\n\
+                         file\t~/.config/systemd/user/den.service\t1\n\
+                         file\t~/.terminfo/x/xterm-ghostty\t0\n\
+                         file\t~/.terminfo/x/xterm-ghostty\t0\n\
+                         linger\tuser\t0\n"
+                            .to_string(),
+                    ));
+                }
+                if line.contains("sh -s") {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    return Some(if *n == 1 {
+                        (0, String::new())
+                    } else {
+                        (0, "0\n0\n0\n0\n0\n".to_string())
+                    });
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-dupe"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert_eq!(
+            info.removed,
+            vec![
+                "~/.local/bin/den".to_string(),
+                "~/.config/systemd/user/den.service".to_string(),
+                "~/.terminfo/x/xterm-ghostty".to_string(),
+            ],
+            "each path once, first record wins: {info:?}"
+        );
+        assert!(info.kept.is_empty(), "{info:?}");
+        assert!(info.warnings.is_empty(), "{info:?}");
+    }
+
+    #[tokio::test]
+    async fn undo_warns_about_present_tools_it_has_no_record_of() {
+        let rounds = Arc::new(Mutex::new(0usize));
+        let seen = rounds.clone();
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((0, "file\t~/.local/bin/den\t0\n".to_string()));
+                }
+                if line.contains("sh -s") {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    return Some(if *n == 1 {
+                        (0, String::new())
+                    } else {
+                        (0, "0\n0\n1\n0\n".to_string())
+                    });
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-unrecorded"),
+        );
+        let info = remotes.undo("panda@server").await.unwrap();
+        assert_eq!(info.removed, vec!["~/.local/bin/den".to_string()]);
+        assert!(
+            info.warnings
+                .iter()
+                .any(|w| w.contains("~/.local/bin/zmx") && w.contains("no record")),
+            "{:?}",
+            info.warnings
+        );
+        assert!(
+            !info.warnings.iter().any(|w| w.contains("dend")),
+            "{:?}",
+            info.warnings
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readd_merges_the_manifest_instead_of_duplicating_it() {
+        struct Capture {
+            written: Arc<Mutex<Vec<u8>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl crate::ssh::CommandRunner for Capture {
+            async fn run(
+                &self,
+                argv: &[String],
+                stdin: Option<Vec<u8>>,
+            ) -> Result<std::process::Output, String> {
+                use std::os::unix::process::ExitStatusExt;
+                let line = argv.join(" ");
+                let stdout = if line.contains("cat > ") {
+                    *self.written.lock().unwrap() = stdin.unwrap_or_default();
+                    String::new()
+                } else if line.contains("cat ~/.local/state/den/host-add") {
+                    "file\t~/.config/systemd/user/den.service\t0\n".to_string()
+                } else {
+                    String::new()
+                };
+                Ok(std::process::Output {
+                    status: std::process::ExitStatus::from_raw(0),
+                    stdout: stdout.into_bytes(),
+                    stderr: Vec::new(),
+                })
+            }
+        }
+
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let remotes = SshTransport::with_runner_and_cache(
+            Arc::new(Capture {
+                written: written.clone(),
+            }),
+            crate::testutil::unique_dir("manifest-merge"),
+        );
+        let lines = vec![
+            manifest_line("file", "~/.config/systemd/user/den.service", true),
+            manifest_line("file", "~/.local/bin/zmx", false),
+        ];
+        let merged = remotes
+            .append_manifest("panda@server", &lines)
+            .await
+            .unwrap();
+        let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert_eq!(merged, text, "the merged text is what gets written");
+        let entries = parse_manifest(&text);
+        assert_eq!(entries.len(), 2, "no duplicates: {entries:?}");
+        assert_eq!(entries[0].name, "~/.config/systemd/user/den.service");
+        assert!(
+            !entries[0].existed,
+            "the first record wins over the re-add's: {entries:?}"
+        );
+        assert_eq!(entries[1].name, "~/.local/bin/zmx");
+        assert!(!entries[1].existed);
     }
 
     #[tokio::test]
@@ -2055,6 +2271,7 @@ zmx_version zmx 0.4.0
 den_present 1
 dend_present 1
 zmx_present 1
+fzf_present 1
 unit_present 1
 unit_active active
 terminfo 0
@@ -2064,6 +2281,7 @@ terminfo 0
         assert_eq!(facts.linger, Some(true));
         assert_eq!(facts.den_version.as_deref(), Some("den 0.8.1"));
         assert_eq!(facts.zmx_version.as_deref(), Some("zmx 0.4.0"));
+        assert!(facts.fzf_present);
         assert!(facts.unit_present);
         assert_eq!(facts.unit_active, Some(true));
         assert_eq!(facts.terminfo, Some(false));
