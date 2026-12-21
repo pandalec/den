@@ -90,11 +90,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 user_at_host,
                 fingerprint,
                 zmx,
-            } => host::add(self, user_at_host, fingerprint, zmx).await,
+                take_back,
+            } => host::add(self, user_at_host, fingerprint, zmx, take_back).await,
             Request::HostStatus { user_at_host } => host::status(self, user_at_host).await,
-            Request::HostRemove { user_at_host, keep } => {
-                host::remove(self, user_at_host, keep).await
-            }
+            Request::HostRemove {
+                user_at_host,
+                keep,
+                take_back,
+            } => host::remove(self, user_at_host, keep, take_back).await,
             Request::Mount { target } => mount::run(self, target).await,
             Request::Port { target } => port::run(self, target).await,
             Request::Clipboard { mime, data } => clipboard::put(self, mime, data).await,

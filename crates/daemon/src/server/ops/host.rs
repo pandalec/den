@@ -7,13 +7,19 @@ pub(super) async fn add<S: Sessions + 'static>(
     user_at_host: String,
     fingerprint: Option<String>,
     zmx: Option<String>,
+    take_back: Option<Vec<String>>,
 ) -> Result<Reply, ApiError> {
     check_host(&user_at_host)?;
     crate::fsutil::ensure_private_dir(&crate::ssh::ssh_cache_dir())?;
     let info = daemon
         .host_state
         .remotes
-        .provision(&user_at_host, fingerprint.as_deref(), zmx.as_deref())
+        .provision(
+            &user_at_host,
+            fingerprint.as_deref(),
+            zmx.as_deref(),
+            take_back.as_deref(),
+        )
         .await?;
     daemon.journal_append_entry(&crate::journal_entry::JournalEntry::HostManifestSnapshot {
         host: user_at_host.clone(),
@@ -70,12 +76,19 @@ pub(super) async fn remove<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     user_at_host: String,
     keep: bool,
+    take_back: Option<Vec<String>>,
 ) -> Result<Reply, ApiError> {
     check_host(&user_at_host)?;
     let mut undo = crate::ssh::UndoInfo::default();
     if !keep {
-        match daemon.host_state.remotes.undo(&user_at_host).await {
+        match daemon
+            .host_state
+            .remotes
+            .undo(&user_at_host, take_back.as_deref())
+            .await
+        {
             Ok(info) => undo = info,
+            Err(e @ crate::ssh::RemoteError::ConfirmTools { .. }) => return Err(e.into()),
             Err(e) => undo.warnings.push(format!(
                 "could not undo the install on {user_at_host} ({}): only the registration was \
                  removed",

@@ -358,6 +358,51 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+pub(crate) const MANAGED_TOOLS: [&str; 4] = [
+    "~/.local/bin/den",
+    "~/.local/bin/dend",
+    "~/.local/bin/zmx",
+    "~/.config/systemd/user/den.service",
+];
+
+fn unrecorded_present(
+    recorded: &std::collections::HashSet<String>,
+    present: &[bool],
+) -> Vec<String> {
+    MANAGED_TOOLS
+        .iter()
+        .zip(present)
+        .filter(|(path, there)| **there && !recorded.contains(**path))
+        .map(|(path, _)| path.to_string())
+        .collect()
+}
+
+fn apply_ownership(
+    lines: &[String],
+    unrecorded: &[String],
+    confirmed: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    let mut entries = parse_manifest(&lines.concat());
+    for entry in entries.iter_mut() {
+        if unrecorded.iter().any(|path| path == &entry.name) {
+            entry.existed = !confirmed.contains(&entry.name);
+        }
+    }
+    for path in unrecorded {
+        if !entries.iter().any(|e| e.name == *path) {
+            entries.push(ManifestEntry {
+                kind: "file".to_string(),
+                name: path.clone(),
+                existed: !confirmed.contains(path),
+            });
+        }
+    }
+    entries
+        .iter()
+        .map(|e| manifest_line(&e.kind, &e.name, e.existed))
+        .collect()
+}
+
 impl SshTransport {
     /// Without a confirmed fingerprint nothing is touched; with one, the matching
     /// key is pinned in known_hosts (ssh itself verifies a host it already knows).
@@ -366,6 +411,7 @@ impl SshTransport {
         host: &str,
         fingerprint: Option<&str>,
         zmx_path: Option<&str>,
+        take_back: Option<&[String]>,
     ) -> Result<ProvisionInfo, RemoteError> {
         let mut warnings = Vec::new();
         let target = self.resolve(host).await;
@@ -409,6 +455,19 @@ impl SshTransport {
             ));
         }
 
+        let recorded = self.recorded_tool_paths(host).await;
+        let present = self.path_exists(host, &MANAGED_TOOLS).await;
+        let unrecorded = unrecorded_present(&recorded, &present);
+        let owned: std::collections::HashSet<String> =
+            take_back.unwrap_or(&[]).iter().cloned().collect();
+        if !unrecorded.is_empty() && take_back.is_none() {
+            let tools = self.tool_descriptions(host, &unrecorded).await;
+            return Err(RemoteError::ConfirmTools {
+                message: format!("{host} has tools den has no record of installing"),
+                tools,
+            });
+        }
+
         let mut manifest = Vec::new();
         let (linger, lingered) = self.ensure_linger(host, &mut warnings, &mut manifest).await;
 
@@ -432,6 +491,7 @@ impl SshTransport {
 
         let den = self.provision_den(host, &mut warnings, &mut manifest).await;
 
+        let manifest = apply_ownership(&manifest, &unrecorded, &owned);
         let items = match self.append_manifest(host, &manifest).await {
             Ok(recorded) => parse_manifest(&recorded),
             Err(e) => {
@@ -798,7 +858,11 @@ impl SshTransport {
         Ok(facts)
     }
 
-    pub async fn undo(&self, host: &str) -> Result<UndoInfo, RemoteError> {
+    pub async fn undo(
+        &self,
+        host: &str,
+        take_back: Option<&[String]>,
+    ) -> Result<UndoInfo, RemoteError> {
         let output = self
             .must_succeed(
                 &self.remote(host, &format!("cat {HOST_MANIFEST} 2>/dev/null || true")),
@@ -806,7 +870,47 @@ impl SshTransport {
             )
             .await?;
         let entries = dedupe_manifest(parse_manifest(&stdout_string(&output)));
-        let script = undo_script(&entries);
+        let files: Vec<&ManifestEntry> = entries.iter().filter(|e| e.kind == "file").collect();
+        let unrecorded: Vec<String> = MANAGED_TOOLS
+            .iter()
+            .filter(|path| !files.iter().any(|e| e.name == **path))
+            .map(|path| path.to_string())
+            .collect();
+        let unrecorded_refs: Vec<&str> = unrecorded.iter().map(String::as_str).collect();
+        let unrecorded_there = self.path_exists(host, &unrecorded_refs).await;
+        let present: Vec<String> = unrecorded
+            .iter()
+            .zip(&unrecorded_there)
+            .filter(|(_, there)| **there)
+            .map(|(path, _)| path.clone())
+            .collect();
+        let confirmed: std::collections::HashSet<String> =
+            take_back.unwrap_or(&[]).iter().cloned().collect();
+        if !present.is_empty() && take_back.is_none() {
+            let tools = self.tool_descriptions(host, &present).await;
+            return Err(RemoteError::ConfirmTools {
+                message: format!("{host} has tools den has no record of installing"),
+                tools,
+            });
+        }
+        let mut script = undo_script(&entries);
+        for path in present.iter().filter(|path| confirmed.contains(*path)) {
+            if path.ends_with("den.service") {
+                script.push_str(
+                    "systemctl --user disable --now den.service >/dev/null 2>&1 || true
+",
+                );
+                script.push_str(
+                    "systemctl --user daemon-reload >/dev/null 2>&1 || true
+",
+                );
+            }
+            script.push_str(&format!(
+                "rm -f {}
+",
+                sh_quote(path)
+            ));
+        }
         self.must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
             .await
             .map_err(|e| {
@@ -816,20 +920,8 @@ impl SshTransport {
                 ))
             })?;
 
-        let files: Vec<&ManifestEntry> = entries.iter().filter(|e| e.kind == "file").collect();
-        let managed = [
-            "~/.local/bin/den",
-            "~/.local/bin/dend",
-            "~/.local/bin/zmx",
-            "~/.config/systemd/user/den.service",
-        ];
-        let unrecorded: Vec<&str> = managed
-            .iter()
-            .copied()
-            .filter(|path| !files.iter().any(|e| e.name == *path))
-            .collect();
         let mut refs: Vec<&str> = files.iter().map(|e| e.name.as_str()).collect();
-        refs.extend(unrecorded.iter().copied());
+        refs.extend(unrecorded.iter().map(String::as_str));
         let still_there = self.path_exists(host, &refs).await;
         let mut info = UndoInfo::default();
         for (entry, there) in files.iter().zip(still_there.iter()) {
@@ -842,6 +934,15 @@ impl SshTransport {
             }
         }
         for (path, there) in unrecorded.iter().zip(still_there[files.len()..].iter()) {
+            let was_present = present.contains(path);
+            if confirmed.contains(path) {
+                if was_present && !*there {
+                    info.removed.push(path.clone());
+                } else if was_present {
+                    info.warnings.push(format!("could not remove {path}"));
+                }
+                continue;
+            }
             if !*there {
                 continue;
             }
@@ -1165,6 +1266,70 @@ impl SshTransport {
         scp.push(local.display().to_string());
         scp.push(format!("{host}:~/.local/bin/{name}"));
         self.must_succeed(&scp, None).await.map(|_| ())
+    }
+
+    async fn recorded_tool_paths(&self, host: &str) -> std::collections::HashSet<String> {
+        let Ok(output) = self
+            .must_succeed(
+                &self.remote(host, &format!("cat {HOST_MANIFEST} 2>/dev/null || true")),
+                None,
+            )
+            .await
+        else {
+            return Default::default();
+        };
+        parse_manifest(&stdout_string(&output))
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
+    }
+
+    async fn tool_descriptions(&self, host: &str, paths: &[String]) -> Vec<String> {
+        if paths.is_empty() {
+            return Vec::new();
+        }
+        let mut script = String::new();
+        for path in paths {
+            let arg = if path.ends_with("den.service") {
+                ""
+            } else if path.ends_with("/zmx") {
+                " version"
+            } else {
+                " --version"
+            };
+            if arg.is_empty() {
+                script.push_str(&format!("printf '%s\n' '{path}'\n"));
+            } else {
+                script.push_str(&format!(
+                    "v=$({path}{arg} 2>&1 | head -1); printf '%s\t%s\n' '{path}' \"$v\"\n"
+                ));
+            }
+        }
+        let Ok(output) = self
+            .must_succeed(&self.remote(host, "sh -s"), Some(script.into_bytes()))
+            .await
+        else {
+            return paths.to_vec();
+        };
+        stdout_string(&output)
+            .lines()
+            .filter_map(|line| {
+                let clean: String = line
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == '\t')
+                    .collect();
+                let (path, version) = clean.split_once('\t').unwrap_or((clean.as_str(), ""));
+                let version = version.replace('\t', " ");
+                let version = version.trim();
+                (!path.trim().is_empty()).then(|| {
+                    if version.is_empty() {
+                        path.trim().to_string()
+                    } else {
+                        format!("{}\t{}", path.trim(), version)
+                    }
+                })
+            })
+            .collect()
     }
 
     /// The script goes over stdin and runs under `sh -s`, so the host's login
@@ -1606,29 +1771,31 @@ mod tests {
                         .iter()
                         .filter(|l| l.contains("sh -s"))
                         .count();
-                    return Some(if rounds == 1 {
-                        (0, String::new())
-                    } else {
-                        (0, "0\n1\n".to_string())
+                    return Some(match rounds {
+                        1 => (0, "0\n0\n".to_string()),
+                        2 => (0, String::new()),
+                        _ => (0, "0\n1\n0\n0\n".to_string()),
                     });
                 }
                 Some((0, String::new()))
             }),
             crate::testutil::unique_dir("undo"),
         );
-        let info = remotes.undo("panda@server").await.unwrap();
+        let info = remotes.undo("panda@server", None).await.unwrap();
         assert_eq!(info.removed, vec!["~/.local/bin/den"]);
         assert_eq!(info.kept, vec!["~/.local/bin/dend"]);
         assert!(info.warnings.is_empty(), "{:?}", info.warnings);
         let calls = calls.lock().unwrap().join("\n");
         assert!(calls.contains("cat ~/.local/state/den/host-add"), "{calls}");
-        assert_eq!(calls.matches("sh -s").count(), 2, "{calls}");
+        assert_eq!(calls.matches("sh -s").count(), 3, "{calls}");
     }
 
     #[tokio::test]
     async fn undo_matches_files_by_name_when_linger_leads_the_manifest() {
+        let rounds = Arc::new(Mutex::new(0usize));
+        let seen = rounds.clone();
         let remotes = SshTransport::with_runner_and_cache(
-            MockRunner::with(|argv| {
+            MockRunner::with(move |argv| {
                 let line = joined(argv);
                 if line.contains("cat ~/.local/state/den/host-add") {
                     return Some((
@@ -1639,13 +1806,19 @@ mod tests {
                     ));
                 }
                 if line.contains("sh -s") {
-                    return Some((0, "0\n1\n".to_string()));
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    return Some(match *n {
+                        1 => (0, "0\n0\n".to_string()),
+                        2 => (0, String::new()),
+                        _ => (0, "0\n1\n0\n0\n".to_string()),
+                    });
                 }
                 Some((0, String::new()))
             }),
             crate::testutil::unique_dir("undo-linger-first"),
         );
-        let info = remotes.undo("panda@server").await.unwrap();
+        let info = remotes.undo("panda@server", None).await.unwrap();
         assert_eq!(
             info.removed,
             vec!["~/.local/bin/den"],
@@ -1664,7 +1837,7 @@ mod tests {
             }),
             crate::testutil::unique_dir("undo-none"),
         );
-        let info = remotes.undo("panda@server").await.unwrap();
+        let info = remotes.undo("panda@server", None).await.unwrap();
         assert!(info.removed.is_empty());
         assert!(
             info.warnings.iter().any(|w| w.contains("no record")),
@@ -1695,17 +1868,17 @@ mod tests {
                 if line.contains("sh -s") {
                     let mut n = seen.lock().unwrap();
                     *n += 1;
-                    return Some(if *n == 1 {
-                        (0, String::new())
-                    } else {
-                        (0, "0\n0\n0\n0\n0\n".to_string())
+                    return Some(match *n {
+                        1 => (0, "0\n0\n".to_string()),
+                        2 => (0, String::new()),
+                        _ => (0, "0\n0\n0\n0\n0\n".to_string()),
                     });
                 }
                 Some((0, String::new()))
             }),
             crate::testutil::unique_dir("undo-dupe"),
         );
-        let info = remotes.undo("panda@server").await.unwrap();
+        let info = remotes.undo("panda@server", None).await.unwrap();
         assert_eq!(
             info.removed,
             vec![
@@ -1720,7 +1893,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn undo_warns_about_present_tools_it_has_no_record_of() {
+    async fn undo_warns_about_declined_tools_it_has_no_record_of() {
         let rounds = Arc::new(Mutex::new(0usize));
         let seen = rounds.clone();
         let remotes = SshTransport::with_runner_and_cache(
@@ -1732,17 +1905,17 @@ mod tests {
                 if line.contains("sh -s") {
                     let mut n = seen.lock().unwrap();
                     *n += 1;
-                    return Some(if *n == 1 {
-                        (0, String::new())
-                    } else {
-                        (0, "0\n0\n1\n0\n".to_string())
+                    return Some(match *n {
+                        1 => (0, "0\n1\n0\n".to_string()),
+                        2 => (0, String::new()),
+                        _ => (0, "0\n0\n1\n0\n".to_string()),
                     });
                 }
                 Some((0, String::new()))
             }),
             crate::testutil::unique_dir("undo-unrecorded"),
         );
-        let info = remotes.undo("panda@server").await.unwrap();
+        let info = remotes.undo("panda@server", Some(&[])).await.unwrap();
         assert_eq!(info.removed, vec!["~/.local/bin/den".to_string()]);
         assert!(
             info.warnings
@@ -1758,6 +1931,126 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn undo_asks_before_touching_unrecorded_tools() {
+        let rounds = Arc::new(Mutex::new(0usize));
+        let seen = rounds.clone();
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((0, "file\t~/.local/bin/den\t0\n".to_string()));
+                }
+                if line.contains("sh -s") {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    return Some(match *n {
+                        1 => (0, "0\n1\n0\n".to_string()),
+                        _ => (0, "~/.local/bin/zmx\tzmx 1.0.2\n".to_string()),
+                    });
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-ask"),
+        );
+        let err = remotes.undo("panda@server", None).await.unwrap_err();
+        let RemoteError::ConfirmTools { tools, .. } = err else {
+            panic!("expected ConfirmTools, got {err:?}");
+        };
+        assert_eq!(tools, vec!["~/.local/bin/zmx\tzmx 1.0.2".to_string()]);
+        assert_eq!(*rounds.lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn undo_takes_back_confirmed_unrecorded_tools() {
+        let rounds = Arc::new(Mutex::new(0usize));
+        let seen = rounds.clone();
+        let remotes = SshTransport::with_runner_and_cache(
+            MockRunner::with(move |argv| {
+                let line = joined(argv);
+                if line.contains("cat ~/.local/state/den/host-add") {
+                    return Some((0, "file\t~/.local/bin/den\t0\n".to_string()));
+                }
+                if line.contains("sh -s") {
+                    let mut n = seen.lock().unwrap();
+                    *n += 1;
+                    return Some(match *n {
+                        1 => (0, "0\n1\n0\n".to_string()),
+                        2 => (0, String::new()),
+                        _ => (0, "0\n0\n0\n0\n".to_string()),
+                    });
+                }
+                Some((0, String::new()))
+            }),
+            crate::testutil::unique_dir("undo-confirmed"),
+        );
+        let confirmed = vec!["~/.local/bin/zmx".to_string()];
+        let info = remotes
+            .undo("panda@server", Some(&confirmed))
+            .await
+            .unwrap();
+        assert_eq!(
+            info.removed,
+            vec![
+                "~/.local/bin/den".to_string(),
+                "~/.local/bin/zmx".to_string()
+            ],
+            "{info:?}"
+        );
+        assert!(info.warnings.is_empty(), "{info:?}");
+    }
+
+    #[test]
+    fn unrecorded_present_lists_only_present_unrecorded_tools() {
+        let recorded: std::collections::HashSet<String> =
+            ["~/.local/bin/den".to_string()].into_iter().collect();
+        let present = vec![true, false, true, false];
+        assert_eq!(
+            unrecorded_present(&recorded, &present),
+            vec!["~/.local/bin/zmx".to_string()]
+        );
+        let all_recorded: std::collections::HashSet<String> =
+            MANAGED_TOOLS.iter().map(|p| p.to_string()).collect();
+        assert!(unrecorded_present(&all_recorded, &[true, true, true, true]).is_empty());
+    }
+
+    #[test]
+    fn ownership_answers_override_and_complete_the_manifest() {
+        let lines = vec![
+            manifest_line("file", "~/.local/bin/den", false),
+            manifest_line("file", "~/.local/bin/zmx", true),
+        ];
+        let unrecorded = vec![
+            "~/.local/bin/zmx".to_string(),
+            "~/.local/bin/dend".to_string(),
+        ];
+        let confirmed: std::collections::HashSet<String> = [
+            "~/.local/bin/zmx".to_string(),
+            "~/.local/bin/dend".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        let entries = parse_manifest(&apply_ownership(&lines, &unrecorded, &confirmed).concat());
+        let zmx = entries
+            .iter()
+            .find(|e| e.name == "~/.local/bin/zmx")
+            .unwrap();
+        let dend = entries
+            .iter()
+            .find(|e| e.name == "~/.local/bin/dend")
+            .unwrap();
+        assert!(!zmx.existed, "confirmed tools are den's: {entries:?}");
+        assert!(!dend.existed, "confirmed tools get a line: {entries:?}");
+        let entries =
+            parse_manifest(&apply_ownership(&lines, &unrecorded, &Default::default()).concat());
+        assert!(
+            entries
+                .iter()
+                .filter(|e| e.name.contains("zmx") || e.name.contains("dend"))
+                .all(|e| e.existed),
+            "declined tools stay pre-existing: {entries:?}"
+        );
+    }
     #[tokio::test]
     async fn a_readd_merges_the_manifest_instead_of_duplicating_it() {
         struct Capture {

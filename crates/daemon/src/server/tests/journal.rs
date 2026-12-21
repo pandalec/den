@@ -94,6 +94,8 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+
+            take_back: None,
         },
     )
     .await;
@@ -103,6 +105,8 @@ async fn host_add_and_remove_are_shadowed_to_the_journal() {
         Request::HostRemove {
             user_at_host: "panda@newhost.de".to_string(),
             keep: true,
+
+            take_back: None,
         },
     )
     .await;
