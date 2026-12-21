@@ -137,6 +137,11 @@ def test_pnl_02_focus_tab_and_notify(run):
     run.check("the host's workspace is drawn here", bool(project), project or "no workspace")
     if not project:
         return
+    run.check(
+        "the host has the workspace screen id",
+        run.wait_host_screen_id(project),
+        project,
+    )
 
     tab = run.host.den("tab", "probe", directory, "--", "sh", "-c", "sleep 300")
     run.check("a tab opens on the host", tab.code == 0, tab.text[:120])
@@ -226,6 +231,11 @@ def test_rob_02_budgets_and_viewers(run):
     run.check("the host's workspace is drawn here", bool(project), project or "no name")
     if not project:
         return
+    run.check(
+        "the host has the workspace screen id",
+        run.wait_host_screen_id(project),
+        project,
+    )
     for index in range(1, 8):
         run.host.shell(
             f"cd '{directory}' && den tab t{index} -- sh -c 'sleep 300' >/dev/null 2>&1 || true",

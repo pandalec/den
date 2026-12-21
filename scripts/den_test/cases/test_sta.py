@@ -41,6 +41,11 @@ def test_sta_02_status_relay(run):
     run.check("the workspace opened here", bool(project), project or "no name")
     if not project:
         return
+    run.check(
+        "the host has the workspace screen id",
+        run.wait_host_screen_id(project),
+        project,
+    )
     emitter = "while :; do printf '\\033]7501;state=working;app=relay\\007'; sleep 2; done"
     tabbed = remote.shell(f"cd '{directory}' && den tab relay -- sh -c {json.dumps(emitter)}")
     run.check("the tab command succeeded on the host", tabbed.code == 0, tabbed.text[:200])

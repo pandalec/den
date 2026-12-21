@@ -543,6 +543,13 @@ class Run:
 
         return bool(self.local.wait(has_screen_id, timeout=timeout))
 
+    def wait_host_screen_id(self, name: str, timeout: float = 30) -> bool:
+        def has_screen_id() -> bool:
+            proc = self.host.shell(f"zmx print-env '{name}' GHOSTTY_SURFACE_ID")
+            return bool(proc.out.strip())
+
+        return bool(self.local.wait(has_screen_id, timeout=timeout))
+
     def spawn_detached(self, command: str) -> str:
         pidfile = self.cfg.work(self.case) / "detached.pid"
         pidfile.unlink(missing_ok=True)
