@@ -89,9 +89,9 @@ notifications a tab raises on a host.
 **A session host** keeps sessions alive and draws nothing: no compositor, no
 Ghostty, no Wayland session. It needs Linux, `zmx`, the `xterm-ghostty`
 terminfo entry and `dend` - `den host add` puts all of that there for you,
-`dend` included (see [Remote hosts](#remote-hosts)). Optional here:
-`wl-clipboard` and `notify-send` only matter on the screen that shows the
-tabs.
+`dend` included (see [Remote hosts](#remote-hosts)). Optional here: `fzf` for
+the new-workspace picker of `den ssh` (it runs on the host); `wl-clipboard`
+and `notify-send` only matter on the screen that shows the tabs.
 
 Both machines need `wl-clipboard` (`wl-paste`, `wl-copy`) for
 [copied images across machines](docs/howto.md#copied-images-across-machines).
