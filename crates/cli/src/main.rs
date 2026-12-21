@@ -202,6 +202,9 @@ impl Command {
             Command::Mount { target } => Plan::Run(Request::Mount {
                 target: target.clone(),
             }),
+            Command::Port { target } => Plan::Run(Request::Port {
+                target: target.clone(),
+            }),
             Command::Ping { .. } => Plan::Run(Request::Ping),
             Command::Claim { workspace } => Plan::Run(Request::Claim {
                 workspace: workspace.clone(),

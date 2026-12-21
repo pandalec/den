@@ -409,6 +409,7 @@ Commands:
   status          Show tab session status (OSC 7501, OSC 9;4 progress, notifications)
   events          Stream daemon events (NDJSON) until Ctrl-C
   mount           Mount a remote directory here and print where it is (alias: den path, deprecated)
+  port            Forward a host port to 127.0.0.1 and print the local endpoint
   pick            Pick a session with fzf and focus it
   ping            Report protocol version and capabilities (`den ssh` asks this of a host)
   attach-session  Create or attach a session by name (what remote tabs run on the host)

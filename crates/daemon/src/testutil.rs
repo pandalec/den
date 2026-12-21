@@ -334,6 +334,22 @@ pub(crate) async fn daemon_with_screen(
     daemon_with_optional_journal(table, screen, None).await.0
 }
 
+pub(crate) async fn daemon_with_runner(
+    table: Vec<ZmxSession>,
+    config: Config,
+    runner: Arc<dyn CommandRunner>,
+) -> Arc<Daemon<FakeSessions>> {
+    let dir = crate::testutil::unique_dir("server");
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![]),
+        on_focus: Box::new(|_| {}),
+    });
+    daemon_in_dir(&dir, table, screen, None, config, runner)
+        .await
+        .0
+}
+
 pub(crate) async fn journaled_daemon(
     table: Vec<ZmxSession>,
 ) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
@@ -354,8 +370,15 @@ pub(crate) async fn journaled_daemon_in(
         snap: Mutex::new(vec![]),
         on_focus: Box::new(|_| {}),
     });
-    let (daemon, journal) =
-        daemon_in_dir(dir, table, screen, Some(journal), Config::default()).await;
+    let (daemon, journal) = daemon_in_dir(
+        dir,
+        table,
+        screen,
+        Some(journal),
+        Config::default(),
+        Arc::new(FakeRunner),
+    )
+    .await;
     (daemon, journal.expect("the journal was passed in"))
 }
 
@@ -365,7 +388,15 @@ async fn daemon_with_optional_journal(
     journal: Option<crate::journal::Journal>,
 ) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     let dir = crate::testutil::unique_dir("server");
-    daemon_in_dir(&dir, table, screen, journal, Config::default()).await
+    daemon_in_dir(
+        &dir,
+        table,
+        screen,
+        journal,
+        Config::default(),
+        Arc::new(FakeRunner),
+    )
+    .await
 }
 
 async fn daemon_in_dir(
@@ -374,6 +405,7 @@ async fn daemon_in_dir(
     screen: Arc<dyn Screen>,
     journal: Option<crate::journal::Journal>,
     config: Config,
+    runner: Arc<dyn CommandRunner>,
 ) -> (Arc<Daemon<FakeSessions>>, Option<crate::journal::Journal>) {
     std::fs::create_dir_all(dir).unwrap();
     let registry_journal = match &journal {
@@ -406,7 +438,7 @@ async fn daemon_in_dir(
         table,
         EventBus::default(),
         HostRegistry::new(
-            SshTransport::with_runner(Arc::new(FakeRunner)),
+            SshTransport::with_runner(runner),
             RwLock::new(Hosts {
                 hosts: vec!["testhost".to_string()],
             }),
@@ -436,7 +468,15 @@ pub(crate) async fn journaled_daemon_with_config(
         snap: Mutex::new(vec![]),
         on_focus: Box::new(|_| {}),
     });
-    let (daemon, journal) = daemon_in_dir(&dir, table, screen, Some(journal), config).await;
+    let (daemon, journal) = daemon_in_dir(
+        &dir,
+        table,
+        screen,
+        Some(journal),
+        config,
+        Arc::new(FakeRunner),
+    )
+    .await;
     (daemon, journal.expect("the journal was passed in"))
 }
 

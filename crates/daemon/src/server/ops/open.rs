@@ -141,7 +141,8 @@ async fn open_here<S: Sessions + 'static>(
             .file_name()
             .map(|d| d.to_string_lossy().to_string())
             .unwrap_or_else(|| name.clone());
-        let env = env_for(&name, Some(&name), SessionKind::Workspace);
+        let mut env = env_for(&name, Some(&name), SessionKind::Workspace);
+        env.extend(daemon.port_env(&name).await?);
         daemon
             .launch_session(
                 &name,

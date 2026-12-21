@@ -4,6 +4,8 @@ import json
 import re
 import time
 
+from common import config_file
+
 
 def remote_home(run) -> str:
     return run.host.shell('printf %s "$HOME"').out.strip()
@@ -877,3 +879,118 @@ def test_rmt_17_ssh_reuses_the_current_window(run):
     run.host.shell(f"den kill --workspace --force '{pick}' >/dev/null 2>&1 || true")
     run.kill_workspace(local_project)
     run.close_screens()
+
+
+def fnv1a_32(text: str) -> int:
+    value = 2166136261
+    for byte in text.encode():
+        value ^= byte
+        value = (value * 16777619) & 0xFFFFFFFF
+    return value
+
+
+def local_port(name: str) -> int:
+    return 20000 + (fnv1a_32(name) % 20000)
+
+
+def test_rmt_18_port_forward(run):
+    if not run.cfg.remote:
+        run.skip_mode("needs --remote USER@HOST")
+        return
+    if not run.local.has("curl") or not run.host.has("python3"):
+        run.skip_mode("needs curl here and python3 on the host")
+        return
+    host = run.cfg.remote.rsplit("@", 1)[-1]
+    remote_port = 8471
+    marker = f"portfwd-{run.cfg.stamp}"
+    config_port = local_port("pg")
+    oneoff_port = local_port(f"{host}:{remote_port}")
+    directory = remote_dir(run, "portfwd")
+    run.host.shell(f"printf %s '{marker}' > '{directory}/marker.txt'")
+    run.host.shell(
+        f"cd '{directory}'; setsid nohup python3 -m http.server {remote_port} "
+        f"--bind 127.0.0.1 >/dev/null 2>&1 </dev/null & sleep 1"
+    )
+    session = ""
+
+    def served(port: int) -> str:
+        proc = run.local.shell(f"curl -s -m 2 http://127.0.0.1:{port}/marker.txt")
+        return proc.out.strip() if proc.code == 0 else ""
+
+    try:
+        up = run.host.wait(
+            lambda: run.host.shell(
+                f"curl -s -m 2 http://127.0.0.1:{remote_port}/marker.txt"
+            ).out.strip()
+            == marker,
+            timeout=15,
+        )
+        run.check("the service answers on the host", bool(up), f"port {remote_port}")
+        with run.config_saved():
+            path = config_file("den.toml")
+            base = path.read_text() if path.exists() else ""
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'{base}\n[port.pg]\nhost = "{host}"\nremote = {remote_port}\n')
+            reloaded = run.local.den("config", "reload")
+            run.check(
+                "the config with [port.pg] reloads", reloaded.code == 0, reloaded.first()
+            )
+            session = run.open_workspace(run.workspace_dir("portfwd"))
+            run.check(
+                "the local workspace is open",
+                bool(session) and run.wait_listed(session),
+                session or "no name",
+            )
+
+            def port_env_value() -> str:
+                proc = run.local.den("env", session, "DEN_PORT_PG")
+                try:
+                    return (json.loads(proc.out) or {}).get("value") or ""
+                except json.JSONDecodeError:
+                    return ""
+
+            want = f"127.0.0.1:{config_port}"
+            seen = run.local.wait(lambda: port_env_value() == want, timeout=10)
+            run.check(
+                "the session carries DEN_PORT_PG",
+                bool(seen),
+                f"got {port_env_value()!r}, want {want}",
+            )
+            reached = run.local.wait(lambda: served(config_port) == marker, timeout=10)
+            run.check(
+                "the forward reaches the service on the host",
+                bool(reached),
+                f"127.0.0.1:{config_port} served {served(config_port)!r}",
+            )
+            oneoff = run.local.den("port", f"{host}:{remote_port}")
+            run.check(
+                "den port prints the deterministic endpoint",
+                oneoff.code == 0 and oneoff.out.strip() == f"127.0.0.1:{oneoff_port}",
+                f"got {oneoff.out.strip()!r}, want 127.0.0.1:{oneoff_port}; "
+                f"{oneoff.first()}",
+            )
+            oneoff_up = run.local.wait(lambda: served(oneoff_port) == marker, timeout=10)
+            run.check(
+                "the one-off endpoint answers",
+                bool(oneoff_up),
+                f"127.0.0.1:{oneoff_port} served {served(oneoff_port)!r}",
+            )
+            run.kill_workspace(session)
+            released = run.local.wait(lambda: served(config_port) != marker, timeout=15)
+            run.check(
+                "killing the session releases the forward",
+                bool(released),
+                f"127.0.0.1:{config_port} still serves {served(config_port)!r}",
+            )
+            session = ""
+    finally:
+        if session:
+            run.kill_workspace(session)
+        run.local.shell(
+            f"ssh -o BatchMode=yes "
+            f"-o ControlPath=${{XDG_CACHE_HOME:-$HOME/.cache}}/den/cm-%C "
+            f"-O cancel -L 127.0.0.1:{oneoff_port}:127.0.0.1:{remote_port} "
+            f"{host} >/dev/null 2>&1 || true"
+        )
+        run.host.shell(f"pkill -f 'http[.]server {remote_port}' >/dev/null 2>&1 || true")
+        run.close_screens()

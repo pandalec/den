@@ -36,12 +36,16 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
         return;
     };
     use den_protocol::reply::{
-        CaptureReply, ConfigReloadReply, DirsReply, MountReply, PingReply, RestoreReply,
+        CaptureReply, ConfigReloadReply, DirsReply, MountReply, PingReply, PortReply, RestoreReply,
         SessionFocus, SessionOpened, SessionStatus,
     };
     match command {
         Command::Mount { .. } => match serde_json::from_value::<MountReply>(value.clone()).ok() {
             Some(reply) => println!("{}", reply.mount_path),
+            None => println!("{value}"),
+        },
+        Command::Port { .. } => match serde_json::from_value::<PortReply>(value.clone()).ok() {
+            Some(reply) => println!("{}", reply.local),
             None => println!("{value}"),
         },
         Command::Config {

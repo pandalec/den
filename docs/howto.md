@@ -174,11 +174,29 @@ typos. Run `den config check` after every edit.
 | `[tab_title.icons]`                                 | empty    | map of tab name to icon text                                |
 | `[remote.colors]` `"user@host" = "#rrggbb"`         | none     | background color of that host's tabs (OSC 11), `#rgb` or `#rrggbb`; the bare host name works too |
 | `[remote] clipboard`                                | `false`  | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
+| `[port.<name>]` `host`, `remote`                    | none     | forward `host:remote` to `127.0.0.1` here for every session den starts; the session env carries `DEN_PORT_<NAME>` (uppercased name) |
 | `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened (the older `[[project.autostart]]` is still read) |
 
 `den config reload` applies everything except `[screen] backend` and
 `[terminal] backend`, which the daemon reads once at startup: a reload
-reports them as notes, and changing either needs a daemon restart.
+reports them as notes, and changing either needs a daemon restart. `[port]`
+changes apply to the next session start.
+
+### Port forwards
+
+`[port.pg]` with `host = "server"` and `remote = 5432` forwards server:5432
+to 127.0.0.1 on this machine through the ssh connection den already keeps,
+and every session den starts here gets `DEN_PORT_PG=127.0.0.1:<port>` in its
+environment. The local port derives from the name, so every machine picks the
+same one. The forward is created when the first session carrying the name
+starts, re-created when the ssh connection drops, and released when the last
+session holding the name ends. A host that does not answer fails the launch
+with an error naming the port instead of leaving the session hanging. Only
+127.0.0.1 is ever bound, and no new credentials are involved.
+
+`den port host:port` is the one-off form: it prints the local endpoint and
+leaves the forward on the ssh connection, where it dies with the
+connection's idle timeout. Names are alphanumeric plus underscore.
 
 Other files that den uses:
 

@@ -210,6 +210,9 @@ pub enum Request {
         mime: String,
         data: String,
     },
+    Port {
+        target: String,
+    },
     ConfigReload,
     DaemonStatus,
 }

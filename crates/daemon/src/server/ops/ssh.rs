@@ -70,7 +70,8 @@ pub(super) async fn run<S: Sessions + 'static>(
     }
     let mut argv = vec!["ssh".to_string(), host.clone()];
     argv.extend(args);
-    let env = env_for(&name, None, SessionKind::Ssh);
+    let mut env = env_for(&name, None, SessionKind::Ssh);
+    env.extend(daemon.port_env(&name).await?);
     let host_label = naming::slug(&host);
     let labels = vec![("kind".to_string(), "ssh".to_string())];
     let hint = shell_only.clone().unwrap_or_else(|| {

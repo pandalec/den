@@ -162,6 +162,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
             .unwrap_or(FocusDecision::Unknown);
         let (route, viewer) = self.session_routes.take_end_state(address).await;
+        self.release_session_ports(address);
         let screen = match focus {
             FocusDecision::FocusScreen(id) => Some(id),
             _ => None,

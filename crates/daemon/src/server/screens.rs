@@ -441,7 +441,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             command.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
         }
         command.extend(attach);
-        let env = env_for(session, Some(workspace), SessionKind::Tab);
+        let mut env = env_for(session, Some(workspace), SessionKind::Tab);
+        env.extend(self.port_env(session).await?);
         self.launch_screen(ScreenSpawn {
             // The launch belongs to the session the screen attaches to, never
             // the workspace name: the reconciler's pending-launch guard and the
@@ -639,7 +640,8 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn restore_launcher_screen(&self, workspace: &str, dir: &Path) -> Result<(), ApiError> {
         let display = naming::workspace_display(workspace).to_string();
         let command = self.config().launcher.command.argv();
-        let env = env_for(workspace, Some(workspace), SessionKind::Workspace);
+        let mut env = env_for(workspace, Some(workspace), SessionKind::Workspace);
+        env.extend(self.port_env(workspace).await?);
         self.launch_session(
             workspace,
             &display,
@@ -736,6 +738,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mut den_env = env_for(tab_session, Some(workspace_name), SessionKind::Tab);
         den_env.push(("DEN_LAUNCH".to_string(), token.to_string()));
         let local_env = workspace.host.is_none();
+        if local_env {
+            den_env.extend(self.port_env(tab_session).await?);
+        }
         wrapped.push("env".to_string());
         if let Some(dir) = dir {
             wrapped.push("-C".to_string());

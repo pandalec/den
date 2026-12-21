@@ -51,6 +51,8 @@ pub struct Config {
     #[serde(default)]
     pub remote: RemoteConfig,
     #[serde(default)]
+    pub port: BTreeMap<String, PortConfig>,
+    #[serde(default)]
     pub host: BTreeMap<String, HostConfig>,
 }
 
@@ -117,6 +119,13 @@ pub struct HostConfig {
 pub struct RemoteConfig {
     pub colors: std::collections::BTreeMap<String, String>,
     pub clipboard: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortConfig {
+    pub host: String,
+    pub remote: u16,
 }
 
 impl Config {
@@ -321,6 +330,23 @@ impl Config {
                 )));
             }
         }
+        for (name, port) in &self.port {
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return Err(ConfigError::Invalid(format!(
+                    "[port] {name:?}: name must be alphanumeric or underscore (it becomes DEN_PORT_<NAME>)"
+                )));
+            }
+            if port.host.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "[port.{name}] host must name a host"
+                )));
+            }
+            if port.remote == 0 {
+                return Err(ConfigError::Invalid(format!(
+                    "[port.{name}] remote must be 1-65535"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -452,6 +478,18 @@ mod tests {
         assert_eq!(config.terminal.backend.as_str(), "ghostty");
         assert_eq!(Config::default().terminal.backend, TerminalBackend::Ghostty);
         assert!(Config::parse("[terminal]\nbackend = \"alacritty\"\n").is_err());
+    }
+
+    #[test]
+    fn port_section_parses_and_validates() {
+        let config = Config::parse("[port.pg]\nhost = \"server\"\nremote = 5432\n").unwrap();
+        assert_eq!(config.port["pg"].host, "server");
+        assert_eq!(config.port["pg"].remote, 5432);
+        assert!(Config::parse("[port.pg]\nhost = \"server\"\nremote = 0\n").is_err());
+        assert!(Config::parse("[port.pg]\nremote = 5432\n").is_err());
+        assert!(Config::parse("[port.\"bad name\"]\nhost = \"s\"\nremote = 1\n").is_err());
+        assert!(Config::parse("[port.pg]\nhost = \"s\"\nremote = 5432\nextra = 1\n").is_err());
+        assert!(Config::parse("[port.pg]\nhost = \"\"\nremote = 5432\n").is_err());
     }
 
     #[test]

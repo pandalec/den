@@ -43,6 +43,7 @@ marked optional.
 | `focus`         | `session`                                                                 | focus the session's screen, or reattach it                            |
 | `open`          | `dir`?, `cmd`? (array), `attach`? (bool), `mode`? (`auto`, `ssh` or `mount`), `reopen`? (bool) | workspace session for `dir` (absolute, or `host:path`): focus or create |
 | `mount`         | `target` (`host:path`)                                                    | mount a remote host directory locally via sshfs (alias `mount-path`)  |
+| `port`          | `target` (`host:port`)                                                    | forward a host port to 127.0.0.1 here through the shared ssh connection and print the local endpoint |
 | `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tab session as a tab of the workspace screen                           |
 | `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: workspace picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a screen |
 | `attach`        | `session`                                                                 | force a new screen or tab for the session                             |
@@ -99,6 +100,7 @@ The payload of `ok` depends on the op:
 | `focus`, `attach`     | `{"session", "host"}`                                                                                                              |
 | `open`, `tool`, `ssh` | `{"session", "existing"}`; remote targets add `"host"`; `open` with `"attach": true` may return an `attach` object instead (below) |
 | `mount`               | `{"path", "host", "mode"}`; `path` is the local mount point, `mode` is `"mount"`                                                   |
+| `port`                | `{"local"}`; `local` is the 127.0.0.1 endpoint of the forward                                                                 |
 | `restore`             | `{"restored": [...], "errors": [...]}`                                                                                             |
 | `kill`                | `{"killed": [...]}`                                                                                                                |
 | `status`              | without `session`: `{"<session>": "<status>"}`; with: `{"session", "status"}`                                                      |
@@ -392,7 +394,8 @@ Both sides then write what they received to their own clipboard. Rules:
 dend exports `DEN_SESSION`, `DEN_WORKSPACE` and `DEN_KIND` for local tab
 sessions. `DEN_KIND` carries the frozen kind values `workspace`/`tab`;
 older sessions also set `DEN_PROJECT`, which the CLI reads as a fallback.
-With them, a program inside a session can say "my
+Sessions also carry `DEN_PORT_<NAME>` for each `[port]` declaration (see
+howto.md, "Port forwards"). With them, a program inside a session can say "my
 workspace" to `den tab`. They are routing hints, not authority. dend checks
 them again. dend does not forward them over ssh.
 

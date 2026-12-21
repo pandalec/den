@@ -123,6 +123,11 @@ pub(crate) enum Command {
         /// host:path
         target: String,
     },
+    /// Forward a host port to 127.0.0.1 and print the local endpoint
+    Port {
+        /// host:port
+        target: String,
+    },
     /// Pick a session with fzf and focus it
     Pick,
     /// Report protocol version and capabilities (`den ssh` asks this of a host)

@@ -136,6 +136,11 @@ pub struct MountReply {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PortReply {
+    pub local: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteArgvReply {
     pub argv: Vec<String>,
 }

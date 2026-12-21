@@ -30,6 +30,7 @@ mod host_registry;
 mod mount_leases;
 mod mounts;
 mod ops;
+mod port_forwards;
 mod reconcile;
 mod remote_driven;
 mod remote_driven_client;
@@ -232,6 +233,7 @@ pub struct Daemon<S: Sessions> {
     pub status: StatusTracker,
     pub clipboard: clipboard::ClipboardBridge,
     mount_leases: mount_leases::MountLeases,
+    port_forwards: port_forwards::PortForwards,
     tab_launcher: tab_launcher::TabLauncher,
     restore_queue: reconcile::RestoreQueue,
     restoring: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
@@ -327,6 +329,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             status: StatusTracker::new(bus, Arc::new(ZmxIpcTailSpawner)),
             clipboard: clipboard::ClipboardBridge::new(Arc::new(crate::clipboard::WlClipboard)),
             mount_leases: mount_leases::MountLeases::default(),
+            port_forwards: port_forwards::PortForwards::default(),
             tab_launcher: tab_launcher::TabLauncher::default(),
             restore_queue,
             restoring: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
@@ -601,6 +604,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let listed_at = std::time::Instant::now();
         let table = self.sessions.list().await?;
         self.set_listed_table(table, listed_at).await;
+        self.reap_port_forwards().await;
         Ok(())
     }
 
