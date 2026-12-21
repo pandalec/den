@@ -935,7 +935,14 @@ def test_rmt_18_port_forward(run):
             run.check(
                 "the config with [port.pg] reloads", reloaded.code == 0, reloaded.first()
             )
-            session = run.open_workspace(run.workspace_dir("portfwd"))
+            env_file = f"/tmp/portenv-{run.cfg.stamp}.txt"
+            session = run.open_workspace(
+                run.workspace_dir("portfwd"),
+                "--",
+                "sh",
+                "-c",
+                f"env | grep '^DEN_PORT_PG=' > {env_file}; exec sleep 300",
+            )
             run.check(
                 "the local workspace is open",
                 bool(session) and run.wait_listed(session),
@@ -943,11 +950,9 @@ def test_rmt_18_port_forward(run):
             )
 
             def port_env_value() -> str:
-                proc = run.local.den("env", session, "DEN_PORT_PG")
-                try:
-                    return (json.loads(proc.out) or {}).get("value") or ""
-                except json.JSONDecodeError:
-                    return ""
+                proc = run.local.shell(f"cat {env_file} 2>/dev/null")
+                line = proc.out.strip()
+                return line.split("=", 1)[1] if "=" in line else ""
 
             want = f"127.0.0.1:{config_port}"
             seen = run.local.wait(lambda: port_env_value() == want, timeout=10)
@@ -986,6 +991,7 @@ def test_rmt_18_port_forward(run):
     finally:
         if session:
             run.kill_workspace(session)
+        run.local.shell(f"rm -f /tmp/portenv-{run.cfg.stamp}.txt >/dev/null 2>&1 || true")
         run.local.shell(
             f"ssh -o BatchMode=yes "
             f"-o ControlPath=${{XDG_CACHE_HOME:-$HOME/.cache}}/den/cm-%C "
