@@ -176,7 +176,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let shared = match screen {
             Some(id) => match self.registry.screen_users(id).await {
                 Some(users) => users.iter().any(|user| {
-                    user.as_str() != address && live.map_or(true, |live| live.contains(user))
+                    user.as_str() != address && live.is_none_or(|live| live.contains(user))
                 }),
                 None => true,
             },
