@@ -38,8 +38,9 @@ gh release download "v$pkgver" --pattern '*.tar.gz' --dir "$work" >/dev/null
         || fail "packaging/aur-bin sums do not match the release v$pkgver assets"
 )
 
-repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner)
-gh api "repos/${repo}/tarball/v${pkgver}" > "$work/source.tar.gz"
+# the PKGBUILD builds from its source= URL, so the sum must match those bytes
+url=$(grep -m1 '^url=' packaging/aur/PKGBUILD | cut -d= -f2 | tr -d '"')
+curl -fsSL "$url/archive/refs/tags/v$pkgver.tar.gz" > "$work/source.tar.gz"
 (
     cd "$work"
     printf '%s  %s\n' "$aur_sum" source.tar.gz \
