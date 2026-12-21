@@ -238,6 +238,158 @@ async fn hand_kill_issues_the_screen_close() {
 }
 
 #[tokio::test]
+async fn a_tab_end_does_not_close_a_screen_shared_with_a_live_tab() {
+    let dir = crate::testutil::unique_dir("cascade-shared-screen");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let sibling = "abcd1234-den:neovim";
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION), tab_session(sibling)],
+    )
+    .await;
+    for session in [SESSION, sibling] {
+        let token = daemon.registry.launch(session).await.unwrap();
+        daemon
+            .registry
+            .bind_launch(token, session, ScreenId(5))
+            .await;
+    }
+    daemon.refresh_local().await.unwrap();
+
+    daemon.set_table(vec![tab_session(sibling)]).await;
+    daemon.registry.count().await;
+    journal.flush().await.unwrap();
+
+    assert!(
+        screen.closes.lock().unwrap().is_empty(),
+        "ending one tab must not close the screen used by its live sibling"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(sibling).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(5)),
+        "the surviving tab keeps its screen binding"
+    );
+    let replayed = crate::journal_state::JournalState::replay(&entries(&journal));
+    assert!(
+        !replayed.pending_closes.contains_key(&5),
+        "a shared screen must not be closed by startup replay: {:?}",
+        replayed.pending_closes
+    );
+
+    daemon.set_table(vec![]).await;
+    daemon.registry.count().await;
+    journal.flush().await.unwrap();
+    assert_eq!(
+        screen.closes.lock().unwrap().as_slice(),
+        &[ScreenId(5)],
+        "the last tab still closes the orphaned screen"
+    );
+}
+
+#[tokio::test]
+async fn den_kill_preserves_a_screen_shared_with_a_live_tab() {
+    let dir = crate::testutil::unique_dir("cascade-shared-screen-kill");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let sibling = "abcd1234-den:neovim";
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION), tab_session(sibling)],
+    )
+    .await;
+    for session in [SESSION, sibling] {
+        let token = daemon.registry.launch(session).await.unwrap();
+        daemon
+            .registry
+            .bind_launch(token, session, ScreenId(5))
+            .await;
+    }
+    daemon.refresh_local().await.unwrap();
+
+    let reply = ask(
+        &daemon,
+        Request::Kill {
+            sessions: vec![SESSION.to_string()],
+            workspace: false,
+            force: true,
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    journal.flush().await.unwrap();
+
+    assert!(
+        screen.closes.lock().unwrap().is_empty(),
+        "den kill must not close the screen used by its live sibling"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(sibling).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(5)),
+        "the surviving tab keeps its screen binding after den kill"
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_tab_ends_close_a_shared_screen_once() {
+    let dir = crate::testutil::unique_dir("cascade-shared-screen-simultaneous");
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = crate::journal::Journal::start(dir.join("journal.log"))
+        .await
+        .unwrap();
+    let screen = close_log();
+    let sibling = "abcd1234-den:neovim";
+    let daemon = build(
+        &dir,
+        journal.clone(),
+        screen.clone(),
+        vec![tab_session(SESSION), tab_session(sibling)],
+    )
+    .await;
+    for session in [SESSION, sibling] {
+        let token = daemon.registry.launch(session).await.unwrap();
+        daemon
+            .registry
+            .bind_launch(token, session, ScreenId(5))
+            .await;
+    }
+    daemon.refresh_local().await.unwrap();
+
+    daemon.set_table(vec![]).await;
+    daemon.registry.count().await;
+    journal.flush().await.unwrap();
+
+    assert_eq!(
+        screen.closes.lock().unwrap().as_slice(),
+        &[ScreenId(5)],
+        "two tabs leaving together close their orphaned screen once"
+    );
+    assert_eq!(
+        daemon.registry.count().await,
+        0,
+        "neither ended tab leaves a stale registry entry"
+    );
+    assert_eq!(
+        entries(&journal)
+            .iter()
+            .filter(|entry| entry["type"].as_str() == Some("session_ended"))
+            .count(),
+        2,
+        "both simultaneous exits are journaled"
+    );
+}
+
+#[tokio::test]
 async fn hand_kill_stops_the_status_tail() {
     let rig = rig().await;
     assert_eq!(rig.daemon.status.tail_count(), 1);

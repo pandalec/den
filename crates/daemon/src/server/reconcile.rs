@@ -89,6 +89,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(journal) = &self.journal else {
             return;
         };
+        let table = self.table.copy().await;
         let _cascade = self.cascade.lock().await;
         let expected = match journal.query_sessions().await {
             Ok(expected) => expected,
@@ -97,13 +98,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 return;
             }
         };
+        let live = live_sessions(&expected, &table);
         for address in ended_names(host, &expected, listed) {
             // A launch still inside its screen grace can still bind via the
             // DEN_LAUNCH marker; ending now would drop it and orphan the window.
             if self.can_draw() && self.registry.launch_pending(&address).await {
                 continue;
             }
-            self.end_session_locked(&address, "observed-gone", Some(&expected))
+            self.end_session_locked(&address, "observed-gone", Some(&expected), Some(&live))
                 .await;
         }
         let opened = opened_entries(host, &expected, listed);
@@ -132,12 +134,16 @@ impl<S: Sessions + 'static> Daemon<S> {
     /// The single append path for every session end (reconciler and `den kill`),
     /// so a kill racing a poll never appends two `session_ended`.
     pub(super) async fn end_session(&self, address: &str, origin: &str) {
+        let table = self.table.copy().await;
         let _cascade = self.cascade.lock().await;
         let expected = match &self.journal {
             Some(journal) => journal.query_sessions().await.ok(),
             None => None,
         };
-        self.end_session_locked(address, origin, expected.as_ref())
+        let live = expected
+            .as_ref()
+            .map(|expected| live_sessions(expected, &table));
+        self.end_session_locked(address, origin, expected.as_ref(), live.as_ref())
             .await;
     }
 
@@ -148,6 +154,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         address: &str,
         origin: &str,
         expected: Option<&BTreeSet<String>>,
+        live: Option<&BTreeSet<String>>,
     ) {
         let focus = self
             .registry
@@ -166,6 +173,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !known {
             return;
         }
+        let shared = match screen {
+            Some(id) => match self.registry.screen_users(id).await {
+                Some(users) => users.iter().any(|user| {
+                    user.as_str() != address && live.map_or(true, |live| live.contains(user))
+                }),
+                None => true,
+            },
+            None => false,
+        };
         self.bus.publish(|seq| Event::SessionEnded {
             seq,
             session: address.to_string(),
@@ -178,7 +194,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             if let Some(id) = screen {
                 batch.push(crate::journal_entry::JournalEntry::ScreenUnbound {
                     session: address.to_string(),
-                    screen: Some(id.0),
+                    screen: if shared { None } else { Some(id.0) },
                 });
             }
             if let Some(route) = &route {
@@ -197,7 +213,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             journal.append_entry_batch(&batch);
         }
-        self.registry.drop_session(address).await;
+        let dropped = self.registry.drop_session(address).await;
         if let Some(journal) = &self.journal
             && let Err(e) = journal.flush().await
         {
@@ -213,6 +229,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         #[cfg(not(test))]
         let crashed = false;
         if !crashed
+            && dropped
+            && !shared
             && self.can_draw()
             && let Some(id) = screen
         {
@@ -336,6 +354,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             });
         }
     }
+}
+
+fn live_sessions(expected: &BTreeSet<String>, table: &Tables) -> BTreeSet<String> {
+    let mut live = expected.clone();
+    for (host, session) in table.snapshot() {
+        let name = session.name;
+        live.insert(match host {
+            Some(host) => format!("{host}/{name}"),
+            None => name,
+        });
+    }
+    live
 }
 
 pub fn ended_names(
@@ -677,6 +707,40 @@ mod tests {
             replay_pending_closes(&old),
             BTreeMap::from([(8u64, "eeee5555-den".to_string())]),
             "a snapshot without closes leaves the fold to the entries after it"
+        );
+    }
+
+    #[test]
+    fn a_shared_screen_close_waits_for_the_last_open_session() {
+        let bound = |session: &str, token: &str| {
+            vec![
+                serde_json::json!({"type": "launch_registered", "session": session, "token": token}),
+                opened(session),
+                serde_json::json!({"type": "screen_bound", "session": session, "screen": 5, "token": token}),
+            ]
+        };
+        let mut entries = bound("aaaa1111-den:vibe", "00000000000000000000000000000001");
+        entries.extend(bound(
+            "aaaa1111-den:neovim",
+            "00000000000000000000000000000002",
+        ));
+        entries.push(ended("aaaa1111-den:vibe"));
+        entries.push(
+            serde_json::json!({"type": "screen_unbound", "session": "aaaa1111-den:vibe", "screen": 5}),
+        );
+        assert!(
+            replay_pending_closes(&entries).is_empty(),
+            "an older shared-screen marker must not close the live sibling on replay"
+        );
+
+        entries.push(ended("aaaa1111-den:neovim"));
+        entries.push(
+            serde_json::json!({"type": "screen_unbound", "session": "aaaa1111-den:neovim", "screen": 5}),
+        );
+        assert_eq!(
+            replay_pending_closes(&entries),
+            BTreeMap::from([(5, "aaaa1111-den:neovim".to_string())]),
+            "the last open session still leaves a recoverable close"
         );
     }
 

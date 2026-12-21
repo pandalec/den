@@ -31,6 +31,10 @@ pub enum RegistryCmd {
         session: String,
         reply: oneshot::Sender<FocusDecision>,
     },
+    ScreenUsers {
+        screen: ScreenId,
+        reply: oneshot::Sender<Vec<String>>,
+    },
     AliveQuery {
         session: String,
         reply: oneshot::Sender<Option<bool>>,
@@ -55,6 +59,7 @@ pub enum RegistryCmd {
     },
     Drop {
         session: String,
+        reply: oneshot::Sender<()>,
     },
     Flush {
         reply: oneshot::Sender<Result<(), PersistFailed>>,
@@ -186,6 +191,15 @@ impl RegistryActor {
                     Some(RegistryCmd::FocusQuery { session, reply }) => {
                         let _ = reply.send(registry.focus_decision_for(&session));
                     }
+                    Some(RegistryCmd::ScreenUsers { screen, reply }) => {
+                        let _ = reply.send(
+                            registry
+                                .entries()
+                                .filter(|entry| entry.screen == Some(screen))
+                                .map(|entry| entry.session.clone())
+                                .collect(),
+                        );
+                    }
                     Some(RegistryCmd::AliveQuery { session, reply }) => {
                         let _ = reply.send(registry.entry(&session).map(|e| e.screen.is_some()));
                     }
@@ -214,10 +228,11 @@ impl RegistryActor {
                             last_reconcile_unix: last_reconcile,
                         });
                     }
-                    Some(RegistryCmd::Drop { session }) => {
+                    Some(RegistryCmd::Drop { session, reply }) => {
                         // The cascade owns the session_ended entry; a drop
                         // here must never append a second one.
                         registry.retain_sessions(&|name| name != session);
+                        let _ = reply.send(());
                     }
                     Some(RegistryCmd::Flush { reply }) => {
                         let result = journal.flush().await.map_err(|_| PersistFailed);
@@ -331,6 +346,15 @@ impl RegistryActor {
         .await
     }
 
+    pub async fn screen_users(&self, screen: ScreenId) -> Option<Vec<String>> {
+        query(&self.cmd, |reply| RegistryCmd::ScreenUsers {
+            screen,
+            reply,
+        })
+        .await
+        .ok()
+    }
+
     pub async fn alive_query(&self, session: &str) -> Option<bool> {
         query(&self.cmd, |reply| RegistryCmd::AliveQuery {
             session: session.to_string(),
@@ -376,13 +400,21 @@ impl RegistryActor {
         reply_rx.await.map_err(|_| PersistFailed)?
     }
 
-    pub async fn drop_session(&self, session: &str) {
-        let _ = self
+    pub async fn drop_session(&self, session: &str) -> bool {
+        let (reply, wait) = oneshot::channel();
+        if self
             .cmd
             .send(RegistryCmd::Drop {
                 session: session.to_string(),
+                reply,
             })
-            .await;
+            .await
+            .is_err()
+        {
+            self.report_stopped("a session drop");
+            return false;
+        }
+        wait.await.is_ok()
     }
 }
 

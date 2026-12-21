@@ -273,7 +273,7 @@ the test cases in DEN-STD-001.
 | Error handling and exit codes | F-44       | one exit code per error code, actionable messages                                |
 | Packaging and upgrade         | F-45       | install, unit restart, checksums, `--version` after upgrade                      |
 | Socket privacy                | F-46       | the daemon socket answers only its owner, whatever the request                   |
-| Hand-kill cascade             | F-49       | a session killed outside den is noticed within one poll: listing, journal, screen, routes |
+| Hand-kill cascade             | F-49       | a session end is noticed within one poll: listing, journal, routes, and screen cleanup only after its last user |
 | Label charset                 | F-50       | zmx labels carry machine-generated values only, whatever the input               |
 | Marker re-correlation         | F-51       | after a restart the `DEN_LAUNCH` marker re-binds the screen through the pid bridge |
 
@@ -320,7 +320,7 @@ REC-07) against a third machine with no compositor.
 
 ### 5.3 The runner and its output
 
-The 67 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
+The 68 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
 and the runner decides from its flags which of them it can do here. The pass table
 below is a historical measurement of the previous 53-case set on the VM pair
 (before RMT-11, REC-05, RMT-16, RMT-17, ERR-05, ERR-06, PNL-02 and CFG-03 were
@@ -390,7 +390,7 @@ cannot be verified there, see KI-01 in DEN-STD-001 5.2.
 
 ### 5.5 What is left for a person
 
-All 67 automated cases are in the runner, so there is no list to work through by
+All 68 automated cases are in the runner, so there is no list to work through by
 hand. RMT-11 (a session host without a compositor) is the one case recorded by hand,
 because the runner keeps both machines inside their compositor session (DEN-STD-001
 5.4).
@@ -560,7 +560,7 @@ whether the screen showed what a step line claims.
 | F-46    | ENV-01                                 |
 | F-47    | RMT-12                                 |
 | F-48    | DOC-01                                 |
-| F-49    | SES-05                                 |
+| F-49    | SES-05, SES-06                           |
 | F-50    | RMT-15                                 |
 | F-51    | REC-06                                 |
 

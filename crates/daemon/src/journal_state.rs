@@ -86,6 +86,11 @@ impl JournalState {
                 }
                 if let Some(screen) = screen
                     && self.ended.contains(session)
+                    && !self.registry.entries.values().any(|entry| {
+                        entry.session.as_str() != session.as_str()
+                            && entry.screen == Some(ScreenId(*screen))
+                            && self.sessions.contains(&entry.session)
+                    })
                 {
                     self.pending_closes.insert(*screen, session.clone());
                 }

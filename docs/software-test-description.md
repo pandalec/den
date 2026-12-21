@@ -8,8 +8,8 @@ Companion to: DEN-STP-001 (Software Test Plan)
 
 Structure follows the MIL-STD-498 data item "Software Test Description": Scope,
 Referenced documents, Test preparations, Test descriptions, Notes. Version 2.0
-merges the 117 single-assertion cases of 1.0 into 68 cases that follow a user
-workflow end to end; `scripts/den_test/run.py` runs 67 of them and reports each one
+merges the 117 single-assertion cases of 1.0 into 69 cases that follow a user
+workflow end to end; `scripts/den_test/run.py` runs 68 of them and reports each one
 under its case ID, and RMT-11 is recorded by hand (5.4).
 
 ## 1. Scope
@@ -27,7 +27,7 @@ means.
 | group | area                                                                    | cases |
 | ----- | ----------------------------------------------------------------------- | ----- |
 | ENV   | daemon, protocol, CLI commands, socket privacy, daemon down              | 3     |
-| SES   | sessions: listing, kill, input and capture, kinds and gate, hand-kill cascade | 5     |
+| SES   | sessions: listing, kill, input and capture, kinds and gate, hand-kill and shared-screen cascades | 6     |
 | PRJ   | workspaces: open, dirs and picker, autostart                            | 3     |
 | TOOL  | tab sessions and their environment                                      | 2     |
 | WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
@@ -273,6 +273,28 @@ NOSUCHVAR`.
   proof is `crates/daemon/src/server/tests/journal_cascade.rs`
   (`hand_kill_journals_session_ended`, `hand_kill_unbinds_the_screen`,
   `hand_kill_drops_the_route`, `hand_kill_issues_the_screen_close`).
+
+#### SES-06 a tab end preserves a shared screen - `auto`
+
+- Objective: a tab that closes itself must not close a screen still used by a
+  live sibling tab; the window stays open with the remaining tab.
+- Procedure:
+  1. open a scratch workspace and two tabs; confirm both are listed and drawn
+     on the same niri screen
+  2. let the second tab's command exit on its own (the run signals a flag file
+     the command waits for; the process then exits normally, the scripted
+     equivalent of quitting an app with ctrl-q - nothing kills the session
+     from outside)
+  3. wait one poll interval plus margin; inspect `den list -j` and
+     `niri msg --json windows`
+- Expected: the second tab is ended; the first tab remains listed with
+  `window_alive=true`; the workspace remains listed; the original niri screen
+  remains open and is not closed.
+- Pass: the window and the remaining tab survive the self-closing tab.
+  SES-05 continues to cover the single-session hand-kill cascade.
+- Automated: `SES-06` in `scripts/den_test/cases/test_ses.py`. The deterministic
+  unit proof is `crates/daemon/src/server/tests/journal_cascade.rs`
+  (`a_tab_end_does_not_close_a_screen_shared_with_a_live_tab`).
 
 ### 4.3 PRJ
 
@@ -1055,7 +1077,7 @@ NOSUCHVAR`.
 
 ### 5.1 Automation status
 
-67 of the 68 cases run from `scripts/den_test/run.py`, which writes the draft
+68 of the 69 cases run from `scripts/den_test/run.py`, which writes the draft
 report with PASS/FAIL/SKIP per case and the reason for a skip. RMT-11 is the
 exception: it needs a dend that runs outside a compositor session, which the
 runner does not arrange, so it is recorded by hand (5.4). The pass table below is a
@@ -1071,7 +1093,7 @@ on the next full pass.
 
 A `mode` skip means the pass cannot run the case by nature: the remote cases need
 the other machine, the recovery cases need the restart pass and the headless cases
-need the bare server, so the passes together cover all 67 automated cases.
+need the bare server, so the passes together cover all 68 automated cases.
 A `gap` skip means the case could have run and a precondition was missing (`socat`,
 `nvim`, a second workspace name).
 

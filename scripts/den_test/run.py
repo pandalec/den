@@ -22,6 +22,7 @@ PLAN: list[tuple[str, str]] = [
     ("SES-03", "session input and capture"),
     ("SES-04", "session kinds and gate"),
     ("SES-05", "a hand-killed session cascades"),
+    ("SES-06", "a tab end preserves a shared screen"),
     ("PRJ-01", "open and focus a workspace"),
     ("PRJ-02", "dirs and picker"),
     ("PRJ-03", "autostart"),

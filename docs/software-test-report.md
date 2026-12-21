@@ -108,3 +108,39 @@ Every step is photographed in `shots/<CASE>/`, and tesseract reads the screen ba
 cases: 63  passed: 58  failed: 0  skipped: 5
 
 screens: /tmp/den-test-restart/shots
+
+## SES-06 shared-screen regression - 2026-12-21
+
+Build under test: working tree based on `0239ad7`. The deterministic daemon
+tests were run on the development host. The live case ran in the disposable
+den-a VM (`scripts/vm-den-test.sh`), first with pre-fix 0.10.4 binaries built
+from `0239ad7`, then with the patched working-tree binaries (the `a session
+drop` marker present in `dend`, md5-verified after install).
+
+The original reproduction command was:
+
+`cargo test -p den-daemon server::tests::journal_cascade::a_tab_end_does_not_close_a_screen_shared_with_a_live_tab -- --exact --nocapture`
+
+| stage | result | evidence |
+| --- | --- | --- |
+| before fix | FAIL | 0 passed, 1 failed: `ending one tab must not close the screen used by its live sibling` |
+| before fix, extended tests | FAIL | Detached `0239ad7` with only test changes and a fresh target: 18 passed, 3 failed. Natural exit, `den kill`, and simultaneous exit failed; simultaneous exit issued `[ScreenId(5), ScreenId(5)]` instead of one close. |
+| before fix, replay compatibility | FAIL | `server::reconcile::tests::a_shared_screen_close_waits_for_the_last_open_session`: an older shared-screen marker incorrectly pended a close. |
+| after fix, original command | PASS | 1 passed, 0 failed. |
+| after fix, cascade suite | PASS | `cargo test -p den-daemon server::tests::journal_cascade -- --nocapture`: 21 passed, 0 failed. |
+| after fix, replay compatibility | PASS | `server::reconcile::tests::a_shared_screen_close_waits_for_the_last_open_session`: 1 passed, 0 failed. |
+| after fix, daemon suite | PASS | `cargo test -p den-daemon`: 604 passed, 0 failed, 3 ignored. |
+| live SES-06, pre-fix 0.10.4 in den-a | FAIL | `run.py --local --only SES-06`: the second tab closes itself, then `the first tab keeps its screen` fails with `window_alive=false`; the shared window was closed under the live tab. |
+| live SES-06, patched tree in den-a | PASS | `run.py --local --only SES-06`: 11 checks pass, exit 0; the window stays open with the remaining tab. |
+
+`python3 -m py_compile scripts/den_test/cases/test_ses.py scripts/den_test/run.py`
+passed, and `python3 scripts/den_test/run.py --list` lists SES-05 and SES-06.
+
+The first live version of the case also killed both tabs and expected the
+window to close after the last one. The journal showed the workspace session
+holds a registry binding to the same niri screen as its tabs (one
+`screen_bound` screen id for the project and both tabs), so that expectation
+was wrong: the window stays open while any user remains. The case now has the
+second tab close itself (its command exits normally when the run signals a
+flag file, the scripted equivalent of quitting an app with ctrl-q) and asserts
+the window stays open with the remaining tab.

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 
 def test_ses_01_listings(run):
@@ -232,3 +233,50 @@ def test_ses_05_hand_kill_cascade(run):
         f"{run.local.screen_count()} against {len(start_ids)}",
     )
     run.kill_workspace(project)
+
+
+def test_ses_06_tab_end_preserves_shared_screen(run):
+    if not run.local.has("niri"):
+        run.skip_mode("niri is not on PATH")
+        return
+    root = run.workspace_dir("shared")
+    start_ids = {window["id"] for window in run.local.screens()}
+    project = run.open_workspace(root)
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project or "no name")
+    if not project:
+        return
+    run.wait_screen_id(project, timeout=30)
+    workspace_ids = {window["id"] for window in run.local.screens()} - start_ids
+    run.check("the workspace drew one screen", len(workspace_ids) == 1, str(workspace_ids))
+
+    quit_flag = root / "second-quits"
+    first = run.open_tab("first", root, "sh", "-c", "sleep 60")
+    second = run.open_tab(
+        "second", root, "sh", "-c", f'while [ ! -f "{quit_flag}" ]; do sleep 0.2; done'
+    )
+    run.check("two tabs are created", bool(first and second), f"{first} {second}")
+    if not first or not second:
+        run.kill_workspace(project)
+        return
+    run.check("both tabs are listed", run.wait_listed(first) and run.wait_listed(second), f"{first} {second}")
+    run.check("both tabs are drawn", run.wait_shown(first) and run.wait_shown(second), f"{first} {second}")
+    tab_ids = {window["id"] for window in run.local.screens()} - start_ids
+    run.check("the tabs share the workspace screen", tab_ids == workspace_ids, str(tab_ids))
+
+    quit_flag.write_text("quit")
+    gone = run.local.wait(lambda: not run.is_listed(second), timeout=20)
+    run.check("the second tab closes itself", bool(gone), second)
+    time.sleep(3)
+    rows = {row.get("name"): row for row in run.local.den_list()}
+    run.check("the first tab remains listed", first in rows, first)
+    run.check(
+        "the first tab keeps its screen",
+        rows.get(first, {}).get("window_alive") is True,
+        str(rows.get(first, {})),
+    )
+    run.check("the workspace remains listed", project in rows, project)
+    remaining_ids = {window["id"] for window in run.local.screens()}
+    run.check("the shared screen remains open", workspace_ids.issubset(remaining_ids), str(remaining_ids))
+
+    run.kill_workspace(project)
+    run.close_screens()
