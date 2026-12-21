@@ -39,6 +39,16 @@ pub fn parse_manifest(text: &str) -> Vec<ManifestEntry> {
         .collect()
 }
 
+/// First record of a kind and name wins: a later add that sees den's own file
+/// must not turn "den created it" into "it was there before den".
+pub fn dedupe_manifest(entries: Vec<ManifestEntry>) -> Vec<ManifestEntry> {
+    let mut seen = std::collections::HashSet::new();
+    entries
+        .into_iter()
+        .filter(|e| seen.insert((e.kind.clone(), e.name.clone())))
+        .collect()
+}
+
 impl ManifestEntry {
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -168,6 +178,37 @@ mod tests {
         );
         assert!(parse_manifest("").is_empty());
         assert!(parse_manifest("garbage\n\n").is_empty());
+    }
+
+    #[test]
+    fn dedupe_keeps_the_first_record_of_each_item() {
+        let entries = parse_manifest(
+            "file\t~/.local/bin/den\t0\nfile\t~/.config/systemd/user/den.service\t0\n\
+             file\t~/.config/systemd/user/den.service\t1\nfile\t~/.local/bin/den\t1\n\
+             linger\tuser\t0\n",
+        );
+        let deduped = dedupe_manifest(entries);
+        assert_eq!(
+            deduped,
+            vec![
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.local/bin/den".into(),
+                    existed: false,
+                },
+                ManifestEntry {
+                    kind: "file".into(),
+                    name: "~/.config/systemd/user/den.service".into(),
+                    existed: false,
+                },
+                ManifestEntry {
+                    kind: "linger".into(),
+                    name: "user".into(),
+                    existed: false,
+                },
+            ],
+            "the first record wins, order is kept: {deduped:?}"
+        );
     }
 
     #[test]

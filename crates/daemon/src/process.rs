@@ -31,6 +31,14 @@ pub fn command(argv: &[String]) -> Result<Command, ProcessError> {
     let (program, args) = argv.split_first().ok_or(ProcessError::Empty)?;
     let mut command = Command::new(program);
     command.args(args);
+    // A user unit's PATH may lack ~/.local/bin, where `den host add` installs
+    // zmx, den and dend; every child must find them there.
+    if let Some(path) = crate::caps::with_local_bin(
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    ) {
+        command.env("PATH", path);
+    }
     Ok(command)
 }
 

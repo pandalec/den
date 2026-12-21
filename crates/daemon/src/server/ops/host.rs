@@ -186,6 +186,25 @@ pub(super) async fn status<S: Sessions + 'static>(
         drift: (!facts.zmx_present)
             .then(|| format!("`den host add {user_at_host}` fetches it there")),
     });
+    if facts.den_present {
+        items.push(HostItem {
+            item: "fzf".to_string(),
+            wanted: "installed".to_string(),
+            present: if facts.fzf_present {
+                "installed"
+            } else {
+                "missing"
+            }
+            .to_string(),
+            version: None,
+            drift: (!facts.fzf_present).then(|| {
+                format!(
+                    "the new-workspace picker of `den ssh {user_at_host}` needs it; install fzf \
+                     on the host"
+                )
+            }),
+        });
+    }
     if let Some(name) = terminfo {
         items.push(HostItem {
             item: "terminfo".to_string(),
