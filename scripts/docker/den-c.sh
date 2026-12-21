@@ -5,7 +5,8 @@ ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 DOCKER_DIR="$ROOT/scripts/docker/den-c"
 IMAGE="den-c-test:latest"
 CONTAINER="den-c"
-SSH_PORT="${SSH_PORT:-2224}"
+SSH_PORT="${SSH_PORT:-2225}"
+PUBLISH="${PUBLISH:-127.0.0.1}"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "docker-den-c: $*"; exit 1; }
@@ -20,7 +21,7 @@ build() {
         cp "$ROOT/target/release/zmx" "$DOCKER_DIR/zmx"
     else
         say "zmx not in target/release, downloading..."
-        curl -fsSL "https://github.com/neurosnap/zmx/releases/download/v1.0.2/zmx-v1.0.2-linux-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar -xz -C "$DOCKER_DIR" zmx
+        curl -fsSL "https://github.com/neurosnap/zmx/releases/download/v1.0.2/zmx-1.0.2-linux-$(uname -m).tar.gz" | tar -xz -C "$DOCKER_DIR" zmx
     fi
     docker build -t "$IMAGE" "$DOCKER_DIR"
     say "built $IMAGE"
@@ -31,7 +32,7 @@ start() {
         docker start "$CONTAINER"
     else
         docker run -d --name "$CONTAINER" \
-            -p "127.0.0.1:${SSH_PORT}:22" \
+            -p "${PUBLISH}:${SSH_PORT}:22" \
             --hostname den-c \
             "$IMAGE"
     fi

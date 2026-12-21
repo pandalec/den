@@ -340,6 +340,7 @@ class Ssh(Machine):
 class Config:
     remote: str | None = None
     headless: str | None = None
+    docker: str | None = None
     restart: bool = False
     only: str | None = None
     out: Path = field(default_factory=lambda: ROOT / "target" / "test-reports" / "pytest")
@@ -379,6 +380,10 @@ class Config:
     @property
     def headless_machine(self) -> Machine:
         return Ssh(self.headless) if self.headless else Local()
+
+    @property
+    def docker_machine(self) -> Machine:
+        return Ssh(self.docker) if self.docker else Local()
 
     def work(self, name: str) -> Path:
         path = Path("/tmp") / f"dentest-{self.stamp}" / name

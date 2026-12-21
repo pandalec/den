@@ -83,6 +83,8 @@ PLAN: list[tuple[str, str]] = [
     ("PKG-02", "upgrade keeps sessions"),
     ("PKG-03", "release artefacts and packaging"),
     ("DOC-01", "doctor reads the journal"),
+    ("RMT-18", "port forward to a host service"),
+    ("DOCKER-01", "docker machine smoke"),
 ]
 
 TITLES = dict(PLAN)
@@ -133,7 +135,12 @@ def main() -> int:
     parser.add_argument(
         "--headless",
         metavar="USER@HOST",
-        help="a server without a compositor (den-11 host install cases)",
+        help="a server without a compositor (den-c host install cases)",
+    )
+    parser.add_argument(
+        "--docker",
+        metavar="USER@HOST",
+        help="a docker container as extra machine (DOCKER-01 smoke case)",
     )
     parser.add_argument("--restart", action="store_true", help="the pass that stops the daemon")
     parser.add_argument("--only", metavar="CASES", help="ENV,SES-03,...")
@@ -149,6 +156,7 @@ def main() -> int:
     cfg = common.Config(
         remote=args.remote,
         headless=args.headless,
+        docker=args.docker,
         restart=args.restart,
         only=args.only,
     )

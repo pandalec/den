@@ -7,3 +7,8 @@ __pycache__/
 
 # screenshots the test harness takes: evidence, never source
 shots/
+
+# docker build context copies (binaries and keys), keep Dockerfile and entrypoint
+scripts/docker/den-c/*
+!scripts/docker/den-c/Dockerfile
+!scripts/docker/den-c/entrypoint.sh

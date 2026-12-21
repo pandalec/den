@@ -744,6 +744,34 @@ NOSUCHVAR`.
 - Automated: `RMT-17` in `scripts/den_test/cases/test_rmt.py`, run with
   `--remote USER@HOST`.
 
+#### RMT-18 port forward to a host service - `auto+remote`
+
+- Objective: a `[port.pg]` declaration lets a local session reach a service on
+  the host through den's ssh connection, and killing the session releases the
+  forward.
+- Procedure: start an http server on the host; declare `[port.pg]` with the
+  host and its port in the local den.toml and reload; open a local workspace
+  and read `DEN_PORT_PG` from its env; curl the marker file through the
+  forwarded endpoint; run the one-off `den port host:port`; kill the session.
+- Expected: the env carries `127.0.0.1:<port>` (the port derives from the
+  name), the marker answers through the forward, the one-off prints its
+  endpoint, and after the kill the forwarded port stops answering.
+- Pass: the connection works while the session lives and is released with it.
+- Automated: `RMT-18` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--remote USER@HOST`.
+
+#### DOCKER-01 docker machine smoke - `docker`
+
+- Objective: the docker container role answers as a test machine without a
+  compositor.
+- Procedure: `vm-den-test.sh start docker`, then run the case inside den-a
+  with `--docker panda@den-c-docker`.
+- Expected: ssh answers, `den ping --json` reports the container, and a bare
+  session opens, lists and kills cleanly.
+- Pass: all four checks answer.
+- Automated: `DOCKER-01` in `scripts/den_test/cases/test_docker.py`, run with
+  `--docker USER@HOST`.
+
 ### 4.10 CLP
 
 #### CLP-01 text stays with the terminal - `auto`

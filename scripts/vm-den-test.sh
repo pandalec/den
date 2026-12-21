@@ -13,6 +13,8 @@ MCAST=${MCAST:-230.10.10.1:10101}
 PORT_A=${PORT_A:-2222}
 PORT_B=${PORT_B:-2223}
 PORT_C=${PORT_C:-2224}
+DOCKER_PORT=${DOCKER_PORT:-2225}
+DOCKER_ALIAS=${DOCKER_ALIAS:-den-c-docker}
 RUN_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 WAYLAND=${WAYLAND_DISPLAY:-wayland-1}
 USER_NAME=panda
@@ -203,6 +205,41 @@ ensure_hosts_entries() {
             name=${entry#*:}
             grep -qw "$name" /etc/hosts || echo "${entry%%:*} $name" | sudo tee -a /etc/hosts >/dev/null
         done' >/dev/null 2>&1 || true
+}
+
+docker_ssh_entry_script() {
+    cat <<EOF
+touch ~/.ssh/config
+grep -q '^Host $DOCKER_ALIAS\$' ~/.ssh/config || cat >>~/.ssh/config <<'ENTRY'
+Host $DOCKER_ALIAS
+    HostName 10.0.2.2
+    Port $DOCKER_PORT
+    User $USER_NAME
+    IdentityFile ~/.ssh/id_ed25519
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+ENTRY
+ssh-keygen -R "[10.0.2.2]:$DOCKER_PORT" -f ~/.ssh/known_hosts >/dev/null 2>&1 || true
+EOF
+}
+
+ensure_docker_ssh_entry() {
+    docker_ssh_entry_script | guest_ssh "$PORT_A" 'bash -s' >/dev/null 2>&1 ||
+        die "den-a unreachable, start it first: $0 start a"
+    say "den-a: ssh Host $DOCKER_ALIAS -> 10.0.2.2:$DOCKER_PORT written"
+}
+
+remove_docker_ssh_entry() {
+    cat <<EOF | guest_ssh "$PORT_A" 'bash -s' >/dev/null 2>&1 || true
+[ -f ~/.ssh/config ] || exit 0
+awk -v host="$DOCKER_ALIAS" '
+    \$0 == "Host " host { skip = 1; next }
+    /^Host / { skip = 0 }
+    !skip { print }
+' ~/.ssh/config >~/.ssh/config.den-tmp && mv ~/.ssh/config.den-tmp ~/.ssh/config
+ssh-keygen -R "[10.0.2.2]:$DOCKER_PORT" -f ~/.ssh/known_hosts >/dev/null 2>&1 || true
+EOF
+    say "den-a: ssh Host $DOCKER_ALIAS removed"
 }
 
 peer_fingerprint() {
@@ -663,8 +700,11 @@ usage: $(basename "$0") <command>
   base-bare       the same for images/vm/bare.qcow2: a server with a terminal, a
                   user and neovim, no compositor, no ghostty, no den
   clones          create den-a, den-b (base) and den-c (bare) with their own seeds
-  start [a|b|c|all] start machines (default all, a first, then pair)
-  stop [a|b|c|all] stop machines (default all)
+  start [a|b|c|docker|all]
+                  start machines (default all, a first, then pair); docker starts
+                  the container and writes its ssh Host entry on den-a
+  stop [a|b|c|docker|all]
+                  stop machines (default all); docker also removes the entry
   ssh <a|b|c> [cmd] ssh into a machine, no command gives a shell
   exec <a|b|c> cmd  run a command with the wayland session environment (den-c has none)
   pair            den-a and den-b register each other (after clones, before --remote)
@@ -677,6 +717,7 @@ usage: $(basename "$0") <command>
 
 env: GL=none for a VM without virgl, MEM=$MEM SMP=$SMP DISK_GB=$DISK_GB
      MCAST=$MCAST PORT_A=$PORT_A PORT_B=$PORT_B PORT_C=$PORT_C
+     DOCKER_PORT=$DOCKER_PORT DOCKER_ALIAS=$DOCKER_ALIAS
 EOF
 }
 
@@ -693,14 +734,22 @@ case ${1:-} in
                 ;;
             a | b) start_machine "$2" && ensure_hosts_entries "$2" ;;
             c) start_bare_machine c && ensure_hosts_entries c ;;
-            *) die "start takes a, b, c or all" ;;
+            docker)
+                SSH_PORT=$DOCKER_PORT "$ROOT/scripts/docker/den-c.sh" start &&
+                    ensure_docker_ssh_entry
+                ;;
+            *) die "start takes a, b, c, docker or all" ;;
         esac
         ;;
     stop)
         case ${2:-all} in
             all) stop_machine c; stop_machine b; stop_machine a ;;
             a | b | c) stop_machine "$2" ;;
-            *) die "stop takes a, b, c or all" ;;
+            docker)
+                remove_docker_ssh_entry
+                SSH_PORT=$DOCKER_PORT "$ROOT/scripts/docker/den-c.sh" stop
+                ;;
+            *) die "stop takes a, b, c, docker or all" ;;
         esac
         ;;
     ssh)

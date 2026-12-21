@@ -34,9 +34,13 @@ RUN chmod 755 /usr/local/bin/den /usr/local/bin/dend /usr/local/bin/zmx
 RUN ssh-keygen -A \
     && mkdir -p /run/sshd
 
-ENV XDG_RUNTIME_DIR=/tmp/runtime
-RUN mkdir -p /tmp/runtime && chown panda:panda /tmp/runtime && chmod 700 /tmp/runtime
+# the harness exports the caller's XDG_RUNTIME_DIR (/run/user/1000) into every ssh command
+ENV XDG_RUNTIME_DIR=/run/user/1000
+RUN install -d -m 700 -o panda -g panda /run/user/1000
+
+COPY entrypoint.sh /usr/local/bin/den-c-entrypoint
+RUN chmod 755 /usr/local/bin/den-c-entrypoint
 
 EXPOSE 22
 
-CMD ["/usr/sbin/sshd", "-D"]
+ENTRYPOINT ["/usr/local/bin/den-c-entrypoint"]
