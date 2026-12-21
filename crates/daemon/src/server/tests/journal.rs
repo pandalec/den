@@ -275,8 +275,8 @@ async fn settle_local_waits_for_the_listing_to_agree() {
 #[tokio::test]
 async fn a_tab_spawn_emits_session_opened_before_settle() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -292,11 +292,11 @@ async fn a_tab_spawn_emits_session_opened_before_settle() {
     let journal = daemon.journal.clone().expect("tab_daemon is journaled");
     journal.flush().await.unwrap();
     let read = den_journal::read_journal(journal.path()).unwrap();
-    let tool = format!("{project}:lazygit");
+    let tab = format!("{workspace}:lazygit");
     assert!(
         read.entries.iter().any(|e| {
             e["type"].as_str() == Some("session_opened")
-                && e["session"].as_str() == Some(tool.as_str())
+                && e["session"].as_str() == Some(tab.as_str())
                 && e["origin"].as_str() == Some("den")
         }),
         "the tab spawn records the session as den-opened: {:?}",
@@ -304,8 +304,7 @@ async fn a_tab_spawn_emits_session_opened_before_settle() {
     );
     assert!(
         read.entries.iter().any(|e| {
-            e["type"].as_str() == Some("tab_spawned")
-                && e["session"].as_str() == Some(tool.as_str())
+            e["type"].as_str() == Some("tab_spawned") && e["session"].as_str() == Some(tab.as_str())
         }),
         "the tab spawn records its timestamp: {:?}",
         read.entries

@@ -13,9 +13,9 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
                 Arc::new(crate::testutil::SilentSpawner),
             ));
     let listed_before_tail = std::time::Instant::now();
-    let mut tool = tab_session("abcd1234-den:vibe");
-    tool.clients = 1;
-    daemon.set_table(vec![tool.clone()]).await;
+    let mut tab = tab_session("abcd1234-den:vibe");
+    tab.clients = 1;
+    daemon.set_table(vec![tab.clone()]).await;
     assert_eq!(daemon.status.tail_count(), 1);
     assert_eq!(
         daemon.table.with(|t| t.local[0].clients).await,
@@ -23,11 +23,11 @@ async fn status_tail_is_discounted_only_from_listings_that_saw_it() {
         "listing ran before the tail"
     );
     daemon
-        .set_listed_table(vec![tool.clone()], listed_before_tail)
+        .set_listed_table(vec![tab.clone()], listed_before_tail)
         .await;
     assert_eq!(daemon.table.with(|t| t.local[0].clients).await, 1);
-    tool.clients = 2;
-    daemon.set_table(vec![tool]).await;
+    tab.clients = 2;
+    daemon.set_table(vec![tab]).await;
     assert_eq!(daemon.table.with(|t| t.local[0].clients).await, 1);
     let reply = ask(
         &daemon,
@@ -199,27 +199,22 @@ async fn a_route_that_never_answers_does_not_hold_the_status_relay() {
 #[tokio::test]
 async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:vibe";
+    let tab = "abcd1234-den:vibe";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
-    let mut attach = fake_zmx_attach(tool);
+    let mut attach = fake_zmx_attach(tab);
     let (route, seen) = fake_route("route-status").await;
     daemon
-        .attach_session(
-            tool,
-            Some(route),
-            Some("notebook".into()),
-            Some(attach.id()),
-        )
+        .attach_session(tab, Some(route), Some("notebook".into()), Some(attach.id()))
         .await
         .unwrap();
     Daemon::spawn_status_relay(daemon.clone());
     daemon.bus.publish(|seq| Event::StatusChanged {
         seq,
-        session: tool.to_string(),
+        session: tab.to_string(),
         status: "blocked".to_string(),
     });
     crate::testutil::eventually("status relayed", || {
@@ -233,7 +228,7 @@ async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
     assert_eq!(
         serde_json::from_str::<den_protocol::ClientRequest>(&line).unwrap(),
         den_protocol::ClientRequest::Status {
-            session: tool.to_string(),
+            session: tab.to_string(),
             status: "blocked".to_string(),
         }
     );
@@ -243,9 +238,9 @@ async fn a_status_change_of_a_viewed_session_is_relayed_to_its_screen() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_relay_survives_a_status_nobody_views() {
-    let tool = "abcd1234-den:vibe";
+    let tab = "abcd1234-den:vibe";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
@@ -253,15 +248,15 @@ async fn the_relay_survives_a_status_nobody_views() {
     for status in ["working", "blocked"] {
         daemon.bus.publish(|seq| Event::StatusChanged {
             seq,
-            session: tool.to_string(),
+            session: tab.to_string(),
             status: status.to_string(),
         });
     }
     let (route, seen) = fake_route("route-status-clear").await;
-    daemon.bind_route(tool, route).await;
+    daemon.bind_route(tab, route).await;
     daemon.bus.publish(|seq| Event::StatusChanged {
         seq,
-        session: tool.to_string(),
+        session: tab.to_string(),
         status: "blocked".to_string(),
     });
     crate::testutil::eventually("status relayed", || !seen.lock().unwrap().is_empty()).await;
@@ -352,27 +347,27 @@ async fn a_relayed_status_survives_local_refreshes_and_goes_with_its_session() {
 #[tokio::test]
 async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:vibe";
+    let tab = "abcd1234-den:vibe";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
-    daemon.status.relay(tool, "blocked");
-    let mut attach = fake_zmx_attach(tool);
+    daemon.status.relay(tab, "blocked");
+    let mut attach = fake_zmx_attach(tab);
     let (route, seen) = fake_route("route-snapshot").await;
     daemon
-        .attach_session(tool, Some(route.clone()), None, Some(attach.id()))
+        .attach_session(tab, Some(route.clone()), None, Some(attach.id()))
         .await
         .unwrap();
-    Daemon::spawn_status_snapshot(daemon.clone(), route, tool.to_string());
+    Daemon::spawn_status_snapshot(daemon.clone(), route, tab.to_string());
     crate::testutil::eventually("status snapshot", || !seen.lock().unwrap().is_empty()).await;
     let request: den_protocol::ClientRequest =
         serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
     assert_eq!(
         request,
         den_protocol::ClientRequest::Status {
-            session: tool.to_string(),
+            session: tab.to_string(),
             status: "blocked".to_string(),
         }
     );
@@ -383,19 +378,19 @@ async fn a_screen_that_attaches_late_learns_the_status_that_is_already_there() {
 #[tokio::test]
 async fn a_screen_that_attaches_to_a_silent_session_gets_nothing() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:vibe";
+    let tab = "abcd1234-den:vibe";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
-    let mut attach = fake_zmx_attach(tool);
+    let mut attach = fake_zmx_attach(tab);
     let (route, seen) = fake_route("route-snapshot-empty").await;
     daemon
-        .attach_session(tool, Some(route.clone()), None, Some(attach.id()))
+        .attach_session(tab, Some(route.clone()), None, Some(attach.id()))
         .await
         .unwrap();
-    Daemon::spawn_status_snapshot(daemon.clone(), route, tool.to_string());
+    Daemon::spawn_status_snapshot(daemon.clone(), route, tab.to_string());
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(
         seen.lock().unwrap().is_empty(),

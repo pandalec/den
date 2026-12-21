@@ -268,12 +268,12 @@ impl StatusTracker {
         }
     }
 
-    pub async fn update_table(&self, tool_sessions: Vec<String>) {
+    pub async fn update_table(&self, tab_sessions: Vec<String>) {
         let inner = self.inner.clone();
         let _serialized = inner.updating.lock().await;
         let wanted: std::collections::HashSet<&str> =
-            tool_sessions.iter().map(String::as_str).collect();
-        for name in tool_sessions.iter() {
+            tab_sessions.iter().map(String::as_str).collect();
+        for name in tab_sessions.iter() {
             if inner.tails.lock_or_recover().contains_key(name) {
                 continue;
             }

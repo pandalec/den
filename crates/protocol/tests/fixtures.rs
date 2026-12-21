@@ -278,6 +278,66 @@ fn the_capture_field_emits_visible_and_reads_screen() {
 }
 
 #[test]
+fn new_spellings_read_where_old_spellings_are_emitted() {
+    let tab: Request = serde_json::from_value(serde_json::json!({
+        "op": "tab", "name": "nvim", "workspace": "abcd1234-den"
+    }))
+    .unwrap();
+    assert_eq!(
+        tab,
+        Request::Tab {
+            name: "nvim".to_string(),
+            dir: None,
+            workspace: Some("abcd1234-den".to_string()),
+            argv: vec![],
+            env: vec![],
+        }
+    );
+    let open: ClientRequest = serde_json::from_value(serde_json::json!({
+        "op": "open-workspace", "workspace": "abcd1234-den", "members": []
+    }))
+    .unwrap();
+    assert_eq!(
+        open,
+        ClientRequest::OpenWorkspace {
+            workspace: "abcd1234-den".to_string(),
+            members: vec![],
+            from: None,
+        }
+    );
+    let event: Event = serde_json::from_value(serde_json::json!({
+        "type": "screen-opened", "seq": 1, "session": "abcd1234-den"
+    }))
+    .unwrap();
+    assert_eq!(
+        event,
+        Event::ScreenOpened {
+            seq: 1,
+            session: "abcd1234-den".to_string(),
+        }
+    );
+    let kind: den_protocol::SessionKind =
+        serde_json::from_value(serde_json::json!("workspace")).unwrap();
+    assert_eq!(kind, den_protocol::SessionKind::Workspace);
+    assert_eq!(
+        den_protocol::SessionKind::from_wire("tab"),
+        Some(den_protocol::SessionKind::Tab)
+    );
+    let info: den_protocol::SessionInfo = serde_json::from_value(serde_json::json!({
+        "name": "abcd1234-den",
+        "kind": "tool",
+        "attached": true,
+        "created": 1,
+        "display": "den",
+        "workspace": "abcd1234-den",
+        "screen_alive": true
+    }))
+    .unwrap();
+    assert_eq!(info.workspace.as_deref(), Some("abcd1234-den"));
+    assert_eq!(info.screen_alive, Some(true));
+}
+
+#[test]
 fn the_taken_over_error_code_keeps_its_wire_value() {
     let error = den_protocol::ApiError::new(
         den_protocol::ErrorCode::ClaimedByOther,

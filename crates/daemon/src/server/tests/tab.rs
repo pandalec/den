@@ -3,17 +3,17 @@ use crate::testutil::*;
 
 #[tokio::test]
 async fn attach_session_of_an_existing_session_carries_the_den_env() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tab_name(&project, "lazygit");
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = naming::tab_name(&workspace, "lazygit");
     let daemon = test_daemon(
-        vec![session(&project, 1), session(&tool, 0)],
+        vec![session(&workspace, 1), session(&tab, 0)],
         Box::new(|_| {}),
     )
     .await;
     let Reply::Ok(value) = ask(
         &daemon,
         Request::AttachSession {
-            session: tool.clone(),
+            session: tab.clone(),
             route: None,
             client: None,
         },
@@ -30,26 +30,26 @@ async fn attach_session_of_an_existing_session_carries_the_den_env() {
         .filter_map(|v| v.as_str())
         .collect();
     assert!(
-        env.contains(&format!("DEN_SESSION={tool}").as_str()),
+        env.contains(&format!("DEN_SESSION={tab}").as_str()),
         "{env:?}"
     );
     assert!(
-        env.contains(&format!("DEN_PROJECT={project}").as_str()),
+        env.contains(&format!("DEN_WORKSPACE={workspace}").as_str()),
         "{env:?}"
     );
 }
 
 #[tokio::test]
 async fn attach_session_creates_a_missing_tab_from_the_hosts_own_config() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
-    let tool = naming::tab_name(&project, "lazygit");
+    let tab = naming::tab_name(&workspace, "lazygit");
     let Reply::Ok(value) = ask(
         &daemon,
         Request::AttachSession {
-            session: tool.clone(),
+            session: tab.clone(),
             route: None,
             client: None,
         },
@@ -62,7 +62,7 @@ async fn attach_session_creates_a_missing_tab_from_the_hosts_own_config() {
     assert_eq!(value["attach"]["argv"], serde_json::json!(["lazygit"]));
     assert_eq!(value["attach"]["dir"], "/home/p/x");
     let labels = value["attach"]["labels"].to_string();
-    assert!(labels.contains("kind=tool") && labels.contains(&format!("project={project}")));
+    assert!(labels.contains("kind=tool") && labels.contains(&format!("project={workspace}")));
 }
 
 #[tokio::test]
@@ -189,14 +189,14 @@ async fn daemon_with_fake_table(
 
 #[tokio::test]
 async fn attach_session_waits_for_a_journaled_session_to_be_listed() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     // zmx already lists the session; the daemon's polled table has not caught up.
-    let daemon = daemon_with_fake_table(vec![session(&project, 1)], vec![]).await;
-    daemon.registry.launch(&project).await.unwrap();
+    let daemon = daemon_with_fake_table(vec![session(&workspace, 1)], vec![]).await;
+    daemon.registry.launch(&workspace).await.unwrap();
     let reply = ask(
         &daemon,
         Request::AttachSession {
-            session: project.clone(),
+            session: workspace.clone(),
             route: None,
             client: None,
         },
@@ -209,7 +209,7 @@ async fn attach_session_waits_for_a_journaled_session_to_be_listed() {
         value["existing"], true,
         "the session was found after the refresh"
     );
-    assert_eq!(value["session"], project, "the reply names the session");
+    assert_eq!(value["session"], workspace, "the reply names the session");
 }
 
 #[tokio::test]
@@ -232,15 +232,15 @@ async fn attach_session_refuses_a_session_the_journal_never_expected() {
 
 #[tokio::test]
 async fn attach_session_refuses_a_journaled_session_zmx_does_not_list() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     // The journal expects the session but zmx never lists it: the launch
     // stays pending through the bounded wait and the attach fails with NoSession.
     let daemon = daemon_with_fake_table(vec![], vec![]).await;
-    daemon.registry.launch(&project).await.unwrap();
+    daemon.registry.launch(&workspace).await.unwrap();
     let Reply::Err(error) = ask(
         &daemon,
         Request::AttachSession {
-            session: project.clone(),
+            session: workspace.clone(),
             route: None,
             client: None,
         },
@@ -255,8 +255,8 @@ async fn attach_session_refuses_a_journaled_session_zmx_does_not_list() {
 #[tokio::test]
 async fn tab_shell_execs_the_users_shell_not_the_literal_name() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -275,7 +275,7 @@ async fn tab_shell_execs_the_users_shell_not_the_literal_name() {
     let expected = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let name_idx = argv
         .iter()
-        .position(|a| *a == format!("{project}:shell"))
+        .position(|a| *a == format!("{workspace}:shell"))
         .unwrap();
     assert_eq!(
         &argv[name_idx + 1..name_idx + 4],
@@ -293,8 +293,8 @@ async fn tab_shell_execs_the_users_shell_not_the_literal_name() {
 #[tokio::test]
 async fn tab_retries_through_transient_screen_env_not_found() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     daemon
         .sessions
         .env_var_errors
@@ -320,11 +320,11 @@ async fn tab_retries_through_transient_screen_env_not_found() {
 #[tokio::test]
 async fn tab_restarts_when_the_argv_hash_changes() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:jitui-local");
-    let mut stale = session(&tool, 1);
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:jitui-local");
+    let mut stale = session(&tab, 1);
     stale.args = "00000000".to_string();
-    let daemon = tab_daemon(vec![session(&project, 1), stale], &project).await;
+    let daemon = tab_daemon(vec![session(&workspace, 1), stale], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -338,7 +338,7 @@ async fn tab_restarts_when_the_argv_hash_changes() {
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     let kills = daemon.sessions.kills.lock().unwrap();
-    assert_eq!(*kills, vec![tool.clone()], "stale-args session restarted");
+    assert_eq!(*kills, vec![tab.clone()], "stale-args session restarted");
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);
     let argv = &launches[0];
@@ -356,11 +356,11 @@ async fn tab_restarts_when_the_argv_hash_changes() {
 #[tokio::test]
 async fn tab_with_matching_argv_hash_is_presented_not_restarted() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:jitui");
-    let mut existing = session(&tool, 1);
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:jitui");
+    let mut existing = session(&tab, 1);
     existing.args = naming::argv_hash(&["jitui".to_string()]);
-    let daemon = tab_daemon(vec![session(&project, 1), existing], &project).await;
+    let daemon = tab_daemon(vec![session(&workspace, 1), existing], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -387,13 +387,13 @@ async fn tab_with_matching_argv_hash_is_presented_not_restarted() {
 #[tokio::test]
 async fn a_live_session_the_journal_knows_is_not_killed_or_duplicated() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:lazygit");
-    let mut existing = session(&tool, 1);
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:lazygit");
+    let mut existing = session(&tab, 1);
     existing.args = naming::argv_hash(&["lazygit".to_string()]);
-    let daemon = tab_daemon(vec![session(&project, 1), existing], &project).await;
+    let daemon = tab_daemon(vec![session(&workspace, 1), existing], &workspace).await;
     daemon.refresh_local().await.unwrap();
-    daemon.table.retain_local(|s| s.name != tool).await;
+    daemon.table.retain_local(|s| s.name != tab).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -423,12 +423,12 @@ async fn a_live_session_the_journal_knows_is_not_killed_or_duplicated() {
 #[tokio::test]
 async fn tab_create_in_flight_is_not_duplicated() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:lazygit");
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:lazygit");
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let _marked = daemon
         .tab_launcher
-        .tabs_in_flight(&tool)
+        .tabs_in_flight(&tab)
         .expect("nothing marks it yet");
     let reply = ask(
         &daemon,
@@ -452,8 +452,8 @@ async fn tab_create_in_flight_is_not_duplicated() {
 #[tokio::test]
 async fn a_dropped_tab_request_does_not_leave_its_tab_marked() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let request = || Request::Tab {
         name: "lazygit".to_string(),
         dir: Some(dir.to_string()),
@@ -486,8 +486,8 @@ async fn a_dropped_tab_request_does_not_leave_its_tab_marked() {
 #[tokio::test]
 async fn tab_env_reaches_the_created_session() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -520,10 +520,10 @@ async fn tab_env_reaches_the_created_session() {
 #[tokio::test]
 async fn tab_tab_title_respects_the_keep_mode() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
     let mut config = Config::default();
     config.tab_title.mode = crate::config::TabTitleMode::Keep;
-    let daemon = tab_daemon_with_config(vec![session(&project, 1)], &project, config).await;
+    let daemon = tab_daemon_with_config(vec![session(&workspace, 1)], &workspace, config).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -546,14 +546,14 @@ async fn tab_tab_title_respects_the_keep_mode() {
 #[tokio::test]
 async fn tab_tab_title_uses_the_icon_map() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
     let mut config = Config::default();
     config.tab_title.mode = crate::config::TabTitleMode::Icon;
     config
         .tab_title
         .icons
         .insert("lazygit".to_string(), "\u{e70b}".to_string());
-    let daemon = tab_daemon_with_config(vec![session(&project, 1)], &project, config).await;
+    let daemon = tab_daemon_with_config(vec![session(&workspace, 1)], &workspace, config).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -578,8 +578,8 @@ async fn tab_tab_title_uses_the_icon_map() {
 #[tokio::test]
 async fn tab_with_explicit_argv_execs_it() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -601,7 +601,7 @@ async fn tab_with_explicit_argv_execs_it() {
     let argv = &launches[0];
     let name_idx = argv
         .iter()
-        .position(|a| *a == format!("{project}:scooter"))
+        .position(|a| *a == format!("{workspace}:scooter"))
         .unwrap();
     assert_eq!(argv[name_idx + 1], "den", "gate wraps exec argv");
     assert_eq!(argv[name_idx + 3], "--", "gate separator");
@@ -616,8 +616,8 @@ async fn tab_with_explicit_argv_execs_it() {
 #[tokio::test]
 async fn a_tab_without_a_name_is_refused() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     for name in ["", "   "] {
         let Reply::Err(error) = ask(
             &daemon,
@@ -642,8 +642,8 @@ async fn a_tab_without_a_name_is_refused() {
 #[tokio::test]
 async fn tab_creates_tab_in_workspace_screen() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -663,7 +663,7 @@ async fn tab_creates_tab_in_workspace_screen() {
     assert_eq!(argv[2], "+new-tab");
     assert_eq!(argv[3], "--surface-id=0x1234");
     assert!(
-        argv.contains(&format!("{project}:lazygit")),
+        argv.contains(&format!("{workspace}:lazygit")),
         "attach target"
     );
     let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
@@ -694,14 +694,14 @@ async fn tab_without_screen_is_a_typed_error() {
 
 #[tokio::test]
 async fn tab_with_explicit_workspace_uses_it_not_dir() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
             name: "yazi".to_string(),
             dir: Some("/home/p/x/docs".to_string()),
-            workspace: Some(project.clone()),
+            workspace: Some(workspace.clone()),
             argv: vec!["sh".to_string()],
             env: vec![],
         },
@@ -710,10 +710,13 @@ async fn tab_with_explicit_workspace_uses_it_not_dir() {
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
     let launches = daemon.sessions.launches.lock().unwrap();
     let argv = &launches[0];
-    assert!(argv.contains(&format!("{project}:yazi")), "{argv:?}");
-    assert!(argv.contains(&format!("DEN_PROJECT={project}")), "{argv:?}");
+    assert!(argv.contains(&format!("{workspace}:yazi")), "{argv:?}");
     assert!(
-        argv.contains(&format!("DEN_SESSION={project}:yazi")),
+        argv.contains(&format!("DEN_WORKSPACE={workspace}")),
+        "{argv:?}"
+    );
+    assert!(
+        argv.contains(&format!("DEN_SESSION={workspace}:yazi")),
         "{argv:?}"
     );
     let c = argv.iter().position(|a| a == "-C").unwrap();
@@ -722,8 +725,8 @@ async fn tab_with_explicit_workspace_uses_it_not_dir() {
 
 #[tokio::test]
 async fn tab_with_unknown_or_hostile_workspace_fails_closed() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     for bad in ["f47a304a-docs", "../x", "a:b", "a\nb", ""] {
         let reply = ask(
             &daemon,
@@ -745,8 +748,8 @@ async fn tab_with_unknown_or_hostile_workspace_fails_closed() {
 async fn every_label_den_writes_survives_zmx_validation() {
     // zmx refuses an attach whose label value has anything but [a-zA-Z0-9-_.],
     // and the tab then dies instead of drawing: no user input may reach it raw.
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     for name in ["a; rm -rf /", "/etc/passwd", "panda@den-b", "two words"] {
         let reply = ask(
             &daemon,
@@ -783,8 +786,8 @@ async fn every_label_den_writes_survives_zmx_validation() {
 #[tokio::test]
 async fn a_tab_whose_derived_command_is_not_a_program_is_refused() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     for name in ["rmt15-nosuch-program", "no/such/program"] {
         let reply = ask(
             &daemon,
@@ -821,8 +824,8 @@ async fn a_tab_whose_derived_command_is_not_a_program_is_refused() {
 #[tokio::test]
 async fn a_tab_with_explicit_argv_keeps_a_hostile_name_as_a_label() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let daemon = tab_daemon(vec![session(&project, 1)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Tab {
@@ -840,7 +843,7 @@ async fn a_tab_with_explicit_argv_keeps_a_hostile_name_as_a_label() {
     let argv = &launches[0];
     let name_idx = argv
         .iter()
-        .position(|a| *a == format!("{project}:my_tool_x"))
+        .position(|a| *a == format!("{workspace}:my_tool_x"))
         .unwrap();
     assert_eq!(argv[name_idx + 1], "den", "gate wraps exec argv");
     assert_eq!(argv[name_idx + 4], "sh", "exec argv[0]");

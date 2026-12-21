@@ -237,7 +237,7 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn tool_dir() -> std::path::PathBuf {
+    fn tab_dir() -> std::path::PathBuf {
         let dir = crate::testutil::unique_dir("tab-program");
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -245,23 +245,23 @@ mod tests {
 
     #[test]
     fn a_program_on_path_runs() {
-        let dir = tool_dir();
-        let tool = dir.join("tool");
-        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = tab_dir();
+        let tab = dir.join("tool");
+        std::fs::write(&tab, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tab, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(program_runs_in("tool", dir.as_os_str(), &dir));
         assert!(!program_runs_in("missing", dir.as_os_str(), &dir));
     }
 
     #[test]
     fn a_non_executable_file_does_not_run() {
-        let dir = tool_dir();
-        let tool = dir.join("tool");
-        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let dir = tab_dir();
+        let tab = dir.join("tool");
+        std::fs::write(&tab, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tab, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(!program_runs_in("tool", dir.as_os_str(), &dir));
         assert!(!program_runs_in(
-            tool.to_str().unwrap(),
+            tab.to_str().unwrap(),
             dir.as_os_str(),
             &dir
         ));
@@ -269,16 +269,16 @@ mod tests {
 
     #[test]
     fn a_path_program_resolves_against_the_tab_directory() {
-        let dir = tool_dir();
-        let tool = dir.join("tool");
-        std::fs::write(&tool, "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = tab_dir();
+        let tab = dir.join("tool");
+        std::fs::write(&tab, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&tab, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(program_runs_in("./tool", dir.as_os_str(), &dir));
         assert!(program_runs_in("tool", dir.as_os_str(), &dir));
-        let other = tool_dir();
+        let other = tab_dir();
         assert!(!program_runs_in("./tool", other.as_os_str(), &other));
         assert!(program_runs_in(
-            tool.to_str().unwrap(),
+            tab.to_str().unwrap(),
             other.as_os_str(),
             &other
         ));

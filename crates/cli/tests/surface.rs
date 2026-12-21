@@ -167,11 +167,6 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             r#"{"argv":["true"]}"#,
         ),
         (
-            "host-attach-alias",
-            &["remote-attach", "testhost", "abcd1234-den"],
-            r#"{"argv":["true"]}"#,
-        ),
-        (
             "config-reload",
             &["config", "reload"],
             r#"{"notes":["den.toml: unknown key `foo`"],"path":"/home/p/.config/den/den.toml"}"#,
@@ -228,19 +223,19 @@ fn the_command_surface_and_its_text_output_are_pinned() {
 const GOLDEN_SURFACE: &str = r#"### list
 code 0
 --stdout--
-KIND      STATE     WINDOW TITLE                    NAME
+KIND      STATE     SCREEN TITLE                    NAME
 workspace attached  no     den                      abcd1234-den
 --stderr--
 ### list-tab
 code 0
 --stdout--
-KIND      STATE     WINDOW TITLE                    NAME
+KIND      STATE     SCREEN TITLE                    NAME
 tab       attached  no     nvim                     abcd1234-den:nvim
 --stderr--
 ### list-sort
 code 0
 --stdout--
-KIND      STATE     WINDOW TITLE                    NAME
+KIND      STATE     SCREEN TITLE                    NAME
 tab       attached  yes    nvim                     bbbb-zeta:nvim
 workspace detached  no     alpha                    aaaa-alpha
 workspace attached  no     zeta                     bbbb-zeta
@@ -350,10 +345,6 @@ code 0
 /home/p/.den/mnt/x
 --stderr--
 ### host-attach
-code 0
---stdout--
---stderr--
-### host-attach-alias
 code 0
 --stdout--
 --stderr--

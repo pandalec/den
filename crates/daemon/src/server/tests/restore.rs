@@ -69,15 +69,15 @@ async fn a_restore_of_members_puts_the_first_in_a_screen_and_the_rest_in_tabs() 
 #[tokio::test]
 async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
     let dir = Path::new("/home/p/x");
-    let project = naming::workspace_name(dir);
+    let workspace = naming::workspace_name(dir);
     let mut config = Config::default();
     config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "editor".to_string(),
         cmd: "hx {dir}".into(),
     }];
-    let daemon = tab_daemon_with_config(vec![], &project, config).await;
+    let daemon = tab_daemon_with_config(vec![], &workspace, config).await;
     let (restored, errors) = daemon
-        .restore_workspace(&project, Some(dir))
+        .restore_workspace(&workspace, Some(dir))
         .await
         .expect("restore");
     assert!(restored.is_empty(), "{restored:?}");
@@ -86,7 +86,7 @@ async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
     assert_eq!(launches.len(), 1, "{launches:?}");
     assert_eq!(launches[0][2], "+new-window");
     assert!(
-        launches[0].contains(&format!("{project}:editor")),
+        launches[0].contains(&format!("{workspace}:editor")),
         "{launches:?}"
     );
     assert!(launches[0].contains(&"hx".to_string()), "{launches:?}");
@@ -96,10 +96,10 @@ async fn a_restore_without_members_opens_the_first_autostart_tab_here() {
 #[tokio::test]
 async fn a_restore_without_members_or_autostart_opens_the_workspace_itself() {
     let dir = Path::new("/home/p/x");
-    let project = naming::workspace_name(dir);
-    let daemon = tab_daemon_with_config(vec![], &project, Config::default()).await;
+    let workspace = naming::workspace_name(dir);
+    let daemon = tab_daemon_with_config(vec![], &workspace, Config::default()).await;
     let (restored, errors) = daemon
-        .restore_workspace(&project, Some(dir))
+        .restore_workspace(&workspace, Some(dir))
         .await
         .expect("restore");
     assert!(restored.is_empty(), "{restored:?}");
@@ -107,7 +107,7 @@ async fn a_restore_without_members_or_autostart_opens_the_workspace_itself() {
     let launches = daemon.sessions.launches.lock().unwrap().clone();
     assert_eq!(launches.len(), 1, "{launches:?}");
     assert_eq!(launches[0][2], "+new-window");
-    assert!(launches[0].contains(&project.to_string()), "{launches:?}");
+    assert!(launches[0].contains(&workspace.to_string()), "{launches:?}");
     assert!(launches[0].contains(&"nvim".to_string()), "{launches:?}");
     assert!(starts_in(&launches[0], dir), "{launches:?}");
 }
@@ -279,15 +279,15 @@ async fn screen_open_restore_survives_a_lagging_subscription() {
 
 #[tokio::test]
 async fn a_workspace_drawn_on_another_screen_is_not_auto_restored() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tab_name(&project, "lazygit");
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = naming::tab_name(&workspace, "lazygit");
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
-    let daemon = test_daemon(vec![master, session(&tool, 0)], Box::new(|_| {})).await;
+    let daemon = test_daemon(vec![master, session(&tab, 0)], Box::new(|_| {})).await;
     daemon
-        .bind_route(&tool, "/run/x/route.sock".to_string())
+        .bind_route(&tab, "/run/x/route.sock".to_string())
         .await;
-    let (restored, errors) = daemon.restore_members(None, &project).await;
+    let (restored, errors) = daemon.restore_members(None, &workspace).await;
     assert!(restored.is_empty() && errors.is_empty());
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
     let daemon = remote_daemon(vec![]).await;

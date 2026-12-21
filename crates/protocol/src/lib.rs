@@ -79,12 +79,17 @@ pub enum Request {
         session: String,
         key: String,
     },
-    #[serde(rename = "tool")]
+    #[serde(rename = "tool", alias = "tab")]
     Tab {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "project",
+            alias = "workspace"
+        )]
         workspace: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         argv: Vec<String>,
@@ -111,7 +116,12 @@ pub enum Request {
     RemoteArgv {
         host: String,
         session: String,
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "surface")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "surface",
+            alias = "screen"
+        )]
         screen: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pid: Option<u32>,
@@ -125,27 +135,37 @@ pub enum Request {
         request: Box<Request>,
     },
     Claim {
-        #[serde(rename = "project")]
+        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
     },
-    #[serde(rename = "open-remote-project")]
+    #[serde(rename = "open-remote-project", alias = "open-remote-workspace")]
     OpenRemoteWorkspace {
         host: String,
-        #[serde(rename = "project")]
+        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "surface")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "surface",
+            alias = "screen"
+        )]
         screen: Option<String>,
     },
     Attach {
         session: String,
     },
     Restore {
-        #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            rename = "project",
+            alias = "workspace"
+        )]
         workspace: Option<String>,
     },
     Kill {
         sessions: Vec<String>,
-        #[serde(default, rename = "project")]
+        #[serde(default, rename = "project", alias = "workspace")]
         workspace: bool,
         #[serde(default)]
         force: bool,
@@ -197,16 +217,16 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
-    #[serde(rename = "open-project")]
+    #[serde(rename = "open-project", alias = "open-workspace")]
     OpenWorkspace {
-        #[serde(rename = "project")]
+        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
         members: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
     EnsureTab {
-        #[serde(rename = "project")]
+        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
         session: String,
     },
@@ -214,7 +234,7 @@ pub enum ClientRequest {
         session: String,
     },
     Close {
-        #[serde(rename = "project")]
+        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
     },
     Status {
@@ -253,7 +273,7 @@ pub enum ErrorCode {
     InvalidArgument,
     Unconfirmed,
     Io,
-    #[serde(rename = "taken-over")]
+    #[serde(rename = "taken-over", alias = "claimed-by-other")]
     ClaimedByOther,
     #[serde(other)]
     Unknown,
@@ -487,9 +507,9 @@ impl HostKey {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
-    #[serde(rename = "project")]
+    #[serde(rename = "project", alias = "workspace")]
     Workspace,
-    #[serde(rename = "tool")]
+    #[serde(rename = "tool", alias = "tab")]
     Tab,
     Ssh,
     Other,
@@ -505,10 +525,19 @@ impl SessionKind {
         }
     }
 
+    pub fn env_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Tab => "tab",
+            Self::Ssh => "ssh",
+            Self::Other => "other",
+        }
+    }
+
     pub fn from_wire(word: &str) -> Option<Self> {
         match word {
-            "project" => Some(Self::Workspace),
-            "tool" => Some(Self::Tab),
+            "project" | "workspace" => Some(Self::Workspace),
+            "tool" | "tab" => Some(Self::Tab),
             "ssh" => Some(Self::Ssh),
             "other" => Some(Self::Other),
             _ => None,
@@ -530,14 +559,20 @@ pub struct SessionInfo {
     pub host: Option<String>,
     #[serde(rename = "display")]
     pub display_name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "project")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "project",
+        alias = "workspace"
+    )]
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<den_config::HostMode>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        rename = "window_alive"
+        rename = "window_alive",
+        alias = "screen_alive"
     )]
     pub screen_alive: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -595,12 +630,12 @@ pub enum Event {
         seq: u64,
         session: String,
     },
-    #[serde(rename = "window-opened")]
+    #[serde(rename = "window-opened", alias = "screen-opened")]
     ScreenOpened {
         seq: u64,
         session: String,
     },
-    #[serde(rename = "window-closed")]
+    #[serde(rename = "window-closed", alias = "screen-closed")]
     ScreenClosed {
         seq: u64,
         session: String,

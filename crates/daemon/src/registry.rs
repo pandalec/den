@@ -170,14 +170,14 @@ impl Registry {
                 self.focused = *id;
                 vec![CoreEvent::FocusChanged { id: *id }]
             }
-            ScreenEvent::Snapshot(windows) => {
-                let summary = self.reconcile(windows);
+            ScreenEvent::Snapshot(screens) => {
+                let summary = self.reconcile(screens);
                 tracing::info!(
                     "reconciled against {} screens: {} lost",
-                    windows.len(),
+                    screens.len(),
                     summary.lost
                 );
-                self.focused = windows.iter().find(|w| w.focused).map(|w| w.id);
+                self.focused = screens.iter().find(|w| w.focused).map(|w| w.id);
                 vec![CoreEvent::FocusChanged { id: self.focused }]
             }
         }
@@ -249,11 +249,11 @@ impl Registry {
             .any(|p| p.session == session && p.expires_at_ms >= now)
     }
 
-    pub fn reconcile(&mut self, windows: &[ScreenInfo]) -> ReconcileSummary {
+    pub fn reconcile(&mut self, screens: &[ScreenInfo]) -> ReconcileSummary {
         let mut summary = ReconcileSummary::default();
         for e in self.entries.values_mut() {
             if let Some(id) = e.screen
-                && !windows.iter().any(|w| w.id == id)
+                && !screens.iter().any(|w| w.id == id)
             {
                 e.screen = None;
                 summary.lost += 1;
@@ -261,7 +261,7 @@ impl Registry {
         }
         self.focused = self
             .focused
-            .filter(|id| windows.iter().any(|w| w.id == *id));
+            .filter(|id| screens.iter().any(|w| w.id == *id));
         summary
     }
 

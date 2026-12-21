@@ -83,18 +83,18 @@ async fn an_empty_notification_is_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_of_a_viewed_session_reaches_the_screen_that_draws_it() {
-    let tool = "abcd1234-den:vibe";
+    let tab = "abcd1234-den:vibe";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
     let (route, seen) = fake_route("route-notify").await;
-    daemon.bind_route(tool, route).await;
+    daemon.bind_route(tab, route).await;
     Daemon::spawn_status_relay(daemon.clone());
     daemon.bus.publish(|seq| Event::Notification {
         seq,
-        session: tool.to_string(),
+        session: tab.to_string(),
         body: "build finished".to_string(),
     });
     crate::testutil::eventually("the notification is relayed", || {
@@ -106,7 +106,7 @@ async fn a_notification_of_a_viewed_session_reaches_the_screen_that_draws_it() {
     assert_eq!(
         sent,
         den_protocol::ClientRequest::Notify {
-            session: tool.to_string(),
+            session: tab.to_string(),
             body: "build finished".to_string(),
         }
     );
@@ -114,23 +114,23 @@ async fn a_notification_of_a_viewed_session_reaches_the_screen_that_draws_it() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_notification_nobody_draws_is_dropped_quietly() {
-    let tool = "abcd1234-den:vibe";
+    let tab = "abcd1234-den:vibe";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
     Daemon::spawn_status_relay(daemon.clone());
     daemon.bus.publish(|seq| Event::Notification {
         seq,
-        session: tool.to_string(),
+        session: tab.to_string(),
         body: "build finished".to_string(),
     });
     let (route, seen) = fake_route("route-notify-none").await;
-    daemon.bind_route(tool, route).await;
+    daemon.bind_route(tab, route).await;
     daemon.bus.publish(|seq| Event::StatusChanged {
         seq,
-        session: tool.to_string(),
+        session: tab.to_string(),
         status: "blocked".to_string(),
     });
     crate::testutil::eventually("the relay still works", || !seen.lock().unwrap().is_empty()).await;

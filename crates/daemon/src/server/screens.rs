@@ -14,7 +14,7 @@ enum RestorePlan<'a> {
 }
 
 fn restore_plan<'a>(
-    project: &str,
+    workspace: &str,
     members: &[ZmxSession],
     dir: Option<&'a Path>,
     autostart: &'a [AutostartTab],
@@ -28,7 +28,7 @@ fn restore_plan<'a>(
         return Err(ApiError::new(
             ErrorCode::InvalidArgument,
             format!(
-                "workspace {project} has no sessions and its directory is unknown; \
+                "workspace {workspace} has no sessions and its directory is unknown; \
                  use `den open <dir>`"
             ),
         ));
@@ -204,7 +204,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await
     }
 
-    pub(super) async fn present_tool_tab(&self, session: &str) -> bool {
+    pub(super) async fn present_tab(&self, session: &str) -> bool {
         if !self.can_draw() {
             return false;
         }
@@ -215,8 +215,8 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn raise_session_screen(&self, session: &str) -> bool {
         let class = crate::naming::screen_class(session);
-        if let Ok(windows) = self.screen.snapshot().await
-            && let Some(id) = windows
+        if let Ok(screens) = self.screen.snapshot().await
+            && let Some(id) = screens
                 .iter()
                 .find(|w| w.app_id.as_deref() == Some(class.as_str()))
                 .map(|w| w.id)
@@ -330,24 +330,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// On daemon startup, ghostty windows from the previous daemon may still
-    /// exist in the compositor while their owner processes were killed or
-    /// orphaned. Without an owner holding the D-Bus name, new tabs cannot be
-    /// added to those windows and den would spawn a duplicate window instead.
-    ///
-    /// This scans the compositor for `den.s*` windows, matches them to live
-    /// zmx sessions by app_id, and ensures each matching class has a running
-    /// owner process. The periodic app_id correlation then binds the sessions
-    /// to the adopted windows.
-    pub async fn adopt_orphaned_windows(&self) -> usize {
+    /// Orphaned compositor windows from a previous daemon cannot take new tabs
+    /// without a running owner; without adoption den would spawn duplicates.
+    pub async fn adopt_orphaned_screens(&self) -> usize {
         if !self.can_draw() {
             return 0;
         }
-        let Ok(windows) = self.screen.snapshot().await else {
+        let Ok(screens) = self.screen.snapshot().await else {
             return 0;
         };
         let mut den_classes: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for w in &windows {
+        for w in &screens {
             if let Some(app_id) = &w.app_id
                 && app_id.starts_with("den.s")
             {
@@ -368,7 +361,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     && spawned
                 {
                     tracing::info!(
-                        "adopted orphaned window for {session:?}: respawned owner for {class}"
+                        "adopted orphaned screen for {session:?}: respawned owner for {class}"
                     );
                     adopted += 1;
                 }
@@ -389,14 +382,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    pub(super) async fn workspace_screen(&self, project: &str) -> Option<String> {
+    pub(super) async fn workspace_screen(&self, workspace: &str) -> Option<String> {
         let candidates: Vec<String> = self
             .table
             .with(|table| {
                 table
                     .local
                     .iter()
-                    .filter(|s| naming::is_member(s, project))
+                    .filter(|s| naming::is_member(s, workspace))
                     .map(|s| s.name.clone())
                     .collect::<Vec<String>>()
             })
@@ -416,7 +409,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn spawn_workspace_screen(
         &self,
-        project: &str,
+        workspace: &str,
         spawn: &WorkspaceSpawn<'_>,
     ) -> Result<(), ApiError> {
         let WorkspaceSpawn {
@@ -430,12 +423,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             mode,
         } = *spawn;
         ensure_socket_parents(argv);
-        let display = naming::workspace_display(project).to_string();
+        let display = naming::workspace_display(workspace).to_string();
         let mut labels = Vec::new();
         if tab_name.is_some() {
             labels.push(("kind".to_string(), "tool".to_string()));
             labels.push(("tool".to_string(), naming::argv_hash(argv)));
-            labels.push(("project".to_string(), naming::slug(project)));
+            labels.push(("project".to_string(), naming::slug(workspace)));
         }
         labels.extend(extra.labels.iter().cloned());
         let attach = zmx_attach_argv(session, &labels, argv, true);
@@ -448,9 +441,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             command.extend(["den".to_string(), "gate".to_string(), "--".to_string()]);
         }
         command.extend(attach);
-        let env = env_for(session, Some(project), SessionKind::Tab);
+        let env = env_for(session, Some(workspace), SessionKind::Tab);
         self.launch_screen(ScreenSpawn {
-            // The launch belongs to the session the window attaches to, never
+            // The launch belongs to the session the screen attaches to, never
             // the workspace name: the reconciler's pending-launch guard and the
             // DEN_LAUNCH correlator both key on it.
             address: session,
@@ -469,11 +462,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await
     }
 
-    pub(super) fn workspace_members(&self, table: &Tables, project: &str) -> Vec<ZmxSession> {
+    pub(super) fn workspace_members(&self, table: &Tables, workspace: &str) -> Vec<ZmxSession> {
         let mut members: Vec<ZmxSession> = table
             .local
             .iter()
-            .filter(|s| naming::is_member(s, project))
+            .filter(|s| naming::is_member(s, workspace))
             .cloned()
             .collect();
         members.sort_by_key(|s| s.created);
@@ -496,27 +489,28 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn restore_workspace(
         &self,
-        project: &str,
+        workspace: &str,
         dir: Option<&Path>,
     ) -> Result<(Vec<String>, Vec<String>), ApiError> {
-        self.mark_spawned(project).await;
+        self.mark_spawned(workspace).await;
         let members = self
             .table
-            .with(|table| self.workspace_members(table, project))
+            .with(|table| self.workspace_members(table, workspace))
             .await;
         if let Some(member) = members.iter().find(|m| self.is_attached(m))
-            && self.present_tool_tab(&member.name).await
+            && self.present_tab(&member.name).await
         {
             return Ok((member_names(&members), Vec::new()));
         }
         let config = self.config();
-        let errors = match restore_plan(project, &members, dir, &config.workspace.autostart)? {
-            RestorePlan::Members => self.restore_member_screens(project, dir, &members).await,
+        let errors = match restore_plan(workspace, &members, dir, &config.workspace.autostart)? {
+            RestorePlan::Members => self.restore_member_screens(workspace, dir, &members).await,
             RestorePlan::Autostart { first, dir } => {
-                self.restore_autostart_screens(project, dir, first).await?
+                self.restore_autostart_screens(workspace, dir, first)
+                    .await?
             }
             RestorePlan::Launcher { dir } => {
-                self.restore_launcher_screen(project, dir).await?;
+                self.restore_launcher_screen(workspace, dir).await?;
                 Vec::new()
             }
         };
@@ -525,7 +519,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn restore_member_screens(
         &self,
-        project: &str,
+        workspace: &str,
         dir: Option<&Path>,
         members: &[ZmxSession],
     ) -> Vec<String> {
@@ -535,11 +529,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         };
         let identities = self.journal_identities().await;
         let first_identity = identities.get(&first.name);
-        let tool = (naming::classify(&first.name, &first.labels, &first.cmd) == SessionKind::Tab)
+        let tab = (naming::classify(&first.name, &first.labels, &first.cmd) == SessionKind::Tab)
             .then(|| naming::tab_display(&first.name, &first.labels, first_identity))
             .flatten();
-        let icon = tool.clone().or_else(|| naming::program_of(&first.cmd));
-        let argv = match &tool {
+        let icon = tab.clone().or_else(|| naming::program_of(&first.cmd));
+        let argv = match &tab {
             Some(t) => Self::tab_argv(t),
             None => Vec::new(),
         };
@@ -555,10 +549,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         let mode = first_identity.and_then(|i| i.mode.as_deref());
         if let Err(e) = self
             .spawn_workspace_screen(
-                project,
+                workspace,
                 &WorkspaceSpawn {
                     session: &first.name,
-                    tab_name: tool.as_deref(),
+                    tab_name: tab.as_deref(),
                     icon: icon.as_deref(),
                     dir: cwd,
                     argv: &argv,
@@ -581,7 +575,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             let command = Self::tab_argv(&display);
             if let Err(e) = self
                 .create_tab(
-                    &Target::local(project.to_string()),
+                    &Target::local(workspace.to_string()),
                     &member.name,
                     &display,
                     None,
@@ -598,16 +592,16 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn restore_autostart_screens(
         &self,
-        project: &str,
+        workspace: &str,
         dir: &Path,
         first: &AutostartTab,
     ) -> Result<Vec<String>, ApiError> {
         let hash = naming::dir_hash(dir);
         let runtime = crate::config::runtime_dir();
-        let session = naming::tab_name(project, &first.name);
+        let session = naming::tab_name(workspace, &first.name);
         let argv = first.argv_for(dir, &hash, &runtime);
         self.spawn_workspace_screen(
-            project,
+            workspace,
             &WorkspaceSpawn {
                 session: &session,
                 tab_name: Some(&first.name),
@@ -622,14 +616,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         .await?;
         let config = self.config();
         let mut errors = Vec::new();
-        for tool in config.workspace.autostart.iter().skip(1) {
-            let session = naming::tab_name(project, &tool.name);
-            let argv = tool.argv_for(dir, &hash, &runtime);
+        for tab in config.workspace.autostart.iter().skip(1) {
+            let session = naming::tab_name(workspace, &tab.name);
+            let argv = tab.argv_for(dir, &hash, &runtime);
             if let Err(e) = self
                 .create_tab(
-                    &Target::local(project.to_string()),
+                    &Target::local(workspace.to_string()),
                     &session,
-                    &tool.name,
+                    &tab.name,
                     Some(dir),
                     &argv,
                     &TabExtras::default(),
@@ -642,12 +636,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(errors)
     }
 
-    async fn restore_launcher_screen(&self, project: &str, dir: &Path) -> Result<(), ApiError> {
-        let display = naming::workspace_display(project).to_string();
+    async fn restore_launcher_screen(&self, workspace: &str, dir: &Path) -> Result<(), ApiError> {
+        let display = naming::workspace_display(workspace).to_string();
         let command = self.config().launcher.command.argv();
-        let env = env_for(project, Some(project), SessionKind::Workspace);
+        let env = env_for(workspace, Some(workspace), SessionKind::Workspace);
         self.launch_session(
-            project,
+            workspace,
             &display,
             Some(dir),
             &[("kind".to_string(), "project".to_string())],
@@ -660,7 +654,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn create_tab(
         &self,
-        project: &Target,
+        workspace: &Target,
         tab_session: &str,
         display: &str,
         dir: Option<&Path>,
@@ -671,14 +665,14 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Err(no_screen());
         }
         let (extra_env, extra_labels) = (&extra.env, &extra.labels);
-        if project.host.is_none() {
+        if workspace.host.is_none() {
             ensure_socket_parents(command);
         }
-        let workspace_name = &project.session;
+        let workspace_name = &workspace.session;
         let mut screen = None;
         let mut last_err = None;
         for _ in 0..10 {
-            let attempt = match &project.host {
+            let attempt = match &workspace.host {
                 None => Ok(self.workspace_screen(workspace_name).await),
                 Some(host) => self
                     .host_state
@@ -714,14 +708,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                     ErrorCode::SpawnFailed,
                     format!(
                         "workspace session {} has no screen - den open first",
-                        project.address()
+                        workspace.address()
                     ),
                 ));
             }
         };
         tracing::info!(
             "tab target: workspace {} screen {screen}",
-            project.address()
+            workspace.address()
         );
         // zmx accepts only [a-zA-Z0-9-_.] in a label value and refuses the whole attach
         // otherwise: a tab name with a space would kill the tab instead of drawing it.
@@ -732,16 +726,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         ];
         labels.extend(extra_labels.iter().cloned());
         let address = Target {
-            host: project.host.clone(),
+            host: workspace.host.clone(),
             session: tab_session.to_string(),
         }
         .address();
         let token = crate::token::Token::generate();
         let mut wrapped = Vec::new();
-        let dir = if project.host.is_none() { dir } else { None };
+        let dir = if workspace.host.is_none() { dir } else { None };
         let mut den_env = env_for(tab_session, Some(workspace_name), SessionKind::Tab);
         den_env.push(("DEN_LAUNCH".to_string(), token.to_string()));
-        let local_env = project.host.is_none();
+        let local_env = workspace.host.is_none();
         wrapped.push("env".to_string());
         if let Some(dir) = dir {
             wrapped.push("-C".to_string());
@@ -755,7 +749,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         for (key, value) in extra_env {
             wrapped.push(format!("{key}={value}"));
         }
-        wrapped.extend(match &project.host {
+        wrapped.extend(match &workspace.host {
             None => zmx_attach_argv(tab_session, &labels, command, true),
             Some(host) => ssh_attach_argv(host, tab_session, &labels, command),
         });
@@ -782,7 +776,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         }
         self.registry.register_launch(&address, token).await;
-        if project.host.is_none() {
+        if workspace.host.is_none() {
             self.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
                 session: tab_session.to_string(),
                 origin: "den".to_string(),
@@ -796,7 +790,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         self.mark_spawned(
             &Target {
-                host: project.host.clone(),
+                host: workspace.host.clone(),
                 session: tab_session.to_string(),
             }
             .address(),
@@ -810,7 +804,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: Option<&str>,
         root: &str,
     ) -> (Vec<String>, Vec<String>) {
-        let project = Target {
+        let workspace = Target {
             host: host.map(str::to_string),
             session: root.to_string(),
         }
@@ -818,11 +812,11 @@ impl<S: Sessions + 'static> Daemon<S> {
         // A workspace drawn on another screen is not ours to restore: the tabs
         // would land on the wrong screen.
         if self.remote_owned(host, root).await {
-            tracing::debug!("restore of {project} skipped: it lives on another screen");
+            tracing::debug!("restore of {workspace} skipped: it lives on another screen");
             return (Vec::new(), Vec::new());
         }
-        let Some(_restoring) = self.mark_restoring(&project) else {
-            tracing::debug!("restore of {project} already in flight");
+        let Some(_restoring) = self.mark_restoring(&workspace) else {
+            tracing::debug!("restore of {workspace} already in flight");
             return (Vec::new(), Vec::new());
         };
         self.restore_members_locked(host, root).await
@@ -892,7 +886,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
         match target.session.split_once(':') {
-            Some((root, tool)) => self.focus_or_open_tab(target, root, tool).await,
+            Some((root, tab)) => self.focus_or_open_tab(target, root, tab).await,
             None => self.focus_screen(target).await,
         }
     }
@@ -901,7 +895,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         &self,
         target: &Target,
         root: &str,
-        tool: &str,
+        tab: &str,
     ) -> Result<(), ApiError> {
         let root_target = Target {
             host: target.host.clone(),
@@ -910,16 +904,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         if self.session_attached(target).await {
             self.focus_screen(&root_target).await?;
             if target.host.is_none() {
-                self.present_tool_tab(&target.session).await;
+                self.present_tab(&target.session).await;
             }
             return Ok(());
         }
         let cwd = self.table_cwd_of(target, root).await;
-        let command = Self::tab_argv(tool);
+        let command = Self::tab_argv(tab);
         self.create_tab(
             &root_target,
             &target.session,
-            tool,
+            tab,
             cwd.as_deref().map(Path::new),
             &command,
             &TabExtras::default(),
@@ -956,7 +950,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 if self.session_attached(target).await
                     && target.host.is_none()
-                    && self.present_tool_tab(&target.session).await
+                    && self.present_tab(&target.session).await
                 {
                     tracing::debug!("focus {address}: untracked screen, presented live screen");
                     return Ok(());
@@ -1023,7 +1017,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.screen
             .snapshot()
             .await
-            .map(|windows| windows.iter().any(|w| w.id == id && w.focused))
+            .map(|screens| screens.iter().any(|w| w.id == id && w.focused))
             .unwrap_or(false)
     }
 

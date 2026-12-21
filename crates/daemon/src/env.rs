@@ -41,9 +41,8 @@ pub fn env_for(session: &str, workspace: Option<&str>, kind: SessionKind) -> Vec
     let mut vars = vec![("DEN_SESSION".to_string(), session.to_string())];
     if let Some(workspace) = workspace {
         vars.push(("DEN_WORKSPACE".to_string(), workspace.to_string()));
-        vars.push(("DEN_PROJECT".to_string(), workspace.to_string()));
     }
-    vars.push(("DEN_KIND".to_string(), kind.as_str().to_string()));
+    vars.push(("DEN_KIND".to_string(), kind.env_str().to_string()));
     let inherited = std::env::var("ZMX_TRACK_ENV").ok();
     vars.push(("ZMX_TRACK_ENV".to_string(), track_env(inherited.as_deref())));
     vars
@@ -68,14 +67,12 @@ mod tests {
         };
         assert_eq!(get("DEN_SESSION"), "abcd1234-den");
         assert_eq!(get("DEN_WORKSPACE"), "abcd1234-den");
-        assert_eq!(get("DEN_PROJECT"), "abcd1234-den");
-        assert_eq!(get("DEN_KIND"), "project");
+        assert_eq!(get("DEN_KIND"), "workspace");
     }
 
     #[test]
     fn ssh_env_has_no_workspace() {
         let vars = env_for("ssh-pandale.de", None, SessionKind::Ssh);
-        assert!(vars.iter().all(|(k, _)| k != "DEN_PROJECT"));
         assert!(vars.iter().all(|(k, _)| k != "DEN_WORKSPACE"));
         assert_eq!(vars.iter().find(|(k, _)| k == "DEN_KIND").unwrap().1, "ssh");
     }

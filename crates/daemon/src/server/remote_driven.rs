@@ -342,9 +342,9 @@ fn landing_attach_reply(session: &str, argv: Vec<String>) -> Reply {
 }
 
 fn existing_attach_reply(session: &str, found: &ZmxSession) -> Reply {
-    let project = workspace_of(found);
+    let workspace = workspace_of(found);
     let kind = naming::classify(&found.name, &found.labels, &found.cmd);
-    let env = env_for(session, Some(&project), kind);
+    let env = env_for(session, Some(&workspace), kind);
     Reply::ok(serde_json::json!({
         "session": session,
         "existing": true,
@@ -461,21 +461,21 @@ impl<S: Sessions + 'static> Daemon<S> {
                 let Some(sessions) = table.host_table(host) else {
                     return Vec::new();
                 };
-                let mut projects: BTreeMap<String, (u64, bool, usize)> = BTreeMap::new();
+                let mut workspaces: BTreeMap<String, (u64, bool, usize)> = BTreeMap::new();
                 for session in sessions {
                     match naming::classify(&session.name, &session.labels, &session.cmd) {
                         SessionKind::Workspace | SessionKind::Tab => {}
                         SessionKind::Ssh | SessionKind::Other => continue,
                     }
                     let entry =
-                        projects
+                        workspaces
                             .entry(workspace_of(session))
                             .or_insert((u64::MAX, false, 0));
                     entry.0 = entry.0.min(session.created);
                     entry.1 |= session.clients > 0;
                     entry.2 += 1;
                 }
-                let mut out: Vec<(String, (u64, bool, usize))> = projects.into_iter().collect();
+                let mut out: Vec<(String, (u64, bool, usize))> = workspaces.into_iter().collect();
                 out.sort_by_key(|(name, (created, _, _))| (*created, name.clone()));
                 out.into_iter()
                     .map(|(name, (_, attached, count))| (name, attached, count))
@@ -484,17 +484,17 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    pub(super) async fn host_members(&self, host: &str, project: &str) -> Vec<ZmxSession> {
+    pub(super) async fn host_members(&self, host: &str, workspace: &str) -> Vec<ZmxSession> {
         self.table
             .with(|table| {
                 let mut members: Vec<ZmxSession> = table
                     .host_table(host)
                     .into_iter()
                     .flatten()
-                    .filter(|s| naming::is_member(s, project))
+                    .filter(|s| naming::is_member(s, workspace))
                     .cloned()
                     .collect();
-                members.sort_by_key(|s| (s.name != project, s.created));
+                members.sort_by_key(|s| (s.name != workspace, s.created));
                 members
             })
             .await
@@ -517,8 +517,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             return None;
         }
         self.host_table_or_fetch(host).await;
-        let projects = self.host_workspaces(host).await;
-        let projects: Vec<den_protocol::reply::RemoteWorkspace> = projects
+        let workspaces = self.host_workspaces(host).await;
+        let workspaces: Vec<den_protocol::reply::RemoteWorkspace> = workspaces
             .into_iter()
             .map(
                 |(name, attached, sessions)| den_protocol::reply::RemoteWorkspace {
@@ -532,7 +532,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Some(Reply::ok(den_protocol::reply::DenModeReply {
             host: host.to_string(),
             mode: "den".to_string(),
-            workspaces: projects,
+            workspaces,
             shell: naming::ssh_name(host),
         }))
     }
@@ -731,8 +731,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.forget_tab(host, session);
     }
 
-    pub(super) fn remote_workspace_screen(&self, host: &str, project: &str) -> Option<String> {
-        self.session_routes.workspace_screen(host, project)
+    pub(super) fn remote_workspace_screen(&self, host: &str, workspace: &str) -> Option<String> {
+        self.session_routes.workspace_screen(host, workspace)
     }
 
     pub(super) fn remote_session_screen(&self, host: &str, session: &str) -> Option<String> {
@@ -809,15 +809,15 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn open_remote_workspace(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
         screen: Option<&str>,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
-        let members = self.host_members(host, project).await;
+        let members = self.host_members(host, workspace).await;
         let Some(master) = members.first() else {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("workspace {project} has no sessions on {host}"),
+                format!("workspace {workspace} has no sessions on {host}"),
             ));
         };
         let master_name = master.name.clone();
@@ -831,17 +831,17 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.register_remote_tab(host, &master_name, screen, None)
                 .await;
         }
-        self.session_routes.mark_opened(host, project);
+        self.session_routes.mark_opened(host, workspace);
         let mut errors = Vec::new();
-        if let Err(e) = self.host_state.remotes.claim(host, project).await {
-            tracing::warn!("claim {project} on {host}: {}", e.message());
+        if let Err(e) = self.host_state.remotes.claim(host, workspace).await {
+            tracing::warn!("claim {workspace} on {host}: {}", e.message());
             errors.push(format!(
-                "claim of {project} on {host} failed ({}): its tabs may be refused; run den claim {project} there",
+                "claim of {workspace} on {host} failed ({}): its tabs may be refused; run den claim {workspace} there",
                 e.message()
             ));
         }
         for member in members.iter().skip(1) {
-            if let Err(e) = self.open_remote_tab(host, project, &member.name).await {
+            if let Err(e) = self.open_remote_tab(host, workspace, &member.name).await {
                 errors.push(format!("{}: {}", member.name, e.message));
             }
         }
@@ -850,7 +850,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             attach: den_protocol::reply::AttachArgv {
                 argv: vec![
                     "den".to_string(),
-                    "remote-attach".to_string(),
+                    "host".to_string(),
+                    "attach".to_string(),
                     host.to_string(),
                     master_name.clone(),
                 ],
@@ -874,52 +875,52 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn open_remote_from_panel(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
-        let shown = self.session_routes.is_opened(host, project);
+        let shown = self.session_routes.is_opened(host, workspace);
         if shown
-            && let Some(screen) = self.remote_workspace_screen(host, project)
+            && let Some(screen) = self.remote_workspace_screen(host, workspace)
             && let Some(argv) = crate::terminal::current().present_argv(
-                &crate::naming::screen_class(&format!("{host}/{project}")),
+                &crate::naming::screen_class(&format!("{host}/{workspace}")),
                 &screen,
             )
         {
-            if let Err(e) = self.host_state.remotes.claim(host, project).await {
-                tracing::warn!("claim {project} on {host}: {}", e.message());
+            if let Err(e) = self.host_state.remotes.claim(host, workspace).await {
+                tracing::warn!("claim {workspace} on {host}: {}", e.message());
             }
             self.sessions
                 .launch("", None, &[], &argv)
                 .await
                 .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
             return Ok(Reply::ok(den_protocol::reply::RemotePanelReply {
-                session: format!("{host}/{project}"),
+                session: format!("{host}/{workspace}"),
                 host: host.to_string(),
                 restored: None,
                 errors: None,
             }));
         }
-        let members = self.host_members(host, project).await;
+        let members = self.host_members(host, workspace).await;
         if members.is_empty() {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("workspace {project} has no sessions on {host}"),
+                format!("workspace {workspace} has no sessions on {host}"),
             ));
         }
-        self.session_routes.mark_opened(host, project);
+        self.session_routes.mark_opened(host, workspace);
         let mut errors = Vec::new();
-        if let Err(e) = self.host_state.remotes.claim(host, project).await {
-            tracing::warn!("claim {project} on {host}: {}", e.message());
+        if let Err(e) = self.host_state.remotes.claim(host, workspace).await {
+            tracing::warn!("claim {workspace} on {host}: {}", e.message());
             errors.push(format!(
-                "claim of {project} on {host} failed ({}): its tabs may be refused; run den claim {project} there",
+                "claim of {workspace} on {host} failed ({}): its tabs may be refused; run den claim {workspace} there",
                 e.message()
             ));
         }
         let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
-        self.open_remote_workspace_window(host, project, &names, None)
+        self.open_remote_workspace_screen(host, workspace, &names, None)
             .await?;
         Ok(Reply::ok(den_protocol::reply::RemotePanelReply {
-            session: format!("{host}/{project}"),
+            session: format!("{host}/{workspace}"),
             host: host.to_string(),
             restored: Some(names.iter().map(|n| format!("{host}/{n}")).collect()),
             errors: Some(errors),
@@ -929,10 +930,10 @@ impl<S: Sessions + 'static> Daemon<S> {
     pub(super) async fn open_remote_tab(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
         member: &str,
     ) -> Result<(), ApiError> {
-        let screen = self.remote_workspace_screen(host, project);
+        let screen = self.remote_workspace_screen(host, workspace);
         self.open_remote_tab_on(host, member, screen.as_deref())
             .await
     }
@@ -944,7 +945,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         screen: Option<&str>,
     ) -> Result<(), ApiError> {
         let display = match member.rsplit_once(':') {
-            Some((_, tool)) if !tool.is_empty() => tool.to_string(),
+            Some((_, tab)) if !tab.is_empty() => tab.to_string(),
             _ => naming::workspace_display(member).to_string(),
         };
         // The host's poll lags: a tab opened now must not look detached.
@@ -955,7 +956,8 @@ impl<S: Sessions + 'static> Daemon<S> {
             "env".to_string(),
             format!("DEN_LAUNCH={token}"),
             "den".to_string(),
-            "remote-attach".to_string(),
+            "host".to_string(),
+            "attach".to_string(),
             host.to_string(),
             member.to_string(),
         ];
@@ -982,10 +984,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             None => {
                 let tab = title.unwrap_or_else(|| display.clone());
-                let window_title = crate::token::sanitize(&tab);
+                let screen_title = crate::token::sanitize(&tab);
                 let class = crate::naming::screen_class(&address);
-                let argv = terminal.new_screen_argv(&class, Some(&window_title), None, &wrapper);
-                self.launch_owned_screen(&class, &window_title, None, &[], &argv)
+                let argv = terminal.new_screen_argv(&class, Some(&screen_title), None, &wrapper);
+                self.launch_owned_screen(&class, &screen_title, None, &[], &argv)
                     .await
             }
         };
@@ -1005,12 +1007,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         })
     }
 
-    pub(super) async fn remote_owned(&self, host: Option<&str>, project: &str) -> bool {
+    pub(super) async fn remote_owned(&self, host: Option<&str>, workspace: &str) -> bool {
         match host {
-            Some(host) => self.session_routes.is_opened(host, project),
+            Some(host) => self.session_routes.is_opened(host, workspace),
             None => {
-                self.session_routes.has_viewer_of(project).await
-                    || !self.session_routes.routes_of(project).await.is_empty()
+                self.session_routes.has_viewer_of(workspace).await
+                    || !self.session_routes.routes_of(workspace).await.is_empty()
             }
         }
     }
@@ -1070,12 +1072,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             .is_some_and(|v| v.is_live(session))
     }
 
-    pub(super) async fn has_viewers(&self, project: &str) -> bool {
-        self.session_routes.has_viewer_of(project).await
+    pub(super) async fn has_viewers(&self, workspace: &str) -> bool {
+        self.session_routes.has_viewer_of(workspace).await
     }
 
-    pub(super) async fn unreachable_viewer_client(&self, project: &str) -> Option<String> {
-        let viewers = self.session_routes.viewers_of(project).await;
+    pub(super) async fn unreachable_viewer_client(&self, workspace: &str) -> Option<String> {
+        let viewers = self.session_routes.viewers_of(workspace).await;
         let mut client = None;
         for (_, viewer) in &viewers {
             if client.is_none() {
@@ -1156,15 +1158,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.charge_host_op_budget(host, 1)?;
         match request {
             ClientRequest::OpenWorkspace {
-                workspace: project,
+                workspace,
                 members,
                 from,
             } => {
-                check_session_name(&project)?;
-                if project.contains(':')
+                check_session_name(&workspace)?;
+                if workspace.contains(':')
                     || members.is_empty()
                     || members.len() > MAX_MEMBERS
-                    || members.iter().any(|m| !member_name(m, &project))
+                    || members.iter().any(|m| !member_name(m, &workspace))
                 {
                     return Err(ApiError::new(
                         ErrorCode::InvalidArgument,
@@ -1181,17 +1183,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 }
                 self.session_routes
                     .charge_host_screen_budget(host, members.len())?;
-                self.session_routes.mark_opened(host, &project);
-                self.session_routes.drop_workspace_tabs(host, &project);
-                self.open_remote_workspace_window(host, &project, &members, first_screen)
+                self.session_routes.mark_opened(host, &workspace);
+                self.session_routes.drop_workspace_tabs(host, &workspace);
+                self.open_remote_workspace_screen(host, &workspace, &members, first_screen)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
-            ClientRequest::EnsureTab {
-                workspace: project,
-                session,
-            } => {
-                self.require_opened(host, &project, &session).await?;
+            ClientRequest::EnsureTab { workspace, session } => {
+                self.require_opened(host, &workspace, &session).await?;
                 self.session_routes.charge_host_screen_budget(host, 1)?;
                 // A tab that already draws this session is brought forward, not spawned
                 // again: a re-ensuring panel would otherwise add one tab per refresh.
@@ -1218,7 +1217,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                         serde_json::json!({ "tab": session, "existing": true }),
                     ));
                 }
-                self.open_remote_tab(host, &project, &session).await?;
+                self.open_remote_tab(host, &workspace, &session).await?;
                 Ok(Reply::ok(serde_json::json!({ "tab": session })))
             }
             ClientRequest::FocusTab { session } => {
@@ -1285,16 +1284,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                     format!("no tab of {session} here"),
                 ))
             }
-            ClientRequest::Close { workspace: project } => {
-                check_session_name(&project)?;
-                if !self.opened_after_recovery(host, &project).await {
+            ClientRequest::Close { workspace } => {
+                check_session_name(&workspace)?;
+                if !self.opened_after_recovery(host, &workspace).await {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
-                        format!("workspace {project} is not open here"),
+                        format!("workspace {workspace} is not open here"),
                     ));
                 }
-                let tabs = self.session_routes.take_workspace_tabs(host, &project);
-                self.session_routes.forget_opened(host, &project);
+                let tabs = self.session_routes.take_workspace_tabs(host, &workspace);
+                self.session_routes.forget_opened(host, &workspace);
                 for (session, pid) in &tabs {
                     close_wrapper(pid, host, session).await;
                 }
@@ -1335,12 +1334,12 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.remote_session_screen(host, session)
     }
 
-    async fn opened_after_recovery(&self, host: &str, project: &str) -> bool {
-        if self.is_opened(host, project) {
+    async fn opened_after_recovery(&self, host: &str, workspace: &str) -> bool {
+        if self.is_opened(host, workspace) {
             return true;
         }
         self.recover_remote_tabs(host).await;
-        self.is_opened(host, project)
+        self.is_opened(host, workspace)
     }
 
     /// A request may add a tab only to a workspace this dend opened from that
@@ -1348,41 +1347,41 @@ impl<S: Sessions + 'static> Daemon<S> {
     async fn require_opened(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
         session: &str,
     ) -> Result<(), ApiError> {
-        check_session_name(project)?;
+        check_session_name(workspace)?;
         check_session_name(session)?;
-        if !member_name(session, project) {
+        if !member_name(session, workspace) {
             return Err(ApiError::new(
                 ErrorCode::NotFound,
-                format!("{session} is not a session of workspace {project}"),
+                format!("{session} is not a session of workspace {workspace}"),
             ));
         }
-        if self.is_opened(host, project) {
+        if self.is_opened(host, workspace) {
             return Ok(());
         }
         self.recover_remote_tabs(host).await;
-        if self.is_opened(host, project) {
+        if self.is_opened(host, workspace) {
             return Ok(());
         }
         Err(ApiError::new(
             ErrorCode::NotFound,
             format!(
-                "workspace {project} is not open from {host} here (no tab of it on this screen; \
+                "workspace {workspace} is not open from {host} here (no tab of it on this screen; \
                  `den ssh {host}` opens it again)"
             ),
         ))
     }
 
-    fn is_opened(&self, host: &str, project: &str) -> bool {
-        self.session_routes.is_opened(host, project)
+    fn is_opened(&self, host: &str, workspace: &str) -> bool {
+        self.session_routes.is_opened(host, workspace)
     }
 
-    async fn open_remote_workspace_window(
+    async fn open_remote_workspace_screen(
         &self,
         host: &str,
-        project: &str,
+        workspace: &str,
         members: &[String],
         first_screen: Option<String>,
     ) -> Result<(), ApiError> {
@@ -1396,14 +1395,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         let mut wait = Duration::from_millis(100);
         for _ in 0..10 {
-            if self.remote_workspace_screen(host, project).is_some() {
+            if self.remote_workspace_screen(host, workspace).is_some() {
                 break;
             }
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_millis(400));
         }
         for member in rest {
-            if let Err(e) = self.open_remote_tab(host, project, member).await {
+            if let Err(e) = self.open_remote_tab(host, workspace, member).await {
                 tracing::warn!("{host}/{member}: {}", e.message);
             }
         }
@@ -1534,21 +1533,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         // The claim is cleared before the send (the tabs it opens attach while it
         // runs) and put back when it did not reach the client.
         let lifted = match request {
-            ClientRequest::OpenWorkspace {
-                workspace: project, ..
-            }
-            | ClientRequest::EnsureTab {
-                workspace: project, ..
-            } => self
+            ClientRequest::OpenWorkspace { workspace, .. }
+            | ClientRequest::EnsureTab { workspace, .. } => self
                 .session_routes
-                .lift_claim(project)
+                .lift_claim(workspace)
                 .await
-                .then(|| project.clone()),
+                .then(|| workspace.clone()),
             _ => None,
         };
         let sent = self.send_route_raw(route, request, reply_within).await;
-        if let (Some(project), Err(_)) = (lifted, &sent) {
-            self.session_routes.mark_claimed(&project).await;
+        if let (Some(workspace), Err(_)) = (lifted, &sent) {
+            self.session_routes.mark_claimed(&workspace).await;
         }
         sent
     }
@@ -1610,10 +1605,13 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Request::Tab {
                     name,
                     dir,
-                    workspace: project,
+                    workspace,
                     argv,
                     env,
-                } => self.routed_tab(&route, name, dir, project, argv, env).await,
+                } => {
+                    self.routed_tab(&route, name, dir, workspace, argv, env)
+                        .await
+                }
                 Request::Focus { session } => self.routed_focus(&route, &session).await,
                 Request::Open {
                     dir, cmd, attach, ..
@@ -1681,17 +1679,17 @@ impl<S: Sessions + 'static> Daemon<S> {
         route: &str,
         name: String,
         dir: Option<String>,
-        project: Option<String>,
+        workspace: Option<String>,
         argv: Vec<String>,
         env: Vec<String>,
     ) -> Result<Reply, RouteFail> {
         let dir = dir.ok_or_else(|| ApiError::new(ErrorCode::Io, "tab requires a directory"))?;
         let path = local_dir(&dir)?;
-        let project = match project {
-            Some(project) => self.known_workspace(&project).await?,
+        let workspace = match workspace {
+            Some(workspace) => self.known_workspace(&workspace).await?,
             None => naming::workspace_name(&path),
         };
-        let session = naming::tab_name(&project, &name);
+        let session = naming::tab_name(&workspace, &name);
         let found = self.local_session(&session).await;
         let attached = found.as_ref().is_some_and(|s| self.is_attached(s));
         if attached {
@@ -1710,8 +1708,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     argv
                 };
                 ensure_socket_parents(&command);
-                let tool_hash = naming::argv_hash(&command);
-                let mut vars = env_for(&session, Some(&project), SessionKind::Tab);
+                let tab_hash = naming::argv_hash(&command);
+                let mut vars = env_for(&session, Some(&workspace), SessionKind::Tab);
                 vars.extend(
                     env.iter()
                         .filter_map(|e| e.split_once('='))
@@ -1724,8 +1722,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                         command,
                         vec![
                             "kind=tool".to_string(),
-                            format!("tool={tool_hash}"),
-                            format!("project={}", naming::slug(&project)),
+                            format!("tool={tab_hash}"),
+                            format!("project={}", naming::slug(&workspace)),
                         ],
                         vars,
                     ),
@@ -1734,7 +1732,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.send_route(
                 route,
                 &ClientRequest::EnsureTab {
-                    workspace: project.clone(),
+                    workspace: workspace.clone(),
                     session: session.clone(),
                 },
             )
@@ -1753,7 +1751,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(found) = self.local_session(&target.session).await else {
             return Err(RouteFail::Local);
         };
-        let project = workspace_of(&found);
+        let workspace = workspace_of(&found);
         if self.is_attached(&found) {
             self.send_route(
                 route,
@@ -1766,7 +1764,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             self.send_route(
                 route,
                 &ClientRequest::EnsureTab {
-                    workspace: project,
+                    workspace,
                     session: found.name.clone(),
                 },
             )
@@ -1821,7 +1819,7 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     pub(super) fn plan_new_workspace(
         &self,
-        project: &str,
+        workspace: &str,
         path: &Path,
         cmd: &[String],
     ) -> Vec<String> {
@@ -1829,28 +1827,28 @@ impl<S: Sessions + 'static> Daemon<S> {
         let hash = naming::dir_hash(path);
         let mut plan: Vec<(String, Option<String>, Vec<String>)> = Vec::new();
         if !cmd.is_empty() {
-            plan.push((project.to_string(), None, cmd.to_vec()));
+            plan.push((workspace.to_string(), None, cmd.to_vec()));
         } else if config.workspace.autostart.is_empty() {
-            plan.push((project.to_string(), None, config.launcher.command.argv()));
+            plan.push((workspace.to_string(), None, config.launcher.command.argv()));
         } else {
-            for tool in &config.workspace.autostart {
+            for tab in &config.workspace.autostart {
                 plan.push((
-                    naming::tab_name(project, &tool.name),
-                    Some(tool.name.clone()),
-                    tool.argv_for(path, &hash, &crate::config::runtime_dir()),
+                    naming::tab_name(workspace, &tab.name),
+                    Some(tab.name.clone()),
+                    tab.argv_for(path, &hash, &crate::config::runtime_dir()),
                 ));
             }
         }
         let mut names = Vec::new();
-        for (session, tool, argv) in plan {
+        for (session, tab, argv) in plan {
             ensure_socket_parents(&argv);
-            let (kind, labels) = match &tool {
-                Some(_tool) => (
+            let (kind, labels) = match &tab {
+                Some(_tab) => (
                     SessionKind::Tab,
                     vec![
                         "kind=tool".to_string(),
                         format!("tool={}", naming::argv_hash(&argv)),
-                        format!("project={}", naming::slug(project)),
+                        format!("project={}", naming::slug(workspace)),
                     ],
                 ),
                 None => (SessionKind::Workspace, vec!["kind=project".to_string()]),
@@ -1861,7 +1859,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     Some(path.to_path_buf()),
                     argv,
                     labels,
-                    env_for(&session, Some(project), kind),
+                    env_for(&session, Some(workspace), kind),
                 ),
             );
             names.push(session);
@@ -1869,20 +1867,20 @@ impl<S: Sessions + 'static> Daemon<S> {
         names
     }
 
-    pub(super) async fn claim_local_screen(&self, project: &str) {
-        if let Ok(FocusDecision::FocusScreen(id)) = self.registry.focus_query(project).await {
+    pub(super) async fn claim_local_screen(&self, workspace: &str) {
+        if let Ok(FocusDecision::FocusScreen(id)) = self.registry.focus_query(workspace).await {
             match self.screen.close(id).await {
-                Ok(()) => tracing::info!("closed own screen of {project} for a client screen"),
-                Err(e) => tracing::warn!("cannot close own screen of {project}: {e}"),
+                Ok(()) => tracing::info!("closed own screen of {workspace} for a client screen"),
+                Err(e) => tracing::warn!("cannot close own screen of {workspace}: {e}"),
             }
         }
     }
 
-    pub(super) async fn claim_back(&self, project: &str) {
+    pub(super) async fn claim_back(&self, workspace: &str) {
         let collect = || async {
             (
-                self.session_routes.viewers_of(project).await,
-                self.session_routes.routes_of(project).await,
+                self.session_routes.viewers_of(workspace).await,
+                self.session_routes.routes_of(workspace).await,
             )
         };
         let (sessions, routes) = collect().await;
@@ -1891,7 +1889,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         // Mark first, collect again: a tab that attaches in between is
         // either refused or caught by the second look.
-        self.session_routes.mark_claimed(project).await;
+        self.session_routes.mark_claimed(workspace).await;
         let (sessions, routes) = collect().await;
         let mut ending = Vec::new();
         for (session, viewer) in &sessions {
@@ -1905,13 +1903,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         let closes = async {
             for route in &routes {
                 let request = ClientRequest::Close {
-                    workspace: project.to_string(),
+                    workspace: workspace.to_string(),
                 };
                 if let Err(fail) = self
                     .send_route_within(route, &request, CLAIM_BACK_REPLY)
                     .await
                 {
-                    tracing::debug!("claim back {project}: route {route}: {}", fail.reason());
+                    tracing::debug!("claim back {workspace}: route {route}: {}", fail.reason());
                 }
             }
         };
@@ -1919,7 +1917,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
             .is_err()
         {
-            tracing::debug!("claim back {project}: the client did not answer in time");
+            tracing::debug!("claim back {workspace}: the client did not answer in time");
         }
         for route in &routes {
             self.drop_route(route).await;

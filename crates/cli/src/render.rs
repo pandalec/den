@@ -41,7 +41,7 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
     };
     match command {
         Command::Mount { .. } => match serde_json::from_value::<MountReply>(value.clone()).ok() {
-            Some(reply) => println!("{}", reply.path),
+            Some(reply) => println!("{}", reply.mount_path),
             None => println!("{value}"),
         },
         Command::Config {
@@ -61,7 +61,7 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
             infos.sort_by(|a, b| list_sort_key(a).cmp(&list_sort_key(b)));
             println!(
                 "{:<9} {:<9} {:<6} {:<24} NAME",
-                "KIND", "STATE", "WINDOW", "TITLE"
+                "KIND", "STATE", "SCREEN", "TITLE"
             );
             for info in &infos {
                 println!("{}", list_line(info));

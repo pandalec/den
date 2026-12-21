@@ -233,19 +233,18 @@ async fn focus_with_no_screen_reopens_via_ghostty() {
     assert!(marker.bytes().all(|b| b.is_ascii_hexdigit()));
     assert_eq!(launches[0][7], "DEN_SESSION=abcd1234-den");
     assert_eq!(launches[0][8], "DEN_WORKSPACE=abcd1234-den");
-    assert_eq!(launches[0][9], "DEN_PROJECT=abcd1234-den");
-    assert_eq!(launches[0][10], "DEN_KIND=tool");
+    assert_eq!(launches[0][9], "DEN_KIND=tab");
     assert!(
-        launches[0][11].starts_with("ZMX_TRACK_ENV=")
-            && launches[0][11].contains("GHOSTTY_SURFACE_ID")
-            && launches[0][11].contains("DEN_LAUNCH"),
+        launches[0][10].starts_with("ZMX_TRACK_ENV=")
+            && launches[0][10].contains("GHOSTTY_SURFACE_ID")
+            && launches[0][10].contains("DEN_LAUNCH"),
         "the tab process must carry the track list: {}",
-        launches[0][11]
+        launches[0][10]
     );
-    assert_eq!(launches[0][12], "den");
-    assert_eq!(launches[0][13], "gate");
-    assert_eq!(launches[0][15], "zmx");
-    assert_eq!(launches[0][17], "abcd1234-den");
+    assert_eq!(launches[0][11], "den");
+    assert_eq!(launches[0][12], "gate");
+    assert_eq!(launches[0][14], "zmx");
+    assert_eq!(launches[0][16], "abcd1234-den");
 }
 
 #[tokio::test]
@@ -274,23 +273,23 @@ async fn focus_opens_a_remote_workspace_that_is_only_tabs() {
 #[tokio::test]
 async fn focus_tailed_but_detached_tab_reattaches_as_a_tab() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:shell");
-    let table = vec![session(&project, 1), session(&tool, 1)];
-    let (daemon, spawner) = tailed_daemon(table, &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:shell");
+    let table = vec![session(&workspace, 1), session(&tab, 1)];
+    let (daemon, spawner) = tailed_daemon(table, &workspace).await;
     for _ in 0..2 {
         daemon
-            .set_table(vec![session(&project, 1), session(&tool, 1)])
+            .set_table(vec![session(&workspace, 1), session(&tab, 1)])
             .await;
     }
     assert!(
-        spawner.calls.lock().unwrap().contains(&tool),
+        spawner.calls.lock().unwrap().contains(&tab),
         "tail spawned for the tab"
     );
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: tool.clone(),
+            session: tab.clone(),
         },
     )
     .await;
@@ -306,9 +305,9 @@ async fn focus_tailed_but_detached_tab_reattaches_as_a_tab() {
 #[tokio::test]
 async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:shell");
-    let table = vec![session(&project, 1), session(&tool, 2)];
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:shell");
+    let table = vec![session(&workspace, 1), session(&tab, 2)];
     let sdir = crate::testutil::unique_dir("tab-focus");
     std::fs::create_dir_all(&sdir).unwrap();
     let journal = crate::journal::Journal::start(sdir.join("journal.log"))
@@ -356,16 +355,16 @@ async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
             host_tx,
         ),
     ));
-    let token = daemon.registry.launch(&project).await.unwrap();
+    let token = daemon.registry.launch(&workspace).await.unwrap();
     daemon
         .registry
-        .bind_launch(token, &project, ScreenId(42))
+        .bind_launch(token, &workspace, ScreenId(42))
         .await;
 
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: tool.clone(),
+            session: tab.clone(),
         },
     )
     .await;
@@ -382,14 +381,14 @@ async fn focus_attached_tab_focuses_the_workspace_screen_not_a_new_screen() {
 #[tokio::test]
 async fn focus_detached_tab_reattaches_as_a_tab_not_a_screen() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:shell");
-    let daemon = tab_daemon(vec![session(&project, 1), session(&tool, 0)], &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:shell");
+    let daemon = tab_daemon(vec![session(&workspace, 1), session(&tab, 0)], &workspace).await;
 
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: tool.clone(),
+            session: tab.clone(),
         },
     )
     .await;
@@ -399,14 +398,14 @@ async fn focus_detached_tab_reattaches_as_a_tab_not_a_screen() {
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
     assert_eq!(argv[2], "+new-tab", "reattach lands as a tab");
-    assert!(argv.contains(&tool), "attach target");
+    assert!(argv.contains(&tab), "attach target");
 }
 
 #[tokio::test]
 async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:shell");
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:shell");
     let sdir = crate::testutil::unique_dir("focus-present");
     std::fs::create_dir_all(&sdir).unwrap();
     let journal = crate::journal::Journal::start(sdir.join("journal.log"))
@@ -419,7 +418,7 @@ async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
         snap: Mutex::new(vec![crate::registry::ScreenInfo {
             id: ScreenId(7),
             title: "x".to_string(),
-            app_id: Some(naming::screen_class(&project)),
+            app_id: Some(naming::screen_class(&workspace)),
             compositor_workspace: None,
             focused: false,
             pid: None,
@@ -432,14 +431,14 @@ async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
             });
         }),
     });
-    let table = vec![session(&project, 1), session(&tool, 1)];
+    let table = vec![session(&workspace, 1), session(&tab, 1)];
     let sessions = Arc::new(FakeSessions {
         table: table.clone(),
         launches: Mutex::new(vec![]),
         launch_envs: Mutex::new(vec![]),
         kills: Mutex::new(vec![]),
         screen: Mutex::new(
-            [(project.clone(), "0x1234".to_string())]
+            [(workspace.clone(), "0x1234".to_string())]
                 .into_iter()
                 .collect(),
         ),
@@ -473,7 +472,7 @@ async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: tool.clone(),
+            session: tab.clone(),
         },
     )
     .await;
@@ -485,15 +484,15 @@ async fn a_focus_on_an_attached_tab_presents_its_workspace_not_a_new_tab() {
         launches[0].iter().any(|a| a.contains("0x1234")),
         "the workspace's own screen: {launches:?}"
     );
-    assert!(!launches[0].contains(&tool), "{launches:?}");
+    assert!(!launches[0].contains(&tab), "{launches:?}");
 }
 
 #[tokio::test]
 async fn focus_attached_tab_presents_its_tab() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:shell");
-    let table = vec![session(&project, 1), session(&tool, 2)];
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:shell");
+    let table = vec![session(&workspace, 1), session(&tab, 2)];
     let sdir = crate::testutil::unique_dir("present");
     std::fs::create_dir_all(&sdir).unwrap();
     let journal = crate::journal::Journal::start(sdir.join("journal.log"))
@@ -514,8 +513,8 @@ async fn focus_attached_tab_presents_its_tab() {
     });
     let (host_tx, _) = watch::channel(Vec::<String>::new());
     let mut screens = std::collections::HashMap::new();
-    screens.insert(project.clone(), "0x1234".to_string());
-    screens.insert(tool.clone(), "0xabcd".to_string());
+    screens.insert(workspace.clone(), "0x1234".to_string());
+    screens.insert(tab.clone(), "0xabcd".to_string());
     let daemon = Arc::new(Daemon::new(
         screen,
         Arc::new(FakeSessions {
@@ -544,16 +543,16 @@ async fn focus_attached_tab_presents_its_tab() {
             host_tx,
         ),
     ));
-    let token = daemon.registry.launch(&project).await.unwrap();
+    let token = daemon.registry.launch(&workspace).await.unwrap();
     daemon
         .registry
-        .bind_launch(token, &project, ScreenId(42))
+        .bind_launch(token, &workspace, ScreenId(42))
         .await;
 
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: tool.clone(),
+            session: tab.clone(),
         },
     )
     .await;

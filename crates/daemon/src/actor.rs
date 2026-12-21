@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use tokio::sync::{mpsc, oneshot, watch};
 
 pub enum RegistryCmd {
-    Wm(ScreenEvent),
+    Screen(ScreenEvent),
     Launch {
         session: String,
         reply: oneshot::Sender<Token>,
@@ -129,7 +129,7 @@ impl RegistryActor {
                     cmd = cmd_rx.recv() => cmd,
                 };
                 match cmd {
-                    Some(RegistryCmd::Wm(event)) => {
+                    Some(RegistryCmd::Screen(event)) => {
                         let before = match event {
                             ScreenEvent::Snapshot(_) => Some(bindings(&registry)),
                             _ => None,
@@ -182,9 +182,9 @@ impl RegistryActor {
                     Some(RegistryCmd::Sweep) => {
                         registry.sweep_expired(now_unix_ms());
                     }
-                    Some(RegistryCmd::Reconcile(windows)) => {
+                    Some(RegistryCmd::Reconcile(screens)) => {
                         let before = bindings(&registry);
-                        registry.reconcile(&windows);
+                        registry.reconcile(&screens);
                         emit_binding_diff(&journal, &before, &registry);
                         last_reconcile = Some(now_unix_ms() / 1000);
                     }
@@ -265,7 +265,7 @@ impl RegistryActor {
     }
 
     pub async fn screen_event(&self, event: ScreenEvent) {
-        if self.cmd.send(RegistryCmd::Wm(event)).await.is_err() {
+        if self.cmd.send(RegistryCmd::Screen(event)).await.is_err() {
             self.report_stopped("a compositor event");
         }
     }
@@ -313,10 +313,10 @@ impl RegistryActor {
             .unwrap_or_default()
     }
 
-    pub async fn reconcile(&self, windows: Vec<ScreenInfo>) {
+    pub async fn reconcile(&self, screens: Vec<ScreenInfo>) {
         if self
             .cmd
-            .send(RegistryCmd::Reconcile(windows))
+            .send(RegistryCmd::Reconcile(screens))
             .await
             .is_err()
         {

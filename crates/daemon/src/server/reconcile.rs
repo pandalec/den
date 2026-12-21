@@ -101,7 +101,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let live = live_sessions(&expected, &table);
         for address in ended_names(host, &expected, listed) {
             // A launch still inside its screen grace can still bind via the
-            // DEN_LAUNCH marker; ending now would drop it and orphan the window.
+            // DEN_LAUNCH marker; ending now would drop it and orphan the screen.
             if self.can_draw() && self.registry.launch_pending(&address).await {
                 continue;
             }

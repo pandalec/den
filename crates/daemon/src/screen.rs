@@ -147,12 +147,12 @@ fn for_backend_with(
         (Backend::None, _) => Ok(Arc::new(HeadlessScreen)),
         (Backend::Niri | Backend::Auto, Some(socket)) => Ok(Arc::new(NiriScreen::new(socket))),
         (Backend::Niri, None) => Err(ScreenError::Unavailable(
-            "wm.backend = \"niri\" but NIRI_SOCKET is not set (is dend running inside the niri session?)"
+            "screen.backend = \"niri\" but NIRI_SOCKET is not set (is dend running inside the niri session?)"
                 .into(),
         )),
         (Backend::Auto, None) => {
             tracing::info!(
-                "no NIRI_SOCKET: wm.backend = \"auto\" falls back to \"none\"; this host draws nothing \
+                "no NIRI_SOCKET: screen.backend = \"auto\" falls back to \"none\"; this host draws nothing \
                  and its sessions are shown on the screens that ask for them"
             );
             Ok(Arc::new(HeadlessScreen))

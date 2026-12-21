@@ -185,11 +185,11 @@ async fn ssh_to_a_den_host_offers_its_workspaces_and_nothing_else() {
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    let projects = value["projects"].as_array().unwrap();
-    assert_eq!(projects.len(), 1, "{projects:?}");
-    assert_eq!(projects[0]["name"], "abcd1234-den");
-    assert_eq!(projects[0]["attached"], true);
-    assert_eq!(projects[0]["sessions"], 2);
+    let workspaces = value["projects"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "{workspaces:?}");
+    assert_eq!(workspaces[0]["name"], "abcd1234-den");
+    assert_eq!(workspaces[0]["attached"], true);
+    assert_eq!(workspaces[0]["sessions"], 2);
 }
 
 #[tokio::test]
@@ -218,10 +218,10 @@ async fn ssh_to_a_host_never_polled_still_offers_its_workspaces() {
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    let projects = value["projects"].as_array().unwrap();
-    assert_eq!(projects.len(), 1, "{projects:?}");
-    assert_eq!(projects[0]["name"], "abcd1234-den");
-    assert_eq!(projects[0]["sessions"], 1);
+    let workspaces = value["projects"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "{workspaces:?}");
+    assert_eq!(workspaces[0]["name"], "abcd1234-den");
+    assert_eq!(workspaces[0]["sessions"], 1);
 }
 
 #[tokio::test]
@@ -357,10 +357,10 @@ async fn ssh_to_a_host_without_a_compositor_offers_its_workspaces() {
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    let projects = value["projects"].as_array().unwrap();
-    assert_eq!(projects.len(), 1, "{projects:?}");
-    assert_eq!(projects[0]["name"], "abcd1234-den");
-    assert_eq!(projects[0]["sessions"], 2);
+    let workspaces = value["projects"].as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "{workspaces:?}");
+    assert_eq!(workspaces[0]["name"], "abcd1234-den");
+    assert_eq!(workspaces[0]["sessions"], 2);
 }
 
 #[tokio::test]

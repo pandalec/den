@@ -108,7 +108,6 @@ impl Command {
                 command: HostCommand::Attach { host, session },
             } => done(run_remote_attach(host, session)),
             Command::Gate { cmd } => done(run_gate(cmd)),
-            Command::RemoteAttach { host, session } => done(run_remote_attach(host, session)),
             Command::AttachSession { session } => done(run_attach_session(session)),
             Command::PickWorkspace => done(run_pick_workspace()),
             Command::Config {

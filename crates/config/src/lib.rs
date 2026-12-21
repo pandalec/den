@@ -38,8 +38,8 @@ impl From<&str> for CommandLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    #[serde(default)]
-    pub wm: WmConfig,
+    #[serde(default, alias = "wm")]
+    pub screen: ScreenConfig,
     #[serde(default)]
     pub terminal: TerminalConfig,
     #[serde(default)]
@@ -148,7 +148,7 @@ fn valid_color(color: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
-pub struct WmConfig {
+pub struct ScreenConfig {
     pub backend: Backend,
 }
 
@@ -420,7 +420,7 @@ mod tests {
     fn missing_file_means_defaults() {
         let config = Config::load(Path::new("/nonexistent/den-test.toml")).unwrap();
         assert_eq!(config.launcher.command.argv(), ["nvim"]);
-        assert_eq!(config.wm.backend, Backend::Auto);
+        assert_eq!(config.screen.backend, Backend::Auto);
     }
 
     #[test]
@@ -429,18 +429,20 @@ mod tests {
     }
 
     #[test]
-    fn wm_backend_keeps_its_values_and_gains_none() {
+    fn screen_backend_keeps_its_values_and_gains_none() {
         for (raw, backend) in [
             ("auto", Backend::Auto),
             ("niri", Backend::Niri),
             ("none", Backend::None),
         ] {
-            let config = Config::parse(&format!("[wm]\nbackend = \"{raw}\"\n")).unwrap();
-            assert_eq!(config.wm.backend, backend, "{raw}");
+            let config = Config::parse(&format!("[screen]\nbackend = \"{raw}\"\n")).unwrap();
+            assert_eq!(config.screen.backend, backend, "{raw}");
             assert_eq!(backend.as_str(), raw);
         }
-        assert_eq!(Config::default().wm.backend, Backend::Auto);
-        assert!(Config::parse("[wm]\nbackend = \"headless\"\n").is_err());
+        let alias = Config::parse("[wm]\nbackend = \"niri\"\n").unwrap();
+        assert_eq!(alias.screen.backend, Backend::Niri);
+        assert_eq!(Config::default().screen.backend, Backend::Auto);
+        assert!(Config::parse("[screen]\nbackend = \"headless\"\n").is_err());
     }
 
     #[test]
@@ -455,8 +457,9 @@ mod tests {
     #[test]
     fn full_config_parses() {
         let config =
-            Config::parse("[wm]\nbackend = \"niri\"\n\n[launcher]\ncommand = \"helix\"\n").unwrap();
-        assert_eq!(config.wm.backend, Backend::Niri);
+            Config::parse("[screen]\nbackend = \"niri\"\n\n[launcher]\ncommand = \"helix\"\n")
+                .unwrap();
+        assert_eq!(config.screen.backend, Backend::Niri);
         assert_eq!(config.launcher.command.argv(), ["helix"]);
     }
 

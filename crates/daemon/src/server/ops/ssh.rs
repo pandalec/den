@@ -108,7 +108,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             &labels,
             env,
             &argv,
-            Some(super::super::windows::ScreenIdentity {
+            Some(super::super::screens::ScreenIdentity {
                 host: Some(&host),
                 display: Some(&host),
                 mode: None,

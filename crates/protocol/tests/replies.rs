@@ -11,7 +11,7 @@ fn pretty(value: &impl serde::Serialize) -> String {
 #[test]
 fn a_mount_reply_names_the_point_the_host_and_the_mode() {
     let reply = MountReply {
-        path: "/home/p/.den/mnt/x".to_string(),
+        mount_path: "/home/p/.den/mnt/x".to_string(),
         host: "desk".to_string(),
         mode: "mount".to_string(),
     };
@@ -163,7 +163,8 @@ fn an_opened_remote_workspace_names_its_master_and_its_tabs() {
         attach: den_protocol::reply::AttachArgv {
             argv: vec![
                 "den".to_string(),
-                "remote-attach".to_string(),
+                "host".to_string(),
+                "attach".to_string(),
                 "desk".to_string(),
                 "abcd1234-den".to_string(),
             ],
@@ -177,7 +178,8 @@ fn an_opened_remote_workspace_names_its_master_and_its_tabs() {
   "attach": {
     "argv": [
       "den",
-      "remote-attach",
+      "host",
+      "attach",
       "desk",
       "abcd1234-den"
     ]

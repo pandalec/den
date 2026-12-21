@@ -40,8 +40,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .into());
     }
 
-    let screen: Arc<dyn Screen> =
-        den_daemon::screen::for_backend(config.wm.backend).map_err(|e| format!("screen: {e}"))?;
+    let screen: Arc<dyn Screen> = den_daemon::screen::for_backend(config.screen.backend)
+        .map_err(|e| format!("screen: {e}"))?;
     den_daemon::terminal::init(config.terminal.backend);
 
     let bus = EventBus::default();
@@ -58,7 +58,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let (host_tx, host_rx) = tokio::sync::watch::channel(hosts.hosts.clone());
 
     match screen.snapshot().await {
-        Ok(windows) => registry.reconcile(windows).await,
+        Ok(screens) => registry.reconcile(screens).await,
         Err(e) => {
             tracing::warn!("no compositor snapshot: {e}; reconnect loop will reconcile");
         }
@@ -86,9 +86,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     .with_journal(journal);
     let daemon: Arc<Daemon<ZmxCli>> = Arc::new(daemon);
     daemon.reclose_ended_screens().await;
-    let adopted = daemon.adopt_orphaned_windows().await;
+    let adopted = daemon.adopt_orphaned_screens().await;
     if adopted > 0 {
-        tracing::info!("adopted {adopted} orphaned window owner(s) from before the restart");
+        tracing::info!("adopted {adopted} orphaned screen owner(s) from before the restart");
     }
 
     let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(64);

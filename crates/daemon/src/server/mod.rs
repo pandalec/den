@@ -36,12 +36,12 @@ mod remote_driven_client;
 mod remote_driven_procfs;
 mod resolve;
 mod route_book;
+mod screens;
 mod session_table;
 mod shutdown;
 mod socket;
 mod support;
 mod tab_launcher;
-mod windows;
 
 pub use host_registry::HostRegistry;
 pub(crate) use reconcile::{
@@ -201,10 +201,10 @@ impl ConfigHolder {
         })?;
         let mut notes = Vec::new();
         let mut current = self.config.write_or_recover();
-        if fresh.wm.backend != current.wm.backend {
+        if fresh.screen.backend != current.screen.backend {
             notes.push(format!(
-                "wm.backend changed to {:?}: takes effect after a daemon restart",
-                fresh.wm.backend.as_str()
+                "screen.backend changed to {:?}: takes effect after a daemon restart",
+                fresh.screen.backend.as_str()
             ));
         }
         *current = Arc::new(fresh);
@@ -535,7 +535,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await
     }
 
-    // The window's command creates the session only after the launch returns,
+    // The launched command creates the session only after the launch returns,
     // so an open that answers immediately races any kill issued right after it.
     pub async fn settle_open_local(&self, name: &str) {
         let deadline = std::time::Instant::now() + self.timeouts.read_or_recover().open_settle;
@@ -618,17 +618,17 @@ impl<S: Sessions + 'static> Daemon<S> {
                 session.clients = session.clients.saturating_sub(1);
             }
         }
-        let tools: Vec<String> = table
+        let tabs: Vec<String> = table
             .iter()
             .filter(|s| naming::classify(&s.name, &s.labels, &s.cmd) == SessionKind::Tab)
             .map(|s| s.name.clone())
             .collect();
         match self.apply_listing(None, listed_at, &table).await {
             reconcile::Applied::Changed(_) => {
-                self.status.update_table(tools).await;
+                self.status.update_table(tabs).await;
             }
             reconcile::Applied::Unchanged => {
-                self.status.update_table(tools).await;
+                self.status.update_table(tabs).await;
             }
             reconcile::Applied::Discarded => {}
         }

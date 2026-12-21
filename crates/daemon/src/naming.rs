@@ -180,7 +180,7 @@ pub fn workspace_of_tab(name: &str) -> Option<&str> {
 }
 
 /// D-Bus name elements must not start with a digit (hence `s`); a colon
-/// whose suffix contains a slash is a port or IPv6 host, not a tool suffix.
+/// whose suffix contains a slash is a port or IPv6 host, not a tab suffix.
 pub fn screen_class(address: &str) -> String {
     let root = match address.rsplit_once(':') {
         Some((prefix, suffix))
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn membership_and_display() {
-        let mut tool = crate::sessions::ZmxSession {
+        let mut tab = crate::sessions::ZmxSession {
             name: "abcd1234-den:lazygit".to_string(),
             clients: 0,
             created: 0,
@@ -344,16 +344,16 @@ mod tests {
             args: String::new(),
             labels: Default::default(),
         };
-        assert!(is_member(&tool, "abcd1234-den"));
+        assert!(is_member(&tab, "abcd1234-den"));
         assert!(
-            !is_member(&tool, "abcd1234-de"),
+            !is_member(&tab, "abcd1234-de"),
             "prefix of another workspace"
         );
-        tool.name = "scratch".to_string();
-        assert!(!is_member(&tool, "abcd1234-den"));
-        tool.labels
+        tab.name = "scratch".to_string();
+        assert!(!is_member(&tab, "abcd1234-den"));
+        tab.labels
             .insert("project".to_string(), "abcd1234-den".to_string());
-        assert!(is_member(&tool, "abcd1234-den"), "labeled member");
+        assert!(is_member(&tab, "abcd1234-den"), "labeled member");
         assert_eq!(workspace_display("abcd1234-my-proj"), "my-proj");
         assert_eq!(workspace_display("plain"), "plain");
     }

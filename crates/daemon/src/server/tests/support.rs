@@ -18,6 +18,6 @@ pub(crate) async fn attached_names(daemon: &Daemon<FakeSessions>) -> Vec<String>
         .await
 }
 
-pub(crate) fn client_open(daemon: &Daemon<FakeSessions>, project: &str) {
-    daemon.session_routes.mark_opened("testhost", project);
+pub(crate) fn client_open(daemon: &Daemon<FakeSessions>, workspace: &str) {
+    daemon.session_routes.mark_opened("testhost", workspace);
 }

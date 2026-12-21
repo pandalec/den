@@ -306,7 +306,7 @@ async fn a_foreign_app_id_never_binds() {
 }
 
 #[tokio::test]
-async fn two_workspaces_sharing_one_pid_bind_to_their_own_windows() {
+async fn two_workspaces_sharing_one_pid_bind_to_their_own_screens() {
     let dir = crate::testutil::unique_dir("correlate-shared-pid");
     let proc = dir.join("proc");
     std::fs::create_dir_all(&proc).unwrap();

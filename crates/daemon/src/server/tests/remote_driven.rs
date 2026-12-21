@@ -34,7 +34,7 @@ async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() 
     };
     assert_eq!(
         value["attach"]["argv"],
-        serde_json::json!(["den", "remote-attach", "testhost", "abcd1234-den"])
+        serde_json::json!(["den", "host", "attach", "testhost", "abcd1234-den"])
     );
     assert_eq!(
         value["tabs"],
@@ -42,10 +42,10 @@ async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() 
     );
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 2, "{launches:?}");
-    for (argv, tool) in launches.iter().zip(["lazygit", "yazi"]) {
+    for (argv, tab) in launches.iter().zip(["lazygit", "yazi"]) {
         assert!(argv.contains(&"--surface-id=0xabc".to_string()), "{argv:?}");
-        assert!(argv.contains(&format!("abcd1234-den:{tool}")), "{argv:?}");
-        assert!(argv.contains(&"remote-attach".to_string()), "{argv:?}");
+        assert!(argv.contains(&format!("abcd1234-den:{tab}")), "{argv:?}");
+        assert!(argv.contains(&"attach".to_string()), "{argv:?}");
         assert!(!argv.iter().any(|a| a == "ssh"), "{argv:?}");
     }
 }
@@ -80,7 +80,7 @@ async fn opening_a_remote_workspace_without_a_screen_opens_screens_not_tabs() {
 async fn opening_a_remote_workspace_refuses_unknown_hosts_workspaces_and_screens() {
     let daemon = remote_daemon(vec![]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 0)]).await;
-    for (host, project, screen) in [
+    for (host, workspace, screen) in [
         ("stranger", "abcd1234-den", None),
         ("testhost", "ffff0000-none", None),
         ("testhost", "abcd1234-den", Some("0x1; rm -rf ~")),
@@ -89,14 +89,14 @@ async fn opening_a_remote_workspace_refuses_unknown_hosts_workspaces_and_screens
             &daemon,
             Request::OpenRemoteWorkspace {
                 host: host.to_string(),
-                workspace: project.to_string(),
+                workspace: workspace.to_string(),
                 screen: screen.map(str::to_string),
             },
         )
         .await;
         assert!(
             matches!(reply, Reply::Err(_)),
-            "{host} {project}: {reply:?}"
+            "{host} {workspace}: {reply:?}"
         );
     }
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
@@ -193,7 +193,7 @@ async fn client_open_workspace_makes_a_screen_and_remembers_the_workspace() {
     assert!(reply.is_ok(), "{reply:?}");
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1, "{launches:?}");
-    assert!(launches[0].contains(&"remote-attach".to_string()));
+    assert!(launches[0].contains(&"attach".to_string()));
     assert!(!launches[0].iter().any(|a| a == "ssh"));
     drop(launches);
     assert!(daemon.session_routes.is_opened("testhost", "abcd1234-den"));
@@ -390,7 +390,7 @@ async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
 }
 
 #[tokio::test]
-async fn focus_tab_falls_back_to_the_launch_registry_for_a_direct_ssh_window() {
+async fn focus_tab_falls_back_to_the_launch_registry_for_a_direct_ssh_screen() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
     let dir = crate::testutil::unique_dir("focus-tab-direct-ssh");
@@ -542,14 +542,14 @@ async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings
 
 #[tokio::test]
 async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
     let (route, seen) = fake_route("route-tab").await;
-    daemon.bind_route(&project, route).await;
+    daemon.bind_route(&workspace, route).await;
 
-    let reply = routed_tab_request(&daemon, &project, &project).await;
+    let reply = routed_tab_request(&daemon, &workspace, &workspace).await;
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -557,8 +557,8 @@ async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
     assert_eq!(
         request,
         den_protocol::ClientRequest::EnsureTab {
-            workspace: project.clone(),
-            session: format!("{project}:lazygit"),
+            workspace: workspace.clone(),
+            session: format!("{workspace}:lazygit"),
         }
     );
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
@@ -566,7 +566,7 @@ async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
     let Reply::Ok(attach) = ask(
         &daemon,
         Request::AttachSession {
-            session: format!("{project}:lazygit"),
+            session: format!("{workspace}:lazygit"),
             route: None,
             client: None,
         },
@@ -580,8 +580,8 @@ async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
 
 #[tokio::test]
 async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
     let (route, seen) = fake_route_saying(
@@ -589,16 +589,16 @@ async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
         "{\"err\":{\"code\":\"not-found\",\"message\":\"workspace is not open from testhost here\"}}",
     )
     .await;
-    daemon.bind_route(&project, route).await;
+    daemon.bind_route(&workspace, route).await;
 
     let reply = ask(
         &daemon,
         Request::Routed {
-            from: project.clone(),
+            from: workspace.clone(),
             request: Box::new(Request::Tab {
                 name: "lazygit".to_string(),
                 dir: Some("/home/p/x".to_string()),
-                workspace: Some(project.clone()),
+                workspace: Some(workspace.clone()),
                 argv: vec!["sh".to_string()],
                 env: vec![],
             }),
@@ -621,48 +621,48 @@ async fn a_tab_whose_screen_has_nothing_of_the_workspace_is_drawn_here() {
 
 #[tokio::test]
 async fn a_routed_tab_that_is_already_attached_is_only_focused() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tab_name(&project, "lazygit");
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = naming::tab_name(&workspace, "lazygit");
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
-    let daemon = test_daemon(vec![master, session(&tool, 1)], Box::new(|_| {})).await;
+    let daemon = test_daemon(vec![master, session(&tab, 1)], Box::new(|_| {})).await;
     let (route, seen) = fake_route("route-focus").await;
-    daemon.bind_route(&project, route).await;
-    let reply = routed_tab_request(&daemon, &project, &project).await;
+    daemon.bind_route(&workspace, route).await;
+    let reply = routed_tab_request(&daemon, &workspace, &workspace).await;
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
     let request: den_protocol::ClientRequest =
         serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
     assert_eq!(
         request,
-        den_protocol::ClientRequest::FocusTab { session: tool }
+        den_protocol::ClientRequest::FocusTab { session: tab }
     );
 }
 
 #[tokio::test]
 async fn a_dead_route_is_dropped_and_the_action_falls_back_to_this_screen() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
     daemon
-        .bind_route(&project, "/nonexistent/den/route.sock".to_string())
+        .bind_route(&workspace, "/nonexistent/den/route.sock".to_string())
         .await;
-    let reply = routed_tab_request(&daemon, &project, &project).await;
+    let reply = routed_tab_request(&daemon, &workspace, &workspace).await;
     let _ = reply;
     assert!(daemon.session_routes.routes_empty().await);
 }
 
 #[tokio::test]
 async fn a_caller_without_a_route_is_handled_as_if_it_were_not_routed() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let daemon = test_daemon(vec![session(&project, 1)], Box::new(|_| {})).await;
-    let routed = routed_tab_request(&daemon, "nobody", &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let daemon = test_daemon(vec![session(&workspace, 1)], Box::new(|_| {})).await;
+    let routed = routed_tab_request(&daemon, "nobody", &workspace).await;
     let plain = ask(
         &daemon,
         Request::Tab {
             name: "lazygit".to_string(),
             dir: Some("/home/p/x".to_string()),
-            workspace: Some(project.clone()),
+            workspace: Some(workspace.clone()),
             argv: vec![],
             env: vec![],
         },
@@ -695,14 +695,14 @@ async fn a_routed_open_of_a_new_workspace_plans_its_sessions_and_hands_them_to_t
     let request: den_protocol::ClientRequest =
         serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
     let den_protocol::ClientRequest::OpenWorkspace {
-        workspace: project,
+        workspace,
         members,
         from,
     } = request
     else {
         panic!("expected open-project");
     };
-    assert_eq!(project, name);
+    assert_eq!(workspace, name);
     assert!(!members.is_empty());
     assert_eq!(from, None, "an open that does not attach opens a screen");
     let Reply::Ok(attach) = ask(
@@ -758,19 +758,19 @@ async fn a_routed_open_that_attaches_names_the_asking_tab() {
 
 #[tokio::test]
 async fn opening_a_workspace_here_claims_it_back_from_the_client_screen() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
     let (route, seen) = fake_route("route-back").await;
-    daemon.bind_route(&project, route).await;
-    daemon.claim_back(&project).await;
+    daemon.bind_route(&workspace, route).await;
+    daemon.claim_back(&workspace).await;
     let request: den_protocol::ClientRequest =
         serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
     assert_eq!(
         request,
         den_protocol::ClientRequest::Close {
-            workspace: project.clone()
+            workspace: workspace.clone()
         }
     );
     assert!(daemon.session_routes.routes_empty().await);
@@ -779,16 +779,16 @@ async fn opening_a_workspace_here_claims_it_back_from_the_client_screen() {
 #[tokio::test]
 async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = format!("{project}:lazygit");
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = format!("{workspace}:lazygit");
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
-    let daemon = test_daemon(vec![master, session(&tool, 1)], Box::new(|_| {})).await;
-    let mut attach = fake_zmx_attach(&tool);
+    let daemon = test_daemon(vec![master, session(&tab, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(&tab);
     let (route, _seen) = fake_route("route-end").await;
     daemon
         .attach_session(
-            &tool,
+            &tab,
             Some(route),
             Some("notebook".to_string()),
             Some(attach.id()),
@@ -796,9 +796,9 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
         .await
         .unwrap();
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
-    assert_eq!(viewed.get(&tool).map(String::as_str), Some("notebook"));
+    assert_eq!(viewed.get(&tab).map(String::as_str), Some("notebook"));
 
-    daemon.claim_back(&project).await;
+    daemon.claim_back(&workspace).await;
 
     let status = exit_within(&mut attach, 5);
     assert!(!status.success(), "the attach should have been signalled");
@@ -813,7 +813,7 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
     // code the wrapper does not retry.
     let (again, _s) = fake_route("route-again").await;
     let refused = daemon
-        .attach_session(&tool, Some(again.clone()), None, None)
+        .attach_session(&tab, Some(again.clone()), None, None)
         .await
         .unwrap_err();
     assert_eq!(refused.code, ErrorCode::ClaimedByOther);
@@ -821,14 +821,14 @@ async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
     let reply = ask(
         &daemon,
         Request::Claim {
-            workspace: project.clone(),
+            workspace: workspace.clone(),
         },
     )
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
     assert!(
         daemon
-            .attach_session(&tool, Some(again), None, None)
+            .attach_session(&tab, Some(again), None, None)
             .await
             .is_ok()
     );
@@ -839,17 +839,17 @@ async fn tabs_are_restored_here_right_after_a_claim() {
     // The client's attaches end asynchronously: the host must see its tab sessions
     // free before it restores, or it skips every tab as "attached" and opens one.
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
+    let tab = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
     *daemon.sessions.detach_after.lock().unwrap() = Some(0);
-    let mut attach = fake_zmx_attach(tool);
+    let mut attach = fake_zmx_attach(tab);
     let (route, _seen) = fake_route("route-restore").await;
     daemon
-        .attach_session(tool, Some(route), None, Some(attach.id()))
+        .attach_session(tab, Some(route), None, Some(attach.id()))
         .await
         .unwrap();
     daemon.claim_back("abcd1234-den").await;
@@ -866,17 +866,17 @@ async fn tabs_are_restored_here_right_after_a_claim() {
 
 #[tokio::test]
 async fn a_workspace_the_host_draws_again_lifts_the_claim() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = naming::tab_name(&project, "lazygit");
-    let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
-    daemon.session_routes.mark_claimed(&project).await;
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = naming::tab_name(&workspace, "lazygit");
+    let daemon = test_daemon(vec![session(&tab, 1)], Box::new(|_| {})).await;
+    daemon.session_routes.mark_claimed(&workspace).await;
     let (route, _seen) = fake_route("route-lift").await;
     daemon
         .send_route(
             &route,
             &den_protocol::ClientRequest::EnsureTab {
-                workspace: project.clone(),
-                session: tool.clone(),
+                workspace: workspace.clone(),
+                session: tab.clone(),
             },
         )
         .await
@@ -884,7 +884,7 @@ async fn a_workspace_the_host_draws_again_lifts_the_claim() {
     assert!(daemon.session_routes.claimed_empty().await);
     assert!(
         daemon
-            .attach_session(&tool, Some("/run/x/r.sock".to_string()), None, None)
+            .attach_session(&tab, Some("/run/x/r.sock".to_string()), None, None)
             .await
             .is_ok()
     );
@@ -893,27 +893,22 @@ async fn a_workspace_the_host_draws_again_lifts_the_claim() {
 #[tokio::test]
 async fn focusing_a_session_a_client_views_claims_the_workspace_back() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
+    let tab = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
-    let mut attach = fake_zmx_attach(tool);
+    let mut attach = fake_zmx_attach(tab);
     let (route, _seen) = fake_route("route-focus").await;
     daemon
-        .attach_session(
-            tool,
-            Some(route),
-            Some("notebook".into()),
-            Some(attach.id()),
-        )
+        .attach_session(tab, Some(route), Some("notebook".into()), Some(attach.id()))
         .await
         .unwrap();
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: tool.to_string(),
+            session: tab.to_string(),
         },
     )
     .await;
@@ -925,14 +920,14 @@ async fn focusing_a_session_a_client_views_claims_the_workspace_back() {
 #[tokio::test]
 async fn focusing_a_session_whose_viewer_route_is_gone_is_unreachable() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let project = "abcd1234-den";
-    let tool = "abcd1234-den:lazygit";
-    let daemon = tab_daemon(vec![session(project, 1), session(tool, 1)], project).await;
-    let mut attach = fake_zmx_attach(tool);
+    let workspace = "abcd1234-den";
+    let tab = "abcd1234-den:lazygit";
+    let daemon = tab_daemon(vec![session(workspace, 1), session(tab, 1)], workspace).await;
+    let mut attach = fake_zmx_attach(tab);
     let dead = crate::testutil::unique_dir("dead-route").join("nobody.sock");
     daemon
         .attach_session(
-            tool,
+            tab,
             Some(dead.display().to_string()),
             Some("notebook".into()),
             Some(attach.id()),
@@ -942,7 +937,7 @@ async fn focusing_a_session_whose_viewer_route_is_gone_is_unreachable() {
     let reply = ask(
         &daemon,
         Request::Focus {
-            session: project.to_string(),
+            session: workspace.to_string(),
         },
     )
     .await;
@@ -957,9 +952,12 @@ async fn focusing_a_session_whose_viewer_route_is_gone_is_unreachable() {
         "nothing may be drawn on the host"
     );
     assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
-    assert!(daemon.has_viewers(project).await, "the viewer was dropped");
     assert!(
-        daemon.session_routes.route(tool).await.is_some(),
+        daemon.has_viewers(workspace).await,
+        "the viewer was dropped"
+    );
+    assert!(
+        daemon.session_routes.route(tab).await.is_some(),
         "the route was dropped"
     );
     attach.kill().unwrap();
@@ -969,13 +967,13 @@ async fn focusing_a_session_whose_viewer_route_is_gone_is_unreachable() {
 #[tokio::test]
 async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let project = "abcd1234-den";
-    let tool = "abcd1234-den:lazygit";
-    let mut master = session(project, 1);
+    let workspace = "abcd1234-den";
+    let tab_session = "abcd1234-den:lazygit";
+    let mut master = session(workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
-    let daemon = test_daemon(vec![master, session(tool, 1)], Box::new(|_| {})).await;
+    let daemon = test_daemon(vec![master, session(tab_session, 1)], Box::new(|_| {})).await;
     let (route, _seen) = fake_route("route-restart").await;
-    let mut tab = fake_client_tab(tool, "notebook", &route);
+    let mut tab = fake_client_tab(tab_session, "notebook", &route);
     assert!(
         daemon
             .viewed_from(&attached_names(&daemon).await)
@@ -984,12 +982,15 @@ async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
     );
     daemon.recover_viewers().await;
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
-    assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
     assert_eq!(
-        daemon.session_routes.route(tool).await.as_deref(),
+        viewed.get(tab_session).map(String::as_str),
+        Some("notebook")
+    );
+    assert_eq!(
+        daemon.session_routes.route(tab_session).await.as_deref(),
         Some(route.as_str())
     );
-    assert!(daemon.remote_owned(None, project).await);
+    assert!(daemon.remote_owned(None, workspace).await);
     tab.kill().unwrap();
     let _ = tab.wait();
 }
@@ -997,13 +998,13 @@ async fn a_client_screen_that_outlived_a_restart_shows_up_again() {
 #[tokio::test]
 async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
-    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
-    let mut attach = fake_zmx_attach(tool);
+    let tab_session = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tab_session, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tab_session);
     let (route, _seen) = fake_route("route-recorded").await;
     daemon
         .attach_session(
-            tool,
+            tab_session,
             Some(route.clone()),
             Some("notebook".into()),
             Some(attach.id()),
@@ -1011,12 +1012,15 @@ async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
         .await
         .unwrap();
     let (other, _seen) = fake_route("route-scan").await;
-    let mut tab = fake_client_tab(tool, "elsewhere", &other);
+    let mut tab = fake_client_tab(tab_session, "elsewhere", &other);
     daemon.recover_viewers().await;
     let viewed = daemon.viewed_from(&attached_names(&daemon).await).await;
-    assert_eq!(viewed.get(tool).map(String::as_str), Some("notebook"));
     assert_eq!(
-        daemon.session_routes.route(tool).await.as_deref(),
+        viewed.get(tab_session).map(String::as_str),
+        Some("notebook")
+    );
+    assert_eq!(
+        daemon.session_routes.route(tab_session).await.as_deref(),
         Some(route.as_str())
     );
     tab.kill().unwrap();
@@ -1028,17 +1032,12 @@ async fn a_viewer_recorded_by_an_attach_is_not_replaced_by_the_scan() {
 #[tokio::test]
 async fn a_viewer_whose_attach_is_gone_is_forgotten() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
-    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
-    let mut attach = fake_zmx_attach(tool);
+    let tab = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tab, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tab);
     let (route, _seen) = fake_route("route-gone").await;
     daemon
-        .attach_session(
-            tool,
-            Some(route),
-            Some("notebook".into()),
-            Some(attach.id()),
-        )
+        .attach_session(tab, Some(route), Some("notebook".into()), Some(attach.id()))
         .await
         .unwrap();
     let local = attached_names(&daemon).await;
@@ -1053,17 +1052,12 @@ async fn a_viewer_whose_attach_is_gone_is_forgotten() {
 #[tokio::test]
 async fn the_sweep_forgets_a_dead_viewer_without_a_listing() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
-    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
-    let mut attach = fake_zmx_attach(tool);
+    let tab = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tab, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tab);
     let (route, _seen) = fake_route("route-sweep").await;
     daemon
-        .attach_session(
-            tool,
-            Some(route),
-            Some("notebook".into()),
-            Some(attach.id()),
-        )
+        .attach_session(tab, Some(route), Some("notebook".into()), Some(attach.id()))
         .await
         .unwrap();
     assert_eq!(daemon.session_routes.viewer_count().await, 1);
@@ -1402,17 +1396,17 @@ async fn a_route_that_stays_silent_is_only_down() {
 #[tokio::test]
 async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
+    let tab = "abcd1234-den:lazygit";
     let daemon = tab_daemon(
-        vec![session("abcd1234-den", 1), session(tool, 1)],
+        vec![session("abcd1234-den", 1), session(tab, 1)],
         "abcd1234-den",
     )
     .await;
-    let mut attach = fake_zmx_attach(tool);
+    let mut attach = fake_zmx_attach(tab);
     let dead = crate::testutil::unique_dir("dead-route").join("nobody.sock");
     daemon
         .attach_session(
-            tool,
+            tab,
             Some(dead.display().to_string()),
             Some("notebook".into()),
             Some(attach.id()),
@@ -1422,7 +1416,7 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
     for (request, drawn_on_the_route) in [
         (
             Request::Focus {
-                session: tool.to_string(),
+                session: tab.to_string(),
             },
             true,
         ),
@@ -1436,7 +1430,7 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
         let reply = ask(
             &daemon,
             Request::Routed {
-                from: tool.to_string(),
+                from: tab.to_string(),
                 request: Box::new(request),
             },
         )
@@ -1457,7 +1451,7 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
         "the viewer was dropped"
     );
     assert!(
-        daemon.session_routes.route(tool).await.is_some(),
+        daemon.session_routes.route(tab).await.is_some(),
         "the route was dropped"
     );
     attach.kill().unwrap();
@@ -1467,15 +1461,15 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
 #[tokio::test]
 async fn a_reused_pid_is_not_signalled() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let tool = "abcd1234-den:lazygit";
-    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
-    let mut attach = fake_zmx_attach(tool);
+    let tab = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tab, 1)], Box::new(|_| {})).await;
+    let mut attach = fake_zmx_attach(tab);
     let (route, _seen) = fake_route("route-reuse").await;
     daemon
-        .attach_session(tool, Some(route), None, Some(attach.id()))
+        .attach_session(tab, Some(route), None, Some(attach.id()))
         .await
         .unwrap();
-    daemon.session_routes.set_viewer_start(tool, Some(1)).await;
+    daemon.session_routes.set_viewer_start(tab, Some(1)).await;
     daemon.claim_back("abcd1234-den").await;
     assert!(
         attach.try_wait().unwrap().is_none(),
@@ -1487,8 +1481,8 @@ async fn a_reused_pid_is_not_signalled() {
 
 #[tokio::test]
 async fn a_failed_open_keeps_the_claim_mark() {
-    let tool = "abcd1234-den:lazygit";
-    let daemon = test_daemon(vec![session(tool, 1)], Box::new(|_| {})).await;
+    let tab = "abcd1234-den:lazygit";
+    let daemon = test_daemon(vec![session(tab, 1)], Box::new(|_| {})).await;
     daemon.session_routes.mark_claimed("abcd1234-den").await;
     let dead = crate::testutil::unique_dir("dead-open").join("nobody.sock");
     let sent = daemon
@@ -1496,7 +1490,7 @@ async fn a_failed_open_keeps_the_claim_mark() {
             &dead.display().to_string(),
             &den_protocol::ClientRequest::EnsureTab {
                 workspace: "abcd1234-den".to_string(),
-                session: tool.to_string(),
+                session: tab.to_string(),
             },
         )
         .await;
@@ -1508,19 +1502,19 @@ async fn a_failed_open_keeps_the_claim_mark() {
 async fn claim_back_signals_only_a_real_zmx_attach() {
     // Pids are reused: a recorded pid that is some other process is left alone.
     let _scan = WRAPPER_SCAN.lock().await;
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = format!("{project}:lazygit");
-    let daemon = test_daemon(vec![session(&tool, 1)], Box::new(|_| {})).await;
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = format!("{workspace}:lazygit");
+    let daemon = test_daemon(vec![session(&tab, 1)], Box::new(|_| {})).await;
     let mut bystander = std::process::Command::new("sleep")
         .arg("30")
         .spawn()
         .unwrap();
     let (route, _seen) = fake_route("route-bystander").await;
     daemon
-        .attach_session(&tool, Some(route), None, Some(bystander.id()))
+        .attach_session(&tab, Some(route), None, Some(bystander.id()))
         .await
         .unwrap();
-    daemon.claim_back(&project).await;
+    daemon.claim_back(&workspace).await;
     assert!(
         bystander.try_wait().unwrap().is_none(),
         "bystander was killed"
@@ -1603,14 +1597,14 @@ async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
     use den_protocol::ClientRequest as C;
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::workspace_name_in(
+    let workspace = naming::workspace_name_in(
         std::path::Path::new("/home/panda/Git/den"),
         Some(std::path::Path::new("/home/panda")),
         Some("hostbox"),
     );
     let listing: &'static str = Box::leak(
         format!(
-            "name={project}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\tkind=project\n"
+            "name={workspace}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\tkind=project\n"
         )
         .into_boxed_str(),
     );
@@ -1635,7 +1629,7 @@ async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
     assert!(
-        daemon.session_routes.is_opened("testhost", &project),
+        daemon.session_routes.is_opened("testhost", &workspace),
         "opening over ssh mode must mark the workspace as opened on this screen"
     );
     let before = daemon.sessions.launches.lock().unwrap().len();
@@ -1643,8 +1637,8 @@ async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
         .handle_client(
             "testhost",
             C::EnsureTab {
-                workspace: project.clone(),
-                session: format!("{project}:probe"),
+                workspace: workspace.clone(),
+                session: format!("{workspace}:probe"),
             },
         )
         .await;
@@ -1657,7 +1651,7 @@ async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
         launches.len() > before,
         "the routed tab did not launch a wrapper on this screen"
     );
-    let probe = format!("{project}:probe");
+    let probe = format!("{workspace}:probe");
     assert!(
         launches[before].iter().any(|a| a.contains(&probe)),
         "the wrapper attaches to the new tab: {:?}",

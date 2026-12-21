@@ -78,7 +78,7 @@ def test_env_02_cli_surface(run):
     for command in (
         "open", "tab", "list", "kill", "focus", "capture", "status", "ssh",
         "env", "claim", "completions", "mount", "attach-session", "gate",
-        "pick-workspace", "remote-attach",
+        "pick-workspace",
         "host remove", "host update", "host attach",
     ):
         run.check(

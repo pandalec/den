@@ -520,8 +520,8 @@ impl SshTransport {
         Ok(parse_ping(&stdout_string(&output)))
     }
 
-    pub async fn claim(&self, host: &str, project: &str) -> Result<(), RemoteError> {
-        let command = den_remote_command(&["claim", project]);
+    pub async fn claim(&self, host: &str, workspace: &str) -> Result<(), RemoteError> {
+        let command = den_remote_command(&["claim", workspace]);
         self.must_succeed(&self.remote(host, &command), None)
             .await?;
         Ok(())
@@ -972,10 +972,10 @@ mod tests {
     fn remote_path_command_works_in_every_installed_shell() {
         let dir = crate::testutil::unique_dir("remote-path");
         let home = dir.join("home");
-        let project = home.join("My Dir");
-        std::fs::create_dir_all(&project).unwrap();
+        let workspace = home.join("My Dir");
+        std::fs::create_dir_all(&workspace).unwrap();
         let link = dir.join("link");
-        std::os::unix::fs::symlink(&project, &link).unwrap();
+        std::os::unix::fs::symlink(&workspace, &link).unwrap();
         let Some(machine) = crate::naming::machine_key() else {
             return;
         };
@@ -996,7 +996,7 @@ mod tests {
             );
             let (path, reported_home, reported_machine) =
                 parse_remote_path(&String::from_utf8_lossy(&out.stdout));
-            assert_eq!(path, project.display().to_string(), "{shell} path");
+            assert_eq!(path, workspace.display().to_string(), "{shell} path");
             assert_eq!(
                 reported_home,
                 Some(home.display().to_string()),

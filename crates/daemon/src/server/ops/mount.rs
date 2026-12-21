@@ -14,7 +14,7 @@ pub(super) async fn run<S: Sessions + 'static>(
     let point = daemon.ensure_mount(&remote.host, &remote.path).await?;
     daemon.keep_mount(&remote.host);
     Ok(Reply::ok(MountReply {
-        path: point.display().to_string(),
+        mount_path: point.display().to_string(),
         host: remote.host,
         mode: "mount".to_string(),
     }))

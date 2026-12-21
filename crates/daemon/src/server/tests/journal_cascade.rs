@@ -811,7 +811,7 @@ async fn autostart_rig() -> (Rig, String, String) {
         autostart_config(),
     )
     .await;
-    let project = naming::workspace_name(std::path::Path::new(AUTOSTART_DIR));
+    let workspace = naming::workspace_name(std::path::Path::new(AUTOSTART_DIR));
     let reply = ask(
         &daemon,
         Request::Open {
@@ -824,14 +824,14 @@ async fn autostart_rig() -> (Rig, String, String) {
     )
     .await;
     assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
-    let tab = format!("{project}:editor");
+    let tab = format!("{workspace}:editor");
     (
         Rig {
             daemon,
             journal,
             screen,
         },
-        project,
+        workspace,
         tab,
     )
 }
@@ -850,7 +850,7 @@ fn launched_token(journal: &crate::journal::Journal, session: &str) -> crate::to
 
 #[tokio::test]
 async fn an_autostart_open_registers_the_launch_under_the_tab_session() {
-    let (rig, project, tab) = autostart_rig().await;
+    let (rig, workspace, tab) = autostart_rig().await;
     rig.journal.flush().await.unwrap();
     let all = entries(&rig.journal);
     let named = |kind: &str, name: &str| {
@@ -868,12 +868,12 @@ async fn an_autostart_open_registers_the_launch_under_the_tab_session() {
         kinds(&rig.journal)
     );
     assert!(
-        !named("launch_registered", &project),
+        !named("launch_registered", &workspace),
         "no launch is registered under the workspace name: {:?}",
         kinds(&rig.journal)
     );
     assert!(
-        !named("session_opened", &project),
+        !named("session_opened", &workspace),
         "no phantom workspace session is journaled: {:?}",
         kinds(&rig.journal)
     );
@@ -892,12 +892,12 @@ async fn an_autostart_open_registers_the_launch_under_the_tab_session() {
         rig.daemon.registry.launch_pending(&tab).await,
         "the tab launch is still inside its grace"
     );
-    assert!(!rig.daemon.registry.launch_pending(&project).await);
+    assert!(!rig.daemon.registry.launch_pending(&workspace).await);
 }
 
 #[tokio::test]
 async fn an_autostart_tab_survives_the_poll_before_zmx_lists_it() {
-    let (rig, _project, tab) = autostart_rig().await;
+    let (rig, _workspace, tab) = autostart_rig().await;
     rig.daemon.set_table(vec![]).await;
     rig.journal.flush().await.unwrap();
     assert!(
@@ -921,7 +921,7 @@ async fn an_autostart_tab_survives_the_poll_before_zmx_lists_it() {
 
 #[tokio::test]
 async fn a_bound_autostart_tab_keeps_its_screen_and_is_not_ended() {
-    let (rig, project, tab) = autostart_rig().await;
+    let (rig, workspace, tab) = autostart_rig().await;
     rig.journal.flush().await.unwrap();
     let token = launched_token(&rig.journal, &tab);
     let wanted = rig.daemon.registry.unbound_launches().await;
@@ -944,7 +944,7 @@ async fn a_bound_autostart_tab_keeps_its_screen_and_is_not_ended() {
         !entries(&rig.journal).iter().any(|e| {
             e["type"].as_str() == Some("session_ended")
                 && (e["session"].as_str() == Some(tab.as_str())
-                    || e["session"].as_str() == Some(project.as_str()))
+                    || e["session"].as_str() == Some(workspace.as_str()))
         }),
         "neither the tab nor a phantom workspace session is ended after the binding: {:?}",
         kinds(&rig.journal)
@@ -958,7 +958,7 @@ async fn a_bound_autostart_tab_keeps_its_screen_and_is_not_ended() {
 
 #[tokio::test]
 async fn a_hand_killed_autostart_tab_is_ended_and_its_screen_closed() {
-    let (rig, _project, tab) = autostart_rig().await;
+    let (rig, _workspace, tab) = autostart_rig().await;
     rig.journal.flush().await.unwrap();
     let token = launched_token(&rig.journal, &tab);
     rig.daemon

@@ -125,7 +125,7 @@ async fn open_here<S: Sessions + 'static>(
         .with(|table| daemon.workspace_members(table, &name))
         .await;
     if let Some(member) = members.iter().find(|m| daemon.is_attached(m))
-        && daemon.present_tool_tab(&member.name).await
+        && daemon.present_tab(&member.name).await
     {
         return Ok(Reply::ok(SessionOpened::new(&name, true)));
     }
@@ -175,20 +175,20 @@ async fn attach_first_member<S: Sessions + 'static>(
 ) -> Result<Reply, ApiError> {
     let hash = naming::dir_hash(path);
     let identities = daemon.journal_identities().await;
-    let first_tool = |first: &ZmxSession| {
+    let first_tab = |first: &ZmxSession| {
         (naming::classify(&first.name, &first.labels, &first.cmd) == SessionKind::Tab)
             .then(|| naming::tab_display(&first.name, &first.labels, identities.get(&first.name)))
             .flatten()
     };
     let (session, labels, argv) = match members.first() {
         Some(first) => {
-            let tool = first_tool(first);
-            let argv = tool
+            let tab = first_tab(first);
+            let argv = tab
                 .as_deref()
                 .map(Daemon::<S>::tab_argv)
                 .unwrap_or_default();
             let mut labels = vec!["kind=project".to_string()];
-            if tool.is_some() {
+            if tab.is_some() {
                 labels = vec![
                     "kind=tool".to_string(),
                     format!("tool={}", naming::argv_hash(&argv)),
@@ -198,10 +198,10 @@ async fn attach_first_member<S: Sessions + 'static>(
             (first.name.to_string(), labels, argv)
         }
         None => match daemon.config().workspace.autostart.first() {
-            Some(tool) => {
-                let argv = tool.argv_for(path, &hash, &crate::config::runtime_dir());
+            Some(tab) => {
+                let argv = tab.argv_for(path, &hash, &crate::config::runtime_dir());
                 (
-                    naming::tab_name(name, &tool.name),
+                    naming::tab_name(name, &tab.name),
                     vec![
                         "kind=tool".to_string(),
                         format!("tool={}", naming::argv_hash(&argv)),

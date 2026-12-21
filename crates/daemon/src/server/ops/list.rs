@@ -18,7 +18,7 @@ pub(super) async fn run<S: Sessions + 'static>(
         })
         .await;
     let viewed_from = daemon.viewed_from(&attached_local).await;
-    let windows = daemon.alive_all().await;
+    let screens = daemon.alive_all().await;
     let identities = daemon.journal_identities().await;
     let filtered: Vec<SessionInfo> = daemon
         .table
@@ -33,8 +33,8 @@ pub(super) async fn run<S: Sessions + 'static>(
             let mut infos = Vec::new();
             for (host_key, session) in table.iter() {
                 let alive = match host_key {
-                    Some(host) => windows.get(&format!("{host}/{}", session.name)),
-                    None => windows.get(&session.name),
+                    Some(host) => screens.get(&format!("{host}/{}", session.name)),
+                    None => screens.get(&session.name),
                 }
                 .copied();
                 let address = match host_key {
@@ -67,7 +67,7 @@ pub(super) async fn run<S: Sessions + 'static>(
             infos.extend(synthetic_workspaces(
                 tab_workspaces,
                 &oldest,
-                &windows,
+                &screens,
                 &viewed_from,
                 &attached_workspaces,
                 &mut seen_workspaces,
@@ -128,7 +128,7 @@ fn oldest_member<'a>(
 fn synthetic_workspaces<'a>(
     tab_workspaces: Vec<(Option<&'a str>, &'a str)>,
     oldest: &BTreeMap<&'a str, u64>,
-    windows: &std::collections::HashMap<String, bool>,
+    screens: &std::collections::HashMap<String, bool>,
     viewed_from: &std::collections::HashMap<String, String>,
     attached_workspaces: &std::collections::HashSet<(Option<&str>, String)>,
     seen_workspaces: &mut std::collections::HashSet<(Option<&'a str>, &'a str)>,
@@ -143,7 +143,7 @@ fn synthetic_workspaces<'a>(
             Some(host) => format!("{host}/{workspace}"),
             None => workspace.to_string(),
         };
-        let alive = windows.get(&address).copied();
+        let alive = screens.get(&address).copied();
         workspace_infos.push(SessionInfo {
             name: workspace.to_string(),
             kind: SessionKind::Workspace,

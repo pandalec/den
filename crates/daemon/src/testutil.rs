@@ -695,11 +695,11 @@ pub(crate) fn two_autostart_tabs() -> Config {
 
 pub(crate) fn tab_with_clients(
     name: &str,
-    project: &str,
+    workspace: &str,
     created: u64,
     clients: u32,
 ) -> ZmxSession {
-    let mut s = host_tab(name, project, created);
+    let mut s = host_tab(name, workspace, created);
     s.clients = clients;
     s
 }
@@ -949,10 +949,11 @@ pub(crate) fn host_session(name: &str, created: u64, clients: u32) -> ZmxSession
     s
 }
 
-pub(crate) fn host_tab(name: &str, project: &str, created: u64) -> ZmxSession {
+pub(crate) fn host_tab(name: &str, workspace: &str, created: u64) -> ZmxSession {
     let mut s = host_session(name, created, 0);
     s.labels.insert("kind".to_string(), "tool".to_string());
-    s.labels.insert("project".to_string(), project.to_string());
+    s.labels
+        .insert("project".to_string(), workspace.to_string());
     s
 }
 
@@ -995,7 +996,7 @@ impl FakeWrapper {
     pub(crate) fn start(host: &str, session: &str, screen: &str) -> Self {
         Self(
             std::process::Command::new("yes")
-                .args(["remote-attach", host, session])
+                .args(["host", "attach", host, session])
                 .env("GHOSTTY_SURFACE_ID", screen)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
@@ -1050,7 +1051,7 @@ pub(crate) async fn fake_route(name: &str) -> (String, Arc<Mutex<Vec<String>>>) 
 pub(crate) async fn routed_tab_request(
     daemon: &Daemon<FakeSessions>,
     from: &str,
-    project: &str,
+    workspace: &str,
 ) -> Reply {
     ask(
         daemon,
@@ -1059,7 +1060,7 @@ pub(crate) async fn routed_tab_request(
             request: Box::new(Request::Tab {
                 name: "lazygit".to_string(),
                 dir: Some("/home/p/x".to_string()),
-                workspace: Some(project.to_string()),
+                workspace: Some(workspace.to_string()),
                 argv: vec![],
                 env: vec![],
             }),
@@ -1415,7 +1416,8 @@ open-remote-project
   "attach": {
     "argv": [
       "den",
-      "remote-attach",
+      "host",
+      "attach",
       "testhost",
       "abcd1234-den"
     ]
@@ -1467,8 +1469,7 @@ attach-session
     "env": [
       "DEN_SESSION=abcd1234-den:yazi",
       "DEN_WORKSPACE=abcd1234-den",
-      "DEN_PROJECT=abcd1234-den",
-      "DEN_KIND=tool",
+      "DEN_KIND=tab",
       "ZMX_TRACK_ENV=GHOSTTY_SURFACE_ID,WAYLAND_DISPLAY,DISPLAY,SSH_AUTH_SOCK,DEN_LAUNCH"
     ],
     "labels": [],

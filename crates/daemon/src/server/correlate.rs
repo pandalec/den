@@ -124,10 +124,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         if hits.is_empty() {
             return appid_bound;
         }
-        let Ok(windows) = self.screen.snapshot().await else {
+        let Ok(screens) = self.screen.snapshot().await else {
             return appid_bound;
         };
-        let by_pid: HashMap<i32, ScreenId> = windows
+        let by_pid: HashMap<i32, ScreenId> = screens
             .iter()
             .filter_map(|w| w.pid.map(|pid| (pid, w.id)))
             .collect();
@@ -145,17 +145,17 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     async fn correlate_by_app_id(&self, wanted: &HashMap<Token, String>) -> usize {
-        let Ok(windows) = self.screen.snapshot().await else {
+        let Ok(screens) = self.screen.snapshot().await else {
             return 0;
         };
         let mut by_class: HashMap<&str, ScreenId> = HashMap::new();
-        for w in &windows {
+        for w in &screens {
             if let Some(app_id) = w.app_id.as_deref() {
                 by_class.entry(app_id).or_insert(w.id);
             }
         }
         // Binding an unlisted session lifts launch_pending while the reconcile
-        // still sees it as gone: the cascade would end it and close the window.
+        // still sees it as gone: the cascade would end it and close the screen.
         let listed = self
             .table
             .with(|table| {

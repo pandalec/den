@@ -391,25 +391,25 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         let sessions = parse_list(SAMPLE);
         assert_eq!(sessions.len(), 4);
 
-        let project = &sessions[0];
-        assert_eq!(project.name, "abcd1234-den");
-        assert_eq!(project.clients, 2);
-        assert_eq!(project.created, 1700000000);
+        let workspace = &sessions[0];
+        assert_eq!(workspace.name, "abcd1234-den");
+        assert_eq!(workspace.clients, 2);
+        assert_eq!(workspace.created, 1700000000);
         assert_eq!(
-            project.cwd.as_deref(),
+            workspace.cwd.as_deref(),
             Some("file:///home/panda/Git/github.com/den")
         );
-        assert_eq!(project.cmd, "nvim");
+        assert_eq!(workspace.cmd, "nvim");
         assert_eq!(
-            project.labels.get("kind").map(String::as_str),
+            workspace.labels.get("kind").map(String::as_str),
             Some("project")
         );
         assert_eq!(
-            project.labels.get("dir").map(String::as_str),
+            workspace.labels.get("dir").map(String::as_str),
             Some("/home/panda/Git/github.com/den")
         );
-        assert!(!project.labels.contains_key("name"));
-        assert!(!project.labels.contains_key("clients"));
+        assert!(!workspace.labels.contains_key("name"));
+        assert!(!workspace.labels.contains_key("clients"));
 
         let ssh = &sessions[2];
         assert_eq!(ssh.cmd, "ssh");

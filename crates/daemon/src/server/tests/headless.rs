@@ -20,8 +20,8 @@ fn assert_nothing_to_answer_with(error: &ApiError) {
 
 #[tokio::test]
 async fn a_headless_daemon_opens_no_screen_and_no_tab() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = headless_daemon(vec![master]).await;
 
@@ -63,18 +63,18 @@ async fn a_headless_daemon_opens_no_screen_and_no_tab() {
 
 #[tokio::test]
 async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
-    let mut tool = host_session(&format!("{project}:lazygit"), 20, 0);
-    tool.labels.insert("project".to_string(), project.clone());
+    let mut tab = host_session(&format!("{workspace}:lazygit"), 20, 0);
+    tab.labels.insert("project".to_string(), workspace.clone());
     let daemon = headless_daemon(vec![master]).await;
-    put_host_table(&daemon, vec![tool]).await;
+    put_host_table(&daemon, vec![tab]).await;
 
     let Reply::Ok(attach) = ask(
         &daemon,
         Request::AttachSession {
-            session: format!("{project}:lazygit"),
+            session: format!("{workspace}:lazygit"),
             route: None,
             client: None,
         },
@@ -89,7 +89,7 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
         &daemon,
         Request::RemoteArgv {
             host: "testhost".to_string(),
-            session: format!("{project}:lazygit"),
+            session: format!("{workspace}:lazygit"),
             screen: Some("0x77".to_string()),
             pid: None,
         },
@@ -108,17 +108,17 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
     assert!(
         argv.last()
             .unwrap()
-            .contains(&format!("attach-session {project}:lazygit"))
+            .contains(&format!("attach-session {workspace}:lazygit"))
     );
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_headless_daemon_reports_every_screen_as_unknown() {
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&project, 1);
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
-    let daemon = headless_daemon(vec![master, session(&format!("{project}:yazi"), 0)]).await;
+    let daemon = headless_daemon(vec![master, session(&format!("{workspace}:yazi"), 0)]).await;
 
     let Reply::Ok(value) = ask(
         &daemon,

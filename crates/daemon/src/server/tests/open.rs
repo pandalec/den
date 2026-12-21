@@ -4,13 +4,13 @@ use crate::testutil::*;
 #[tokio::test]
 async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(Path::new(dir));
+    let workspace = naming::workspace_name(Path::new(dir));
     let mut config = Config::default();
     config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "neovim".to_string(),
         cmd: "nvim --listen {runtime}/nvim/{hash}.sock".into(),
     }];
-    let daemon = tab_daemon_with_config(vec![], &project, config).await;
+    let daemon = tab_daemon_with_config(vec![], &workspace, config).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -28,7 +28,7 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     let argv = &launches[0];
     assert_eq!(argv[0], "ghostty");
     assert_eq!(argv[2], "+new-window");
-    let session = format!("{project}:neovim");
+    let session = format!("{workspace}:neovim");
     let idx = argv.iter().position(|a| *a == session).unwrap();
     assert!(argv[idx + 1..idx + 4].contains(&"den".to_string()));
     assert!(argv.contains(&"nvim".to_string()), "autostart argv exec");
@@ -40,7 +40,7 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     let labels_idx = argv.iter().position(|a| *a == "--labels").unwrap();
     let labels = &argv[labels_idx + 1];
     assert!(labels.contains("kind=tool"));
-    assert!(labels.contains(&format!("project={project}")));
+    assert!(labels.contains(&format!("project={workspace}")));
     for pair in labels.split(' ') {
         let (_, value) = pair.split_once('=').expect("k=v");
         assert!(
@@ -59,16 +59,16 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
 #[tokio::test]
 async fn open_attaches_the_first_member_in_the_callers_terminal() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(Path::new(dir));
-    let tool = format!("{project}:neovim");
-    let mut existing = session(&tool, 0);
+    let workspace = naming::workspace_name(Path::new(dir));
+    let tab = format!("{workspace}:neovim");
+    let mut existing = session(&tab, 0);
     existing
         .labels
         .insert("tool".to_string(), "neovim".to_string());
     existing
         .labels
-        .insert("project".to_string(), project.clone());
-    let daemon = tab_daemon(vec![existing], &project).await;
+        .insert("project".to_string(), workspace.clone());
+    let daemon = tab_daemon(vec![existing], &workspace).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -83,10 +83,10 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
     let Reply::Ok(value) = reply else {
         panic!("expected ok, got {reply:?}");
     };
-    assert_eq!(value["session"].as_str().unwrap(), tool);
+    assert_eq!(value["session"].as_str().unwrap(), tab);
     assert_eq!(value["existing"], true);
     let attach = &value["attach"];
-    assert_eq!(attach["session"].as_str().unwrap(), tool);
+    assert_eq!(attach["session"].as_str().unwrap(), tab);
     assert!(
         attach["title"].is_null(),
         "the wire field stays but carries no token: {attach}"
@@ -119,9 +119,9 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
 
 #[tokio::test]
 async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_guess() {
-    let project = naming::workspace_name(Path::new("/home/p/x"));
-    let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
-    let result = daemon.restore_workspace(&project, None).await;
+    let workspace = naming::workspace_name(Path::new("/home/p/x"));
+    let daemon = tab_daemon_with_config(vec![], &workspace, two_autostart_tabs()).await;
+    let result = daemon.restore_workspace(&workspace, None).await;
     let Err(error) = result else {
         panic!("expected an error");
     };
@@ -133,8 +133,8 @@ async fn restoring_an_empty_workspace_without_a_directory_is_an_error_not_a_gues
 #[tokio::test]
 async fn open_in_a_terminal_hands_back_only_the_first_autostart_tab() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(Path::new(dir));
-    let daemon = tab_daemon_with_config(vec![], &project, two_autostart_tabs()).await;
+    let workspace = naming::workspace_name(Path::new(dir));
+    let daemon = tab_daemon_with_config(vec![], &workspace, two_autostart_tabs()).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -151,7 +151,7 @@ async fn open_in_a_terminal_hands_back_only_the_first_autostart_tab() {
     };
     assert_eq!(
         value["attach"]["session"].as_str().unwrap(),
-        format!("{project}:editor")
+        format!("{workspace}:editor")
     );
     assert!(
         daemon.sessions.launches.lock().unwrap().is_empty(),
@@ -337,14 +337,14 @@ async fn open_an_unregistered_host_goes_for_the_mount() {
 async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::workspace_name_in(
+    let workspace = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
     let listing: &'static str = Box::leak(
         format!(
-            "name={project}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\t\
+            "name={workspace}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\t\
              kind=project\n"
         )
         .into_boxed_str(),
@@ -383,12 +383,12 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
 async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::workspace_name_in(
+    let workspace = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
-    let local = session(&project, 1);
+    let local = session(&workspace, 1);
     let daemon = remote_daemon_with_sessions(
         vec![
             (
@@ -418,19 +418,19 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
     };
     assert_eq!(value["existing"], false, "{value}");
     let kills = daemon.sessions.kills.lock().unwrap();
-    assert!(kills.contains(&project), "{kills:?}");
+    assert!(kills.contains(&workspace), "{kills:?}");
 }
 
 #[tokio::test]
 async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let project = naming::workspace_name_in(
+    let workspace = naming::workspace_name_in(
         Path::new("/home/panda/Git/den"),
         Some(Path::new("/home/panda")),
         Some("hostbox"),
     );
-    let local = session(&project, 1);
+    let local = session(&workspace, 1);
     let daemon = remote_daemon_with_sessions(
         vec![
             (
@@ -483,14 +483,14 @@ fn assert_labels_clean(argv: &[String]) {
 #[tokio::test]
 async fn no_label_writer_emits_user_text() {
     let dir = "/home/p/x y";
-    let project = naming::workspace_name(Path::new(dir));
+    let workspace = naming::workspace_name(Path::new(dir));
     let mut config = Config::default();
     config.workspace.autostart = vec![crate::config::AutostartTab {
         name: "my tool@x".to_string(),
         cmd: "nvim --listen {runtime}/nvim/{hash}.sock".into(),
     }];
 
-    let daemon = tab_daemon_with_config(vec![], &project, config.clone()).await;
+    let daemon = tab_daemon_with_config(vec![], &workspace, config.clone()).await;
     let reply = ask(
         &daemon,
         Request::Open {
@@ -507,7 +507,7 @@ async fn no_label_writer_emits_user_text() {
         assert_labels_clean(argv);
     }
 
-    let tab_session = naming::tab_name(&project, "my tool@x");
+    let tab_session = naming::tab_name(&workspace, "my tool@x");
     let argv = vec![
         "nvim".to_string(),
         "--listen".to_string(),
@@ -515,7 +515,7 @@ async fn no_label_writer_emits_user_text() {
     ];
     daemon
         .spawn_workspace_screen(
-            &project,
+            &workspace,
             &WorkspaceSpawn {
                 session: &tab_session,
                 tab_name: Some("my tool@x"),
@@ -550,7 +550,7 @@ async fn no_label_writer_emits_user_text() {
     }
 
     let (daemon, journal) = journaled_daemon_with_config(vec![], config).await;
-    daemon.plan_new_workspace(&project, Path::new(dir), &[]);
+    daemon.plan_new_workspace(&workspace, Path::new(dir), &[]);
     journal.flush().await.unwrap();
     let read = den_journal::read_journal(journal.path()).unwrap();
     let recorded: Vec<&serde_json::Value> = read
@@ -573,10 +573,10 @@ async fn no_label_writer_emits_user_text() {
         }
     }
 
-    let mut master = session(&project, 1);
+    let mut master = session(&workspace, 1);
     master.cwd = Some(format!("file://{dir}"));
     let (daemon, _journal) = journaled_daemon(vec![master]).await;
-    let hostile = format!("{project}:my tool@x");
+    let hostile = format!("{workspace}:my tool@x");
     let reply = ask(
         &daemon,
         Request::AttachSession {
@@ -593,7 +593,7 @@ async fn no_label_writer_emits_user_text() {
     let reply = ask(
         &daemon,
         Request::AttachSession {
-            session: format!("{project}:notes"),
+            session: format!("{workspace}:notes"),
             route: None,
             client: None,
         },

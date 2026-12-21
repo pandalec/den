@@ -197,7 +197,7 @@ def test_rmt_06_reconnect_after_a_drop(run):
     run.check("a remote workspace is drawn here", bool(session), session or "no name")
     if not session:
         return
-    wrappers = run.local.shell("pgrep -af 'remote-attach|attach-session'").out.strip()
+    wrappers = run.local.shell("pgrep -af 'host attach|attach-session'").out.strip()
     run.check("a remote tab wrapper is running here", bool(wrappers), "no wrapper process")
     run.local.run(["pkill", "-f", f"attach-session.*{session}"])
     time.sleep(2)

@@ -82,12 +82,12 @@ async fn list_workspaces_of_a_host_includes_workspaces_that_are_only_tabs() {
     else {
         panic!("list failed");
     };
-    let projects = value.as_array().unwrap();
-    assert_eq!(projects.len(), 1, "{value}");
-    assert_eq!(projects[0]["name"], "abcd1234-den");
-    assert_eq!(projects[0]["host"], "testhost");
-    assert_eq!(projects[0]["kind"], "project");
-    assert_eq!(projects[0]["created"], 10, "the oldest member's age");
+    let workspaces = value.as_array().unwrap();
+    assert_eq!(workspaces.len(), 1, "{value}");
+    assert_eq!(workspaces[0]["name"], "abcd1234-den");
+    assert_eq!(workspaces[0]["host"], "testhost");
+    assert_eq!(workspaces[0]["kind"], "project");
+    assert_eq!(workspaces[0]["created"], 10, "the oldest member's age");
 }
 
 #[tokio::test]
@@ -119,11 +119,11 @@ async fn list_reports_a_workspace_attached_when_one_of_its_tabs_is() {
 
 #[tokio::test]
 async fn list_reports_a_local_workspace_attached_when_one_of_its_tabs_is() {
-    let project = "abcd1234-den";
+    let workspace = "abcd1234-den";
     let daemon = test_daemon(
         vec![
-            session(project, 0),
-            tab_with_clients("abcd1234-den:neovim", project, 11, 1),
+            session(workspace, 0),
+            tab_with_clients("abcd1234-den:neovim", workspace, 11, 1),
         ],
         Box::new(|_| {}),
     )
@@ -139,14 +139,14 @@ async fn list_reports_a_local_workspace_attached_when_one_of_its_tabs_is() {
     else {
         panic!("list failed");
     };
-    let projects: Vec<&serde_json::Value> = value
+    let workspaces: Vec<&serde_json::Value> = value
         .as_array()
         .unwrap()
         .iter()
-        .filter(|i| i["name"] == project)
+        .filter(|i| i["name"] == workspace)
         .collect();
-    assert_eq!(projects.len(), 1, "{value}");
-    assert_eq!(projects[0]["attached"], true, "{value}");
+    assert_eq!(workspaces.len(), 1, "{value}");
+    assert_eq!(workspaces[0]["attached"], true, "{value}");
 }
 
 #[tokio::test]
@@ -178,13 +178,13 @@ async fn list_workspaces_of_a_host_does_not_repeat_one_that_has_a_session() {
 #[tokio::test]
 async fn list_marks_tail_only_tab_sessions_detached() {
     let dir = "/home/p/x";
-    let project = naming::workspace_name(std::path::Path::new(dir));
-    let tool = format!("{project}:shell");
-    let table = vec![session(&project, 1), session(&tool, 1)];
-    let (daemon, _) = tailed_daemon(table, &project).await;
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let tab = format!("{workspace}:shell");
+    let table = vec![session(&workspace, 1), session(&tab, 1)];
+    let (daemon, _) = tailed_daemon(table, &workspace).await;
     for _ in 0..2 {
         daemon
-            .set_table(vec![session(&project, 1), session(&tool, 1)])
+            .set_table(vec![session(&workspace, 1), session(&tab, 1)])
             .await;
     }
     let reply = ask(
@@ -199,21 +199,22 @@ async fn list_marks_tail_only_tab_sessions_detached() {
         panic!("expected ok, got {reply:?}");
     };
     let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
-    let tool_info = infos.iter().find(|i| i.name == tool).unwrap();
+    let tab_info = infos.iter().find(|i| i.name == tab).unwrap();
     assert!(
-        !tool_info.attached,
+        !tab_info.attached,
         "clients=1 with dend's own tail must read as detached"
     );
 }
 
 #[tokio::test]
 async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
-    let project = "abcd1234-den";
-    let tool = |name: &str, created: u64, by_label_only: bool| {
+    let workspace = "abcd1234-den";
+    let tab = |name: &str, created: u64, by_label_only: bool| {
         let mut s = session(name, 0);
         s.created = created;
         s.labels.insert("kind".to_string(), "tool".to_string());
-        s.labels.insert("project".to_string(), project.to_string());
+        s.labels
+            .insert("project".to_string(), workspace.to_string());
         if by_label_only {
             s.cmd = "nvim".to_string();
         }
@@ -221,14 +222,14 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
     };
     let daemon = test_daemon(
         vec![
-            tool("abcd1234-den:neovim", 200, false),
-            tool("renamed-tab", 100, true),
+            tab("abcd1234-den:neovim", 200, false),
+            tab("renamed-tab", 100, true),
             session("unrelated-proj", 1),
         ],
         Box::new(|_| {}),
     )
     .await;
-    let mut remote = session(project, 0);
+    let mut remote = session(workspace, 0);
     remote.created = 50;
     daemon.set_host_table("box", vec![remote]).await;
     let reply = ask(
@@ -246,7 +247,7 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|s| s["name"] == project && s["host"].is_null())
+        .filter(|s| s["name"] == workspace && s["host"].is_null())
         .collect();
     assert_eq!(synthesized.len(), 1, "{value}");
     assert_eq!(synthesized[0]["created"], 50);
@@ -255,17 +256,19 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
 #[tokio::test]
 async fn list_names_the_screen_that_views_a_session() {
     let _scan = WRAPPER_SCAN.lock().await;
-    let project = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let tool = format!("{project}:lazygit");
-    let mut member = session(&tool, 1);
-    member.labels.insert("project".to_string(), project.clone());
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let tab = format!("{workspace}:lazygit");
+    let mut member = session(&tab, 1);
+    member
+        .labels
+        .insert("project".to_string(), workspace.clone());
     member.labels.insert("kind".to_string(), "tool".to_string());
     let daemon = test_daemon(vec![member], Box::new(|_| {})).await;
     let (route, _seen) = fake_route("route-list").await;
-    let mut attach = fake_zmx_attach(&tool);
+    let mut attach = fake_zmx_attach(&tab);
     daemon
         .attach_session(
-            &tool,
+            &tab,
             Some(route),
             Some("notebook".to_string()),
             Some(attach.id()),
@@ -285,9 +288,9 @@ async fn list_names_the_screen_that_views_a_session() {
     };
     let infos: Vec<den_protocol::SessionInfo> = serde_json::from_value(list).unwrap();
     let by_name = |n: &str| infos.iter().find(|i| i.name == n).unwrap().clone();
-    assert_eq!(by_name(&tool).viewed_from.as_deref(), Some("notebook"));
-    let project_info = by_name(&project);
-    assert_eq!(project_info.viewed_from.as_deref(), Some("notebook"));
+    assert_eq!(by_name(&tab).viewed_from.as_deref(), Some("notebook"));
+    let workspace_info = by_name(&workspace);
+    assert_eq!(workspace_info.viewed_from.as_deref(), Some("notebook"));
     attach.kill().unwrap();
     let _ = attach.wait();
 }
