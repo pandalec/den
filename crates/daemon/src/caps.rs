@@ -132,7 +132,11 @@ mod tests {
         let joined = with_local_bin(Some(path), Some(home)).expect("appended");
         let dirs: Vec<_> = std::env::split_paths(&joined).collect();
         assert_eq!(dirs, vec![PathBuf::from("/usr/bin"), bin.clone()]);
-        assert_eq!(with_local_bin(Some(&joined), Some(home)), None, "already there");
+        assert_eq!(
+            with_local_bin(Some(&joined), Some(home)),
+            None,
+            "already there"
+        );
         let empty_home = dir.join("empty");
         assert_eq!(
             with_local_bin(Some(path), Some(empty_home.as_os_str())),

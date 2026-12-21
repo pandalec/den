@@ -440,7 +440,10 @@ impl SshTransport {
             }
         };
 
-        match self.facts(host, crate::terminal::current().terminfo()).await {
+        match self
+            .facts(host, crate::terminal::current().terminfo())
+            .await
+        {
             Ok(facts) if facts.den_present && !facts.fzf_present => warnings.push(format!(
                 "no fzf on {host}: the new-workspace picker of `den ssh {host}` needs it; \
                  install fzf there"
@@ -1797,7 +1800,10 @@ mod tests {
             manifest_line("file", "~/.config/systemd/user/den.service", true),
             manifest_line("file", "~/.local/bin/zmx", false),
         ];
-        let merged = remotes.append_manifest("panda@server", &lines).await.unwrap();
+        let merged = remotes
+            .append_manifest("panda@server", &lines)
+            .await
+            .unwrap();
         let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
         assert_eq!(merged, text, "the merged text is what gets written");
         let entries = parse_manifest(&text);
