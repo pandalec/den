@@ -27,6 +27,8 @@ pub enum RemoteError {
         message: String,
         fingerprints: Vec<String>,
     },
+    #[error("{message}")]
+    ConfirmTools { message: String, tools: Vec<String> },
     #[error("{0}")]
     Failed(String),
 }
@@ -37,6 +39,7 @@ impl RemoteError {
             RemoteError::Unreachable(m)
             | RemoteError::FingerprintMismatch(m)
             | RemoteError::Unconfirmed { message: m, .. }
+            | RemoteError::ConfirmTools { message: m, .. }
             | RemoteError::Failed(m) => m,
         }
     }

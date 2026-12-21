@@ -180,6 +180,8 @@ pub enum Request {
         fingerprint: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         zmx: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take_back: Option<Vec<String>>,
     },
     HostStatus {
         user_at_host: String,
@@ -188,6 +190,8 @@ pub enum Request {
         user_at_host: String,
         #[serde(default)]
         keep: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        take_back: Option<Vec<String>>,
     },
     Dirs,
     Send {
@@ -275,6 +279,7 @@ pub enum ErrorCode {
     FocusUnverified,
     InvalidArgument,
     Unconfirmed,
+    ConfirmTools,
     Io,
     #[serde(rename = "taken-over", alias = "claimed-by-other")]
     ClaimedByOther,
@@ -319,6 +324,7 @@ impl ApiError {
             | ErrorCode::FocusUnverified
             | ErrorCode::InvalidArgument
             | ErrorCode::Unconfirmed
+            | ErrorCode::ConfirmTools
             | ErrorCode::Io
             | ErrorCode::ClaimedByOther
             | ErrorCode::Unknown => 1,

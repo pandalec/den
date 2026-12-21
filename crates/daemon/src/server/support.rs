@@ -70,6 +70,11 @@ impl From<RemoteError> for ApiError {
                 message,
                 matches: fingerprints,
             },
+            RemoteError::ConfirmTools { message, tools } => ApiError {
+                code: ErrorCode::ConfirmTools,
+                message,
+                matches: tools,
+            },
             RemoteError::Failed(message) => ApiError::new(ErrorCode::Io, message),
         }
     }

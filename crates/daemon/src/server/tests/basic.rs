@@ -287,6 +287,8 @@ async fn every_data_bearing_reply_keeps_its_shape() {
                 user_at_host: "panda@newhost.de".to_string(),
                 fingerprint: Some(TEST_FP.to_string()),
                 zmx: None,
+
+                take_back: None,
             },
         ),
         (
@@ -294,6 +296,8 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             Request::HostRemove {
                 user_at_host: "panda@newhost.de".to_string(),
                 keep: false,
+
+                take_back: None,
             },
         ),
     ] {

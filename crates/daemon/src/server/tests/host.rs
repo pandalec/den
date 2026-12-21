@@ -15,6 +15,7 @@ async fn host_add_provisions_and_registers() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -61,6 +62,7 @@ async fn host_add_installs_den_so_the_host_can_run_it() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -92,6 +94,7 @@ async fn host_remove_undoes_the_install_and_forgets_the_host() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await
@@ -103,6 +106,7 @@ async fn host_remove_undoes_the_install_and_forgets_the_host() {
         Request::HostRemove {
             user_at_host: "panda@newhost.de".to_string(),
             keep: false,
+            take_back: None,
         },
     )
     .await;
@@ -134,6 +138,7 @@ async fn host_remove_keep_leaves_the_host_alone() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -142,6 +147,7 @@ async fn host_remove_keep_leaves_the_host_alone() {
         Request::HostRemove {
             user_at_host: "panda@newhost.de".to_string(),
             keep: true,
+            take_back: None,
         },
     )
     .await;
@@ -161,6 +167,7 @@ async fn host_remove_of_an_unregistered_host_still_answers() {
         Request::HostRemove {
             user_at_host: "never.added".to_string(),
             keep: false,
+            take_back: None,
         },
     )
     .await;
@@ -189,6 +196,7 @@ async fn host_add_refuses_to_overwrite_an_unparsable_hosts_file() {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -218,6 +226,7 @@ async fn host_add_keeps_hosts_added_to_the_file_since_startup() {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -240,6 +249,7 @@ async fn option_shaped_hosts_never_reach_ssh() {
             user_at_host: "-oProxyCommand=touch /tmp/pwned".to_string(),
             fingerprint: None,
             zmx: None,
+            take_back: None,
         },
     ] {
         let Reply::Err(error) = ask(&daemon, request).await else {
@@ -270,6 +280,7 @@ async fn host_add_lets_a_host_without_zmx_fetch_its_release() {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -301,6 +312,7 @@ async fn host_add_registers_even_when_zmx_cannot_be_installed() {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -337,6 +349,7 @@ async fn host_add_without_confirmation_returns_scanned_keys_only() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: None,
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -373,6 +386,7 @@ async fn host_add_pins_the_confirmed_key_of_an_unknown_host() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -397,6 +411,7 @@ async fn host_add_accepts_a_host_whose_ssh_config_discards_known_hosts() {
             user_at_host: "panda@newhost.de".to_string(),
             fingerprint: Some(TEST_FP.to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await
@@ -425,6 +440,7 @@ async fn host_add_refuses_fingerprint_mismatch() {
             user_at_host: "newhost.de".to_string(),
             fingerprint: Some("SHA256:totallydifferent".to_string()),
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -494,6 +510,7 @@ async fn host_add_unreachable_host_is_exit_two() {
             user_at_host: "dead.host".to_string(),
             fingerprint: None,
             zmx: None,
+            take_back: None,
         },
     )
     .await;
@@ -635,6 +652,7 @@ async fn host_remove_imports_the_on_host_manifest() {
         Request::HostRemove {
             user_at_host: "testhost".to_string(),
             keep: false,
+            take_back: None,
         },
     )
     .await;

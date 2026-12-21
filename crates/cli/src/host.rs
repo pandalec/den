@@ -10,55 +10,88 @@ pub(crate) fn run_host_add(
     zmx: Option<&std::path::Path>,
 ) -> std::process::ExitCode {
     let zmx = zmx.map(|p| p.display().to_string());
-    let send = |fingerprint: Option<String>| {
-        request(Request::HostAdd {
+    let mut fingerprint = fingerprint.map(str::to_string);
+    let mut take_back: Option<Vec<String>> = None;
+    loop {
+        let reply = match request(Request::HostAdd {
             user_at_host: user_at_host.to_string(),
-            fingerprint,
+            fingerprint: fingerprint.clone(),
             zmx: zmx.clone(),
-        })
-    };
-    let fingerprint = match fingerprint {
-        Some(fingerprint) => fingerprint.to_string(),
-        None => match send(None) {
+            take_back: take_back.clone(),
+        }) {
             Err(down) => {
                 eprintln!("den: {down}");
                 return std::process::ExitCode::FAILURE;
             }
-            Ok(Reply::Err(error)) if error.code == ErrorCode::Unconfirmed => {
+            Ok(reply) => reply,
+        };
+        match &reply {
+            Reply::Err(error) if error.code == ErrorCode::Unconfirmed && fingerprint.is_none() => {
                 match confirm_host_keys(user_at_host, &error.matches) {
-                    Ok(fingerprint) => fingerprint,
+                    Ok(confirmed) => fingerprint = Some(confirmed),
                     Err(message) => {
                         eprintln!("den: {message}");
                         return std::process::ExitCode::FAILURE;
                     }
                 }
             }
-            Ok(reply) => return print_host_add(user_at_host, &reply),
-        },
-    };
-    match send(Some(fingerprint)) {
-        Ok(reply) => print_host_add(user_at_host, &reply),
-        Err(down) => {
-            eprintln!("den: {down}");
-            std::process::ExitCode::FAILURE
+            Reply::Err(error) if error.code == ErrorCode::ConfirmTools && take_back.is_none() => {
+                take_back = Some(prompt_tools(&error.matches));
+            }
+            _ => return print_host_add(user_at_host, &reply),
         }
     }
 }
 
 pub(crate) fn run_host_remove(user_at_host: &str, keep: bool) -> std::process::ExitCode {
-    let send = || {
-        request(Request::HostRemove {
+    let mut take_back: Option<Vec<String>> = None;
+    loop {
+        let reply = match request(Request::HostRemove {
             user_at_host: user_at_host.to_string(),
             keep,
-        })
-    };
-    match send() {
-        Ok(reply) => print_host_remove(user_at_host, &reply),
-        Err(down) => {
-            eprintln!("den: {down}");
-            std::process::ExitCode::FAILURE
+            take_back: take_back.clone(),
+        }) {
+            Err(down) => {
+                eprintln!("den: {down}");
+                return std::process::ExitCode::FAILURE;
+            }
+            Ok(reply) => reply,
+        };
+        match &reply {
+            Reply::Err(error) if error.code == ErrorCode::ConfirmTools && take_back.is_none() => {
+                take_back = Some(prompt_tools(&error.matches));
+            }
+            _ => return print_host_remove(user_at_host, &reply),
         }
     }
+}
+
+fn prompt_tools(tools: &[String]) -> Vec<String> {
+    if !std::io::stdin().is_terminal() {
+        eprintln!(
+            "den: not a terminal - leaving tools den has no record of in place \
+             (re-run interactively to choose)"
+        );
+        return Vec::new();
+    }
+    let mut confirmed = Vec::new();
+    for tool in tools {
+        let (path, version) = tool.split_once('\t').unwrap_or((tool.as_str(), ""));
+        let what = if version.is_empty() {
+            path.to_string()
+        } else {
+            format!("{path} ({version})")
+        };
+        let question = format!(
+            "{what} is there but den has no record of installing it. Take it back on remove?"
+        );
+        match ask_yes_no(&question) {
+            Ok(true) => confirmed.push(path.to_string()),
+            Ok(false) => {}
+            Err(e) => eprintln!("den: cannot read the answer: {e}"),
+        }
+    }
+    confirmed
 }
 
 fn print_host_remove(user_at_host: &str, reply: &Reply) -> std::process::ExitCode {
