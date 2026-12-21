@@ -684,7 +684,7 @@ class Run:
         if not socket:
             return ""
         return self.local.run(
-            ["socat", "-", f"UNIX-CONNECT:{socket}"], input=payload + "\n"
+            ["socat", "-t", "20", "-", f"UNIX-CONNECT:{socket}"], input=payload + "\n"
         ).out
 
     def remote_clip_put(self, path: Path) -> str:
