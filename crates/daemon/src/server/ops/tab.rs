@@ -123,6 +123,9 @@ async fn present_or_refresh<S: Sessions + 'static>(
             .await?;
         return Ok(None);
     }
+    if !daemon.can_draw() {
+        return Ok(Some(Reply::ok(SessionOpened::new(&tab.session, true))));
+    }
     if daemon.is_attached(&found) {
         daemon
             .focus_or_reopen(&Target::local(tab.session.clone()))
@@ -226,10 +229,12 @@ pub(super) async fn remote_tab_gone<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     host: String,
     session: String,
+    pid: Option<u32>,
+    start: Option<u64>,
 ) -> Result<Reply, ApiError> {
     check_host(&host)?;
-    daemon.forget_remote_tab(&host, &session);
-    Ok(Reply::ok(RemoteTabGoneReply { forgot: true }))
+    let forgot = daemon.forget_remote_tab(&host, &session, pid, start);
+    Ok(Reply::ok(RemoteTabGoneReply { forgot }))
 }
 
 #[cfg(test)]

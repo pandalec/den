@@ -2,14 +2,70 @@ use super::*;
 use crate::server::*;
 use crate::testutil::*;
 
-/// These tests scan the real /proc and two spawn live wrapper processes;
-/// serialized so a foreign wrapper is never adopted mid-test.
-pub(crate) static WRAPPER_SCAN: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+#[derive(Default)]
+struct ProbeRunner {
+    calls: Mutex<usize>,
+}
+
+#[async_trait]
+impl CommandRunner for ProbeRunner {
+    async fn run(
+        &self,
+        _argv: &[String],
+        _stdin: Option<Vec<u8>>,
+    ) -> Result<std::process::Output, String> {
+        let mut calls = self.calls.lock().unwrap();
+        *calls += 1;
+        if *calls == 1 {
+            return Ok(fail_output("den is being reinstalled"));
+        }
+        Ok(ok_output(
+            r#"{"protocol_version":1,"protocol_min":1,"compositor":false,"runtime_dir":"/run/user/1000","capabilities":14,"arch":"x86_64"}"#,
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_failed_probe_is_retried_while_a_success_is_cached() {
+    let runner = Arc::new(ProbeRunner::default());
+    let daemon = daemon_with_runner(vec![], Config::default(), runner.clone()).await;
+    assert_eq!(daemon.probe_host("testhost").await.unwrap(), None);
+    let recovered = daemon.probe_host("testhost").await.unwrap();
+    assert_eq!(
+        recovered
+            .as_ref()
+            .and_then(|probe| probe.runtime_dir.as_deref()),
+        Some("/run/user/1000")
+    );
+    assert_eq!(daemon.probe_host("testhost").await.unwrap(), recovered);
+    assert_eq!(*runner.calls.lock().unwrap(), 2);
+}
+
+async fn remote_daemon_with_local_screens(screens: &[(&str, &str)]) -> Arc<Daemon<FakeSessions>> {
+    let daemon = remote_daemon_with_sessions(
+        vec![],
+        screens.iter().map(|(_, owner)| session(owner, 1)).collect(),
+    )
+    .await;
+    for (screen, owner) in screens {
+        daemon
+            .sessions
+            .screen
+            .lock()
+            .unwrap()
+            .insert((*owner).to_string(), (*screen).to_string());
+    }
+    daemon
+}
+
+async fn remote_daemon_with_local_screen(screen: &str, owner: &str) -> Arc<Daemon<FakeSessions>> {
+    remote_daemon_with_local_screens(&[(screen, owner)]).await
+}
 
 #[tokio::test]
 async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() {
-    let daemon = remote_daemon(vec![]).await;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0xabc", "localproj").await;
     put_host_table(
         &daemon,
         vec![
@@ -42,7 +98,14 @@ async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() 
     );
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 2, "{launches:?}");
+    let owner_class = naming::screen_class("localproj");
+    let remote_class = naming::screen_class("testhost/abcd1234-den");
     for (argv, tab) in launches.iter().zip(["lazygit", "yazi"]) {
+        assert!(argv.contains(&format!("--class={owner_class}")), "{argv:?}");
+        assert!(
+            !argv.contains(&format!("--class={remote_class}")),
+            "{argv:?}"
+        );
         assert!(argv.contains(&"--surface-id=0xabc".to_string()), "{argv:?}");
         assert!(argv.contains(&format!("abcd1234-den:{tab}")), "{argv:?}");
         assert!(argv.contains(&"attach".to_string()), "{argv:?}");
@@ -51,7 +114,37 @@ async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() 
 }
 
 #[tokio::test]
+async fn opening_a_remote_workspace_twice_does_not_duplicate_tabs() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0xabc", "localproj").await;
+    put_host_table(
+        &daemon,
+        vec![
+            host_session("abcd1234-den:yazi", 12, 0),
+            host_session("abcd1234-den", 10, 0),
+            host_session("abcd1234-den:lazygit", 11, 0),
+        ],
+    )
+    .await;
+    let open = || Request::OpenRemoteWorkspace {
+        host: "testhost".to_string(),
+        workspace: "abcd1234-den".to_string(),
+        screen: Some("0xabc".to_string()),
+    };
+    let first = ask(&daemon, open()).await;
+    assert!(matches!(first, Reply::Ok(_)), "{first:?}");
+    let second = ask(&daemon, open()).await;
+    let Reply::Ok(value) = second else {
+        panic!("second open failed");
+    };
+    assert_eq!(value["tabs"], serde_json::json!([]));
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+}
+
+#[tokio::test]
 async fn opening_a_remote_workspace_without_a_screen_opens_screens_not_tabs() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     put_host_table(
         &daemon,
@@ -78,6 +171,7 @@ async fn opening_a_remote_workspace_without_a_screen_opens_screens_not_tabs() {
 
 #[tokio::test]
 async fn opening_a_remote_workspace_refuses_unknown_hosts_workspaces_and_screens() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 0)]).await;
     for (host, workspace, screen) in [
@@ -104,6 +198,7 @@ async fn opening_a_remote_workspace_refuses_unknown_hosts_workspaces_and_screens
 
 #[tokio::test]
 async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den:yazi", 12, 0)]).await;
     let Reply::Ok(value) = ask(
@@ -125,7 +220,10 @@ async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert_eq!(argv[0], "ssh");
+    assert_eq!(argv[0], "env");
+    assert_eq!(argv[1], "DEN_REMOTE_HOST=testhost");
+    assert_eq!(argv[2], "DEN_REMOTE_SESSION=abcd1234-den:yazi");
+    assert_eq!(argv[3], "ssh");
     assert!(argv.contains(&"-t"));
     assert!(
         argv.last()
@@ -141,6 +239,8 @@ async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
         Request::RemoteTabGone {
             host: "testhost".to_string(),
             session: "abcd1234-den:yazi".to_string(),
+            pid: None,
+            start: None,
         },
     )
     .await;
@@ -152,7 +252,543 @@ async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
 }
 
 #[tokio::test]
+async fn remote_argv_without_a_surface_allows_only_the_first_live_attach() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:headless";
+    let first = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            screen: None,
+            pid: None,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = first else {
+        panic!("the first attach without a surface was refused: {first:?}");
+    };
+    assert_eq!(value["existing"], false);
+    assert_eq!(value["argv"][0], "env");
+    assert!(daemon.session_routes.has_tab("testhost", session));
+    assert_eq!(daemon.remote_session_screen("testhost", session), None);
+    assert_eq!(
+        daemon.remote_workspace_screen("testhost", "abcd1234-den"),
+        None
+    );
+    let _surviving = FakeWrapper::start_without_screen("testhost", session);
+    let duplicate = FakeWrapper::start_without_screen("testhost", session);
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            screen: None,
+            pid: Some(duplicate.id()),
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("a second attach without a surface was not refused: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("cannot be presented"));
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn remote_argv_claims_a_picker_registration_and_deduplicates_a_different_live_pid() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x111", "localproj").await;
+    let session = "abcd1234-den:nvim";
+    put_host_table(&daemon, vec![host_session(session, 10, 0)]).await;
+    daemon
+        .register_remote_tab("testhost", session, "0x111", None)
+        .await
+        .unwrap();
+    let first = FakeWrapper::start("testhost", session, "0x111");
+    let request = |wrapper: &FakeWrapper, screen: &str| Request::RemoteArgv {
+        host: "testhost".to_string(),
+        session: session.to_string(),
+        screen: Some(screen.to_string()),
+        pid: Some(wrapper.id()),
+    };
+    let Reply::Ok(value) = ask(&daemon, request(&first, "0x111")).await else {
+        panic!("the picker registration was not claimed");
+    };
+    assert_eq!(value["existing"], false);
+    assert!(
+        value["argv"]
+            .as_array()
+            .is_some_and(|argv| !argv.is_empty())
+    );
+    let Reply::Ok(value) = ask(&daemon, request(&first, "0x111")).await else {
+        panic!("the reconnect failed");
+    };
+    assert_eq!(value["existing"], false);
+    assert!(
+        value["argv"]
+            .as_array()
+            .is_some_and(|argv| !argv.is_empty())
+    );
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+
+    let second = FakeWrapper::start("testhost", session, "0x222");
+    let Reply::Ok(value) = ask(&daemon, request(&second, "0x222")).await else {
+        panic!("the duplicate attach failed");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["argv"], serde_json::json!([]));
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(first.id()));
+    assert_eq!(registered.screen, "0x111");
+    assert_eq!(
+        registered.owner_class.as_deref(),
+        Some(naming::screen_class("localproj").as_str())
+    );
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1);
+        let owner_class = naming::screen_class("localproj");
+        assert!(launches[0].contains(&"present-surface".to_string()));
+        assert!(launches[0].contains(&owner_class));
+        assert!(launches[0].contains(&format!("/{}", owner_class.replace('.', "/"))));
+        assert!(!launches[0].contains(&naming::screen_class(&format!("testhost/{session}"))));
+        assert!(launches[0].iter().any(|arg| arg.contains("0x111")));
+    }
+
+    *daemon.sessions.fail_launch_once.lock().unwrap() = true;
+    let Reply::Ok(value) = ask(&daemon, request(&second, "0x222")).await else {
+        panic!("a presentation failure rejected the existing attach");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["argv"], serde_json::json!([]));
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(first.id()));
+    assert_eq!(registered.screen, "0x111");
+}
+
+#[tokio::test]
+async fn a_late_owner_class_heals_the_same_live_screen_without_a_duplicate() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_sessions(vec![], vec![session("localproj", 1)]).await;
+    let session = "abcd1234-den:nvim";
+    let first = FakeWrapper::start("testhost", session, "0x111");
+    daemon
+        .register_remote_tab("testhost", session, "0x111", Some(first.id()))
+        .await
+        .unwrap();
+    assert_eq!(
+        daemon
+            .session_routes
+            .tab_screen("testhost", session)
+            .unwrap()
+            .owner_class,
+        None
+    );
+    daemon
+        .sessions
+        .screen
+        .lock()
+        .unwrap()
+        .insert("localproj".to_string(), "0x111".to_string());
+    let second = FakeWrapper::start("testhost", session, "0x111");
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            screen: Some("0x111".to_string()),
+            pid: Some(second.id()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("the late owner was not reused: {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["argv"], serde_json::json!([]));
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(first.id()));
+    assert_eq!(registered.screen, "0x111");
+    assert_eq!(
+        registered.owner_class.as_deref(),
+        Some(naming::screen_class("localproj").as_str())
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].contains(&"present-surface".to_string()));
+}
+
+#[tokio::test]
+async fn a_late_owner_class_for_another_screen_does_not_heal_the_live_tab() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_sessions(vec![], vec![session("otherproj", 1)]).await;
+    let session = "abcd1234-den:nvim";
+    let first = FakeWrapper::start("testhost", session, "0x111");
+    daemon
+        .register_remote_tab("testhost", session, "0x111", Some(first.id()))
+        .await
+        .unwrap();
+    daemon
+        .sessions
+        .screen
+        .lock()
+        .unwrap()
+        .insert("otherproj".to_string(), "0x222".to_string());
+    let second = FakeWrapper::start("testhost", session, "0x222");
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            screen: Some("0x222".to_string()),
+            pid: Some(second.id()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Err(_)), "{reply:?}");
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(first.id()));
+    assert_eq!(registered.screen, "0x111");
+    assert_eq!(registered.owner_class, None);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_duplicate_attach_with_an_unknown_owner_fails_without_replacing_the_live_tab() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:nvim";
+    let first = FakeWrapper::start("testhost", session, "0x111");
+    daemon
+        .register_remote_tab("testhost", session, "0x111", Some(first.id()))
+        .await
+        .unwrap();
+    assert_eq!(
+        daemon
+            .session_routes
+            .tab_screen("testhost", session)
+            .unwrap()
+            .owner_class,
+        None
+    );
+    let second = FakeWrapper::start("testhost", session, "0x222");
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            screen: Some("0x222".to_string()),
+            pid: Some(second.id()),
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Err(_)), "{reply:?}");
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(first.id()));
+    assert_eq!(registered.screen, "0x111");
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn concurrent_remote_argv_keeps_only_one_live_registration() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon =
+        remote_daemon_with_local_screens(&[("0x111", "localproj"), ("0x222", "otherproj")]).await;
+    let session = "abcd1234-den:nvim";
+    let first = FakeWrapper::start("testhost", session, "0x111");
+    let second = FakeWrapper::start("testhost", session, "0x222");
+    let request = |wrapper: &FakeWrapper, screen: &str| Request::RemoteArgv {
+        host: "testhost".to_string(),
+        session: session.to_string(),
+        screen: Some(screen.to_string()),
+        pid: Some(wrapper.id()),
+    };
+    let (first_reply, second_reply) = tokio::join!(
+        ask(&daemon, request(&first, "0x111")),
+        ask(&daemon, request(&second, "0x222"))
+    );
+    let mut winner = None;
+    let mut existing = 0;
+    for (index, reply) in [first_reply, second_reply].into_iter().enumerate() {
+        let Reply::Ok(value) = reply else {
+            panic!("remote argv failed: {reply:?}");
+        };
+        if value["existing"] == true {
+            existing += 1;
+            assert_eq!(value["argv"], serde_json::json!([]));
+        } else {
+            winner = Some(index);
+        }
+    }
+    assert_eq!(existing, 1);
+    let winner = winner.expect("one attach registered");
+    let expected_pid = if winner == 0 { first.id() } else { second.id() };
+    let expected_screen = if winner == 0 { "0x111" } else { "0x222" };
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(expected_pid));
+    assert_eq!(registered.screen, expected_screen);
+}
+
+#[tokio::test]
+async fn concurrent_remote_argv_without_screens_elects_one_winner() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:headless-race";
+    let first = FakeWrapper::start_without_screen("testhost", session);
+    let second = FakeWrapper::start_without_screen("testhost", session);
+    let request = |wrapper: &FakeWrapper| Request::RemoteArgv {
+        host: "testhost".to_string(),
+        session: session.to_string(),
+        screen: None,
+        pid: Some(wrapper.id()),
+    };
+    let (first_reply, second_reply) = tokio::join!(
+        ask(&daemon, request(&first)),
+        ask(&daemon, request(&second))
+    );
+    let mut winner = None;
+    let mut refused = 0;
+    for (index, reply) in [first_reply, second_reply].into_iter().enumerate() {
+        match reply {
+            Reply::Ok(value) => {
+                assert_eq!(value["existing"], false);
+                assert_eq!(value["argv"][0], "env");
+                winner = Some(index);
+            }
+            Reply::Err(error) => {
+                assert_eq!(error.code, ErrorCode::Unsupported);
+                refused += 1;
+            }
+            other => panic!("unexpected remote argv reply: {other:?}"),
+        }
+    }
+    assert_eq!(refused, 1);
+    let winner = winner.expect("one headless attach registered");
+    let expected_pid = if winner == 0 { first.id() } else { second.id() };
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(expected_pid));
+    assert_eq!(registered.screen, "");
+    assert_eq!(daemon.remote_session_screen("testhost", session), None);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_surface_owner_is_refused_without_a_new_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let member = "abcd1234-den:nvim";
+    let error = daemon
+        .open_remote_tab_on("testhost", member, Some("0xunknown"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert!(
+        !daemon
+            .session_routes
+            .spawning_within("testhost", member, Duration::from_secs(120))
+    );
+}
+
+#[tokio::test]
+async fn a_missing_surface_still_uses_one_new_owned_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let member = "abcd1234-den:nvim";
+    assert!(
+        daemon
+            .open_remote_tab_on("testhost", member, None)
+            .await
+            .unwrap()
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].contains(&"+new-window".to_string()));
+    assert!(!launches[0].contains(&"+new-tab".to_string()));
+}
+
+#[tokio::test]
+async fn a_spawn_already_reserved_is_not_reported_as_launched() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let member = "abcd1234-den:nvim";
+    assert!(daemon.session_routes.reserve_spawn("testhost", member));
+    assert!(
+        !daemon
+            .open_remote_tab_on("testhost", member, Some("0xabc"))
+            .await
+            .unwrap()
+    );
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert_eq!(daemon.registry.count().await, 0);
+}
+
+#[tokio::test]
+async fn a_live_registration_clears_a_picker_spawn_reservation() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:nvim";
+    daemon
+        .register_remote_tab("testhost", session, "0x111", None)
+        .await
+        .unwrap();
+    assert!(
+        daemon
+            .session_routes
+            .spawning_within("testhost", session, Duration::from_secs(120))
+    );
+    let mut wrapper = FakeWrapper::start("testhost", session, "0x111");
+    daemon
+        .register_remote_tab("testhost", session, "0x111", Some(wrapper.id()))
+        .await
+        .unwrap();
+    assert!(
+        !daemon
+            .session_routes
+            .spawning_within("testhost", session, Duration::from_secs(120))
+    );
+    wrapper.child_mut().kill().unwrap();
+    exit_within(wrapper.child_mut(), 5);
+    assert!(daemon.session_routes.reserve_spawn("testhost", session));
+}
+
+#[tokio::test]
+async fn a_pending_open_recovers_a_live_replacement_after_a_late_gone() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let workspace = "abcd1234-den";
+    let session = "abcd1234-den:nvim";
+    let mut first = FakeWrapper::start("testhost", session, "0x111");
+    let request = |wrapper: &FakeWrapper, screen: &str| Request::RemoteArgv {
+        host: "testhost".to_string(),
+        session: session.to_string(),
+        screen: Some(screen.to_string()),
+        pid: Some(wrapper.id()),
+    };
+    let Reply::Ok(value) = ask(&daemon, request(&first, "0x111")).await else {
+        panic!("the first wrapper did not register");
+    };
+    assert_eq!(value["existing"], false);
+    let first_start = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap()
+        .start;
+    first.child_mut().kill().unwrap();
+    exit_within(first.child_mut(), 5);
+
+    let second = FakeWrapper::start("testhost", session, "0x222");
+    let Reply::Ok(value) = ask(&daemon, request(&second, "0x222")).await else {
+        panic!("the replacement wrapper did not register");
+    };
+    assert_eq!(value["existing"], false);
+    let reply = ask(
+        &daemon,
+        Request::RemoteTabGone {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            pid: Some(first.id()),
+            start: first_start,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("the late gone failed: {reply:?}");
+    };
+    assert_eq!(value["forgot"], false);
+    assert!(daemon.session_routes.has_tab("testhost", session));
+    daemon.session_routes.forget_opened("testhost", workspace);
+
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::OpenWorkspace {
+                workspace: workspace.to_string(),
+                members: vec![session.to_string()],
+                from: None,
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(second.id()));
+    assert_eq!(registered.screen, "0x222");
+    let reply = ask(
+        &daemon,
+        Request::RemoteTabGone {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            pid: Some(second.id()),
+            start: registered.start,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("the matching gone failed: {reply:?}");
+    };
+    assert_eq!(value["forgot"], true);
+    assert!(!daemon.session_routes.has_tab("testhost", session));
+}
+
+#[tokio::test]
+async fn an_identified_late_gone_does_not_clear_a_new_spawn_reservation() {
+    let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:nvim";
+    assert!(daemon.session_routes.reserve_spawn("testhost", session));
+    let reply = ask(
+        &daemon,
+        Request::RemoteTabGone {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            pid: Some(12345),
+            start: Some(1),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("the late gone failed: {reply:?}");
+    };
+    assert_eq!(value["forgot"], false);
+    assert!(
+        daemon
+            .session_routes
+            .spawning_within("testhost", session, Duration::from_secs(120))
+    );
+}
+
+#[tokio::test]
 async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     for (host, session, screen) in [
         ("stranger", "abcd1234-den", None),
@@ -178,7 +814,67 @@ async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
 }
 
 #[tokio::test]
+async fn a_failed_remote_spawn_leaves_no_registration_or_journal_and_can_be_retried() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let (daemon, journal) = remote_journaled_daemon(vec![]).await;
+    let member = "abcd1234-den:nvim";
+    let address = format!("testhost/{member}");
+    daemon.session_routes.add_tab(
+        "testhost",
+        member,
+        crate::server::remote_driven::LocalTabScreen {
+            workspace: "abcd1234-den".to_string(),
+            screen: "0xabc".to_string(),
+            owner_class: Some(naming::screen_class("testhost/abcd1234-den")),
+            pid: None,
+            start: None,
+        },
+    );
+    *daemon.sessions.fail_launch_once.lock().unwrap() = true;
+    let Err(error) = daemon
+        .open_remote_tab_on("testhost", member, Some("0xabc"))
+        .await
+    else {
+        panic!("the injected spawn failure succeeded");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert_eq!(daemon.registry.count().await, 0);
+    assert!(
+        !daemon
+            .session_routes
+            .spawning_within("testhost", member, Duration::from_secs(120))
+    );
+    journal.flush().await.unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
+    assert!(
+        !read.entries.iter().any(|entry| {
+            entry["type"].as_str() == Some("tab_spawned")
+                && entry["session"].as_str() == Some(address.as_str())
+        }),
+        "{:?}",
+        read.entries
+    );
+
+    assert!(
+        daemon
+            .open_remote_tab_on("testhost", member, Some("0xabc"))
+            .await
+            .unwrap()
+    );
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
+    assert_eq!(daemon.registry.count().await, 1);
+    journal.flush().await.unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
+    assert!(read.entries.iter().any(|entry| {
+        entry["type"].as_str() == Some("tab_spawned")
+            && entry["session"].as_str() == Some(address.as_str())
+    }));
+}
+
+#[tokio::test]
 async fn client_open_workspace_makes_a_screen_and_remembers_the_workspace() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let reply = daemon
         .handle_client(
@@ -200,8 +896,290 @@ async fn client_open_workspace_makes_a_screen_and_remembers_the_workspace() {
 }
 
 #[tokio::test]
-async fn client_open_workspace_reuses_the_screen_of_the_asking_tab() {
+async fn client_open_workspace_never_duplicates_in_flight_members() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    use den_protocol::ClientRequest as C;
+    let (daemon, _journal) = remote_journaled_daemon(vec![]).await;
+    let request = C::OpenWorkspace {
+        workspace: "abcd1234-den".to_string(),
+        members: vec!["abcd1234-den:nvim".to_string()],
+        from: None,
+    };
+    let (first, second) = tokio::join!(
+        daemon.handle_client("testhost", request.clone()),
+        daemon.handle_client("testhost", request.clone())
+    );
+    assert!(first.is_ok(), "{first:?}");
+    assert!(second.is_ok(), "{second:?}");
+    let third = daemon.handle_client("testhost", request).await;
+    assert!(third.is_ok(), "{third:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+}
+
+#[tokio::test]
+async fn client_open_workspace_charges_repeats_without_launching_them() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    use den_protocol::ClientRequest as C;
+    let (daemon, _journal) = remote_journaled_daemon(vec![]).await;
+    for index in 0..61 {
+        let reply = daemon
+            .handle_client(
+                "testhost",
+                C::OpenWorkspace {
+                    workspace: "abcd1234-den".to_string(),
+                    members: vec!["abcd1234-den:nvim".to_string()],
+                    from: None,
+                },
+            )
+            .await;
+        if index == 60 {
+            let error = reply.expect_err("request 61 must exceed the member-screen budget");
+            assert!(error.message.contains("too many"), "{error:?}");
+        } else {
+            assert!(reply.is_ok(), "request {index}: {reply:?}");
+        }
+    }
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+}
+
+#[tokio::test]
+async fn client_open_workspace_reopens_after_close() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let (daemon, _journal) = remote_journaled_daemon(vec![]).await;
+    let open = || C::OpenWorkspace {
+        workspace: "abcd1234-den".to_string(),
+        members: vec!["abcd1234-den:nvim".to_string()],
+        from: None,
+    };
+    let first = daemon.handle_client("testhost", open()).await;
+    assert!(first.is_ok(), "{first:?}");
+    let closed = daemon
+        .handle_client(
+            "testhost",
+            C::Close {
+                workspace: "abcd1234-den".to_string(),
+            },
+        )
+        .await;
+    assert!(closed.is_ok(), "{closed:?}");
+    let reopened = daemon.handle_client("testhost", open()).await;
+    assert!(reopened.is_ok(), "{reopened:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+}
+
+#[tokio::test]
+async fn client_open_workspace_reopens_after_remote_tab_gone() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let (daemon, _journal) = remote_journaled_daemon(vec![]).await;
+    let open = || C::OpenWorkspace {
+        workspace: "abcd1234-den".to_string(),
+        members: vec!["abcd1234-den:nvim".to_string()],
+        from: None,
+    };
+    let first = daemon.handle_client("testhost", open()).await;
+    assert!(first.is_ok(), "{first:?}");
+    daemon.forget_remote_tab("testhost", "abcd1234-den:nvim", None, None);
+    let reopened = daemon.handle_client("testhost", open()).await;
+    assert!(reopened.is_ok(), "{reopened:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2, "{launches:?}");
+}
+
+#[tokio::test]
+async fn client_open_workspace_prunes_a_dead_registered_tab() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
+    client_open(&daemon, "abcd1234-den");
+    daemon.session_routes.add_tab(
+        "testhost",
+        "abcd1234-den:nvim",
+        crate::server::remote_driven::LocalTabScreen {
+            workspace: "abcd1234-den".to_string(),
+            screen: "0xdead".to_string(),
+            owner_class: None,
+            pid: Some(u32::MAX),
+            start: Some(1),
+        },
+    );
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::OpenWorkspace {
+                workspace: "abcd1234-den".to_string(),
+                members: vec!["abcd1234-den:nvim".to_string()],
+                from: None,
+            },
+        )
+        .await;
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "{launches:?}");
+}
+
+#[tokio::test]
+async fn client_open_workspace_recovers_a_direct_ssh_screen() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0xabc123", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    let _wrapper = FakeWrapper::start_direct("testhost", "abcd1234-den", "0xabc123");
+    let open = || C::OpenWorkspace {
+        workspace: "abcd1234-den".to_string(),
+        members: vec!["abcd1234-den".to_string(), "abcd1234-den:nvim".to_string()],
+        from: None,
+    };
+    let first = daemon.handle_client("testhost", open()).await;
+    assert!(first.is_ok(), "{first:?}");
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "{launches:?}");
+        assert!(
+            launches[0].iter().any(|arg| arg == "--surface-id=0xabc123"),
+            "{launches:?}"
+        );
+        assert!(!launches[0].iter().any(|arg| arg == "+new-window"));
+        assert!(launches[0].iter().any(|arg| arg == "abcd1234-den:nvim"));
+    }
+    let second = daemon.handle_client("testhost", open()).await;
+    assert!(second.is_ok(), "{second:?}");
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn picker_open_recovers_a_direct_ssh_master_before_attaching() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0xabc123", "localproj").await;
+    let workspace = "abcd1234-den";
+    let member = "abcd1234-den:nvim";
+    put_host_table(
+        &daemon,
+        vec![host_session(member, 11, 0), host_session(workspace, 10, 0)],
+    )
+    .await;
+    let direct = FakeWrapper::start_direct("testhost", workspace, "0xabc123");
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::OpenRemoteWorkspace {
+            host: "testhost".to_string(),
+            workspace: workspace.to_string(),
+            screen: Some("0xdef456".to_string()),
+        },
+    )
+    .await
+    else {
+        panic!("picker open failed");
+    };
+    assert_eq!(value["tabs"], serde_json::json!([member]));
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "{launches:?}");
+        assert!(launches[0].contains(&"--surface-id=0xabc123".to_string()));
+        assert!(launches[0].contains(&member.to_string()));
+        assert!(!launches[0].contains(&"+new-window".to_string()));
+    }
+
+    let duplicate = FakeWrapper::start("testhost", workspace, "0xdef456");
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: workspace.to_string(),
+            screen: Some("0xdef456".to_string()),
+            pid: Some(duplicate.id()),
+        },
+    )
+    .await
+    else {
+        panic!("duplicate picker attach failed");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["argv"], serde_json::json!([]));
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", workspace)
+        .unwrap();
+    assert_eq!(registered.pid, Some(direct.id()));
+    assert_eq!(registered.screen, "0xabc123");
+}
+
+#[tokio::test]
+async fn direct_remote_argv_recovers_a_surviving_parent_before_registering() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0xabc123", "localproj").await;
+    let session = "abcd1234-den";
+    let surviving = FakeWrapper::start("testhost", session, "0xabc123");
+    let duplicate = FakeWrapper::start("testhost", session, "0xdef456");
+    let _unrelated = FakeWrapper::start("testhost", "abcd1234-den:nvim", "0x777");
+    let reply = ask(
+        &daemon,
+        Request::RemoteArgv {
+            host: "testhost".to_string(),
+            session: session.to_string(),
+            screen: Some("0xdef456".to_string()),
+            pid: Some(duplicate.id()),
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("direct duplicate attach failed: {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    assert_eq!(value["argv"], serde_json::json!([]));
+    let registered = daemon
+        .session_routes
+        .tab_screen("testhost", session)
+        .unwrap();
+    assert_eq!(registered.pid, Some(surviving.id()));
+    assert_eq!(registered.screen, "0xabc123");
+    assert!(
+        !daemon
+            .session_routes
+            .has_tab("testhost", "abcd1234-den:nvim")
+    );
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert!(launches[0].iter().any(|arg| arg.contains("0xabc123")));
+    assert!(!launches[0].iter().any(|arg| arg.contains("0xdef456")));
+}
+
+#[tokio::test]
+async fn client_close_recovers_and_closes_a_direct_ssh_screen() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    client_open(&daemon, "abcd1234-den");
+    let mut wrapper = FakeWrapper::start_direct("testhost", "abcd1234-den", "0xabc123");
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::Close {
+                workspace: "abcd1234-den".to_string(),
+            },
+        )
+        .await;
+    let Ok(Reply::Ok(value)) = reply else {
+        panic!("close failed: {reply:?}");
+    };
+    assert_eq!(value["closed"], 1);
+    let status = exit_within(wrapper.child_mut(), 5);
+    assert!(
+        !status.success(),
+        "the direct ssh wrapper was not signalled"
+    );
+    assert!(!daemon.session_routes.is_opened("testhost", "abcd1234-den"));
+    assert!(!daemon.session_routes.has_tab("testhost", "abcd1234-den"));
+}
+
+#[tokio::test]
+async fn client_open_workspace_reuses_the_screen_of_the_asking_tab() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0xabc", "localproj").await;
     put_host_table(&daemon, vec![host_session("abcd1234-den:neovim", 10, 0)]).await;
     let reply = ask(
         &daemon,
@@ -232,6 +1210,17 @@ async fn client_open_workspace_reuses_the_screen_of_the_asking_tab() {
         "{launches:?}"
     );
     assert!(
+        launches[0].contains(&format!("--class={}", naming::screen_class("localproj"))),
+        "{launches:?}"
+    );
+    assert!(
+        !launches[0].contains(&format!(
+            "--class={}",
+            naming::screen_class("testhost/abcd1234-den:neovim")
+        )),
+        "{launches:?}"
+    );
+    assert!(
         !launches[0].contains(&"+new-window".to_string()),
         "{launches:?}"
     );
@@ -240,6 +1229,7 @@ async fn client_open_workspace_reuses_the_screen_of_the_asking_tab() {
 
 #[tokio::test]
 async fn client_open_workspace_asks_for_a_screen_when_the_asking_tab_is_unknown() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon_with_config(vec![], icon_config()).await;
     let reply = daemon
         .handle_client(
@@ -272,6 +1262,7 @@ async fn client_open_workspace_asks_for_a_screen_when_the_asking_tab_is_unknown(
 
 #[tokio::test]
 async fn client_open_workspace_refuses_a_hostile_asking_tab() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let reply = daemon
         .handle_client(
@@ -352,7 +1343,7 @@ async fn client_requests_cannot_name_other_hosts_workspaces_or_foreign_sessions(
 async fn a_tab_that_is_on_screen_reopens_its_workspace_after_a_dend_restart() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
-    let daemon = remote_daemon(vec![]).await;
+    let daemon = remote_daemon_with_local_screen("0xabc123", "localproj").await;
     let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
     let reply = daemon
         .handle_client(
@@ -375,7 +1366,7 @@ async fn a_tab_that_is_on_screen_reopens_its_workspace_after_a_dend_restart() {
 async fn focus_brings_a_tab_forward_that_a_restarted_dend_forgot() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
-    let daemon = remote_daemon(vec![]).await;
+    let daemon = remote_daemon_with_local_screen("0xabc123", "localproj").await;
     let _wrapper = FakeWrapper::start("testhost", "abcd1234-den:neovim", "0xabc123");
     let reply = daemon
         .handle_client(
@@ -424,6 +1415,7 @@ async fn focus_tab_falls_back_to_the_launch_registry_for_a_direct_ssh_screen() {
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
             fail_kill_once: Mutex::new(false),
+            fail_launch_once: Mutex::new(false),
             gone_after_kill: Mutex::new(false),
         }),
         registry,
@@ -485,14 +1477,44 @@ async fn focus_tab_without_a_wrapper_or_a_registry_binding_is_still_refused() {
 }
 
 #[tokio::test]
-async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings_it_forward() {
+async fn focus_tab_with_a_screenless_registration_is_refused_without_reopening() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:nvim";
+    let wrapper = FakeWrapper::start_without_screen("testhost", session);
+    daemon
+        .register_remote_tab("testhost", session, "", Some(wrapper.id()))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: session.to_string(),
+            },
+        )
+        .await;
+    let Err(error) = reply else {
+        panic!("a screen-less tab was focused or reopened: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("no presentable screen"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings_it_forward() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
     client_open(&daemon, "abcd1234-den");
     daemon
         .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
-        .await;
+        .await
+        .unwrap();
     let r = daemon
         .handle_client(
             "testhost",
@@ -1568,7 +2590,7 @@ async fn a_host_cannot_open_more_than_its_budget_of_tabs_per_minute() {
 async fn a_registered_tab_keeps_its_workspace_addressable_after_a_dend_restart() {
     use den_protocol::ClientRequest as C;
     let _scan = WRAPPER_SCAN.lock().await;
-    let daemon = remote_daemon(vec![]).await;
+    let daemon = remote_daemon_with_local_screen("0x9", "localproj").await;
     let reply = ask(
         &daemon,
         Request::RemoteArgv {
@@ -1594,6 +2616,7 @@ async fn a_registered_tab_keeps_its_workspace_addressable_after_a_dend_restart()
 
 #[tokio::test]
 async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
+    let _scan = WRAPPER_SCAN.lock().await;
     use den_protocol::ClientRequest as C;
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());

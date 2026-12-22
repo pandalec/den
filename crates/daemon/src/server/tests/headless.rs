@@ -19,50 +19,153 @@ fn assert_nothing_to_answer_with(error: &ApiError) {
 }
 
 #[tokio::test]
-async fn a_headless_daemon_opens_no_screen_and_no_tab() {
+async fn a_headless_daemon_opens_a_detached_workspace() {
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
-    let mut master = session(&workspace, 1);
+    let daemon = headless_daemon(vec![]).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("/home/p/x".to_string()),
+            cmd: vec!["sh".to_string(), "-c".to_string(), "sleep 30".to_string()],
+            attach: false,
+            mode: None,
+            reopen: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected a detached open, got {reply:?}");
+    };
+    assert_eq!(value["existing"], false);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0][0], "detached");
+    assert_eq!(launches[0][1], workspace);
+    assert!(launches[0].iter().any(|arg| arg == "kind=project"));
+    assert!(!launches[0].iter().any(|arg| arg == "ghostty"));
+}
+
+#[tokio::test]
+async fn a_headless_daemon_reuses_an_existing_workspace() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 0);
     master.cwd = Some("file:///home/p/x".to_string());
     let daemon = headless_daemon(vec![master]).await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("/home/p/x".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: None,
+            reopen: false,
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected the existing workspace, got {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
 
-    let error = drawn_nothing(
-        ask(
-            &daemon,
-            Request::Open {
-                dir: Some("/home/p/x".to_string()),
-                cmd: vec![],
-                attach: false,
-                mode: None,
-                reopen: false,
-            },
-        )
-        .await,
-    );
-    assert_nothing_to_answer_with(&error);
-
-    let error = drawn_nothing(
-        ask(
-            &daemon,
-            Request::Tab {
-                name: "lazygit".to_string(),
-                dir: Some("/home/p/x".to_string()),
-                workspace: None,
-                argv: vec!["sh".to_string()],
-                env: vec![],
-            },
-        )
-        .await,
-    );
-    assert_nothing_to_answer_with(&error);
-
+#[tokio::test]
+async fn a_headless_daemon_creates_a_detached_tab() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 0);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = headless_daemon(vec![master]).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "lazygit".to_string(),
+            dir: Some("/home/p/x".to_string()),
+            workspace: None,
+            argv: vec!["sh".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected a detached tab, got {reply:?}");
+    };
+    assert_eq!(value["existing"], false);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0][0], "detached");
+    assert_eq!(launches[0][1], format!("{workspace}:lazygit"));
+    assert!(launches[0].iter().any(|arg| arg == "kind=tool"));
     assert!(
-        daemon.sessions.launches.lock().unwrap().is_empty(),
-        "no terminal was started here"
+        launches[0]
+            .iter()
+            .any(|arg| arg == &format!("project={workspace}"))
     );
+    assert!(!launches[0].iter().any(|arg| arg == "ghostty"));
+}
+
+#[tokio::test]
+async fn a_headless_daemon_reuses_an_existing_tab() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let master = session(&workspace, 0);
+    let tab = session(&format!("{workspace}:lazygit"), 0);
+    let daemon = headless_daemon(vec![master, tab]).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "lazygit".to_string(),
+            dir: Some("/home/p/x".to_string()),
+            workspace: None,
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected the existing tab, got {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_headless_daemon_still_refuses_focus_attach_and_restore() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let daemon = headless_daemon(vec![session(&workspace, 0)]).await;
+    let error = drawn_nothing(
+        ask(
+            &daemon,
+            Request::Focus {
+                session: workspace.clone(),
+            },
+        )
+        .await,
+    );
+    assert_nothing_to_answer_with(&error);
+    let error = drawn_nothing(
+        ask(
+            &daemon,
+            Request::Attach {
+                session: workspace.clone(),
+            },
+        )
+        .await,
+    );
+    assert_nothing_to_answer_with(&error);
+    let error = drawn_nothing(
+        ask(
+            &daemon,
+            Request::Restore {
+                workspace: Some(workspace),
+            },
+        )
+        .await,
+    );
+    assert_nothing_to_answer_with(&error);
 }
 
 #[tokio::test]
 async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
@@ -104,7 +207,8 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
         .iter()
         .filter_map(|v| v.as_str())
         .collect();
-    assert_eq!(argv[0], "ssh");
+    assert_eq!(argv[0], "env");
+    assert_eq!(argv[3], "ssh");
     assert!(
         argv.last()
             .unwrap()

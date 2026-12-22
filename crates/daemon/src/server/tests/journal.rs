@@ -178,6 +178,29 @@ async fn a_spawn_is_recorded_in_the_journal_and_queried_back() {
 }
 
 #[tokio::test]
+async fn an_already_open_detached_workspace_is_not_recorded_as_a_new_spawn() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let (daemon, journal) = journaled_daemon(vec![session(&workspace, 1)]).await;
+    let (opened, errors) = daemon
+        .open_detached_workspace(&workspace, std::path::Path::new("/home/p/x"), &[], false)
+        .await
+        .unwrap();
+    assert_eq!(opened, vec![workspace.clone()]);
+    assert!(errors.is_empty());
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    journal.flush().await.unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
+    assert!(
+        !read
+            .entries
+            .iter()
+            .any(|entry| entry["type"].as_str() == Some("tab_spawned")),
+        "{:?}",
+        read.entries
+    );
+}
+
+#[tokio::test]
 async fn a_spawn_survives_a_restart() {
     let dir = crate::testutil::unique_dir("journal-spawn-restart");
     let (daemon, journal) = journaled_daemon_in(&dir, vec![]).await;
@@ -220,6 +243,7 @@ async fn settle_local_waits_for_the_listing_to_agree() {
         detach_after: Mutex::new(None),
         lists: Mutex::new(0),
         fail_kill_once: Mutex::new(false),
+        fail_launch_once: Mutex::new(false),
         gone_after_kill: Mutex::new(false),
     });
     let (host_tx, _host_rx) = tokio::sync::watch::channel(Vec::<String>::new());

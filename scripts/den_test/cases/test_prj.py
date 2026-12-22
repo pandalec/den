@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 
 
@@ -73,6 +74,10 @@ def test_prj_02_dirs_and_picker(run):
     run.check("a session exists for the picker", bool(session) and run.wait_listed(session), session)
     if not session:
         return
+    if not run.local.has("fzf"):
+        run.skip("the picker needs fzf", gap=True)
+        run.kill_workspace(session)
+        return
     picked = run.local.shell(
         f'cd "$HOME" && FZF_DEFAULT_OPTS="--filter={session}" script -qec "den pick" '
         "/dev/null </dev/null",
@@ -105,3 +110,70 @@ def test_prj_03_autostart(run):
     finally:
         restore_config(saved)
         run.local.den("config", "reload")
+
+
+def test_prj_04_picker_without_fzf(run):
+    if not run.cfg.headless_local:
+        run.skip_mode("needs --headless-local with a controlled PATH")
+        return
+    project = run.open_workspace(run.workspace_dir("no-fzf"))
+    run.check("a session exists for the picker", bool(project) and run.wait_listed(project), project)
+    if not project:
+        return
+    bin_dir = run.cfg.work("no-fzf") / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for program in ("den", "zmx", "bash", "sh"):
+        source = shutil.which(program)
+        if source:
+            (bin_dir / program).symlink_to(source)
+    picked = run.local.run(["den", "pick"], env={"PATH": str(bin_dir)})
+    run.expect_code("den pick without fzf exits 1", 1, picked)
+    run.check("the error names fzf", "fzf not installed" in picked.text, picked.first())
+    run.check("the session survives the refused picker", run.is_listed(project))
+    run.kill_workspace(project)
+
+
+def test_prj_05_headless_detached_workspace(run):
+    if not run.cfg.headless_local:
+        run.skip_mode("needs --headless-local")
+        return
+    root = run.workspace_dir("detached")
+    project = run.open_workspace(root)
+    run.check("the headless open creates a workspace", bool(project) and run.wait_listed(project), project)
+    if not project:
+        return
+    row = next((row for row in run.local.den_list() if row.get("name") == project), {})
+    run.check(
+        "the workspace is detached and claims no screen",
+        row.get("attached") is False and "window_alive" not in row,
+        str(row),
+    )
+    labels = run.local.zmx_labels(project)
+    run.check(
+        "the detached workspace carries its kind label",
+        "kind=workspace" in labels,
+        " ".join(labels),
+    )
+    identity = run.local.den_json("env", project, "DEN_WORKSPACE")
+    run.check(
+        "the detached workspace keeps its identity environment",
+        isinstance(identity, dict) and identity.get("value") == project,
+        str(identity),
+    )
+    launched = run.local.den_json("env", project, "DEN_LAUNCH")
+    run.check(
+        "the detached process environment remains readable",
+        isinstance(launched, dict) and bool(launched.get("value")),
+        str(launched),
+    )
+    before = run.session_names(project)
+    run.check("a repeated open reuses the workspace", run.open_workspace(root) == project)
+    run.check("the repeated open adds no session", run.session_names(project) == before)
+    for command in ("focus", "attach", "restore"):
+        run.expect_code(
+            f"headless {command} refuses cleanly",
+            2,
+            run.local.den(command, project),
+        )
+    run.check("the refused screen actions preserve the workspace", run.is_listed(project))
+    run.kill_workspace(project)

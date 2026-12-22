@@ -129,6 +129,10 @@ pub enum Request {
     RemoteTabGone {
         host: String,
         session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<u64>,
     },
     Routed {
         from: String,

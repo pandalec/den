@@ -57,9 +57,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             } => tab::remote_argv(self, host, session, screen, pid).await,
             Request::Routed { from, request } => self.handle_routed(&from, *request).await,
             Request::Claim { workspace } => tab::claim(self, workspace).await,
-            Request::RemoteTabGone { host, session } => {
-                tab::remote_tab_gone(self, host, session).await
-            }
+            Request::RemoteTabGone {
+                host,
+                session,
+                pid,
+                start,
+            } => tab::remote_tab_gone(self, host, session, pid, start).await,
             Request::OpenRemoteWorkspace {
                 host,
                 workspace,

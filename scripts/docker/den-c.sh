@@ -23,6 +23,14 @@ build() {
         say "zmx not in target/release, downloading..."
         curl -fsSL "https://github.com/neurosnap/zmx/releases/download/v1.0.2/zmx-1.0.2-linux-$(uname -m).tar.gz" | tar -xz -C "$DOCKER_DIR" zmx
     fi
+    command rm -rf "$DOCKER_DIR/den_test"
+    cp -R "$ROOT/scripts/den_test" "$DOCKER_DIR/den_test"
+    find "$DOCKER_DIR/den_test" -type d -name __pycache__ -prune -exec rm -rf '{}' +
+    diff -r --exclude=__pycache__ "$ROOT/scripts/den_test" "$DOCKER_DIR/den_test"
+    cp "$ROOT/Cargo.toml" "$DOCKER_DIR/Cargo.toml"
+    command rm -rf "$DOCKER_DIR/integrations"
+    mkdir -p "$DOCKER_DIR/integrations/nvim"
+    cp "$ROOT/integrations/nvim/nvim-open" "$DOCKER_DIR/integrations/nvim/nvim-open"
     docker build -t "$IMAGE" "$DOCKER_DIR"
     say "built $IMAGE"
 }
@@ -53,6 +61,19 @@ start() {
     die "container did not start"
 }
 
+run() {
+    docker exec --user panda \
+        -e HOME=/home/panda \
+        -e USER=panda \
+        -e LOGNAME=panda \
+        -e SHELL=/bin/bash \
+        -e XDG_RUNTIME_DIR=/run/user/1000 \
+        -e PATH=/usr/local/bin:/usr/bin:/bin \
+        "$CONTAINER" \
+        python3 /opt/den-test/scripts/den_test/run.py \
+        --headless-local --out /home/panda/test-reports "$@"
+}
+
 stop() {
     docker stop "$CONTAINER" 2>/dev/null || true
     say "stopped $CONTAINER"
@@ -66,11 +87,12 @@ rm() {
 case "${1:-}" in
     build) build ;;
     start) start ;;
+    run) shift; run "$@" ;;
     stop) stop ;;
     rm) rm ;;
     restart) stop; start ;;
-    *) 
-        say "usage: $0 <build|start|stop|rm|restart>"
+    *)
+        say "usage: $0 <build|start|run|stop|rm|restart> [run options]"
         exit 1
         ;;
 esac

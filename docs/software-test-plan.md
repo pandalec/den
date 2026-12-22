@@ -1,9 +1,9 @@
 # Software Test Plan - den
 
 Document ID: DEN-STP-001
-Version: 1.0
-Date: 2026-12-15
-Applies to: den 0.7.6 (CLI `den`, daemon `dend`, protocol crate, den.nvim, packages)
+Version: 2.0
+Date: 2026-12-22
+Applies to: den 0.10.8 (CLI `den`, daemon `dend`, protocol crate, den.nvim, packages)
 
 Prepared according to the MIL-STD-498 data item "Software Test Plan" (DI-NDTI-80566
 structure: Scope, Referenced documents, Test environment, Test identification and
@@ -17,8 +17,9 @@ the DID leaves it open.
 
 This plan covers the acceptance and regression testing of den, a niri-native
 session manager that runs long-lived shell sessions (via `zmx`) on one or two
-machines and draws their screens and tabs with `ghostty`. It applies to the 0.7.6
-release and to every later release until superseded.
+machines and draws their screens and tabs with `ghostty`. It applies to the 0.10.8
+release and to every later release until superseded. Headless local opens and tabs
+create detached sessions; focus, attach and restore still require a screen.
 
 ### 1.2 System overview
 
@@ -73,16 +74,19 @@ of them and both are corrected in the same change.
 | architecture       | x86_64                                                                       |
 | package            | `den-session` (source/AUR) or `den-session-bin` (prebuilt); record which one |
 | version under test | `den --version` = the `version` in `Cargo.toml`                              |
-| daemon             | one `dend` per machine, started by the compositor session (`den daemon`)     |
+| daemon             | one `dend` per machine or disposable worker: compositor, manual headless, or container entrypoint |
 | protocol version   | reported by `den ping`; both machines must match                             |
 
 The `den.service` user unit is not used where niri starts the daemon: a second
-instance refuses (another dend is running) and then retries
-every two seconds. Preparation and the checks that catch this are in DEN-STD-001 3.1.
+instance refuses (another dend is running) and then retries every two seconds.
+Isolated workers instead start a private daemon with private runtime, config and
+state directories. The Docker entrypoint starts dend directly because the
+container has no systemd manager. Preparation and the checks that catch duplicate
+daemons are in DEN-STD-001 3.1.
 
 Not tested in this plan: the aarch64 build (built by CI, not run), any compositor
-other than niri, any terminal other than ghostty, and any shell other than the
-one the tester uses (fish on both machines today).
+other than niri, any terminal other than ghostty, and interactive shells beyond
+the bash and fish variants covered by the environment matrix.
 
 ### 3.2 Hardware and OS environment
 
@@ -94,12 +98,16 @@ nothing but a Linux host with KVM: no root, no libvirt.
 | ------ | ---------------------------------- | -------------------------------------------------- |
 | host   | `den-a`, 10.10.10.10               | holds the sessions, draws, runs the passes         |
 | client | `den-b`, 10.10.10.11               | runs `den ssh <user>@den-a`                        |
-| server | `den-c`, 10.10.10.12               | a bare server: terminal, user, neovim; no compositor, no ghostty, no den, linger off |
+| server | `den-c`, 10.10.10.12               | a bare VM server: terminal, user, neovim, systemd; no compositor or ghostty |
+| docker | `den-c-docker`, container in den-c | disposable Arch container, ssh port 2225, manual dend, no systemd manager; fzf/nvim variants |
 | shared | niri 26.04 + ghostty + zmx on a/b  | `den-a`/`den-b` are clones of one image, same den version, sshd on all three |
 
 Each guest is Arch with 2 vCPU and 3 GiB and is reached from the host over
 `127.0.0.1:2222` (`den-a`), `127.0.0.1:2223` (`den-b`) and `127.0.0.1:2224`
-(`den-c`, headless: qemu runs it without a display). A qemu socket LAN with a
+(`den-c`, headless: qemu runs it without a display). The Docker role is built and
+run inside the den-c VM, not through the workstation's Docker daemon. Bare-metal
+variants are simulated by these VM and container roles; destructive cases never
+run directly on the workstation. A qemu socket LAN with a
 multicast group (`230.10.10.1:10101`) puts both names into one `/etc/hosts`, and
 both carry the same ssh key, so `ssh den-b` inside `den-a` works without a prompt -
 what `den host add` and `--remote` need. Single-machine tests run on `den-a`; one
@@ -107,7 +115,9 @@ machine is enough for everything that does not say "two-machine".
 
 Each guest's screen is one qemu display on the tester's desktop, titled
 `QEMU (den-a)` and `QEMU (den-b)`; `Mod+Return` inside it opens a ghostty in the
-guest. A pass that opens screens runs there, one screen per machine.
+guest. A pass that opens screens runs there, one screen per machine. The niri
+`open-on-output "HDMI-A-1"` rule for titles matching `^QEMU \(den-` keeps these
+test windows on the right-hand output during visual lanes.
 
 All state lives in `images/vm/`, which is gitignored:
 
@@ -142,11 +152,12 @@ What this environment does not cover:
 
 ### 3.3 Software environment
 
-Required on each machine: `niri`, `ghostty`, `zmx`, `ssh` (client and server),
-`fish` (or the configured shell), `wl-clipboard` (`wl-paste`, `wl-copy`) for the
-clipboard tests, `fzf` for `den pick`, `nvim` for the editor tests, `curl`, and
-`cargo` for the unit levels. `den.nn` tests additionally need `nvim` with the
-`den.nvim` plugin installed.
+Visual machines need `niri`, `ghostty`, `zmx`, `ssh`, `wl-clipboard`, `grim` and
+`tesseract`. Every lane needs Python, bash, zmx and ssh; `cargo` is needed for the
+unit levels. `fzf`, `nvim`, `socat`, `sshfs`, `jq`, `curl` and `fish` are explicit
+per-case preconditions, not reasons to skip an entire lane. PRJ-04, EDT-02 and
+DOCKER-02 cover their absence with a controlled PATH or a disposable container.
+The with-tools halves run in the VM and Docker images that provide them.
 
 ### 3.4 Test instruments
 
@@ -158,6 +169,9 @@ clipboard tests, `fzf` for `den pick`, `nvim` for the editor tests, `curl`, and
 | `journalctl --user -u den`, `den daemon status`, `den events`       | daemon observation                                                  |
 | `den list -j`, `den status -j`, `den dirs -j`, `den capture`        | machine readable state for assertions                               |
 | `script -qec` with a pty                                            | interactive cases (confirmation prompts) without a human            |
+| `run.py --headless-local --isolated`, `run.py --jobs N`             | disposable single-worker and parallel headless logic                |
+| `scripts/docker/den-c.sh build`, `start`, `run`                     | disposable no-systemd container build and test lanes                |
+| `grim`, `tesseract`                                                 | screenshots and OCR for visual cases only                           |
 | `gh run list`, `gh release view`                                    | release artefacts                                                   |
 | `makepkg --printsrcinfo`, `namcap`                                  | packaging                                                           |
 
@@ -196,7 +210,12 @@ Each test names the data it creates. The standard fixtures:
 | test host list         | `~/.config/den/hosts.toml` (backed up before the remote tests) | host tests             |
 | test image             | `wl-copy < /tmp/dentest/pixel.png` (any small PNG)             | clipboard tests        |
 
-All test data lives under `/tmp/dentest` and is removed at the end of a run.
+Non-isolated fixtures use a unique `/tmp/dentest-<stamp>` directory. Isolated and
+parallel workers place everything under their own disposable worker root, including
+HOME, XDG runtime/config/state, zmx, TMPDIR and case data. Roots are kept short for
+Unix socket paths, and a worker-local `ssh -F` wrapper keeps SSH config isolated.
+Successful workers are removed; failed workers are retained with their logs as
+evidence. No case shares a fixed `/tmp/den-*` fixture directory with another worker.
 
 Between runs on the pair, two levels, both with the machines stopped:
 
@@ -267,7 +286,7 @@ the test cases in DEN-STD-001.
 | Autostart                     | F-38       | tabs started with a workspace that has no live sessions                          |
 | Editor integration (den.nvim) | F-39       | `den tab` from nvim, OSC 52 copy inside a session                                |
 | Panel integration             | F-40       | client socket ops `open-project`, `ensure-tab`, `focus-tab`, `close`             |
-| Restart recovery              | F-41       | after a dend restart: tabs keep working, listings name the screen, routes return |
+| Restart recovery              | F-41       | after a dend restart: tabs keep working, listings name the screen, routes return, direct attach does not duplicate |
 | Protocol compatibility        | F-42       | old CLI against new dend and the reverse, unknown codes and events               |
 | Config file                   | F-43       | `den.toml` keys, defaults, unknown-key rejection, reload notes                   |
 | Error handling and exit codes | F-44       | one exit code per error code, actionable messages                                |
@@ -276,6 +295,8 @@ the test cases in DEN-STD-001.
 | Hand-kill cascade             | F-49       | a session end is noticed within one poll: listing, journal, routes, and screen cleanup only after its last user |
 | Label charset                 | F-50       | zmx labels carry machine-generated values only, whatever the input               |
 | Marker re-correlation         | F-51       | after a restart the `DEN_LAUNCH` marker re-binds the screen through the pid bridge |
+| Headless detached sessions    | F-52       | local open/tab create detached sessions without a compositor; screen actions refuse without changes |
+| Disposable environment matrix | F-53       | isolated parallel workers and VM/container variants with and without systemd, fzf, Neovim and other tools |
 
 ## 5. Test approach
 
@@ -283,48 +304,92 @@ the test cases in DEN-STD-001.
 
 | level | what                                               | how                                                           | where             |
 | ----- | -------------------------------------------------- | ------------------------------------------------------------- | ----------------- |
-| L1    | unit and crate integration                         | `cargo test --workspace`, `cargo clippy`, `cargo fmt --check` | build machine     |
-| L2    | CLI against a live daemon, one machine             | the command level procedures of DEN-STD-001                   | host              |
-| L3    | end-to-end with screens and terminals, one machine | same procedures, observing niri and ghostty                   | host              |
-| L4    | two-machine remote-driven                          | procedures marked "two-machine"                               | host + client     |
-| L5    | restart, upgrade and failure injection             | daemon restart, killed ssh, killed terminal, version skew     | host, then client |
-| L6    | static/packaging                                   | `--version`, package metadata, completions, shipped docs      | host              |
+| L1    | unit and crate integration                         | `cargo test --workspace`, `cargo clippy`, `cargo fmt --check` | build VM          |
+| L2    | CLI against a live daemon, one machine             | the command level procedures of DEN-STD-001                   | VM                |
+| L2H   | headless CLI against a private daemon              | isolated local procedures, serial or explicitly parallel      | VM or container   |
+| L3    | end-to-end with screens and terminals, one machine | visual procedures, observing niri, ghostty and OCR            | VM                |
+| L3D   | disposable target variants                         | no systemd, no compositor, optional tools present or absent   | container in VM   |
+| L4    | two-machine remote-driven                          | procedures marked "two-machine"                               | VM + client       |
+| L5    | restart, upgrade and failure injection             | daemon restart, killed ssh, killed terminal, version skew     | VM, then client   |
+| L6    | static/packaging                                   | `--version`, package metadata, completions, shipped docs      | VM                |
 
-Levels L1 and L6 run on every commit; L2, L3, L4 and L5 run before a release and
-after any change to `crates/daemon/src/server/`, the clipboard bridge, the
-registry or the packaging.
+Levels L1, L2H and L6 run on every commit; L2, L3, L3D, L4 and L5 run before a
+release and after any change to `crates/daemon/src/server/`, the clipboard bridge,
+the registry or the packaging. All levels execute inside the test VMs or their
+containers.
 
 ### 5.2 Order of execution
 
-1. L1, the gate. Green before a machine is touched: `cargo test --workspace`,
+1. L1, the gate, inside the build VM: `cargo test --workspace`,
    `cargo clippy --workspace --all-targets`, `cargo fmt --all --check`.
-2. L2 and L3 on the machine you sit at, which is where the screens are:
-   `scripts/den_test/run.py --local`.
-3. L4 with both machines on the same version: `--remote USER@HOST`, which needs the
-   pair registered in both directions first (RMT-01 asserts it).
-4. L5: `--restart` last, because it stops the daemon the earlier cases rely on; the
-   restart, upgrade and failure-injection cases of L5 and L6 run in that pass.
-5. L6 on the machine that received the package, in the same restart pass.
+2. L2H in a disposable VM or container: run the explicitly parallel-safe local
+   cases with `--headless-local --jobs N --only "$CASES"`. Use `--isolated`
+   instead of `--jobs` for one private worker.
+3. L3D in den-c: build and start the disposable container, run the same local
+   logic through `scripts/docker/den-c.sh run`, then run DOCKER-01 and DOCKER-02
+   from den-c with `--docker <container-ssh-alias>`.
+4. Complete the #85 phase-1 cutover with the container in the role each case
+   actually consumes. RMT-03 runs inside the container in the L3D lane. RMT-01
+   and RMT-04 run from den-c with `--remote panda@den-c-docker`. RMT-15 keeps its
+   visual half on den-a and uses that same `--remote` target through an SSH
+   ProxyJump. These four cases no longer need the den-c VM in their target role.
+   RMT-12, RMT-13, RMT-14, RMT-16 and REC-07 stay on the den-c VM because they
+   exercise loginctl and systemd --user, which the disposable container does not
+   provide. The original issue called all four cutover cases `--headless`
+   consumers; the code and this plan use `--remote` where the case requires a
+   second machine and a local container worker for RMT-03.
+5. L2 and L3 in the visual VM: `scripts/den_test/run.py --local`. Only visual
+   cases produce screenshots.
+6. L4 with both VMs on the same version: `--remote USER@HOST`, with the pair
+   registered in both directions first (RMT-01 asserts it).
+7. L5 and L6 last: `--restart`, because it stops the daemon the earlier cases rely
+   on. The `--headless USER@HOST` pass covers RMT-11 through RMT-16 and the other
+   explicit bare-server cases against a third machine with no compositor.
 
-A normal release is four commands, each under twenty minutes:
+A recreated container starts without SSH aliases or `hosts.toml`, so recreate
+mutual trust before RMT-01 and RMT-04. On den-c, register `panda@den-c-docker`;
+inside the container, add an SSH alias for den-c and register that alias. RMT-15
+also needs den-a and the container registered in both directions. Learn each
+fingerprint from an authenticated `StrictHostKeyChecking=accept-new` connection
+and its `known_hosts` entry, then pass it to `den host add --fingerprint`. Use
+`force_copy_provisioning` for these working-tree installs. The den-a container
+alias uses ProxyJump, but `den host add` still scans with `ssh-keyscan`, which
+does not follow ProxyJump: use a temporary loopback forward to den-c's port 2225
+for that scan and remove the forward afterward.
+
+Working-tree lanes install the exact `target/release/den` and `target/release/dend`
+on every target and compare their SHA256 hashes, because the version string alone
+cannot distinguish a working-tree build from a published build with the same
+version. `den host add` and `den host update` try the published release first.
+Around those commands, `force_copy_provisioning` temporarily makes curl fail on
+both machines and removes only the runner's regenerable den/zmx checksum-pin
+files. Checksum-pin discovery and the target fetch both fail, so the documented
+no-pin fallback copies the local binaries instead; the curl fixtures are removed
+immediately afterward. The published-fetch path remains covered
+by the provisioning unit tests.
+
+The parallel case list is generated from the policy, so a new case is not silently
+made concurrent:
 
 ```bash
-scripts/den_test/run.py --local
-scripts/den_test/run.py --remote <user>@<client-host>
-scripts/den_test/run.py --remote <user>@<client-host> --restart
-scripts/den_test/run.py --remote <user>@<client-host> --headless <user>@<server-host>
+CASES=$(python3 -c 'import sys; sys.path.insert(0, "scripts/den_test"); import policy; print(",".join(sorted(policy.PARALLEL_CASES)))')
+scripts/den_test/run.py --headless-local --jobs 4 --only "$CASES" --out /tmp/den-parallel
 ```
 
-The `--headless` pass runs the bare-server cases (RMT-12, RMT-13, RMT-14, RMT-16,
-REC-07) against a third machine with no compositor.
+The Docker build and target lanes run inside den-c. The container SSH alias on
+den-c points to `127.0.0.1:2225`; the alias on visual den-a reaches the same port
+through `ProxyJump panda@den-c`. Both use the VM test key. The container is
+disposable and is recreated after every image build. The build removes its staging
+directories with `command rm`, because the script's `rm` subcommand function would
+otherwise shadow the system command, and compares the staged harness with the
+source before Docker can reuse a stale layer.
 
 ### 5.3 The runner and its output
 
-The 68 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module per area,
-and the runner decides from its flags which of them it can do here. The pass table
-below is a historical measurement of the previous 53-case set on the VM pair
-(before RMT-11, REC-05, RMT-16, RMT-17, ERR-05, ERR-06, PNL-02 and CFG-03 were
-added); re-measure it on the next full pass:
+The 78 automated cases of DEN-STD-001 live in `scripts/den_test/cases`, one module
+per area, and the runner decides from its flags which of them it can do here.
+Current measurements are in DEN-STR-001. The pass table below is a historical
+measurement of the previous 53-case set on the VM pair, not a current result:
 
 | pass    | command                                 | cases | passed | failed | skipped |
 | ------- | --------------------------------------- | ----- | ------ | ------ | ------- |
@@ -343,8 +408,9 @@ It writes, with `--out DIR` to change the place:
 
 ```
 target/test-reports/pytest/software-test-report.md   draft STR, read this
-target/test-reports/pytest/results.ndjson            one line per case
-target/test-reports/pytest/shots/<CASE>/<step>.png   the screen of each step
+target/test-reports/pytest/results.ndjson            one line per assertion and case result
+target/test-reports/pytest/shots/<CASE>/<step>.png   visual-case screens only
+target/test-reports/pytest/workers/<worker>/         per-worker logs and raw results for parallel lanes
 ```
 
 It is deliberately conservative:
@@ -352,35 +418,57 @@ It is deliberately conservative:
 - it creates its own workspace in a temp dir and only kills sessions it created;
 - it clears `DEN_SESSION`, `DEN_WORKSPACE`, `DEN_ROUTE` and friends
   for its own calls, so it cannot be routed into a running session;
-- it backs up `den.toml` and `hosts.toml` and restores them on exit, including on
-  Ctrl-C;
+- it backs up `den.toml` and `hosts.toml` and restores them between cases and after
+  a case failure; isolated workers dispose of the whole environment instead;
 - it resets the machine between cases, and a case that leaves sessions, screens,
   attach wrappers, orphan clipboard watchers or deaf client sockets behind fails
-  instead of being noted;
-- a case stops at its first wrong answer, so a broken machine fails in seconds
-  instead of after a timeout;
-- every step is photographed with `grim`, and `tesseract` reads the screen back; a
-  step whose new screen text carries an error fails the case, unless the case said
-  `run.expect_errors()` or the step asserted a non-zero exit code: a pass has to be
-  provable from the run alone, not from the memory of whoever watched it;
+  instead of being noted. Parallel process inspection is restricted to the owning
+  worker;
+- every worker output directory is removed before execution, so a failed worker
+  cannot reuse stale results. Exit 1 preserves fresh per-case PASS, FAIL and SKIP
+  results; exit 2 or a missing final result fails the affected cases closed;
+- restart stops and reaps the old daemon before starting its replacement. The
+  post-KILL poll waits for the old PID to disappear instead of mistaking a zombie
+  for a live daemon. Startup never uses the niri fallback while systemd reports
+  `active` or `activating`; any no-systemd fallback attempts are at least two
+  seconds apart, so the helper cannot create a second daemon and a socket restart
+  loop;
+- a case stops at its first wrong answer, so a broken machine fails instead of
+  hanging indefinitely;
+- repeated remote picker checks keep the first attach alive, run a second pick
+  under a timeout, and compare exact window IDs and attach-wrapper PIDs. Rust
+  regressions separately cover same-PID reconnects, concurrent live registration,
+  wrong-host SSH argv, late-gone recovery, reserve-skip replies and spawn-failure
+  cleanup;
+- every executed step of a visual case is photographed with `grim`, and `tesseract`
+  reads the screen back; a step whose new screen text carries an error fails the
+  case, unless the case said `run.expect_errors()` or the step asserted a non-zero
+  exit code. Window-close checks wait for the compositor animation and recheck the
+  exact IDs before capture, so a closing frame is not recorded as the settled state.
+  Headless cases take no screenshots and use machine readable evidence;
 - modes that disturb something are opt-in: `--restart` stops and starts the daemon,
-  `--remote` needs the other machine.
+  `--remote` and `--headless` need another machine, and `--docker` is accepted only
+  for an explicitly disposable target.
 
-Flags: `--local` (default), `--remote USER@HOST`, `--restart`, `--only ENV,SES-03`
-for a subset, `--out DIR`, `--list` for the plan.
+Flags: `--local`, `--remote USER@HOST`, `--headless USER@HOST`,
+`--docker USER@HOST`, `--headless-local`, `--isolated`, `--jobs N`, `--restart`,
+`--only ENV,SES-03`, `--out DIR`, and `--list`. Unknown cases default to visual and
+serial. `--jobs` requires `--headless-local`, rejects remote targets, and runs only
+cases explicitly listed in `PARALLEL_CASES` concurrently; restrictive cases run in
+the serial worker afterward and reports are merged in plan order.
 
 Exit code is 2 when a pass cannot start at all: no `den` on `PATH`, ghostty asking
-before it closes a screen, or no case matching `--only`. `grim` and `tesseract` are not in that
-list: the pass starts without them and every case fails with
-`no screenshot: grim is not installed`, because a case that cannot be photographed
-and read back cannot be green. A pass that ran and had
-failures still exits 0, so the summary line and `results.ndjson` carry the verdict.
+before it closes a screen, an unsafe host/target combination, or no case matching
+`--only`. A missing `grim` or `tesseract` fails only a visual case that needs it;
+headless lanes do not require either program. Exit code is 1 when any case fails,
+and 0 when no case failed, including a pass with documented skips. The summary and
+`results.ndjson` carry the per-case verdict.
 
 ### 5.4 Reading a result
 
 | in the report | meaning                                                                                      |
 | ------------- | -------------------------------------------------------------------------------------------- |
-| PASS          | every step held, no screen showed an error, and `shots/<CASE>/` shows the screens of the steps  |
+| PASS          | every step held; visual cases also have no screen error and keep `shots/<CASE>/`, while headless cases keep machine readable evidence |
 | FAIL          | a step did not; the step line names the command and the first lines of output                 |
 | SKIP          | not run here; the note says whether the pass (`mode`) or a precondition (`gap`) was missing    |
 
@@ -390,13 +478,11 @@ cannot be verified there, see KI-01 in DEN-STD-001 5.2.
 
 ### 5.5 What is left for a person
 
-All 68 automated cases are in the runner, so there is no list to work through by
-hand. RMT-11 (a session host without a compositor) is the one case recorded by hand,
-because the runner keeps both machines inside their compositor session (DEN-STD-001
-5.4).
-Everything that used to be manual - the tab title modes, the pickers, the panel
-operations, the claim shapes, the clipboard pictures - is asserted from what den
-writes and from what `niri msg --json` reports.
+All 78 automated cases are in the runner, so there is no list to work through by
+hand. RMT-11 uses the normal `--headless` target role and is automated (DEN-STD-001
+5.4). Everything that used to be manual - the tab title modes, the pickers, the
+panel operations, the claim shapes, the clipboard pictures - is asserted from what
+den writes and from what `niri msg --json` reports.
 
 What no pass can judge stays with a person: a prompt that needs a keyboard (a host
 key on a pair that is not registered yet, a `sudo` password), and the judgement call
@@ -436,10 +522,9 @@ not block a release; a change in their behaviour is what a run must report.
 | S3       | cosmetic or message-level defect, workaround exists                                                                                            | release allowed, recorded                                  |
 | S4       | documentation mismatch                                                                                                                         | release allowed only with the doc fixed in the same change |
 
-Defects are recorded in the Software Test Report (DEN-STR-001, not produced yet)
-with: test case ID, environment, command, observed, expected, severity. Until
-that document exists, they go to the issue tracker with the test case ID in the
-title.
+Defects are recorded in the Software Test Report (DEN-STR-001) with: test case ID,
+environment, command, observed, expected, severity. They also go to the issue
+tracker with the test case ID in the title when a product change is needed.
 
 ### 6.1 Filing the report
 
@@ -458,16 +543,16 @@ a copy.
 | phase                  | when                                                                       | owner                            |
 | ---------------------- | -------------------------------------------------------------------------- | -------------------------------- |
 | L1 gate                | every change                                                               | the person making the change     |
-| L2, L3 on the host     | before each release                                                        | release owner                    |
-| L4 two-machine         | before each release that touches remote-driven mode, clipboard or recovery | release owner with both machines |
+| L2H parallel headless  | every change                                                               | the person making the change     |
+| L2, L3 in the VM       | before each release                                                        | release owner                    |
+| L3D disposable Docker  | before each release and after harness or launch changes                    | release owner                    |
+| L4 two-machine         | before each release that touches remote-driven mode, clipboard or recovery | release owner with both VMs      |
 | L5 restart and upgrade | after installing the release candidate                                     | release owner                    |
 | L6 packaging           | with the release artefacts                                                 | release owner                    |
 
-Estimated effort with the automation in place: L1 about 5 minutes, `--local` about
-10 minutes plus reading the report, `--remote` about 15 minutes, the restart pass
-about 20 minutes and the headless pass a few minutes more. A normal release is therefore
-under an hour with both machines present, and the two-machine passes are the only
-part that needs both of them. These are order-of-magnitude, not commitments.
+Record actual wall time and summed case time for each lane in DEN-STR-001. For a
+parallel lane, compare the wall time with the sum of its case durations; do not
+use an estimated schedule as evidence of speedup.
 
 ### 7.1 Scope of a run
 
@@ -477,58 +562,63 @@ part that needs both of them. These are order-of-magnitude, not commitments.
 | registry, screen correlation, restore                           | `--restart`                               |
 | packaging, `den.service`, the install script                    | PKG-02 with a real package upgrade        |
 | protocol types                                                  | ERR-04 with the previous binary kept aside |
-| `den.nvim`                                                      | EDT-01                                    |
+| headless open, tab, focus, attach or restore                    | L2H plus PRJ-05, TOOL-03 and RMT-11       |
+| harness policy, worker cleanup or Docker image                  | L2H and L3D                               |
+| `den.nvim`                                                      | EDT-01, EDT-02 and DOCKER-02              |
 
 ### 7.2 Letting an agent run it
 
-Paste this after upgrading both machines:
+Paste this after upgrading the VMs:
 
 ```
 Run the release test for den <version> and produce the report.
 
-1. cargo test --workspace, cargo clippy --workspace --all-targets, cargo fmt --all --check.
-   Stop and show me the failure if any of them fails.
-2. scripts/den_test/run.py --local --out /tmp/den-test. Read the draft report.
-   For every FAIL: quote the step, run the failing command yourself, and tell me
-   whether it is a code defect, an environment problem, or a wrong expectation in
-   the docs. Do not change code yet.
-3. scripts/den_test/run.py --remote <client-user@client-host>, then with --restart,
-   and then with --headless <server-user@server-host>.
-4. For every SKIP with a `gap` note, tell me the precondition it wanted and what you
-   would need to supply it.
-5. Write docs/software-test-report.md from the draft: summary table, every
-   failure with command/observed/expected/severity, and the known deviations per
-   DEN-STD-001 5.2. Do not commit anything.
+Work only inside den-a, den-b, den-c and their disposable containers. Do not run
+builds or tests on the bare-metal workstation.
 
-Ask me before anything that would kill a session you did not create, restart the
-daemon, or write outside /tmp.
+1. In the build VM, run cargo test --workspace, cargo clippy --workspace
+   --all-targets, and cargo fmt --all --check. Stop and show any failure.
+2. In a disposable VM or container, run the L2H parallel lane from section 5.2.
+   Read each worker log and the merged report.
+3. In den-a, run the visual --local lane, then --remote <client>, then the same
+   remote lane with --restart, and the --headless <server> lane.
+4. In den-c, build and recreate the Docker image. Run its local L2H lane through
+   scripts/docker/den-c.sh run, then DOCKER-01 and DOCKER-02 with --docker.
+5. For every FAIL, quote the step and evidence and classify it as a code defect,
+   an environment problem, or a wrong expectation. Do not change code yet.
+6. For every SKIP with a `gap` note, name the missing precondition.
+7. Write docs/software-test-report.md with the actual VM commands, counts, wall
+   times, failures and known deviations. Do not commit anything.
+
+Ask before killing a session you did not create, restarting a non-disposable
+daemon, writing outside the test VMs or /tmp, or publishing anything.
 ```
 
-What an agent can do on its own: L1, all four passes, reading `den list -j`,
-`niri msg --json`, `ss`, `wl-paste`, comparing versions and checksums, writing the
-report. What it cannot: answer a prompt that needs a person at a keyboard, or judge
-whether the screen showed what a step line claims.
+What an agent can do on its own: L1, every VM lane, reading `den list -j`,
+`niri msg --json`, `ss`, `wl-paste`, comparing versions and checksums, and writing
+the report. What it cannot: answer a prompt that needs a person at a keyboard, or
+judge whether a screen showed what a step line claims.
 
 ## 8. Requirements traceability
 
 | feature | test cases (DEN-STD-001)               |
 | ------- | -------------------------------------- |
-| F-01    | PRJ-01                                 |
+| F-01    | PRJ-01, PRJ-05, RMT-11                 |
 | F-02    | PRJ-01                                 |
 | F-03    | RMT-05                                 |
-| F-04    | TOOL-01                                |
-| F-05    | WIN-02, REC-03                         |
+| F-04    | TOOL-01, TOOL-02, TOOL-03, TOOL-04, RMT-11 |
+| F-05    | WIN-02, REC-03, PRJ-05, TOOL-03, RMT-11 |
 | F-06    | SES-01                                 |
 | F-07    | SES-02                                 |
-| F-08    | WIN-01, WIN-05                         |
-| F-09    | WIN-02                                 |
+| F-08    | WIN-01, WIN-05, PRJ-05, TOOL-03, RMT-11 |
+| F-09    | WIN-02, PRJ-05, TOOL-03, RMT-11        |
 | F-10    | SES-03                                 |
 | F-11    | SES-03                                 |
 | F-12    | SES-03                                 |
 | F-13    | PRJ-02                                 |
 | F-14    | STA-01, STA-02                         |
 | F-15    | EVT-01                                 |
-| F-16    | PRJ-02                                 |
+| F-16    | PRJ-02, PRJ-04, DOCKER-02              |
 | F-17    | ENV-01                                 |
 | F-18    | RMT-02, RMT-06                         |
 | F-19    | RMT-01, RMT-12                         |
@@ -548,14 +638,14 @@ whether the screen showed what a step line claims.
 | F-34    | RMT-04, RMT-05                         |
 | F-35    | CLP-01                                 |
 | F-36    | CLP-02, CLP-03                         |
-| F-37    | STA-02                                 |
+| F-37    | STA-01, STA-02                         |
 | F-38    | PRJ-03                                 |
-| F-39    | EDT-01                                 |
-| F-40    | PNL-01                                 |
-| F-41    | REC-01, REC-02, REC-03, REC-04, REC-06, RMT-10 |
+| F-39    | EDT-01, EDT-02, DOCKER-02              |
+| F-40    | PNL-01, PNL-02                         |
+| F-41    | REC-01, REC-02, REC-03, REC-04, REC-06, RMT-10, RMT-17 |
 | F-42    | ERR-04, EVT-01                         |
-| F-43    | CFG-01, CFG-02                         |
-| F-44    | ERR-01, ERR-02, ERR-03                 |
+| F-43    | CFG-01, CFG-02, CFG-03                 |
+| F-44    | ERR-01, ERR-02, ERR-03, ERR-04, ERR-05, ERR-06, ERR-07 |
 | F-45    | PKG-01, PKG-02, PKG-03                 |
 | F-46    | ENV-01                                 |
 | F-47    | RMT-12                                 |
@@ -563,6 +653,8 @@ whether the screen showed what a step line claims.
 | F-49    | SES-05, SES-06                           |
 | F-50    | RMT-15                                 |
 | F-51    | REC-06                                 |
+| F-52    | PRJ-05, TOOL-03, RMT-11                |
+| F-53    | L2H parallel lane, DOCKER-01, DOCKER-02, EDT-02, PRJ-04 |
 
 Cases not tied to a single feature: ENV-01 (socket privacy, also F-46) and
 ROB-01 to ROB-02 (load, churn and limits), which apply to every feature above.

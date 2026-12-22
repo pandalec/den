@@ -1,3 +1,4 @@
+use super::remote_driven_procfs::{DIRECT_HOST_ENV, DIRECT_SESSION_ENV};
 use super::*;
 use crate::config::AutostartTab;
 use crate::server::remote_driven::SessionTarget;
@@ -67,8 +68,6 @@ enum ScreenKind<'a> {
     Own { session: &'a str },
 }
 
-/// The session table lags by up to a poll interval, so a tab just created still
-/// looks detached and a restore would open it a second time.
 const SPAWN_GRACE: Duration = Duration::from_secs(5);
 
 impl<S: Sessions + 'static> Daemon<S> {
@@ -152,7 +151,7 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Vec<String> {
         let route = self.route_forward(host).await;
         let clipboard = self.clipboard_forward(host).await;
-        match dir {
+        let argv = match dir {
             None => crate::ssh::ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref()),
             Some(dir) => crate::ssh::ssh_open_tab_argv(
                 host,
@@ -162,7 +161,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                 clipboard.as_ref(),
                 cmd,
             ),
-        }
+        };
+        let mut marked = vec![
+            "env".to_string(),
+            format!("{DIRECT_HOST_ENV}={host}"),
+            format!("{DIRECT_SESSION_ENV}={session}"),
+        ];
+        marked.extend(argv);
+        marked
     }
 
     pub(super) async fn attach_screen(&self, target: &Target) -> Result<(), ApiError> {
@@ -256,8 +262,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.sessions.launch("", None, &[], &argv).await.is_ok()
     }
 
-    /// Returns true when this call spawned the owner, so a failed launch can
-    /// quit it again instead of leaving a headless process behind.
     pub(super) async fn ensure_screen_owner(&self, class: &str) -> Result<bool, ApiError> {
         if self.screen_name_owned(class).await == Some(true) {
             return Ok(false);
@@ -321,7 +325,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    async fn screen_name_owned(&self, class: &str) -> Option<bool> {
+    pub(super) async fn screen_name_owned(&self, class: &str) -> Option<bool> {
         let terminal = crate::terminal::current();
         let probe = terminal.name_owner_probe_argv(class)?;
         match self.sessions.run_capture(&probe).await {
@@ -330,8 +334,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
-    /// Orphaned compositor windows from a previous daemon cannot take new tabs
-    /// without a running owner; without adoption den would spawn duplicates.
     pub async fn adopt_orphaned_screens(&self) -> usize {
         if !self.can_draw() {
             return 0;
@@ -637,6 +639,141 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(errors)
     }
 
+    pub(super) async fn open_detached_workspace(
+        &self,
+        workspace: &str,
+        dir: &Path,
+        argv: &[String],
+        explicit_cmd: bool,
+    ) -> Result<(Vec<String>, Vec<String>), ApiError> {
+        let _serialized = self.tab_launcher.slot().await;
+        let members = self
+            .table
+            .with(|table| self.workspace_members(table, workspace))
+            .await;
+        if !members.is_empty() {
+            return Ok((member_names(&members), Vec::new()));
+        }
+        self.mark_spawned(workspace).await;
+        let config = self.config();
+        let plan = if explicit_cmd {
+            RestorePlan::Launcher { dir }
+        } else {
+            restore_plan(workspace, &members, Some(dir), &config.workspace.autostart)?
+        };
+        match plan {
+            RestorePlan::Members => Ok((member_names(&members), Vec::new())),
+            RestorePlan::Autostart { dir, .. } => {
+                let hash = naming::dir_hash(dir);
+                let runtime = crate::config::runtime_dir();
+                let mut created = Vec::new();
+                let mut errors = Vec::new();
+                for (index, tab) in config.workspace.autostart.iter().enumerate() {
+                    let session = naming::tab_name(workspace, &tab.name);
+                    let command = tab.argv_for(dir, &hash, &runtime);
+                    let labels = vec![
+                        ("kind".to_string(), "tool".to_string()),
+                        ("tool".to_string(), naming::argv_hash(&command)),
+                        ("project".to_string(), naming::slug(workspace)),
+                    ];
+                    let mut env = env_for(&session, Some(workspace), SessionKind::Tab);
+                    env.extend(self.port_env(&session).await?);
+                    match self
+                        .launch_detached(&session, &tab.name, Some(dir), &labels, env, &command)
+                        .await
+                    {
+                        Ok(()) => {
+                            self.mark_spawned(&session).await;
+                            created.push(session);
+                        }
+                        Err(error) if index == 0 => return Err(error),
+                        Err(error) => errors.push(format!("{session}: {}", error.message)),
+                    }
+                }
+                Ok((created, errors))
+            }
+            RestorePlan::Launcher { dir } => {
+                let display = naming::workspace_display(workspace).to_string();
+                let labels = vec![("kind".to_string(), "project".to_string())];
+                let mut env = env_for(workspace, Some(workspace), SessionKind::Workspace);
+                env.extend(self.port_env(workspace).await?);
+                self.launch_detached(workspace, &display, Some(dir), &labels, env, argv)
+                    .await?;
+                Ok((vec![workspace.to_string()], Vec::new()))
+            }
+        }
+    }
+
+    async fn create_detached_tab(
+        &self,
+        workspace: &Target,
+        tab_session: &str,
+        display: &str,
+        dir: Option<&Path>,
+        command: &[String],
+        extra: &TabExtras,
+    ) -> Result<(), ApiError> {
+        if workspace.host.is_some() {
+            return Err(no_screen());
+        }
+        let workspace_name = &workspace.session;
+        let members = self
+            .table
+            .with(|table| self.workspace_members(table, workspace_name))
+            .await;
+        if members.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::NoSession,
+                format!(
+                    "workspace session {} has no sessions - den open first",
+                    workspace.address()
+                ),
+            ));
+        }
+        let mut labels = vec![
+            ("kind".to_string(), "tool".to_string()),
+            ("tool".to_string(), naming::argv_hash(command)),
+            ("project".to_string(), naming::slug(workspace_name)),
+        ];
+        labels.extend(extra.labels.iter().cloned());
+        let mut env = env_for(tab_session, Some(workspace_name), SessionKind::Tab);
+        env.extend(self.port_env(tab_session).await?);
+        env.extend(extra.env.iter().cloned());
+        self.launch_detached(tab_session, display, dir, &labels, env, command)
+            .await?;
+        self.mark_spawned(tab_session).await;
+        Ok(())
+    }
+
+    async fn launch_detached(
+        &self,
+        session: &str,
+        display: &str,
+        dir: Option<&Path>,
+        labels: &[(String, String)],
+        mut env: Vec<(String, String)>,
+        argv: &[String],
+    ) -> Result<(), ApiError> {
+        ensure_socket_parents(argv);
+        let token = crate::token::Token::generate();
+        env.push(("DEN_LAUNCH".to_string(), token.to_string()));
+        self.sessions
+            .launch_detached_session(session, dir, &env, labels, argv)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
+        self.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
+            session: session.to_string(),
+            origin: "den".to_string(),
+            host: None,
+            display: Some(display.to_string()),
+            mode: None,
+        });
+        if !self.settle_local(&[(session.to_string(), true)]).await {
+            tracing::warn!("detached session {session} is not listed yet");
+        }
+        Ok(())
+    }
+
     async fn restore_launcher_screen(&self, workspace: &str, dir: &Path) -> Result<(), ApiError> {
         let display = naming::workspace_display(workspace).to_string();
         let command = self.config().launcher.command.argv();
@@ -664,7 +801,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         extra: &TabExtras,
     ) -> Result<(), ApiError> {
         if !self.can_draw() {
-            return Err(no_screen());
+            return self
+                .create_detached_tab(workspace, tab_session, display, dir, command, extra)
+                .await;
         }
         let (extra_env, extra_labels) = (&extra.env, &extra.labels);
         if workspace.host.is_none() {
@@ -732,6 +871,20 @@ impl<S: Sessions + 'static> Daemon<S> {
             session: tab_session.to_string(),
         }
         .address();
+        let owner_class = match &workspace.host {
+            Some(host) => self.discover_owner_class(host, tab_session, &screen).await,
+            None => Some(crate::naming::screen_class(&address)),
+        };
+        let Some(owner_class) = owner_class else {
+            return Err(ApiError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "the terminal owner of workspace {} is unknown; open it on a new screen first",
+                    workspace.address()
+                ),
+            ));
+        };
+        let serialized = self.tab_launcher.slot().await;
         let token = crate::token::Token::generate();
         let mut wrapped = Vec::new();
         let dir = if workspace.host.is_none() { dir } else { None };
@@ -765,22 +918,18 @@ impl<S: Sessions + 'static> Daemon<S> {
             .title_with_icon(display, display)
             .map(|t| crate::token::sanitize(&t));
         let argv = crate::terminal::current().new_tab_argv(
-            &crate::naming::screen_class(&address),
+            &owner_class,
             &screen,
             title.as_deref(),
             &attach,
         );
         let env = den_env;
-        {
-            // Only the launch itself is serialized: two concurrent `ghostty +new-tab`
-            // calls race and one tab is lost.
-            let _serialized = self.tab_launcher.slot().await;
-            self.sessions
-                .launch("", dir, &env, &argv)
-                .await
-                .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
-        }
+        self.sessions
+            .launch("", dir, &env, &argv)
+            .await
+            .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))?;
         self.registry.register_launch(&address, token).await;
+        drop(serialized);
         if workspace.host.is_none() {
             self.journal_append_entry(&crate::journal_entry::JournalEntry::SessionOpened {
                 session: tab_session.to_string(),
@@ -890,6 +1039,9 @@ impl<S: Sessions + 'static> Daemon<S> {
     }
 
     pub(super) async fn focus_or_reopen(&self, target: &Target) -> Result<(), ApiError> {
+        if !self.can_draw() {
+            return Err(no_screen());
+        }
         match target.session.split_once(':') {
             Some((root, tab)) => self.focus_or_open_tab(target, root, tab).await,
             None => self.focus_screen(target).await,

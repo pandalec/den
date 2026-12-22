@@ -162,6 +162,7 @@ async fn daemon_with_fake_table(
         detach_after: Mutex::new(None),
         lists: Mutex::new(0),
         fail_kill_once: Mutex::new(false),
+        fail_launch_once: Mutex::new(false),
         gone_after_kill: Mutex::new(false),
     });
     let (host_tx, _host_rx) = tokio::sync::watch::channel(Vec::<String>::new());
@@ -668,6 +669,31 @@ async fn tab_creates_tab_in_workspace_screen() {
     );
     let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
     assert!(argv[labels_idx + 1].starts_with("kind=tool"));
+}
+
+#[tokio::test]
+async fn a_failed_tab_spawn_is_not_registered_and_can_be_retried() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
+    let request = || Request::Tab {
+        name: "lazygit".to_string(),
+        dir: Some("/home/p/x".to_string()),
+        workspace: None,
+        argv: vec!["sh".to_string()],
+        env: vec![],
+    };
+    *daemon.sessions.fail_launch_once.lock().unwrap() = true;
+    let Reply::Err(error) = ask(&daemon, request()).await else {
+        panic!("the injected spawn failure succeeded");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert_eq!(daemon.registry.count().await, 0);
+
+    let reply = ask(&daemon, request()).await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 1);
+    assert_eq!(daemon.registry.count().await, 1);
 }
 
 #[tokio::test]

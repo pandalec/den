@@ -62,8 +62,8 @@ marked optional.
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
 | `ping`          | -                                                                         | the protocol range, den version, backend, architecture and what the host can do as a capability bitfield (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
-| `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen |
-| `remote-tab-gone` | `host`, `session`                                                       | a remote tab ended                                                    |
+| `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen or identifies its existing live wrapper |
+| `remote-tab-gone` | `host`, `session`, `pid`?, `start`?                                      | a remote tab ended; pid and start prevent a late notice from forgetting a replacement |
 | `open-remote-project` | `host`, `project`, `surface`?                                       | open a workspace of a den host: the caller is the first tab             |
 | `routed`        | `from`, `request`                                                         | `request`, made inside session `from` (draws on the screen it was attached from) |
 | `claim`         | `project`                                                                 | close this machine's own screen of a workspace                          |
@@ -116,7 +116,7 @@ The payload of `ok` depends on the op:
 | `clipboard`           | `{"bytes"}`                                                                                                                        |
 | `ping`                | `{"protocol_version", "protocol_min", "version", "backend", "compositor", "runtime_dir"?, "capabilities"?, "arch"?}`; `protocol_min` and `protocol_version` are the oldest and newest version the peer speaks, so skew is a range overlap and not an equality. `capabilities` is the bitfield below, `arch` the machine it runs on. `compositor` and `backend` are left for display only: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
-| `remote-argv`         | `{"argv": [...]}`                                                                                                                  |
+| `remote-argv`         | `{"argv": [...], "existing": bool}`; `existing: true` carries an empty argv and means a different live wrapper already owns the screen |
 | `open-remote-project` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
 | `ssh` on a den host   | `{"mode": "den", "host", "projects": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-project` |
 
@@ -284,11 +284,38 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   has no `zmx` capability is given a plain shell with the reason, because a tab
   there would die with its screen.
 - The CLI then runs `den host attach <host> <session>` in the terminal: it
-  asks `remote-argv` for the ssh argv on every (re)connect, registers its own
-  screen (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped link
-  (ssh exit 255; never for a link that did not connect once).
+  asks `remote-argv` for the env-wrapped ssh argv on every (re)connect, registers
+  its own screen (`GHOSTTY_SURFACE_ID`) and pid, and reconnects after a dropped
+  link (ssh exit 255; never for a link that did not connect once). Registration is
+  compare-and-swap: the same pid reconnects normally, a pid-less first picker
+  registration can be claimed, and a different live pid gets `existing: true`
+  with an empty argv. Before registering a direct attach, the daemon recovers
+  other surviving wrappers for that session but excludes the calling pid, so a
+  restart cannot make the new attach adopt itself or spawn a second ssh for a
+  live screen. Recovery accepts the actual `den remote-attach` or
+  `den host attach` executable and marked ssh processes, not a parent such as
+  `timeout` whose argv merely ends with the same command. If an existing attach
+  cannot be presented to the request, including
+  a second request with no surface id, the daemon refuses it instead of starting
+  a duplicate. The first attach without a surface id remains allowed.
+  The daemon tries to present that existing screen and the CLI exits without
+  ssh or `remote-tab-gone`, so it cannot forget the live registration.
+  Presentation is best-effort after an owner is known: a focus failure does not
+  start a duplicate attach. If the existing owner is unknown or cannot present,
+  the duplicate attach fails instead of silently exiting or starting ssh.
+  Registration also records the surface's terminal owner class, discovered from
+  the surface's own process tree, with a D-Bus-owner-checked local-session
+  fallback. A reused surface keeps that class for later tabs and presentation;
+  den never derives a borrowed window's class from the new remote address. An
+  explicit screen with an unknown or ambiguous owner is refused rather than
+  fanning out into new windows; a tab-open request with no screen still opens one
+  owned new screen. Borrowed classes never enter den's owner spawn or quit cleanup.
+  `remote-tab-gone` carries the wrapper pid and process start when available;
+  a notice that does not match the live registration is ignored.
 - The tab's ssh runs `den attach-session <name>` on the host. Only the name
-  crosses: the host's own dend builds the command from its own config.
+  crosses: the host's own dend builds the command from its own config. The local
+  argv starts with `env` and sets `DEN_REMOTE_HOST` and `DEN_REMOTE_SESSION`, so
+  recovery still identifies an ssh whose parent CLI has exited.
   `ssh -R` forwards a fresh socket `<host runtime dir>/den-client-<nonce>.sock`
   to this machine's per-host client socket
   (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
@@ -328,6 +355,9 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   attaches, then the session table); a client request timeout shorter than
   that sees the open fail while the host still finishes it. A viewer is
   identified by its pid and start time, so a reused pid is never signalled.
+  Attaches created before 0.10.8 lack the remote environment markers: if their
+  parent CLI crashes and leaves the ssh behind, a restarted daemon cannot find
+  that orphan. Attaches created by 0.10.8 and later carry the markers.
 - Each tab also forwards the other way: `ssh -L` binds
   `<client runtime dir>/clip-<hash of host>.sock` here and ends at the
   host's own `den.sock`, so this dend can send the host one `clipboard`
@@ -360,9 +390,10 @@ nowhere else).
 
 The client accepts `ensure-tab`, `focus-tab` and `close` only for workspaces
 it opened: sockets are per host and the host is no more trusted than that.
-What it opened is rebuilt after a restart from the tab wrappers that are
-still running (`den host attach <host> <session>`), so an upgrade of dend
-does not cut a running workspace off from its host.
+What it opened is rebuilt after a restart when picker, client, or direct-attach
+requests recover the tab wrappers that are still running (`den host attach
+<host> <session>`), so an upgrade of dend does not cut a running workspace off
+from its host.
 
 ## Copied images
 

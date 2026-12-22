@@ -10,6 +10,9 @@ pub(super) async fn run<S: Sessions + 'static>(
     let Some(workspace) = workspace else {
         return Err(ApiError::new(ErrorCode::Io, "restore requires a workspace"));
     };
+    if !daemon.can_draw() {
+        return Err(no_screen());
+    }
     let target = daemon.resolve(&workspace).await?;
     let root = target
         .session

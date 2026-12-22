@@ -143,6 +143,8 @@ pub struct PortReply {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteArgvReply {
     pub argv: Vec<String>,
+    #[serde(default)]
+    pub existing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,4 +1,3 @@
-use super::remote_driven::WRAPPER_SCAN;
 use crate::server::*;
 use crate::testutil::*;
 
@@ -72,6 +71,7 @@ async fn set_table_tails_tab_sessions_and_status_op_reports() {
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
             fail_kill_once: Mutex::new(false),
+            fail_launch_once: Mutex::new(false),
             gone_after_kill: Mutex::new(false),
         }),
         RegistryActor::start(

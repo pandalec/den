@@ -278,7 +278,7 @@ pub(crate) fn pick() -> Result<Option<Request>, String> {
         Ok(lines) => lines,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             eprintln!("den pick: fzf not installed");
-            return Ok(None);
+            std::process::exit(1);
         }
         Err(e) => return Err(e.to_string()),
     };
@@ -321,8 +321,6 @@ mod tests {
         }
     }
 
-    /// A host with no workspace is a picker with its `+new` row, not a shell:
-    /// a freshly added host is exactly when a new workspace is wanted.
     #[test]
     fn an_empty_host_still_gets_the_picker() {
         assert_eq!(
@@ -341,8 +339,6 @@ mod tests {
             super::ssh_action(&den_reply(vec![]), false),
             super::SshAction::Shell("ssh-testhost".to_string())
         );
-        // A host with workspaces still asks the picker, which reports the
-        // missing fzf itself instead of opening a shell nobody asked for.
         assert_eq!(
             super::ssh_action(&den_reply(vec![("abcd1234-den", true)]), false),
             super::SshAction::Pick

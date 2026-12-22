@@ -7,11 +7,14 @@ def test_sta_01_status_recording(run):
     root = run.workspace_dir("a")
     project = run.open_workspace(root)
     run.check(
-        "the workspace is open, listed and shown",
-        bool(project) and run.wait_listed(project) and run.wait_shown(project),
+        "the workspace is open and listed",
+        bool(project)
+        and run.wait_listed(project)
+        and (run.cfg.headless_local or run.wait_shown(project)),
         project,
     )
-    run.wait_screen_id(project, timeout=30)
+    if not run.cfg.headless_local:
+        run.wait_screen_id(project, timeout=30)
     if not project:
         return
     emitter = "while :; do printf '\\033]7501;state=working;app=demo;msg=hello\\007'; sleep 1; done"

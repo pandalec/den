@@ -22,14 +22,14 @@ fn screen_with(pid: i32, id: u64) -> Arc<FakeScreen> {
 
 async fn daemon_in(
     dir: &Path,
-    screen: Arc<FakeScreen>,
+    screen: Arc<dyn crate::screen::Screen>,
 ) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
     daemon_in_listed(dir, screen, vec![]).await
 }
 
 async fn daemon_in_listed(
     dir: &Path,
-    screen: Arc<FakeScreen>,
+    screen: Arc<dyn crate::screen::Screen>,
     table: Vec<ZmxSession>,
 ) -> (Arc<Daemon<FakeSessions>>, crate::journal::Journal) {
     std::fs::create_dir_all(dir).unwrap();
@@ -50,6 +50,7 @@ async fn daemon_in_listed(
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
             fail_kill_once: Mutex::new(false),
+            fail_launch_once: Mutex::new(false),
             gone_after_kill: Mutex::new(false),
         }),
         registry,
@@ -79,13 +80,73 @@ fn marker(root: &Path, pid: u32, ppid: u32, token: &crate::token::Token) {
     );
 }
 
+struct RemovingScreen {
+    daemon: Mutex<Option<Arc<Daemon<FakeSessions>>>>,
+    snapshots: Mutex<usize>,
+}
+
+impl RemovingScreen {
+    fn new() -> Self {
+        Self {
+            daemon: Mutex::new(None),
+            snapshots: Mutex::new(0),
+        }
+    }
+
+    fn info() -> crate::registry::ScreenInfo {
+        crate::registry::ScreenInfo {
+            id: ScreenId(7),
+            title: "proj".to_string(),
+            app_id: Some("ghostty".to_string()),
+            compositor_workspace: None,
+            focused: false,
+            pid: Some(100),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::screen::Screen for RemovingScreen {
+    fn backend(&self) -> &'static str {
+        "fake"
+    }
+
+    async fn snapshot(
+        &self,
+    ) -> Result<Vec<crate::registry::ScreenInfo>, crate::screen::ScreenError> {
+        let daemon = {
+            let mut snapshots = self.snapshots.lock().unwrap();
+            *snapshots += 1;
+            if *snapshots != 2 {
+                return Ok(vec![Self::info()]);
+            }
+            self.daemon.lock().unwrap().clone().unwrap()
+        };
+        daemon.set_table(vec![]).await;
+        Ok(vec![Self::info()])
+    }
+
+    async fn focus(&self, _id: ScreenId) -> Result<(), crate::screen::ScreenError> {
+        Ok(())
+    }
+
+    async fn event_loop(
+        &self,
+        _tx: tokio::sync::mpsc::Sender<ScreenEvent>,
+    ) -> Result<(), crate::screen::ScreenError> {
+        Err(crate::screen::ScreenError::Unavailable(
+            "fake screen has no event loop".into(),
+        ))
+    }
+}
+
 #[tokio::test]
 async fn marker_and_pid_bridge_binds_a_plain_title() {
     let dir = crate::testutil::unique_dir("correlate");
     let proc = dir.join("proc");
     std::fs::create_dir_all(&proc).unwrap();
     let screen = screen_with(100, 7);
-    let (daemon, journal) = daemon_in(&dir, screen).await;
+    let (daemon, journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
     let token = daemon.registry.launch(SESSION).await.unwrap();
     proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
     proc_tree_entry(&proc, 101, 100, &["fish"], &[]);
@@ -109,12 +170,79 @@ async fn marker_and_pid_bridge_binds_a_plain_title() {
 }
 
 #[tokio::test]
+async fn a_marker_waits_for_a_listing_before_binding() {
+    let dir = crate::testutil::unique_dir("correlate-unlisted-marker");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = screen_with(100, 7);
+    let (daemon, journal) = daemon_in_listed(&dir, screen, vec![]).await;
+    let token = daemon.registry.launch(SESSION).await.unwrap();
+    proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
+    marker(&proc, 101, 100, &token);
+
+    let bound = daemon.correlate_launches_in(&proc).await;
+    daemon.set_table(vec![]).await;
+    journal.flush().await.unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
+    assert_eq!(bound, 0, "an unlisted marker must not bind the screen");
+    assert!(
+        !read
+            .entries
+            .iter()
+            .any(|e| e["type"].as_str() == Some("session_ended")),
+        "the stale empty listing must not end the pending launch: {read:?}"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::Reattach
+    );
+
+    daemon.set_table(vec![session(SESSION, 1)]).await;
+    assert_eq!(daemon.correlate_launches_in(&proc).await, 1);
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(7))
+    );
+}
+
+#[tokio::test]
+async fn a_listing_removed_during_the_scan_cannot_bind() {
+    let dir = crate::testutil::unique_dir("correlate-listing-removed");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = Arc::new(RemovingScreen::new());
+    let (daemon, journal) = daemon_in_listed(&dir, screen.clone(), vec![session(SESSION, 1)]).await;
+    *screen.daemon.lock().unwrap() = Some(daemon.clone());
+    let token = daemon.registry.launch(SESSION).await.unwrap();
+    proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
+    marker(&proc, 101, 100, &token);
+
+    assert_eq!(daemon.correlate_launches_in(&proc).await, 0);
+    assert_eq!(*screen.snapshots.lock().unwrap(), 2);
+    assert!(daemon.table.with(|table| table.local.is_empty()).await);
+    daemon.set_table(vec![]).await;
+    journal.flush().await.unwrap();
+    let read = den_journal::read_journal(journal.path()).unwrap();
+    assert!(
+        !read
+            .entries
+            .iter()
+            .any(|e| e["type"].as_str() == Some("session_ended")),
+        "the launch must remain pending after the listing disappears: {read:?}"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::Reattach
+    );
+}
+
+#[tokio::test]
 async fn a_process_without_the_marker_is_never_bound() {
     let dir = crate::testutil::unique_dir("correlate");
     let proc = dir.join("proc");
     std::fs::create_dir_all(&proc).unwrap();
     let screen = screen_with(100, 7);
-    let (daemon, _journal) = daemon_in(&dir, screen).await;
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
     daemon.registry.launch(SESSION).await.unwrap();
     proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
     proc_tree_entry(&proc, 101, 100, &["zmx"], &["DEN_SESSION=abcd1234-den"]);
@@ -132,7 +260,7 @@ async fn a_relaunch_supersedes_the_abandoned_marker() {
     let proc = dir.join("proc");
     std::fs::create_dir_all(&proc).unwrap();
     let screen = screen_with(100, 7);
-    let (daemon, _journal) = daemon_in(&dir, screen).await;
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
     let stale = daemon.registry.launch(SESSION).await.unwrap();
     let fresh = daemon.registry.launch(SESSION).await.unwrap();
     proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
@@ -167,7 +295,7 @@ async fn a_restart_re_correlates_from_the_marker() {
     let proc = dir.join("proc");
     std::fs::create_dir_all(&proc).unwrap();
     let screen = screen_with(100, 7);
-    let (daemon, journal) = daemon_in(&dir, screen.clone()).await;
+    let (daemon, journal) = daemon_in_listed(&dir, screen.clone(), vec![session(SESSION, 1)]).await;
     let token = daemon.registry.launch(SESSION).await.unwrap();
     proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
     marker(&proc, 101, 100, &token);
@@ -175,7 +303,7 @@ async fn a_restart_re_correlates_from_the_marker() {
     drop(daemon);
     drop(journal);
 
-    let (daemon, _journal) = daemon_in(&dir, screen).await;
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
     assert_eq!(
         daemon.registry.focus_query(SESSION).await.unwrap(),
         FocusDecision::Reattach,
@@ -215,7 +343,12 @@ async fn empty_scans_back_off_until_the_wanted_set_changes() {
     let proc = dir.join("proc");
     std::fs::create_dir_all(&proc).unwrap();
     let screen = screen_with(100, 7);
-    let (daemon, _journal) = daemon_in(&dir, screen).await;
+    let (daemon, _journal) = daemon_in_listed(
+        &dir,
+        screen,
+        vec![session(SESSION, 1), session("abcd1234-den:other", 1)],
+    )
+    .await;
     let token = daemon.registry.launch(SESSION).await.unwrap();
     proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
 
@@ -348,6 +481,58 @@ async fn two_workspaces_sharing_one_pid_bind_to_their_own_screens() {
         daemon.registry.focus_query(other).await.unwrap(),
         FocusDecision::FocusScreen(ScreenId(8)),
         "the second workspace binds its own window, not the first one's"
+    );
+}
+
+#[tokio::test]
+async fn an_app_id_bind_does_not_refresh_an_unlisted_marker() {
+    let other = "bbbb2222-other";
+    let dir = crate::testutil::unique_dir("correlate-mixed-listing");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![
+            crate::registry::ScreenInfo {
+                id: ScreenId(7),
+                title: "a".to_string(),
+                app_id: Some(crate::naming::screen_class(SESSION)),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(100),
+            },
+            crate::registry::ScreenInfo {
+                id: ScreenId(8),
+                title: "b".to_string(),
+                app_id: Some("ghostty".to_string()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(200),
+            },
+        ]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+    let other_token = daemon.registry.launch(other).await.unwrap();
+    proc_tree_entry(&proc, 100, 1, &["ghostty"], &[]);
+    proc_tree_entry(&proc, 200, 1, &["ghostty"], &[]);
+    proc_tree_entry(
+        &proc,
+        201,
+        200,
+        &["zmx", "attach", other],
+        &[&format!("DEN_LAUNCH={other_token}")],
+    );
+
+    assert_eq!(daemon.correlate_launches_in(&proc).await, 1);
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(7))
+    );
+    assert_eq!(
+        daemon.registry.focus_query(other).await.unwrap(),
+        FocusDecision::Reattach
     );
 }
 
