@@ -133,6 +133,7 @@ async fn ping_reports_protocol_version_and_compositor() {
 
 #[tokio::test]
 async fn every_data_bearing_reply_keeps_its_shape() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = test_daemon(vec![session("abcd1234-den", 1)], Box::new(|_| {})).await;
     let mut local = Vec::new();
     for (label, request) in [

@@ -1,4 +1,3 @@
-use super::remote_driven::WRAPPER_SCAN;
 use crate::server::*;
 use crate::testutil::*;
 

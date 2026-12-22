@@ -1062,6 +1062,9 @@ pub(crate) fn icon_config() -> Config {
     config
 }
 
+pub(crate) static WRAPPER_SCAN: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 pub(crate) struct FakeWrapper(std::process::Child);
 
 impl FakeWrapper {

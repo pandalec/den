@@ -352,6 +352,9 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   attaches, then the session table); a client request timeout shorter than
   that sees the open fail while the host still finishes it. A viewer is
   identified by its pid and start time, so a reused pid is never signalled.
+  Attaches created before 0.10.8 lack the remote environment markers: if their
+  parent CLI crashes and leaves the ssh behind, a restarted daemon cannot find
+  that orphan. Attaches created by 0.10.8 and later carry the markers.
 - Each tab also forwards the other way: `ssh -L` binds
   `<client runtime dir>/clip-<hash of host>.sock` here and ends at the
   host's own `den.sock`, so this dend can send the host one `clipboard`

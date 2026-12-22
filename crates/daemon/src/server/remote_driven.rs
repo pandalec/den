@@ -1527,6 +1527,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 {
                     return Ok(Reply::ok(serde_json::json!({ "focused": session })));
                 }
+                if self
+                    .session_routes
+                    .tab_screen(host, &session)
+                    .is_some_and(|tab| tab.screen.is_empty())
+                {
+                    return Err(ApiError::new(
+                        ErrorCode::Unsupported,
+                        format!("the tab of {session} exists but has no presentable screen"),
+                    ));
+                }
                 let workspace = session.split(':').next().unwrap_or(&session).to_string();
                 if workspace != session
                     && self.is_opened(host, &workspace)

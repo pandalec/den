@@ -2,11 +2,6 @@ use super::*;
 use crate::server::*;
 use crate::testutil::*;
 
-/// These tests scan the real /proc and two spawn live wrapper processes;
-/// serialized so a foreign wrapper is never adopted mid-test.
-pub(crate) static WRAPPER_SCAN: std::sync::LazyLock<tokio::sync::Mutex<()>> =
-    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
-
 #[derive(Default)]
 struct ProbeRunner {
     calls: Mutex<usize>,
@@ -69,6 +64,7 @@ async fn remote_daemon_with_local_screen(screen: &str, owner: &str) -> Arc<Daemo
 
 #[tokio::test]
 async fn opening_a_remote_workspace_adds_tabs_to_the_calling_terminals_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon_with_local_screen("0xabc", "localproj").await;
     put_host_table(
         &daemon,
@@ -148,6 +144,7 @@ async fn opening_a_remote_workspace_twice_does_not_duplicate_tabs() {
 
 #[tokio::test]
 async fn opening_a_remote_workspace_without_a_screen_opens_screens_not_tabs() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     put_host_table(
         &daemon,
@@ -174,6 +171,7 @@ async fn opening_a_remote_workspace_without_a_screen_opens_screens_not_tabs() {
 
 #[tokio::test]
 async fn opening_a_remote_workspace_refuses_unknown_hosts_workspaces_and_screens() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 0)]).await;
     for (host, workspace, screen) in [
@@ -200,6 +198,7 @@ async fn opening_a_remote_workspace_refuses_unknown_hosts_workspaces_and_screens
 
 #[tokio::test]
 async fn remote_argv_registers_the_tabs_screen_and_builds_a_name_only_ssh() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den:yazi", 12, 0)]).await;
     let Reply::Ok(value) = ask(
@@ -600,6 +599,7 @@ async fn concurrent_remote_argv_without_screens_elects_one_winner() {
 
 #[tokio::test]
 async fn an_unknown_surface_owner_is_refused_without_a_new_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let member = "abcd1234-den:nvim";
     let error = daemon
@@ -617,6 +617,7 @@ async fn an_unknown_surface_owner_is_refused_without_a_new_screen() {
 
 #[tokio::test]
 async fn a_missing_surface_still_uses_one_new_owned_screen() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let member = "abcd1234-den:nvim";
     assert!(
@@ -633,6 +634,7 @@ async fn a_missing_surface_still_uses_one_new_owned_screen() {
 
 #[tokio::test]
 async fn a_spawn_already_reserved_is_not_reported_as_launched() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let member = "abcd1234-den:nvim";
     assert!(daemon.session_routes.reserve_spawn("testhost", member));
@@ -786,6 +788,7 @@ async fn an_identified_late_gone_does_not_clear_a_new_spawn_reservation() {
 
 #[tokio::test]
 async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     for (host, session, screen) in [
         ("stranger", "abcd1234-den", None),
@@ -812,6 +815,7 @@ async fn remote_argv_refuses_unregistered_hosts_and_hostile_input() {
 
 #[tokio::test]
 async fn a_failed_remote_spawn_leaves_no_registration_or_journal_and_can_be_retried() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let (daemon, journal) = remote_journaled_daemon(vec![]).await;
     let member = "abcd1234-den:nvim";
     let address = format!("testhost/{member}");
@@ -870,6 +874,7 @@ async fn a_failed_remote_spawn_leaves_no_registration_or_journal_and_can_be_retr
 
 #[tokio::test]
 async fn client_open_workspace_makes_a_screen_and_remembers_the_workspace() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let reply = daemon
         .handle_client(
@@ -892,6 +897,7 @@ async fn client_open_workspace_makes_a_screen_and_remembers_the_workspace() {
 
 #[tokio::test]
 async fn client_open_workspace_never_duplicates_in_flight_members() {
+    let _scan = WRAPPER_SCAN.lock().await;
     use den_protocol::ClientRequest as C;
     let (daemon, _journal) = remote_journaled_daemon(vec![]).await;
     let request = C::OpenWorkspace {
@@ -913,6 +919,7 @@ async fn client_open_workspace_never_duplicates_in_flight_members() {
 
 #[tokio::test]
 async fn client_open_workspace_charges_repeats_without_launching_them() {
+    let _scan = WRAPPER_SCAN.lock().await;
     use den_protocol::ClientRequest as C;
     let (daemon, _journal) = remote_journaled_daemon(vec![]).await;
     for index in 0..61 {
@@ -1171,6 +1178,7 @@ async fn client_close_recovers_and_closes_a_direct_ssh_screen() {
 
 #[tokio::test]
 async fn client_open_workspace_reuses_the_screen_of_the_asking_tab() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon_with_local_screen("0xabc", "localproj").await;
     put_host_table(&daemon, vec![host_session("abcd1234-den:neovim", 10, 0)]).await;
     let reply = ask(
@@ -1221,6 +1229,7 @@ async fn client_open_workspace_reuses_the_screen_of_the_asking_tab() {
 
 #[tokio::test]
 async fn client_open_workspace_asks_for_a_screen_when_the_asking_tab_is_unknown() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon_with_config(vec![], icon_config()).await;
     let reply = daemon
         .handle_client(
@@ -1253,6 +1262,7 @@ async fn client_open_workspace_asks_for_a_screen_when_the_asking_tab_is_unknown(
 
 #[tokio::test]
 async fn client_open_workspace_refuses_a_hostile_asking_tab() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon(vec![]).await;
     let reply = daemon
         .handle_client(
@@ -1464,6 +1474,35 @@ async fn focus_tab_without_a_wrapper_or_a_registry_binding_is_still_refused() {
         )
         .await;
     assert!(reply.is_err(), "{reply:?}");
+}
+
+#[tokio::test]
+async fn focus_tab_with_a_screenless_registration_is_refused_without_reopening() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon(vec![]).await;
+    let session = "abcd1234-den:nvim";
+    let wrapper = FakeWrapper::start_without_screen("testhost", session);
+    daemon
+        .register_remote_tab("testhost", session, "", Some(wrapper.id()))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::FocusTab {
+                session: session.to_string(),
+            },
+        )
+        .await;
+    let Err(error) = reply else {
+        panic!("a screen-less tab was focused or reopened: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("no presentable screen"));
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2577,6 +2616,7 @@ async fn a_registered_tab_keeps_its_workspace_addressable_after_a_dend_restart()
 
 #[tokio::test]
 async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
+    let _scan = WRAPPER_SCAN.lock().await;
     use den_protocol::ClientRequest as C;
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());

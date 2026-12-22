@@ -165,6 +165,7 @@ async fn a_headless_daemon_still_refuses_focus_attach_and_restore() {
 
 #[tokio::test]
 async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
+    let _scan = WRAPPER_SCAN.lock().await;
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
