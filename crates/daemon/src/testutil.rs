@@ -1077,8 +1077,10 @@ impl FakeWrapper {
     }
 
     fn start_inner(host: &str, session: &str, screen: Option<&str>) -> Self {
+        use std::os::unix::process::CommandExt;
         let mut command = std::process::Command::new("yes");
         command
+            .arg0("den")
             .args(["host", "attach", host, session])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1091,7 +1093,7 @@ impl FakeWrapper {
         let wrapper = Self(command.spawn().expect("spawn a fake tab wrapper"));
         Self::wait(
             wrapper,
-            format!("yes\0host\0attach\0{host}\0{session}\0"),
+            format!("den\0host\0attach\0{host}\0{session}\0"),
             screen,
         )
     }
