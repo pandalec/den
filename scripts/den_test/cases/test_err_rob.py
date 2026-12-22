@@ -230,14 +230,47 @@ def test_cfg_02_config_reload_and_colours(run):
             return
         path.write_text(f'[remote.colors]\n"{run.cfg.remote}" = "#112233"\n')
         run.check("reload accepts a per-host colour", run.local.den("config", "reload").code == 0)
-        tinted = run.stream_until(
-            f"den host attach {run.cfg.remote} {member}", "]11;#112233"
+        before = run.local.screen_count()
+        closed = run.close_screens()
+        drained = run.local.wait(lambda: not attach_wrapper_pids(run, member), timeout=5)
+        host_alive = run.host.wait(
+            lambda: any(
+                row.get("name") == member
+                for row in (run.host.den_json("list", "-j") or [])
+            ),
+            timeout=5,
         )
-        run.check("the tab of the host is tinted (OSC 11 #112233)", "]11;#112233" in tinted, tinted[:120])
+        run.check(
+            "the initial screen closes without killing the host session",
+            closed >= 1
+            and run.local.screen_count() < before
+            and drained
+            and host_alive,
+            f"closed={closed} screens={before}->{run.local.screen_count()} "
+            f"drained={drained} host_alive={host_alive}",
+        )
+        tinted = run.local.shell(
+            f"script -qec 'timeout 7 den host attach {run.cfg.remote} {member}' /dev/null </dev/null"
+        )
+        run.check(
+            "the tab of the host is tinted (OSC 11 #112233)",
+            tinted.code == 124 and "]11;#112233" in tinted.text,
+            f"exit={tinted.code} out={tinted.text[:120]}",
+        )
+        drained = run.local.wait(lambda: not attach_wrapper_pids(run, member), timeout=5)
+        run.check("the tinted attach leaves no wrapper", drained, "attach wrapper is still alive")
         path.write_text('[tab_title]\nmode = "tab"\n')
         run.local.den("config", "reload")
-        plain = run.stream_until(f"den host attach {run.cfg.remote} {member}", "]11")
-        run.check("without the entry the tint is gone", "]11" in plain and "#112233" not in plain, plain[:120])
+        plain = run.local.shell(
+            f"script -qec 'timeout 7 den host attach {run.cfg.remote} {member}' /dev/null </dev/null"
+        )
+        run.check(
+            "without the entry the tint is gone",
+            plain.code == 124 and "]11;" not in plain.text and "#112233" not in plain.text,
+            f"exit={plain.code} out={plain.text[:120]}",
+        )
+        drained = run.local.wait(lambda: not attach_wrapper_pids(run, member), timeout=5)
+        run.check("the plain attach leaves no wrapper", drained, "attach wrapper is still alive")
         run.local.den("kill", "--workspace", "--force", member)
         run.host.shell(f"den kill --workspace --force '{member}'")
     finally:

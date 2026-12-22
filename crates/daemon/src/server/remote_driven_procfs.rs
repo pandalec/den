@@ -47,6 +47,9 @@ fn is_zmx_attach_in(root: &std::path::Path, pid: u32, session: &str) -> bool {
 }
 
 pub(super) fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
+    if !program_is(args, "den") {
+        return None;
+    }
     if args.len() < 4 {
         return None;
     }
@@ -54,7 +57,6 @@ pub(super) fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a s
     if tail[0] == b"remote-attach" && tail[1] == host.as_bytes() {
         return std::str::from_utf8(tail[2]).ok();
     }
-    // New spelling: den host attach <host> <session> (one more argv element).
     if args.len() >= 5 {
         let tail = &args[args.len() - 5..args.len() - 1];
         if tail[0] == b"host" && tail[1] == b"attach" && tail[2] == host.as_bytes() {
@@ -411,6 +413,43 @@ mod tests {
         assert_eq!(wrapper_session(&argv, "other"), None);
         let wrong: [&[u8]; 6] = [b"den", b"host", b"status", b"panda@box", b"x", b""];
         assert_eq!(wrapper_session(&wrong, "panda@box"), None);
+        let pathed: [&[u8]; 6] = [
+            b"/usr/bin/den",
+            b"host",
+            b"attach",
+            b"panda@box",
+            b"abcd1234-den:neovim",
+            b"",
+        ];
+        assert_eq!(
+            wrapper_session(&pathed, "panda@box"),
+            Some("abcd1234-den:neovim")
+        );
+    }
+
+    #[test]
+    fn a_command_parent_is_not_a_wrapper() {
+        let new: [&[u8]; 8] = [
+            b"timeout",
+            b"4",
+            b"den",
+            b"host",
+            b"attach",
+            b"panda@box",
+            b"abcd1234-den:neovim",
+            b"",
+        ];
+        assert_eq!(wrapper_session(&new, "panda@box"), None);
+        let old: [&[u8]; 7] = [
+            b"timeout",
+            b"4",
+            b"den",
+            b"remote-attach",
+            b"panda@box",
+            b"abcd1234-den:neovim",
+            b"",
+        ];
+        assert_eq!(wrapper_session(&old, "panda@box"), None);
     }
 
     #[test]

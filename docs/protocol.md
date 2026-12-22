@@ -292,7 +292,10 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   with an empty argv. Before registering a direct attach, the daemon recovers
   other surviving wrappers for that session but excludes the calling pid, so a
   restart cannot make the new attach adopt itself or spawn a second ssh for a
-  live screen. If an existing attach cannot be presented to the request, including
+  live screen. Recovery accepts the actual `den remote-attach` or
+  `den host attach` executable and marked ssh processes, not a parent such as
+  `timeout` whose argv merely ends with the same command. If an existing attach
+  cannot be presented to the request, including
   a second request with no surface id, the daemon refuses it instead of starting
   a duplicate. The first attach without a surface id remains allowed.
   The daemon tries to present that existing screen and the CLI exits without

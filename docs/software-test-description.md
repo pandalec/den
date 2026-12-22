@@ -515,12 +515,14 @@ NOSUCHVAR`.
 
 - Objective: changes apply without a restart, and the one exception says so.
 - Procedure: change `[tab_title] mode`, reload, open a tab; set `[screen] backend`,
-  reload; set `[remote.colors]` for `<client>`, open a remote workspace,
-  `den host attach <client> <workspace>` and read the escape it writes; remove
-  the entry, read again.
+  reload; set `[remote.colors]` for `<client>`, open a remote workspace, close
+  its initial screen without killing the host session, and read the escape from
+  a bounded `den host attach <client> <workspace>` in a PTY; remove the entry
+  and repeat after the first attach wrapper has exited.
 - Expected: `reloaded <path>` and the new mode in effect; a note that
-  `screen.backend` needs a restart; `OSC 11` carries the tint with the entry and carries
-  none without it.
+  `screen.backend` needs a restart; both probes stay attached until their
+  bounded timeout and leave no wrapper; `OSC 11` carries the tint with the entry
+  and carries none without it.
 - Pass: no restart needed except for the backend.
 
 #### CFG-03 config option behaviors - `auto` (parts need `--restart`, `--remote`)
