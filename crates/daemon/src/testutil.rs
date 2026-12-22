@@ -219,6 +219,7 @@ pub(crate) struct FakeSessions {
     pub(crate) detach_after: Mutex<Option<usize>>,
     pub(crate) lists: Mutex<usize>,
     pub(crate) fail_kill_once: Mutex<bool>,
+    pub(crate) fail_launch_once: Mutex<bool>,
     pub(crate) gone_after_kill: Mutex<bool>,
 }
 
@@ -293,7 +294,34 @@ impl Sessions for FakeSessions {
         env: &[(String, String)],
         argv: &[String],
     ) -> Result<(), crate::sessions::SessionError> {
+        let mut fail = self.fail_launch_once.lock().unwrap();
+        if *fail {
+            *fail = false;
+            return Err(crate::sessions::SessionError::Failed {
+                command: "zmx run".to_string(),
+                status: "1".to_string(),
+                stderr: "injected launch failure".to_string(),
+            });
+        }
+        drop(fail);
         self.launches.lock().unwrap().push(argv.to_vec());
+        self.launch_envs.lock().unwrap().push(env.to_vec());
+        Ok(())
+    }
+
+    async fn launch_detached_session(
+        &self,
+        session: &str,
+        _dir: Option<&Path>,
+        env: &[(String, String)],
+        labels: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), crate::sessions::SessionError> {
+        let mut recorded = vec!["detached".to_string(), session.to_string()];
+        recorded.extend(labels.iter().map(|(key, value)| format!("{key}={value}")));
+        recorded.push("--".to_string());
+        recorded.extend(argv.iter().cloned());
+        self.launches.lock().unwrap().push(recorded);
         self.launch_envs.lock().unwrap().push(env.to_vec());
         Ok(())
     }
@@ -428,6 +456,7 @@ async fn daemon_in_dir(
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
             fail_kill_once: Mutex::new(false),
+            fail_launch_once: Mutex::new(false),
             gone_after_kill: Mutex::new(false),
         }),
         registry,
@@ -596,6 +625,7 @@ async fn remote_daemon_inner(
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
             fail_kill_once: Mutex::new(false),
+            fail_launch_once: Mutex::new(false),
             gone_after_kill: Mutex::new(false),
         }),
         registry,
@@ -788,6 +818,7 @@ pub(crate) async fn tab_daemon_with_config(
         detach_after: Mutex::new(None),
         lists: Mutex::new(0),
         fail_kill_once: Mutex::new(false),
+        fail_launch_once: Mutex::new(false),
         gone_after_kill: Mutex::new(false),
     });
     let (host_tx, _) = watch::channel(Vec::<String>::new());
@@ -873,6 +904,7 @@ pub(crate) async fn tailed_daemon(
                 detach_after: Mutex::new(None),
                 lists: Mutex::new(0),
                 fail_kill_once: Mutex::new(false),
+                fail_launch_once: Mutex::new(false),
                 gone_after_kill: Mutex::new(false),
             }),
             registry,
@@ -1034,16 +1066,90 @@ pub(crate) struct FakeWrapper(std::process::Child);
 
 impl FakeWrapper {
     pub(crate) fn start(host: &str, session: &str, screen: &str) -> Self {
-        Self(
-            std::process::Command::new("yes")
-                .args(["host", "attach", host, session])
-                .env("GHOSTTY_SURFACE_ID", screen)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("spawn a fake tab wrapper"),
+        Self::start_inner(host, session, Some(screen))
+    }
+
+    pub(crate) fn start_without_screen(host: &str, session: &str) -> Self {
+        Self::start_inner(host, session, None)
+    }
+
+    fn start_inner(host: &str, session: &str, screen: Option<&str>) -> Self {
+        let mut command = std::process::Command::new("yes");
+        command
+            .args(["host", "attach", host, session])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Some(screen) = screen {
+            command.env("GHOSTTY_SURFACE_ID", screen);
+        } else {
+            command.env_remove("GHOSTTY_SURFACE_ID");
+        }
+        let wrapper = Self(command.spawn().expect("spawn a fake tab wrapper"));
+        Self::wait(
+            wrapper,
+            format!("yes\0host\0attach\0{host}\0{session}\0"),
+            screen,
         )
+    }
+
+    pub(crate) fn start_direct(host: &str, session: &str, screen: &str) -> Self {
+        use std::os::unix::process::CommandExt;
+        let mut command = std::process::Command::new("yes");
+        command
+            .arg0("ssh")
+            .args(["--", host, "attach-session", session])
+            .env("DEN_REMOTE_HOST", host)
+            .env("DEN_REMOTE_SESSION", session)
+            .env("GHOSTTY_SURFACE_ID", screen)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let wrapper = Self(command.spawn().expect("spawn a fake direct ssh wrapper"));
+        Self::wait(
+            wrapper,
+            format!("ssh\0--\0{host}\0attach-session\0{session}\0"),
+            Some(screen),
+        )
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    pub(crate) fn child_mut(&mut self) -> &mut std::process::Child {
+        &mut self.0
+    }
+
+    fn wait(mut wrapper: Self, expected: String, screen: Option<&str>) -> Self {
+        let pid = wrapper.0.id();
+        let screen_env = screen.map(|screen| format!("GHOSTTY_SURFACE_ID={screen}"));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if let Some(status) = wrapper.0.try_wait().expect("poll the fake tab wrapper") {
+                panic!("fake tab wrapper {pid} exited before exec: {status}");
+            }
+            let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let environ = std::fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+            let screen_ok = match &screen_env {
+                Some(expected) => environ
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry == expected.as_bytes()),
+                None => !environ
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry.starts_with(b"GHOSTTY_SURFACE_ID=")),
+            };
+            if cmdline == expected.as_bytes() && screen_ok {
+                return wrapper;
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!(
+                    "fake tab wrapper {pid} did not exec: {}",
+                    String::from_utf8_lossy(&cmdline)
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 }
 
@@ -1434,6 +1540,9 @@ ssh-plain-new
 remote-argv
 {
   "argv": [
+    "env",
+    "DEN_REMOTE_HOST=testhost",
+    "DEN_REMOTE_SESSION=abcd1234-den",
     "ssh",
     "-t",
     "-o",
@@ -1449,7 +1558,8 @@ remote-argv
     "--",
     "testhost",
     "sh -c 'env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den || { code=$?; case $code in 126|127|255) printf '\"'\"''\"\\\\\"'n[den] the remote command could not start (exit %s); press enter to close'\"\\\\\"'n'\"'\"' \"$code\"; read -r _ || true ;; esac; }'"
-  ]
+  ],
+  "existing": false
 }
 open-remote-project
 {

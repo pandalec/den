@@ -4,10 +4,11 @@
 use super::ops::Ownership;
 pub(super) use super::remote_driven_client::{CLIENT_BUDGET, CLIENT_OP_BUDGET};
 use super::remote_driven_client::{SocketState, socket_state};
-pub(crate) use super::remote_driven_procfs::{env_value, ppid_in};
 use super::remote_driven_procfs::{
-    is_zmx_attach, live_viewers_in, live_wrappers, proc_start, terminal_shell_of, wrapper_session,
+    DIRECT_HOST_ENV, DIRECT_SESSION_ENV, is_zmx_attach, live_viewers_in, live_wrappers,
+    owner_class_for_screen, proc_start, terminal_shell_of, wrapper_process_session,
 };
+pub(crate) use super::remote_driven_procfs::{env_value, ppid_in};
 use super::support::{check_host, local_dir};
 use super::*;
 use crate::ssh::{DenProbe, RouteForward, ssh_tab_argv};
@@ -49,13 +50,30 @@ pub(super) fn clean_client(client: Option<String>) -> Option<String> {
     })
 }
 
-const SPAWNED_STILL_DRAWN: std::time::Duration = std::time::Duration::from_secs(120);
+pub(super) const SPAWNED_STILL_DRAWN: std::time::Duration = std::time::Duration::from_secs(120);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LocalTabScreen {
     pub workspace: String,
     pub screen: String,
+    pub owner_class: Option<String>,
     pub pid: Option<u32>,
+    pub start: Option<u64>,
+}
+
+impl LocalTabScreen {
+    pub(super) fn is_live(&self) -> bool {
+        match (self.pid, self.start) {
+            (Some(pid), Some(start)) => proc_start(pid) == Some(start),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ExistingTab {
+    pub screen: String,
+    pub owner_class: Option<String>,
 }
 
 /// `expires_at` is wall-clock ms, not an Instant: a pending attach must
@@ -431,11 +449,13 @@ impl<S: Sessions + 'static> Daemon<S> {
             return Ok(probe.clone());
         }
         let probe = self.host_state.remotes.probe(host).await?;
-        self.host_state
-            .probes
-            .lock()
-            .await
-            .insert(host.to_string(), (std::time::Instant::now(), probe.clone()));
+        if probe.is_some() {
+            self.host_state
+                .probes
+                .lock()
+                .await
+                .insert(host.to_string(), (std::time::Instant::now(), probe.clone()));
+        }
         Ok(probe)
     }
 
@@ -711,13 +731,77 @@ impl<S: Sessions + 'static> Daemon<S> {
         })))
     }
 
+    pub(super) fn recorded_owner_class(
+        &self,
+        host: &str,
+        session: &str,
+        screen: &str,
+    ) -> Option<String> {
+        if let Some(tab) = self.session_routes.tab_screen(host, session)
+            && tab.screen == screen
+            && let Some(class) = tab.owner_class
+        {
+            return Some(class);
+        }
+        self.session_routes.owner_class_for_screen(screen)
+    }
+
+    fn remote_present_argv(&self, host: &str, session: &str, screen: &str) -> Option<Vec<String>> {
+        let class = self.recorded_owner_class(host, session, screen)?;
+        crate::terminal::current().present_argv(&class, screen)
+    }
+
+    pub(super) async fn discover_owner_class(
+        &self,
+        host: &str,
+        session: &str,
+        screen: &str,
+    ) -> Option<String> {
+        if let Some(class) = self.recorded_owner_class(host, session, screen) {
+            return Some(class);
+        }
+        let names: Vec<String> = self
+            .table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .filter(|session| session.clients > 0)
+                    .map(|session| session.name.clone())
+                    .collect()
+            })
+            .await;
+        let screen_var = crate::terminal::current().screen_env_var();
+        let mut candidates = Vec::new();
+        for name in names {
+            if let Ok(Some(found)) = self.sessions.env_var(&name, screen_var).await
+                && found == screen
+            {
+                candidates.push(crate::naming::screen_class(&name));
+            }
+        }
+        let wanted = screen.to_string();
+        if let Some(class) = tokio::task::spawn_blocking(move || owner_class_for_screen(&wanted))
+            .await
+            .unwrap_or_default()
+        {
+            return Some(class);
+        }
+        for class in candidates {
+            if self.screen_name_owned(&class).await == Some(true) {
+                return Some(class);
+            }
+        }
+        None
+    }
+
     pub(super) async fn register_remote_tab(
         &self,
         host: &str,
         session: &str,
         screen: &str,
         pid: Option<u32>,
-    ) {
+    ) -> Result<(), ExistingTab> {
         let workspace = self
             .table
             .with(|table| {
@@ -732,20 +816,48 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .unwrap_or(session)
                     .to_string()
             });
-        self.session_routes.mark_opened(host, &workspace);
-        self.session_routes.add_tab(
+        let owner_class = if screen.is_empty() {
+            None
+        } else {
+            self.discover_owner_class(host, session, screen).await
+        };
+        let start = pid.and_then(proc_start);
+        self.session_routes.register_tab_cas(
             host,
             session,
             LocalTabScreen {
-                workspace,
+                workspace: workspace.clone(),
                 screen: screen.to_string(),
+                owner_class,
                 pid,
+                start,
             },
-        );
+        )?;
+        self.session_routes.mark_opened(host, &workspace);
+        Ok(())
     }
 
-    pub(super) fn forget_remote_tab(&self, host: &str, session: &str) {
-        self.session_routes.forget_tab(host, session);
+    pub(super) fn forget_remote_tab(
+        &self,
+        host: &str,
+        session: &str,
+        pid: Option<u32>,
+        start: Option<u64>,
+    ) -> bool {
+        let Some(tab) = self.session_routes.tab_screen(host, session) else {
+            if pid.is_none() && start.is_none() {
+                self.session_routes.clear_spawning(host, session);
+                return true;
+            }
+            return false;
+        };
+        if (pid.is_some() || tab.pid.is_some()) && tab.pid != pid {
+            return false;
+        }
+        if start.is_some() && tab.start != start {
+            return false;
+        }
+        self.session_routes.forget_tab_cas(host, session, tab.start)
     }
 
     pub(super) fn remote_workspace_screen(&self, host: &str, workspace: &str) -> Option<String> {
@@ -756,27 +868,81 @@ impl<S: Sessions + 'static> Daemon<S> {
         self.session_routes.session_screen(host, session)
     }
 
+    fn remote_tab_spawned(&self, host: &str, session: &str) -> bool {
+        self.session_routes
+            .spawning_within(host, session, SPAWNED_STILL_DRAWN)
+    }
+
+    fn remote_tab_known(&self, host: &str, session: &str, was_opened: bool) -> bool {
+        self.session_routes.has_tab(host, session)
+            || (was_opened && self.remote_tab_spawned(host, session))
+    }
+
+    async fn prune_remote_tabs(&self, host: &str) {
+        let registered = self.session_routes.tab_screens(host);
+        if registered.is_empty() {
+            return;
+        }
+        let checked = tokio::task::spawn_blocking(move || {
+            registered
+                .into_iter()
+                .map(|(session, tab)| {
+                    let live = tab.is_live();
+                    let pid_none = tab.pid.is_none();
+                    let start = tab.start;
+                    (session, live, pid_none, start)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+        let mut recover = false;
+        for (session, live, pid_none, start) in checked {
+            if live || self.remote_tab_spawned(host, &session) {
+                continue;
+            }
+            if pid_none {
+                recover = true;
+            } else {
+                self.session_routes.forget_tab_cas(host, &session, start);
+            }
+        }
+        if !recover {
+            return;
+        }
+        self.recover_remote_tabs(host).await;
+        for (session, tab) in self.session_routes.tab_screens(host) {
+            if tab.pid.is_none() && !self.remote_tab_spawned(host, &session) {
+                self.session_routes
+                    .forget_tab_cas(host, &session, tab.start);
+            }
+        }
+    }
+
     pub(super) async fn recover_remote_tabs(&self, host: &str) {
-        // Walking `/proc` is a syscall storm: off the runtime, and off the
-        // request that asked.
+        self.recover_remote_tabs_except(host, None, None).await;
+    }
+
+    async fn recover_remote_tabs_except(
+        &self,
+        host: &str,
+        exclude: Option<u32>,
+        only_session: Option<&str>,
+    ) {
         let wanted = host.to_string();
         let found = tokio::task::spawn_blocking(move || live_wrappers(&wanted))
             .await
             .unwrap_or_default();
         for (session, pid, screen) in found {
-            let Some(screen) = screen else {
-                continue;
-            };
-            if self.restores_remote_tab(host, &session) {
+            if Some(pid) == exclude || only_session.is_some_and(|wanted| wanted != session.as_str())
+            {
                 continue;
             }
-            self.register_remote_tab(host, &session, &screen, Some(pid))
+            let screen = screen.unwrap_or_default();
+            let _ = self
+                .register_remote_tab(host, &session, &screen, Some(pid))
                 .await;
         }
-    }
-
-    fn restores_remote_tab(&self, host: &str, session: &str) -> bool {
-        self.session_routes.has_tab(host, session)
     }
 
     pub(super) async fn recover_viewers(&self) {
@@ -808,19 +974,65 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
         check_session_name(session)?;
-        if let Some(screen) = screen {
-            if !crate::terminal::is_screen_id(screen) {
+        if let Some(screen) = screen
+            && !crate::terminal::is_screen_id(screen)
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "invalid screen id",
+            ));
+        }
+        self.recover_remote_tabs_except(host, pid, Some(session))
+            .await;
+        if let Err(existing) = self
+            .register_remote_tab(host, session, screen.unwrap_or(""), pid)
+            .await
+        {
+            let address = format!("{host}/{session}");
+            if screen.is_none() {
                 return Err(ApiError::new(
-                    ErrorCode::InvalidArgument,
-                    "invalid screen id",
+                    ErrorCode::Unsupported,
+                    format!(
+                        "an existing attach of {address} cannot be presented to this request; use its current terminal or den ssh"
+                    ),
                 ));
             }
-            self.register_remote_tab(host, session, screen, pid).await;
+            let Some(class) = existing.owner_class else {
+                return Err(ApiError::new(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "the terminal owner of {address} is unknown; not starting a duplicate attach"
+                    ),
+                ));
+            };
+            let Some(argv) = crate::terminal::current().present_argv(&class, &existing.screen)
+            else {
+                return Err(ApiError::new(
+                    ErrorCode::Unsupported,
+                    format!("the terminal owner of {address} cannot present its screen"),
+                ));
+            };
+            if let Err(e) = self.sessions.launch("", None, &[], &argv).await {
+                tracing::warn!("present existing tab {address}: launch failed: {e}");
+            }
+            return Ok(Reply::ok(den_protocol::reply::RemoteArgvReply {
+                argv: Vec::new(),
+                existing: true,
+            }));
         }
         let route = self.route_forward(host).await;
         let clipboard = self.clipboard_forward(host).await;
         let argv = ssh_tab_argv(host, session, route.as_ref(), clipboard.as_ref());
-        Ok(Reply::ok(den_protocol::reply::RemoteArgvReply { argv }))
+        let mut marked = vec![
+            "env".to_string(),
+            format!("{DIRECT_HOST_ENV}={host}"),
+            format!("{DIRECT_SESSION_ENV}={session}"),
+        ];
+        marked.extend(argv);
+        Ok(Reply::ok(den_protocol::reply::RemoteArgvReply {
+            argv: marked,
+            existing: false,
+        }))
     }
 
     pub(super) async fn open_remote_workspace(
@@ -830,6 +1042,14 @@ impl<S: Sessions + 'static> Daemon<S> {
         screen: Option<&str>,
     ) -> Result<Reply, ApiError> {
         self.registered_host(host).await?;
+        if let Some(screen) = screen
+            && !crate::terminal::is_screen_id(screen)
+        {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "invalid screen id",
+            ));
+        }
         let members = self.host_members(host, workspace).await;
         let Some(master) = members.first() else {
             return Err(ApiError::new(
@@ -838,17 +1058,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         };
         let master_name = master.name.clone();
-        if let Some(screen) = screen {
-            if !crate::terminal::is_screen_id(screen) {
-                return Err(ApiError::new(
-                    ErrorCode::InvalidArgument,
-                    "invalid screen id",
-                ));
-            }
-            self.register_remote_tab(host, &master_name, screen, None)
-                .await;
-        }
-        self.session_routes.mark_opened(host, workspace);
         let mut errors = Vec::new();
         if let Err(e) = self.host_state.remotes.claim(host, workspace).await {
             tracing::warn!("claim {workspace} on {host}: {}", e.message());
@@ -857,9 +1066,28 @@ impl<S: Sessions + 'static> Daemon<S> {
                 e.message()
             ));
         }
+        let _opening = self.session_routes.open_workspace_slot().await;
+        let was_opened = self.is_opened(host, workspace);
+        self.prune_remote_tabs(host).await;
+        self.recover_remote_tabs(host).await;
+        let master_known = self.remote_tab_known(host, &master_name, was_opened);
+        if let Some(screen) = screen
+            && !master_known
+        {
+            let _ = self
+                .register_remote_tab(host, &master_name, screen, None)
+                .await;
+        }
+        self.session_routes.mark_opened(host, workspace);
+        let mut tabs = Vec::new();
         for member in members.iter().skip(1) {
-            if let Err(e) = self.open_remote_tab(host, workspace, &member.name).await {
-                errors.push(format!("{}: {}", member.name, e.message));
+            if self.remote_tab_known(host, &member.name, was_opened) {
+                continue;
+            }
+            match self.open_remote_tab(host, workspace, &member.name).await {
+                Ok(true) => tabs.push(member.name.clone()),
+                Ok(false) => {}
+                Err(e) => errors.push(format!("{}: {}", member.name, e.message)),
             }
         }
         Ok(Reply::ok(den_protocol::reply::OpenRemoteWorkspaceReply {
@@ -873,11 +1101,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                     master_name.clone(),
                 ],
             },
-            tabs: members
-                .iter()
-                .skip(1)
-                .map(|m| m.name.clone())
-                .collect::<Vec<_>>(),
+            tabs,
             errors,
         }))
     }
@@ -898,10 +1122,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         let shown = self.session_routes.is_opened(host, workspace);
         if shown
             && let Some(screen) = self.remote_workspace_screen(host, workspace)
-            && let Some(argv) = crate::terminal::current().present_argv(
-                &crate::naming::screen_class(&format!("{host}/{workspace}")),
-                &screen,
-            )
+            && let Some(class) = self.recorded_owner_class(host, workspace, &screen)
+            && let Some(argv) = crate::terminal::current().present_argv(&class, &screen)
         {
             if let Err(e) = self.host_state.remotes.claim(host, workspace).await {
                 tracing::warn!("claim {workspace} on {host}: {}", e.message());
@@ -949,7 +1171,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: &str,
         workspace: &str,
         member: &str,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         let screen = self.remote_workspace_screen(host, workspace);
         self.open_remote_tab_on(host, member, screen.as_deref())
             .await
@@ -960,14 +1182,35 @@ impl<S: Sessions + 'static> Daemon<S> {
         host: &str,
         member: &str,
         screen: Option<&str>,
-    ) -> Result<(), ApiError> {
+    ) -> Result<bool, ApiError> {
         let display = match member.rsplit_once(':') {
             Some((_, tab)) if !tab.is_empty() => tab.to_string(),
             _ => naming::workspace_display(member).to_string(),
         };
-        // The host's poll lags: a tab opened now must not look detached.
-        self.mark_spawned(&format!("{host}/{member}")).await;
         let address = format!("{host}/{member}");
+        if !self.session_routes.reserve_spawn(host, member) {
+            return Ok(false);
+        }
+        let target = match screen {
+            Some(screen) => {
+                let Some(class) = self.recorded_owner_class(host, member, screen) else {
+                    self.session_routes.clear_spawning(host, member);
+                    return Err(ApiError::new(
+                        ErrorCode::Unsupported,
+                        format!(
+                            "the terminal owner of workspace {host}/{member} is unknown; open it on a new screen first"
+                        ),
+                    ));
+                };
+                Some((screen.to_string(), class))
+            }
+            None => None,
+        };
+        let serialized = if target.is_some() {
+            Some(self.tab_launcher.slot().await)
+        } else {
+            None
+        };
         let token = crate::token::Token::generate();
         let wrapper = vec![
             "env".to_string(),
@@ -984,16 +1227,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .title_with_icon(&display, &display)
             .map(|t| crate::token::sanitize(&t));
-        let launched = match screen {
-            Some(screen) => {
-                let argv = terminal.new_tab_argv(
-                    &crate::naming::screen_class(&address),
-                    screen,
-                    title.as_deref(),
-                    &wrapper,
-                );
-                // Two concurrent `+new-tab` calls race and one tab is lost.
-                let _serialized = self.tab_launcher.slot().await;
+        let launched = match target {
+            Some((screen, class)) => {
+                let argv = terminal.new_tab_argv(&class, &screen, title.as_deref(), &wrapper);
                 self.sessions
                     .launch("", None, &[], &argv)
                     .await
@@ -1008,9 +1244,14 @@ impl<S: Sessions + 'static> Daemon<S> {
                     .await
             }
         };
-        launched?;
+        if let Err(error) = launched {
+            self.session_routes.clear_spawning(host, member);
+            return Err(error);
+        }
         self.registry.register_launch(&address, token).await;
-        Ok(())
+        self.mark_spawned(&address).await;
+        drop(serialized);
+        Ok(true)
     }
 
     pub(super) async fn route_forward(&self, host: &str) -> Option<RouteForward> {
@@ -1193,39 +1434,59 @@ impl<S: Sessions + 'static> Daemon<S> {
                 for member in &members {
                     check_session_name(member)?;
                 }
-                let mut first_screen = None;
                 if let Some(from) = &from {
                     check_session_name(from)?;
-                    first_screen = self.remote_session_screen(host, from);
                 }
                 self.session_routes
                     .charge_host_screen_budget(host, members.len())?;
+                let _opening = self.session_routes.open_workspace_slot().await;
+                let was_opened = self.is_opened(host, &workspace);
+                self.prune_remote_tabs(host).await;
                 self.session_routes.mark_opened(host, &workspace);
-                self.session_routes.drop_workspace_tabs(host, &workspace);
-                self.open_remote_workspace_screen(host, &workspace, &members, first_screen)
+                let mut pending = Vec::new();
+                for member in &members {
+                    if !self.remote_tab_known(host, member, was_opened) {
+                        pending.push(member.clone());
+                    }
+                }
+                if !pending.is_empty() {
+                    self.recover_remote_tabs(host).await;
+                    let mut missing = Vec::new();
+                    for member in pending {
+                        if !self.remote_tab_known(host, &member, true) {
+                            missing.push(member);
+                        }
+                    }
+                    pending = missing;
+                }
+                if pending.is_empty() {
+                    return Ok(Reply::ok(serde_json::json!({ "opened": members })));
+                }
+                let mut first_screen = self.remote_workspace_screen(host, &workspace);
+                if first_screen.is_none()
+                    && let Some(from) = &from
+                {
+                    first_screen = self.remote_session_screen(host, from);
+                }
+                self.open_remote_workspace_screen(host, &workspace, &pending, first_screen)
                     .await?;
                 Ok(Reply::ok(serde_json::json!({ "opened": members })))
             }
             ClientRequest::EnsureTab { workspace, session } => {
                 self.require_opened(host, &workspace, &session).await?;
                 self.session_routes.charge_host_screen_budget(host, 1)?;
+                let _opening = self.session_routes.open_workspace_slot().await;
                 // A tab that already draws this session is brought forward, not spawned
                 // again: a re-ensuring panel would otherwise add one tab per refresh.
-                let address = format!("{host}/{session}");
-                let mut known = self.session_routes.has_tab(host, &session);
-                if !known {
-                    known = self.spawned_within(&address, SPAWNED_STILL_DRAWN).await;
-                }
+                self.prune_remote_tabs(host).await;
+                let mut known = self.remote_tab_known(host, &session, true);
                 if !known {
                     self.recover_remote_tabs(host).await;
-                    known = self.session_routes.has_tab(host, &session);
+                    known = self.remote_tab_known(host, &session, true);
                 }
                 if known {
                     if let Some(screen) = self.remote_session_screen(host, &session)
-                        && let Some(argv) = crate::terminal::current().present_argv(
-                            &crate::naming::screen_class(&format!("{host}/{session}")),
-                            &screen,
-                        )
+                        && let Some(argv) = self.remote_present_argv(host, &session, &screen)
                         && let Err(e) = self.sessions.launch("", None, &[], &argv).await
                     {
                         tracing::warn!("present existing tab {host}/{session}: launch failed: {e}");
@@ -1234,16 +1495,18 @@ impl<S: Sessions + 'static> Daemon<S> {
                         serde_json::json!({ "tab": session, "existing": true }),
                     ));
                 }
-                self.open_remote_tab(host, &workspace, &session).await?;
-                Ok(Reply::ok(serde_json::json!({ "tab": session })))
+                if self.open_remote_tab(host, &workspace, &session).await? {
+                    Ok(Reply::ok(serde_json::json!({ "tab": session })))
+                } else {
+                    Ok(Reply::ok(
+                        serde_json::json!({ "tab": session, "existing": true }),
+                    ))
+                }
             }
             ClientRequest::FocusTab { session } => {
                 check_session_name(&session)?;
                 if let Some(screen) = self.screen_after_recovery(host, &session).await {
-                    let Some(argv) = crate::terminal::current().present_argv(
-                        &crate::naming::screen_class(&format!("{host}/{session}")),
-                        &screen,
-                    ) else {
+                    let Some(argv) = self.remote_present_argv(host, &session, &screen) else {
                         return Err(ApiError::new(
                             ErrorCode::Unsupported,
                             "this terminal cannot bring a tab forward",
@@ -1275,10 +1538,8 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let mut wait = Duration::from_millis(100);
                     for _ in 0..20 {
                         if let Some(screen) = self.remote_session_screen(host, &session) {
-                            let Some(argv) = crate::terminal::current().present_argv(
-                                &crate::naming::screen_class(&format!("{host}/{session}")),
-                                &screen,
-                            ) else {
+                            let Some(argv) = self.remote_present_argv(host, &session, &screen)
+                            else {
                                 return Err(ApiError::new(
                                     ErrorCode::Unsupported,
                                     "this terminal cannot bring a tab forward",
@@ -1303,7 +1564,10 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             ClientRequest::Close { workspace } => {
                 check_session_name(&workspace)?;
-                if !self.opened_after_recovery(host, &workspace).await {
+                let _opening = self.session_routes.open_workspace_slot().await;
+                self.prune_remote_tabs(host).await;
+                self.recover_remote_tabs(host).await;
+                if !self.is_opened(host, &workspace) {
                     return Err(ApiError::new(
                         ErrorCode::NotFound,
                         format!("workspace {workspace} is not open here"),
@@ -1349,14 +1613,6 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
         self.recover_remote_tabs(host).await;
         self.remote_session_screen(host, session)
-    }
-
-    async fn opened_after_recovery(&self, host: &str, workspace: &str) -> bool {
-        if self.is_opened(host, workspace) {
-            return true;
-        }
-        self.recover_remote_tabs(host).await;
-        self.is_opened(host, workspace)
     }
 
     /// A request may add a tab only to a workspace this dend opened from that
@@ -2012,20 +2268,16 @@ async fn wait_pids_reaped(pids: &[u32]) {
 }
 
 async fn close_wrapper(pid: &u32, host: &str, session: &str) {
-    let cmdline = format!("/proc/{pid}/cmdline");
-    let Ok(raw) = tokio::task::spawn_blocking(move || std::fs::read(cmdline))
+    let wrapper = *pid;
+    let wanted = host.to_string();
+    let identity = tokio::task::spawn_blocking(move || wrapper_process_session(wrapper, &wanted))
         .await
-        .unwrap_or_else(|e| Err(std::io::Error::other(e)))
-    else {
-        return;
-    };
-    let args: Vec<&[u8]> = raw.split(|b| *b == 0).collect();
-    if wrapper_session(&args, host) != Some(session) {
+        .unwrap_or(None);
+    if identity.as_deref() != Some(session) {
         return;
     }
     // Read the parent before the wrapper is gone: the first tab's wrapper is a
     // child of the login shell, which would stay behind as an empty prompt.
-    let wrapper = *pid;
     let shell = tokio::task::spawn_blocking(move || terminal_shell_of(wrapper))
         .await
         .unwrap_or_default();

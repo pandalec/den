@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import shlex
+
 
 def slug(text: str) -> str:
     return "".join(
@@ -11,11 +13,14 @@ def test_tool_01_tool_basics(run):
     root = run.workspace_dir("a")
     project = run.open_workspace(root)
     run.check(
-        "the workspace is open, listed and shown",
-        bool(project) and run.wait_listed(project) and run.wait_shown(project),
+        "the workspace is open and listed",
+        bool(project)
+        and run.wait_listed(project)
+        and (run.cfg.headless_local or run.wait_shown(project)),
         project,
     )
-    run.wait_screen_id(project, timeout=30)
+    if not run.cfg.headless_local:
+        run.wait_screen_id(project, timeout=30)
     if not project:
         return
     opened = run.local.den("tab", "shell", str(root))
@@ -55,11 +60,14 @@ def test_tool_02_tool_environment(run):
     root = run.workspace_dir("a")
     project = run.open_workspace(root)
     run.check(
-        "the workspace is open, listed and shown",
-        bool(project) and run.wait_listed(project) and run.wait_shown(project),
+        "the workspace is open and listed",
+        bool(project)
+        and run.wait_listed(project)
+        and (run.cfg.headless_local or run.wait_shown(project)),
         project,
     )
-    run.wait_screen_id(project, timeout=30)
+    if not run.cfg.headless_local:
+        run.wait_screen_id(project, timeout=30)
     if not project:
         return
     mark = f"MARK-{run.cfg.stamp}"
@@ -82,3 +90,79 @@ def test_tool_02_tool_environment(run):
     )
     run.kill_workspace(project)
     run.close_screens()
+
+
+def test_tool_03_headless_detached_tabs(run):
+    if not run.cfg.headless_local:
+        run.skip_mode("needs --headless-local")
+        return
+    root = run.workspace_dir("detached")
+    project = run.open_workspace(root)
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
+    if not project:
+        return
+    tab = run.open_tab("detached", root, "sh", "-c", "sleep 60")
+    run.check("the detached tab is listed", bool(tab) and run.wait_listed(tab), tab)
+    if not tab:
+        run.kill_workspace(project)
+        return
+    row = next((row for row in run.local.den_list() if row.get("name") == tab), {})
+    run.check(
+        "the tab has no client and no claimed screen",
+        row.get("attached") is False and "window_alive" not in row,
+        str(row),
+    )
+    again = run.local.den("tab", "detached", str(root), "--", "sh", "-c", "sleep 60")
+    run.check("a repeated tab open reuses the session", "already open" in again.text, again.first())
+    run.check(
+        "the repeated open adds no session",
+        run.session_names(project).count(tab) == 1,
+        str(run.session_names(project)),
+    )
+    for command, session in (("focus", tab), ("attach", tab), ("restore", project)):
+        run.expect_code(
+            f"headless {command} refuses cleanly",
+            2,
+            run.local.den(command, session),
+        )
+    run.check("the refused screen actions preserve the tab", run.is_listed(tab), tab)
+    run.kill_workspace(project)
+
+
+def test_tool_04_derived_tool_presence(run):
+    if not run.cfg.headless_local:
+        run.skip_mode("needs --headless-local")
+        return
+    root = run.workspace_dir("tools")
+    project = run.open_workspace(root)
+    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
+    if not project:
+        return
+    missing = run.local.den("tab", "missing-tool", str(root))
+    run.expect_code("a derived tab needs its program", 1, missing)
+    run.check(
+        "the missing program creates no session",
+        not run.is_listed(f"{project}:missing-tool"),
+        missing.first(),
+    )
+    marker = run.cfg.work("tools") / "marker"
+    tool = root / "custom-tool"
+    tool.write_text(
+        "#!/bin/sh\n"
+        f"printf '%s' {shlex.quote('TOOL-RAN')} > {shlex.quote(str(marker))}\n"
+        "sleep 60\n"
+    )
+    tool.chmod(0o755)
+    opened = run.local.den("tab", "./custom-tool", str(root))
+    session = f"{project}:{slug('./custom-tool')}"
+    run.check(
+        "a derived tab resolves its program against the workspace",
+        opened.code == 0 and session in opened.text,
+        opened.first(),
+    )
+    ran = run.local.wait(
+        lambda: marker.exists() and marker.read_text() == "TOOL-RAN",
+        timeout=10,
+    )
+    run.check("the derived tool ran", bool(ran) and run.wait_listed(session), session)
+    run.kill_workspace(project)

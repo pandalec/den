@@ -6,10 +6,18 @@ import time
 from pathlib import Path
 
 from common import ROOT
+from cases.test_rmt import attach_wrapper_pids
+import policy
 
 
 def config_path() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "den" / "den.toml"
+
+
+def wait_for_budget_expiry(deadline: float) -> None:
+    remaining = deadline - time.monotonic()
+    if remaining > 0:
+        time.sleep(remaining)
 
 
 def test_err_04_version_skew_and_malformed_input(run):
@@ -66,6 +74,10 @@ def test_pnl_01_client_socket_operations(run):
     if not run.cfg.remote or not run.local.has("socat"):
         run.skip_mode("needs --remote USER@HOST and socat")
         return
+    def window_ids() -> list[int]:
+        return sorted(window["id"] for window in run.local.screens())
+
+    baseline_windows = window_ids()
     directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/panel-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
     project = run.open_remote_workspace(directory)
@@ -85,7 +97,12 @@ def test_pnl_01_client_socket_operations(run):
     run.check("a client socket answers", bool(run.client_socket()), run.client_socket() or "none")
     if not run.client_socket():
         return
-    before = run.local.screen_count()
+    before_windows = window_ids()
+    run.check(
+        "the initial open added exactly one window",
+        len(before_windows) == len(baseline_windows) + 1,
+        f"{baseline_windows} -> {before_windows}",
+    )
     run.client_request(json.dumps({"op": "close", "project": project}))
 
     def drawn_tabs() -> list[dict]:
@@ -97,26 +114,36 @@ def test_pnl_01_client_socket_operations(run):
 
     taken_down = run.local.wait(lambda: not drawn_tabs(), timeout=10)
     drawn = drawn_tabs()
-    run.check("close took the tabs down", bool(taken_down) and not drawn, f"{len(drawn)} drawn")
+    closed = run.local.wait(lambda: window_ids() == baseline_windows, timeout=10)
+    time.sleep(0.5)
+    closed = bool(closed) and window_ids() == baseline_windows
+    run.check(
+        "close took the tabs down and restored the original windows",
+        bool(taken_down) and not drawn and closed,
+        f"{len(drawn)} drawn; {before_windows} -> {window_ids()} baseline={baseline_windows}",
+    )
     reply = run.client_request(
         json.dumps({"op": "open-project", "project": project, "members": members[:2]})
     )
-    reopened = run.local.wait(lambda: run.local.screen_count() > before, timeout=10)
+    reopened = run.local.wait(
+        lambda: len(window_ids()) == len(baseline_windows) + 1,
+        timeout=10,
+    )
     run.check(
-        "open-project brought the members back",
+        "open-project brought the members back in exactly one window",
         bool(reopened),
-        f"{before} -> {run.local.screen_count()} members={members[:2]} reply={reply.strip()[:120]}",
+        f"{baseline_windows} -> {window_ids()} members={members[:2]} reply={reply.strip()[:120]}",
     )
     first = members[0] if members else project
     run.client_request(json.dumps({"op": "ensure-tab", "project": project, "session": first}))
     time.sleep(3)
-    once = run.local.screen_count()
+    once = window_ids()
     run.client_request(json.dumps({"op": "ensure-tab", "project": project, "session": first}))
     time.sleep(3)
     run.check(
         "ensure-tab twice added no second screen",
-        run.local.screen_count() == once,
-        f"{once} -> {run.local.screen_count()}",
+        window_ids() == once,
+        f"{once} -> {window_ids()}",
     )
     run.check(
         "the sessions outlive the closed tabs",
@@ -227,6 +254,7 @@ def test_rob_02_budgets_and_viewers(run):
         return
     directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/budget-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
+    baseline = run.local.screen_count()
     project = run.open_remote_workspace(directory)
     run.check("the host's workspace is drawn here", bool(project), project or "no name")
     if not project:
@@ -262,18 +290,62 @@ def test_rob_02_budgets_and_viewers(run):
         bool(socket) and bool(members),
         f"socket={socket or 'none'} members={len(members)}",
     )
-    rounds = 60 // max(len(members), 1) + 3
-    refused = 0
-    for _ in range(rounds):
-        reply = run.client_request(
+
+    def request() -> str:
+        return run.client_request(
             json.dumps({"op": "open-project", "project": project, "members": members})
         )
+
+    def wrappers() -> dict[str, list[int]]:
+        return {member: sorted(attach_wrapper_pids(run, member)) for member in members}
+
+    def wrapper_counts() -> dict[str, int]:
+        return {member: len(pids) for member, pids in wrappers().items()}
+
+    rounds = 60 // max(len(members), 1) + 3
+    first_reply = request()
+    settled = run.local.wait(
+        lambda: all(attach_wrapper_pids(run, member) for member in members),
+        timeout=20,
+    )
+    first_wrappers = wrappers()
+    first_windows = run.local.screen_count()
+    run.check(
+        "the first open draws every member once in one window",
+        settled
+        and all(len(pids) == 1 for pids in first_wrappers.values())
+        and first_windows == baseline + 1,
+        f"windows {baseline} -> {first_windows}; wrappers={first_wrappers}; "
+        f"reply={first_reply.strip()[:120]}",
+    )
+    before_windows = sorted(window["id"] for window in run.local.screens())
+    before_wrapper_counts = wrapper_counts()
+    refused = 1 if "too many" in first_reply.lower() else 0
+    for _ in range(rounds - 1):
+        reply = request()
         if "too many" in reply.lower():
             refused += 1
+    budget_deadline = time.monotonic() + policy.BUDGET_QUIET_SECONDS
     run.check(
         f"the budget refused {refused} of {rounds} requests of {len(members)} member(s)",
         refused >= 1,
         f"no refusal after {rounds} requests",
+    )
+    time.sleep(2)
+    settled_after = run.local.wait(
+        lambda: all(count == 1 for count in wrapper_counts().values()),
+        timeout=10,
+    )
+    after_windows = sorted(window["id"] for window in run.local.screens())
+    after_wrapper_counts = wrapper_counts()
+    run.check(
+        "repeated opens add no window or attach wrapper",
+        settled_after
+        and before_windows == after_windows
+        and before_wrapper_counts == after_wrapper_counts
+        and all(count == 1 for count in after_wrapper_counts.values()),
+        f"windows {before_windows} -> {after_windows}; "
+        f"wrapper counts {before_wrapper_counts} -> {after_wrapper_counts}",
     )
     run.check(
         "the daemon is healthy after the burst",
@@ -283,3 +355,4 @@ def test_rob_02_budgets_and_viewers(run):
     run.kill_workspace(project)
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
     run.close_screens()
+    wait_for_budget_expiry(budget_deadline)

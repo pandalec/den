@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shlex
+import shutil
 import struct
 import zlib
 
@@ -12,8 +13,6 @@ def nvim_open() -> str:
 
 
 def write_png(path, extra: bytes) -> None:
-    """A real PNG: wl-copy advertises image/png only for a readable one."""
-
     def chunk(kind: bytes, data: bytes) -> bytes:
         return (
             struct.pack(">I", len(data))
@@ -161,7 +160,7 @@ def test_clp_03_images_after_a_restart(run):
 
 def test_edt_01_editor_integration(run):
     if not run.local.has("nvim"):
-        run.skip_mode("needs nvim")
+        run.skip("editor integration needs nvim", gap=True)
         return
     directory = run.workspace_dir("edt")
     target = directory / "file.txt"
@@ -184,31 +183,73 @@ def test_edt_01_editor_integration(run):
         "end\n"
         "return M\n"
     )
-    run.local.shell(
-        f"nvim --headless --clean --listen '{socket}' --cmd 'set runtimepath^={stub.parent}' "
-        ">/dev/null 2>&1 &",
-        
+    pid = run.spawn_detached(
+        f"nvim --headless --clean --listen {shlex.quote(socket)} "
+        f"--cmd {shlex.quote(f'set runtimepath^={stub.parent}')}"
     )
-    run.check("the workspace's neovim listens on its socket", bool(run.local.wait(lambda: run.local.shell(f"test -S '{socket}'").code == 0, timeout=10)), socket)
-    opened = run.local.shell(
-        f"DEN_WORKSPACE='{project}' '{nvim_open()}' '{target}'",
-        
-    )
-    shown = run.local.shell(f"nvim --server '{socket}' --remote-expr 'expand(\"%:p\")'").out.strip()
+    try:
+        listening = run.local.wait(
+            lambda: run.local.shell(f"test -S {shlex.quote(socket)}").code == 0,
+            timeout=10,
+        )
+        run.check("the workspace's neovim listens on its socket", bool(listening), socket)
+        opened = run.local.shell(
+            f"DEN_WORKSPACE={shlex.quote(project)} {shlex.quote(nvim_open())} "
+            f"{shlex.quote(str(target))}"
+        )
+        shown = run.local.shell(
+            f"nvim --headless --server {shlex.quote(socket)} --remote-expr 'expand(\"%:p\")'"
+        ).out.strip()
+        run.check(
+            "nvim-open put the file into the workspace's neovim",
+            opened.code == 0 and shown == str(target),
+            f"exit {opened.code}, opened '{shown}'",
+        )
+    finally:
+        run.stop_detached(pid)
+        run.local.run(["rm", "-f", socket])
     run.check(
-        "nvim-open put the file into the workspace's neovim",
-        opened.code == 0 and shown == str(target),
-        f"exit {opened.code}, opened '{shown}'",
+        "the headless neovim went away",
+        not pid or run.local.run(["kill", "-0", pid]).code != 0,
+        pid or "no pid",
     )
-    run.local.shell("pkill -f 'nvim --headless --clean --listen'")
-    if not run.local.wait(
-        lambda: not run.local.shell("pgrep -f 'nvim --headless --clean --listen'").out.strip(),
-        timeout=10,
-    ):
-        run.fail("the headless neovim did not go away")
     failed = run.local.shell(
-        f"DEN_WORKSPACE='{project}' '{nvim_open()}' '{target}'",
-        
+        f"DEN_WORKSPACE={shlex.quote(project)} {shlex.quote(nvim_open())} "
+        f"{shlex.quote(str(target))}"
     )
     run.check("with no neovim answering nvim-open fails loudly", failed.code != 0, f"exit {failed.code}")
     run.kill_workspace(project)
+
+
+def test_edt_02_editor_without_nvim(run):
+    if not run.cfg.headless_local:
+        run.skip_mode("needs --headless-local with a controlled PATH")
+        return
+    directory = run.workspace_dir("no-nvim")
+    target = directory / "file.txt"
+    target.write_text("one\n")
+    bin_dir = run.cfg.work("no-nvim") / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for program in ("bash", "realpath"):
+        source = shutil.which(program)
+        if source:
+            (bin_dir / program).symlink_to(source)
+    runtime = run.cfg.work("no-nvim") / "runtime"
+    runtime.mkdir(parents=True, exist_ok=True)
+    failed = run.local.shell(
+        f"PATH={shlex.quote(str(bin_dir))} "
+        f"XDG_RUNTIME_DIR={shlex.quote(str(runtime))} "
+        f"DEN_WORKSPACE=0123abcd-ws {shlex.quote(nvim_open())} "
+        f"{shlex.quote(str(target))} </dev/null"
+    )
+    run.expect_code("nvim-open without nvim exits 1", 1, failed)
+    run.check(
+        "the error names nvim-open and the missing editor",
+        "nvim-open: no Neovim" in failed.text,
+        failed.first(),
+    )
+    run.check(
+        "the missing optional tools stay quiet",
+        "command not found" not in failed.text,
+        failed.first(),
+    )

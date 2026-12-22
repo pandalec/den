@@ -132,10 +132,17 @@ async fn open_here<S: Sessions + 'static>(
     if attach {
         return attach_first_member(daemon, &path, &name, dir, &members, argv).await;
     }
-    if !daemon.can_draw() {
-        return Err(no_screen());
-    }
     let existing = !members.is_empty();
+    if !daemon.can_draw() {
+        let (_, errors) = daemon
+            .open_detached_workspace(&name, &path, &argv, explicit_cmd)
+            .await?;
+        for error in &errors {
+            tracing::warn!("open {name}: {error}");
+        }
+        daemon.settle_open_local(&name).await;
+        return Ok(Reply::ok(SessionOpened::new(&name, existing)));
+    }
     if !existing && explicit_cmd {
         let display = path
             .file_name()

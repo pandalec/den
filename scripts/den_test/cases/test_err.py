@@ -42,39 +42,86 @@ def test_err_01_local_error_codes(run):
     run.kill_workspace(second)
 
 
-def test_err_03_host_key_errors(run):
-    before = digest(hosts_file())
-    wrong = run.local.den("host", "add", "nobody@127.0.0.1", "--fingerprint", "SHA256:AAAAnotakey")
-    run.check(
-        "a wrong fingerprint is refused",
-        wrong.code != 0 and "registered" not in wrong.text,
-        f"exit {wrong.code}: {wrong.first()}",
+def ssh_config_path() -> Path:
+    return Path(os.environ.get("HOME", "~")).expanduser() / ".ssh" / "config"
+
+
+def ensure_ssh_entry(marker: str, entry: str) -> None:
+    config = ssh_config_path()
+    text = config.read_text() if config.exists() else ""
+    if marker not in text:
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(text + entry)
+
+
+def ssh_config_entry() -> str:
+    return (
+        "Host den-z\n"
+        "  HostName 127.0.0.1\n"
+        "  Port 2299\n"
+        "  BatchMode yes\n"
+        "  ConnectTimeout 1\n"
+        "  StrictHostKeyChecking no\n"
+        "  UserKnownHostsFile /dev/null\n"
     )
-    no_terminal = run.local.den("host", "add", "nobody@127.0.0.1")
+
+
+def live_ssh_config_entry() -> str:
+    home = Path(os.environ.get("DEN_TEST_REAL_HOME") or Path.home())
+    key = home / ".ssh" / "id_ed25519"
+    return (
+        "Host den-live\n"
+        "  HostName 127.0.0.1\n"
+        "  Port 22\n"
+        "  User panda\n"
+        f'  IdentityFile "{key}"\n'
+        "  IdentitiesOnly yes\n"
+        "  BatchMode yes\n"
+        "  ConnectTimeout 2\n"
+        "  StrictHostKeyChecking no\n"
+        "  UserKnownHostsFile /dev/null\n"
+    )
+
+
+def test_err_03_host_key_errors(run):
+    ensure_ssh_entry("Host den-live", live_ssh_config_entry())
+    before = digest(hosts_file())
+    wrong = run.local.run(
+        [
+            "timeout",
+            "15",
+            "den",
+            "host",
+            "add",
+            "panda@den-live",
+            "--fingerprint",
+            "SHA256:AAAAnotakey",
+        ],
+        input="",
+    )
+    run.expect_code("a wrong fingerprint is refused", 1, wrong)
+    no_terminal = run.local.run(
+        ["timeout", "15", "den", "host", "add", "panda@den-live"],
+        input="",
+    )
+    run.expect_code("no fingerprint without a terminal is refused", 1, no_terminal)
     run.check(
-        "no fingerprint without a terminal is refused",
-        no_terminal.code != 0 and "registered" not in no_terminal.text,
-        f"exit {no_terminal.code}: {no_terminal.first()}",
+        "the refusal lists the scanned fingerprint and names the missing terminal",
+        "not a terminal" in no_terminal.text and "SHA256:" in no_terminal.text,
+        no_terminal.first(3),
     )
     run.check("hosts.toml unchanged by the refusals", digest(hosts_file()) == before)
 
 
-def ssh_config_entry() -> str:
-    return "Host den-z\n  HostName 127.0.0.1\n  Port 2299\n"
-
-
 def test_err_02_remote_error_codes(run):
-    config = Path(os.environ.get("HOME", "~")).expanduser() / ".ssh" / "config"
-    text = config.read_text() if config.exists() else ""
-    if "Host den-z" not in text:
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(text + ssh_config_entry())
+    ensure_ssh_entry("Host den-z", ssh_config_entry())
     before = digest(hosts_file())
     add = run.local.den(
-        "host", "add", "panda@den-z", "--fingerprint", "SHA256:AAAAnotakey")
+        "host", "add", "panda@den-z", "--fingerprint", "SHA256:AAAAnotakey", input=""
+    )
     run.expect_code("host add to a host that does not answer", 2, add)
     run.check("the failed add wrote nothing to hosts.toml", digest(hosts_file()) == before)
-    opened = run.local.den("open", "--mode", "ssh", "panda@den-z:/tmp")
+    opened = run.local.den("open", "--mode", "ssh", "panda@den-z:/tmp", input="")
     run.expect_code("an open onto a host that does not answer is unreachable-host", 2, opened)
     run.skip("the claim-refusal half needs the move of RMT-07, which needs the viewer of REC-02", gap=True)
 
@@ -89,37 +136,31 @@ def test_err_05_unasserted_error_codes(run):
         1,
         run.local.den("tab", "nonexistent-program", str(run.workspace_dir("err5"))),
     )
-    config = Path(os.environ.get("HOME", "~")).expanduser() / ".ssh" / "config"
-    text = config.read_text() if config.exists() else ""
-    if "Host den-z" not in text:
-        config.parent.mkdir(parents=True, exist_ok=True)
-        config.write_text(text + ssh_config_entry())
-    unregistered = run.local.den("open", "--mode", "ssh", "panda@den-z:/tmp")
-    if unregistered.code == 1:
-        run.step()
-        run.ok("open --mode ssh to an unregistered host is not-provisioned (exit 1)")
-    else:
+    ensure_ssh_entry("Host den-z", ssh_config_entry())
+    ensure_ssh_entry("Host den-live", live_ssh_config_entry())
+    reachable = run.local.run(["ssh", "panda@den-live", "true"], input="")
+    if reachable.code != 0:
         run.skip(
-            f"open --mode ssh to an unregistered host gives exit {unregistered.code}, not 1",
+            f"the reachable unregistered host needs the VM test ssh key: {reachable.first(3)}",
             gap=True,
         )
-    if not run.cfg.restart:
-        run.skip_mode("the dead registered host needs --restart (daemon restart)")
         return
-    hosts_path = hosts_file()
-    saved = hosts_path.read_text() if hosts_path.exists() else None
-    try:
-        hosts_path.parent.mkdir(parents=True, exist_ok=True)
-        hosts_path.write_text('hosts = ["panda@den-z"]\n')
-        run.check("the daemon restarts with the dead host registered", run.dend_restart())
-        dead = run.local.den("ssh", "panda@den-z")
-        run.expect_code("ssh to a dead registered host is unreachable-host", 2, dead)
-    finally:
-        if saved is None:
-            hosts_path.unlink(missing_ok=True)
-        else:
-            hosts_path.write_text(saved)
-        run.dend_restart()
+    before = digest(hosts_file())
+    unregistered = run.local.den(
+        "open", "--mode", "ssh", "panda@den-live:/tmp", input=""
+    )
+    run.expect_code(
+        "a reachable unregistered host is not-provisioned",
+        1,
+        unregistered,
+    )
+    dead = run.local.den("open", "--mode", "ssh", "panda@den-z:/tmp", input="")
+    run.expect_code(
+        "an unreachable unregistered host reports unreachable-host",
+        2,
+        dead,
+    )
+    run.check("both refused opens leave hosts.toml unchanged", digest(hosts_file()) == before)
 
 
 def test_err_06_host_and_config_error_paths(run):
@@ -177,3 +218,24 @@ def test_err_06_host_and_config_error_paths(run):
         else:
             config.write_text(saved_config)
         run.local.den("config", "reload")
+
+
+def test_err_07_dead_registered_host_after_restart(run):
+    if not run.cfg.restart:
+        run.skip_mode("needs --restart (daemon restart)")
+        return
+    ensure_ssh_entry("Host den-z", ssh_config_entry())
+    hosts_path = hosts_file()
+    saved = hosts_path.read_text() if hosts_path.exists() else None
+    try:
+        hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        hosts_path.write_text('hosts = ["panda@den-z"]\n')
+        run.check("the daemon restarts with the dead host registered", run.dend_restart())
+        dead = run.local.den("ssh", "panda@den-z", input="")
+        run.expect_code("ssh to a dead registered host is unreachable-host", 2, dead)
+    finally:
+        if saved is None:
+            hosts_path.unlink(missing_ok=True)
+        else:
+            hosts_path.write_text(saved)
+        run.dend_restart()

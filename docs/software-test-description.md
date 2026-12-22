@@ -1,16 +1,17 @@
 # Software Test Description - den
 
 Document ID: DEN-STD-001
-Version: 2.0
-Date: 2026-12-15
-Applies to: den 0.7.6 and later
+Version: 3.0
+Date: 2026-12-22
+Applies to: den 0.10.8 and later
 Companion to: DEN-STP-001 (Software Test Plan)
 
 Structure follows the MIL-STD-498 data item "Software Test Description": Scope,
-Referenced documents, Test preparations, Test descriptions, Notes. Version 2.0
-merges the 117 single-assertion cases of 1.0 into 69 cases that follow a user
-workflow end to end; `scripts/den_test/run.py` runs 68 of them and reports each one
-under its case ID, and RMT-11 is recorded by hand (5.4).
+Referenced documents, Test preparations, Test descriptions, Notes. Version 3.0
+covers 78 workflow cases, all automated by `scripts/den_test/run.py`. It adds
+headless detached-session behavior, isolated parallel workers, disposable Docker
+targets, and explicit variants with and without systemd, fzf, Neovim and other
+tools. RMT-11 is automated; no case is recorded only by hand.
 
 ## 1. Scope
 
@@ -18,9 +19,11 @@ under its case ID, and RMT-11 is recorded by hand (5.4).
 
 One case per feature cluster. Every case states how it is run, and the marker in its
 heading says which pass it needs: `auto` (one machine), `auto+remote` (with
-`--remote USER@HOST`), `auto --restart` (in the pass that stops the daemon). The
-runner writes a draft Software Test Report; this document says what each result
-means.
+`--remote USER@HOST`), `auto+headless` (with `--headless USER@HOST`), `docker`
+(with `--docker USER@HOST`), and `auto --restart` (in the pass that stops the
+daemon). `--headless-local --isolated` runs local logic in a disposable worker;
+`--jobs N` runs only explicitly parallel-safe cases concurrently. The runner
+writes a draft Software Test Report; this document says what each result means.
 
 ### 1.2 Case groups
 
@@ -28,21 +31,22 @@ means.
 | ----- | ----------------------------------------------------------------------- | ----- |
 | ENV   | daemon, protocol, CLI commands, socket privacy, daemon down              | 3     |
 | SES   | sessions: listing, kill, input and capture, kinds and gate, hand-kill and shared-screen cascades | 6     |
-| PRJ   | workspaces: open, dirs and picker, autostart                            | 3     |
-| TOOL  | tab sessions and their environment                                      | 2     |
+| PRJ   | workspaces: open, dirs and picker, autostart, missing fzf, detached headless open | 5     |
+| TOOL  | tab sessions, environment, detached headless tabs, derived tool presence | 4     |
 | WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
 | STA   | tab status and its relay                                                | 2     |
 | EVT   | event stream                                                            | 1     |
 | CFG   | `den.toml`: validation, reload, colours, option behaviors               | 3     |
-| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset, window reuse | 17    |
+| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset, window reuse | 18    |
 | CLP   | clipboard text and images                                               | 4     |
 | REC   | restart and upgrade recovery, session moves                             | 7     |
-| ERR   | error codes, exit codes, host keys, version skew, error paths           | 6     |
-| EDT   | editor integration                                                      | 1     |
+| ERR   | error codes, exit codes, host keys, version skew, error paths           | 7     |
+| EDT   | editor integration with and without Neovim                              | 2     |
 | PNL   | client socket operations                                                | 2     |
 | ROB   | load, churn, limits                                                     | 2     |
 | PKG   | release artefacts and packaging                                         | 3     |
 | DOC   | doctor: the journal read-out                                            | 1     |
+| DOCKER | disposable container smoke, no systemd and no optional tools           | 2     |
 
 The group IDs (ENV, SES, PRJ, TOOL, WIN, ...) and the case IDs below are stable
 identifiers referenced by the test report; they are not renamed. The words in
@@ -101,6 +105,24 @@ Work through this list before a pass; each line is one command to check it.
    never kills a session it did not create. The dirty check waits longer than the
    five-second host poll plus jitter before calling leftover state dirty.
 
+For local headless logic, the compositor, ghostty and screenshot preparations do
+not apply. Run inside a disposable VM or container, never directly on a bare
+metal workstation. A single worker uses `--headless-local --isolated`. The
+parallel lane selects only cases explicitly marked parallel-safe:
+
+```bash
+CASES=$(python3 -c 'import sys; sys.path.insert(0, "scripts/den_test"); import policy; print(",".join(sorted(policy.PARALLEL_CASES)))')
+scripts/den_test/run.py --headless-local --jobs 4 --only "$CASES" --out /tmp/den-parallel
+```
+
+Each worker has its own HOME, runtime directory, config, state, zmx directory,
+work directory and daemon. Worker roots stay short so zmx and SSH ControlMaster
+socket paths remain below the kernel limit. A worker-local `ssh` wrapper passes
+`-F <worker-config>` because OpenSSH does not use the modified HOME to find its
+config. Process inspection is restricted to the worker that owns the process.
+Unknown cases default to visual and serial. Headless cases use
+exit codes, JSON, files, sockets and zmx observations and take no screenshots.
+
 ### 3.2 The second machine, for the `--remote` passes
 
 1. Both machines carry the same version and protocol: `den --version` and
@@ -127,27 +149,12 @@ Work through this list before a pass; each line is one command to check it.
    (`scripts/vm-den-test.sh exec a 'den ssh panda@den-b -- true'`).
 6. Keep `den daemon status` and `den list` open in a side terminal on each machine;
    they explain a failure faster than the report does.
-7. For RMT-11 the host is the machine that runs no compositor: its `dend` is
-   started outside the niri session, with `NIRI_SOCKET` unset, so
-   `den ping` there answers `"compositor": false` and `den daemon status`
-   `"backend": "none"`. It is the only case that wants that state, and it is
-   arranged by hand:
-
-   ```bash
-   scripts/vm-den-test.sh exec b 'pkill -x dend'
-   scripts/vm-den-test.sh ssh b 'env -u NIRI_SOCKET -u WAYLAND_DISPLAY \
-     XDG_RUNTIME_DIR=/run/user/1000 nohup setsid dend >/dev/null 2>&1 &'
-   scripts/vm-den-test.sh exec b 'den ping --json; den daemon status'
-   ```
-
-   `XDG_RUNTIME_DIR` stays: without it the daemon binds a socket of its own in
-   `/tmp` instead of the one the client uses.
-
-   The machine in front of the user (`den-a`) keeps its compositor session and
-   draws the host's sessions throughout. After RMT-11 the host's daemon goes back
-   to the compositor session (`pkill -x dend`, then
-   `niri msg action spawn -- den daemon`), or the next `--remote` pass starts
-   against a host with no screen.
+7. For RMT-11, pass an already running headless target with
+   `--headless USER@HOST`. Its `den ping --json` must answer
+   `"compositor": false`; the case no longer stops or rearranges a compositor
+   daemon. It checks detached local `den open` and `den tab`, listings with no
+   `window_alive` claim, and exit 2 from `focus`, `attach` and `restore`. The
+   same target can be a headless VM or a disposable Docker SSH endpoint.
 8. In a remote pass the runner keeps one anchor screen on each machine. It checks
    `niri msg --json windows` for a real screen and restores the anchor before and
    after every remote case, including on the host.
@@ -328,11 +335,33 @@ NOSUCHVAR`.
   entry is removed.
 - Pass: presence follows the config.
 
+#### PRJ-04 picker without fzf - `auto --headless-local`
+
+- Objective: a missing optional picker is an error, not a successful no-op.
+- Procedure: open a workspace, run `den pick` with a controlled PATH that has den,
+  zmx and shells but no fzf, then inspect the exit code, error and session list.
+- Expected: exit 1, an error naming fzf, and the existing session survives.
+- Automated: `PRJ-04` in `scripts/den_test/cases/test_prj.py`; no screenshot is
+  needed because all evidence is textual and machine readable.
+
+#### PRJ-05 headless detached workspace - `auto --headless-local`
+
+- Objective: local `den open` works without a compositor without claiming a screen.
+- Procedure: open a workspace headlessly; inspect its row, zmx labels and process
+  environment; open it again; run `den focus`, `den attach` and `den restore`.
+- Expected: the workspace is listed with `attached=false` and no `window_alive`;
+  its kind label and DEN_WORKSPACE/DEN_LAUNCH environment remain readable; a
+  repeated open adds nothing; all three screen actions refuse with exit 2 and
+  change nothing.
+- Automated: `PRJ-05` in `scripts/den_test/cases/test_prj.py`, plus the Rust
+  headless tests in `crates/daemon/src/server/tests/headless.rs`.
+
 ### 4.4 TOOL
 
 #### TOOL-01 tab basics - `auto`
 
-- Objective: tabs open on the screen, twice is idempotent, argv and names behave.
+- Objective: tabs open on a screen or detached headlessly, twice is idempotent,
+  and argv and names behave.
 - Procedure: `den tab shell <dir>`; repeat; `den tab viewer <dir> -- <argv>`;
   `den tab 'a; rm -rf /' <dir>`; `den tab '' <dir>`; `den tab shell /nonexistent`.
 - Expected: the first reports `opened <workspace>:shell`, the repeat `already open`
@@ -347,8 +376,26 @@ NOSUCHVAR`.
 - Objective: `--env` reaches the tab process.
 - Procedure: `den tab envtool <dir> --env FOO=MARK -- sh -c 'echo $FOO > file'`,
   then read the file.
-- Expected: the file contains `MARK`.
+- Expected: the file contains `MARK` in both visual and detached headless launches.
 - Pass: variable present.
+
+#### TOOL-03 headless detached tabs - `auto --headless-local`
+
+- Objective: local `den tab` creates and reuses detached sessions without a screen.
+- Procedure: open a workspace and tab headlessly; inspect the tab row; repeat the
+  tab command; run `focus`, `attach` and `restore`.
+- Expected: the tab has no client and no `window_alive`; the repeat adds no row;
+  the screen actions exit 2 and preserve the tab.
+- Automated: `TOOL-03` in `scripts/den_test/cases/test_tool.py`.
+
+#### TOOL-04 derived tool presence - `auto --headless-local`
+
+- Objective: a tab whose name is its command checks that the program exists.
+- Procedure: request a missing derived tool; create an executable in the workspace
+  and request it as `./custom-tool`; observe the error, session name and marker.
+- Expected: the missing program exits 1 and creates nothing; the existing program
+  resolves against the workspace, runs, and is listed under its slugified name.
+- Automated: `TOOL-04` in `scripts/den_test/cases/test_tool.py`.
 
 ### 4.5 WIN
 
@@ -430,6 +477,8 @@ NOSUCHVAR`.
 - Expected: `state=working:app=demo:msg=<base64>`; the all-sessions form prints one
   line per reporting session, the hint on stderr when none did; `-j` is an object.
 - Pass: the fields match what was sent.
+- Automated: `STA-01` runs against a detached tab in the headless lane; status
+  recording needs no screenshot. STA-02 remains the visual remote relay case.
 
 #### STA-02 status relay - `auto+remote`
 
@@ -503,6 +552,10 @@ NOSUCHVAR`.
   wrong fingerprint is `not-provisioned`, exit 1, nothing written; `--zmx` copies the
   local binary and the versions match.
 - Pass: exactly one registration per confirmed key, refusals leave the file alone.
+- Automated: `RMT-01` in `scripts/den_test/cases/test_rmt.py`, run from den-c
+  with `--remote panda@den-c-docker` for the #85 cutover. The container registers
+  den-c with a fingerprint from an authenticated `known_hosts` entry before the
+  pass; the assertions check the registration and daemon reply without a screenshot.
 
 #### RMT-02 ssh sessions - `auto+remote`
 
@@ -520,6 +573,9 @@ NOSUCHVAR`.
   that already has sessions (that is what a remote tab asks its host for).
 - Expected: one session, the second call attaches to it (same content).
 - Pass: one session, two clients.
+- Automated: `RMT-03` in `scripts/den_test/cases/test_rmt.py`. It runs inside the
+  disposable container through `scripts/docker/den-c.sh run --isolated --only
+  RMT-03` and is also in the explicit parallel policy.
 
 #### RMT-04 mount a remote directory - `auto+remote`
 
@@ -529,6 +585,9 @@ NOSUCHVAR`.
 - Expected: an absolute local path with the remote content, the same path on the
   second call.
 - Pass: readable mount, same path twice.
+- Automated: `RMT-04` in `scripts/den_test/cases/test_rmt.py`, run from den-c
+  with `--remote panda@den-c-docker` for the #85 cutover. The runner needs sshfs;
+  the case checks the printed path, idempotence and `findmnt`, not a screenshot.
 
 #### RMT-05 open modes - `auto+remote`
 
@@ -543,10 +602,14 @@ NOSUCHVAR`.
 #### RMT-06 reconnect after a drop - `auto+remote`
 
 - Objective: a tab survives a dead link.
-- Procedure: `pkill -f 'den host attach'` on the client; wait; check the tab and
-  `den list` on the host.
+- Procedure: find the attach wrapper of the exact session on the client, kill
+  only those PIDs and wait for them to exit; check the tab and `den list` on the
+  host, then open the same remote directory again.
 - Expected: the wrapper reconnects, the same session is attached, no second session.
 - Pass: same session, one tab.
+- Automated: `RMT-06` in `scripts/den_test/cases/test_rmt.py`. The wrapper wait
+  and kill are session-specific so another case's process cannot satisfy or be
+  killed by the assertion.
 
 #### RMT-07 a lost workspace is not taken back - `auto+remote`
 
@@ -560,16 +623,22 @@ NOSUCHVAR`.
   takes it back, and the wrapper of the tab that lost it prints the hint and does
   not retry.
 
-#### RMT-08 routed open and tab - `auto+remote` (tab step open, KI-07)
+#### RMT-08 routed open and tab - `auto+remote`
 
 - Objective: requests from inside a session are drawn where that session is.
-- Procedure: in a remote tab (host shell, client screen): `den open <dir>`,
-  `den tab <name> <dir>`, `den focus <workspace>`; watch both screens.
-- Expected: all three act on the client screen, nothing appears on the host's own
-  screen.
-- Pass: no screen on the host.
-- Automated: a shell is the workspace's master session, the second request is
-  typed into it, and the screen count on both machines is compared.
+- Procedure: in a remote tab (host shell, client screen): `den open <dir>`
+  (terminal reuse), `den open --screen <dir>` (a new screen), `den tab <name>
+  <dir>`, and `den focus <workspace>`; watch both screens.
+- Expected: the terminal open, tab, and focus act on the client's current screen
+  without changing its window IDs; the explicit `--screen` open adds exactly one
+  client window. Nothing appears on the host's own screen.
+- Pass: exact window IDs are preserved for terminal reuse, one window is added
+  for `--screen`, and the host window count is unchanged.
+- Automated: a shell is the workspace's master session, three routed directories
+  are typed into it, and exact local window IDs plus both host counts are compared.
+  The Rust regressions in `server/tests/remote_driven.rs` also require the asking
+  surface's recorded class on `+new-tab` and refuse an explicit surface whose
+  owner class is unknown instead of opening one new window per member.
 
 #### RMT-09 ssh picker - `auto+remote`
 
@@ -583,49 +652,37 @@ NOSUCHVAR`.
   in a pty, so the pick is the first match of the real list. A second pick of the
   same workspace has to end on its own (a wedged picker is a failure).
 
-#### RMT-10 drawn elsewhere without a route - `auto+remote` (deviation KI-01)
+#### RMT-10 drawn elsewhere without a route - `auto+remote`
 
 - Objective: a viewer whose route is gone is not drawn on the host.
-- Procedure: with the workspace on the client, `pkill -f 'den host attach'` (the
-  route socket goes with it, the attach process stays); from a host session
-  `den focus <workspace>`; `niri windows` count before and after.
-- Expected today: handled locally, i.e. focused or reopened on the host, ending in
-  `focus-unverified` when the host has no output.
-- Expected after the KI-01 fix: `unreachable-host`, exit 2, naming `<client>` and the
-  two ways out; nothing drawn.
-- Pass: the host's screen count does not change.
-- Automated: the wrapper is killed, `den focus` runs on the other machine, and
-  its screen count is compared before and after; the exit code is recorded.
+- Procedure: with the workspace on the client, kill the attach-wrapper PIDs of
+  the exact session and wait for them to exit; immediately run `den focus
+  <workspace>` on the host and compare the `niri windows` count before and after.
+- Expected: inside the daemon's ten-second dead-viewer grace period, focus
+  returns `unreachable-host`, exit 2, naming `<client>` and the two ways out;
+  nothing is drawn on the host.
+- Pass: the host's screen count does not change and the exit code is 2.
+- Automated: `RMT-10` in `scripts/den_test/cases/test_rmt.py`. It proves the
+  viewer existed before the kill and is gone afterward. The focus call stays
+  before the post-kill screenshot and OCR assertions so those slow checks cannot
+  push the request past the dead-viewer grace period.
 
-#### RMT-11 session host without a compositor - `auto+remote`
+#### RMT-11 session host without a compositor - `auto+headless`
 
-- Objective: a host that has no compositor at all runs sessions and is driven from
-  this screen, and it draws nothing itself.
-- Preparation: `den-b` runs `dend` outside its niri session (3.2 point 7), so
-  `den ping --json` there reports `"backend": "none"` and
-  `"compositor": false`, and `den-a` still has its compositor session.
-- Procedure: on `den-a`, `den ssh panda@den-b` and pick one of the host's
-  workspaces; then, inside one of the tabs, `den tab lazygit <dir>` (or another
-  tab of the host's config); then on `den-b` itself `den open <dir>` and
-  `den tab <name> <dir>`; then `den list` and `den list --json` on `den-b`; then
-  suspend or stop `dena` on `den-a` (`pkill -STOP -x dend`) and run
-  `den tab <name> <dir>` in a host session again.
-- Expected: the picker lists the host's workspaces, and the chosen workspace opens as
-  tabs and screens on `den-a`, drawn from the host's sessions. The routed
-  `den tab` from a host session also opens on `den-a`. `den open` and `den tab`
-  on `den-b` itself fail with
-  `the screen that shows this session did not answer; nothing was changed` and
-  exit 2, with no screen and no error from a terminal that is not there. `den list`
-  on `den-b` shows `no` in the SCREEN column for every session; in `--json`,
-  `window_alive` is absent rather than `false`. With `den-a`'s
-  daemon stopped, the routed `den tab` ends in the same `unreachable-host`
-  message and exit 2, and nothing is drawn on `den-b`.
-- Pass: `den-a` shows the host's workspace as its screen with the tabs; `den-b`
-  drew no screen at any step; the two refusals carry `unreachable-host` and exit 2;
-  every row of `den-b`'s listing shows `no` in the SCREEN column.
-- Recorded by hand (5.4): the runner does not arrange a dend outside the compositor
-  session, so the commands, their exit codes and what both screens showed are
-  recorded as in 5.3.
+- Objective: a host with no compositor runs detached local sessions and refuses
+  only the operations that need a screen.
+- Preparation: an already running VM or Docker SSH target is passed as
+  `--headless USER@HOST`; `den ping --json` there reports `"compositor": false`.
+- Procedure: on that target, open a workspace and a tab with explicit commands;
+  read `den list -j`; run `den focus`, `den attach` and `den restore`; list again
+  and kill the workspace.
+- Expected: open and tab succeed and are listed; no row claims `window_alive`;
+  focus, attach and restore exit 2 with the no-screen error; both sessions survive
+  the refusals. Visual remote-driven behavior remains covered by the RMT cases
+  that use `--remote` and a compositor.
+- Pass: all state and exit-code checks hold without a screenshot.
+- Automated: `RMT-11` in `scripts/den_test/cases/test_rmt.py`, run with
+  `--headless USER@HOST`. It no longer needs manual daemon arrangement.
 
 #### RMT-12 host add on a bare server - `auto+headless`
 
@@ -637,7 +694,9 @@ NOSUCHVAR`.
   terminal, a user, neovim; no compositor, no ghostty, linger off, no den),
   reached as `--headless panda@den-c`. It is registered neither on `den-a` nor on
   `den-b`.
-- Procedure: on `den-a`, `ssh-keyscan -t ed25519 den-c`, then
+- Procedure: on `den-a`, learn the host key with
+  `ssh -o StrictHostKeyChecking=accept-new panda@den-c true`, read its fingerprint
+  from `known_hosts` with `ssh-keygen -F den-c`, then
   `den host add panda@den-c --fingerprint <fp>`; check `~/.local/bin/den`,
   `~/.local/bin/dend`, `~/.local/bin/zmx`, `~/.terminfo` and
   `~/.config/systemd/user/den.service`, `loginctl show-user panda
@@ -650,13 +709,11 @@ NOSUCHVAR`.
   --version` answers and the server's dend answers `den ping --json` with a
   matching protocol version - no compositor anywhere. After the remove, den,
   dend, zmx, the unit and the terminfo entry are gone, linger is off again, the
-  unit is `inactive` and the host no longer appears in `hosts.toml`. Every step is a screenshot of
-  `den-a`'s screen, which must show the command and its output without an
-  unexpected error.
-- Pass: every state check holds, both commands exit 0, and the screenshots show
-  no error text the case did not ask for.
+  unit is `inactive` and the host no longer appears in `hosts.toml`.
+- Pass: every state check holds and both commands exit 0. Evidence is the remote
+  command output and filesystem state; this headless case takes no screenshot.
 - Automated: `RMT-12` in `scripts/den_test/cases/test_rmt.py`, run with
-  `--remote panda@den-b --headless panda@den-c`.
+  `--headless panda@den-c`.
 
 #### RMT-13 a registered host without den - `auto+headless`
 
@@ -670,24 +727,26 @@ NOSUCHVAR`.
 - Pass: no `env:` error on either screen, both exit 0, the hint names the way
   back.
 - Automated: `RMT-13` in `scripts/den_test/cases/test_rmt.py`, run with
-  `--remote panda@den-b --headless panda@den-c`.
+  `--headless panda@den-c`.
 
 #### RMT-14 host status and update - `auto+headless`
 
 - Objective: the third direction of provisioning - what the host has against
-  what `den host add` would put there - is readable, and fixing it is one
-  command.
+  what `den host add` would put there - is readable, and repairing den's own
+  files is one command. Optional tools are reported separately.
 - Preparation: `den-c` provisioned by `den host add` (RMT-12/RMT-13 leave it
   registered).
 - Procedure: `den host status panda@den-c`; `rm ~/.local/bin/den` there; `den
   host status` again; `den host update panda@den-c`; `den host status` again.
-- Expected: the first lists one row per item (den, dend, zmx, unit, linger,
-  arch) and is clean; the second names den as missing, points at `den host
-  update`, and exits 1; the update exits 0; the third is clean again and the
-  binary runs there (`test -x`).
-- Pass: the four commands behave as above and every row is on the screen.
+- Expected: the first lists one row per item (den, dend, zmx, fzf when den is
+  present, unit, linger, arch); the second names den as missing, points at `den
+  host update`, and exits 1; the update exits 0; the third has den installed
+  and no drift outside optional fzf. It exits 0 when fzf is present and 1 when
+  only the optional fzf row is missing, and the binary runs there (`test -x`).
+- Pass: the status/update sequence behaves as above and every row is present in
+  their output.
 - Automated: `RMT-14` in `scripts/den_test/cases/test_rmt.py`, run with
-  `--remote panda@den-b --headless panda@den-c`.
+  `--headless panda@den-c`.
 
 #### RMT-15 session labels carry no user text - `auto+remote`
 
@@ -706,9 +765,11 @@ NOSUCHVAR`.
   no `@`, no spaces.
 - Pass: the charset holds on every label of every created session.
 - Automated: `RMT-15` in `scripts/den_test/cases/test_rmt.py`, run with
-  `--remote USER@HOST`. The Rust-level proofs are the charset assertions in
-  `crates/daemon/src/server/tests/open.rs` (`assert_labels_clean` and the
-  hostile `my tool@x` attach) and
+  `--remote USER@HOST`. For the #85 cutover the runner is visual den-a and the
+  target is `panda@den-c-docker` through its SSH ProxyJump; this case keeps its
+  screenshots because it asserts a drawn workspace. The Rust-level proofs are
+  the charset assertions in `crates/daemon/src/server/tests/open.rs`
+  (`assert_labels_clean` and the hostile `my tool@x` attach) and
   `crates/daemon/src/server/tests/tab.rs`
   (`every_label_den_writes_survives_zmx_validation`), plus the fake-zmx
   charset validation in `crates/daemon/src/testutil.rs`.
@@ -721,28 +782,40 @@ NOSUCHVAR`.
   its ssh PATH does not include `~/.local/bin`.
 - Procedure: confirm the server's ssh PATH lacks `~/.local/bin`; register and
   provision the host if needed (`den host add <user>@den-c --fingerprint <fp>`);
-  run `den host attach <user>@den-c <session>` in a pty.
-- Expected: the session is created on the server, the attach does not fail to
-  exec zmx (no `could not attach`, no `No such file or directory`), and the
-  landed session runs den all the way to the picker.
-- Pass: the attach works despite the sparse ssh PATH.
+  create an ordinary detached workspace there with `den open <dir> -- sh -c
+  'sleep 60'`; run `den host attach <user>@den-c <session>` in a pty.
+- Expected: the attach reuses that workspace without invoking the optional
+  new-workspace picker, the server lists a `viewed_from` viewer, and the attach
+  does not fail to exec zmx (no `could not attach`, no `No such file or
+  directory`).
+- Pass: the attach works despite the sparse ssh PATH and does not require fzf.
 - Automated: `RMT-16` in `scripts/den_test/cases/test_rmt.py`, run with
   `--headless USER@HOST`.
 
-#### RMT-17 ssh reuses the current window - `auto+remote`
+#### RMT-17 ssh reuses the current window - `auto+remote` (direct half needs `--restart`)
 
 - Objective: `den ssh`, picked from inside a workspace screen, reuses that window
-  instead of opening a new one.
+  instead of opening a new one, including a direct attach after a dend restart.
 - Procedure: open a local workspace and read its `GHOSTTY_SURFACE_ID`; open a
   remote workspace on the host and find its display name in `den list`; run
-  `den ssh <host>` in a pty with `GHOSTTY_SURFACE_ID` set to the local screen and
-  `FZF_DEFAULT_OPTS=--filter=<display>` so the picker chooses without a person.
+  `den ssh <host>` twice in a pty with `GHOSTTY_SURFACE_ID` set to the local screen
+  and `FZF_DEFAULT_OPTS=--filter=<display>`. Keep the first attach alive during
+  the second pick and record exact niri window IDs and attach-wrapper PIDs. In
+  the restart pass, restart the drawing daemon while that attach stays alive,
+  then run `den host attach <host> <session>` directly in the same surface.
 - Expected: the picker attaches the remote workspace through this terminal (the
-  host lists it as `viewed_from` this machine) and `den ssh` spawns no new window
-  (the screen count is unchanged).
-- Pass: the remote workspace is drawn on the current screen, no new window.
+  host lists it as `viewed_from` this machine). The second picker and the direct
+  post-restart attach exit successfully instead of opening another attach; the
+  exact window IDs and sole wrapper PID stay unchanged, and that wrapper carries
+  `DEN_REMOTE_HOST` and `DEN_REMOTE_SESSION` for orphan recovery.
+- Pass: the remote workspace is drawn on the current screen, with no new window,
+  duplicate wrapper, or wedged second picker or direct attach.
 - Automated: `RMT-17` in `scripts/den_test/cases/test_rmt.py`, run with
-  `--remote USER@HOST`.
+  `--remote USER@HOST` and the direct half with `--restart`. The regressions in
+  `server/tests/remote_driven.rs` require the recorded local class in both the
+  D-Bus destination and object path, reject the remote-address-derived class,
+  recover a surviving parent before a direct registration, mark the ssh
+  environment, and allow only the first attach when no surface id exists.
 
 #### RMT-18 port forward to a host service - `auto+remote`
 
@@ -764,13 +837,28 @@ NOSUCHVAR`.
 
 - Objective: the docker container role answers as a test machine without a
   compositor.
-- Procedure: `vm-den-test.sh start docker`, then run the case inside den-a
-  with `--docker panda@den-c-docker`.
+- Procedure: build and start the disposable image with
+  `scripts/docker/den-c.sh build` and `scripts/docker/den-c.sh start`, then run
+  with `--docker USER@HOST` from the test VM.
 - Expected: ssh answers, `den ping --json` reports the container, and a bare
   session opens, lists and kills cleanly.
-- Pass: all four checks answer.
+- Pass: all four checks answer without a screenshot.
 - Automated: `DOCKER-01` in `scripts/den_test/cases/test_docker.py`, run with
   `--docker USER@HOST`.
+
+#### DOCKER-02 no systemd or optional tools - `docker`
+
+- Objective: a manually started daemon works in a container with no systemd
+  manager, and missing fzf or Neovim produces actionable failures.
+- Procedure: check that no systemd manager or user unit supervises dend; ping and
+  open a detached workspace; temporarily move fzf and nvim aside in the
+  disposable container; run `den pick` and `nvim-open`; restore both tools in a
+  finally block and verify them again.
+- Expected: ping reports no compositor, open succeeds without systemd, both
+  missing-tool commands exit 1 with actionable errors, and both tools are restored.
+- Pass: every check holds and the container is left usable; no screenshot is needed.
+- Automated: `DOCKER-02` in `scripts/den_test/cases/test_docker.py`. It runs only
+  with the explicit disposable `--docker` target, never on a workstation.
 
 ### 4.10 CLP
 
@@ -899,16 +987,18 @@ NOSUCHVAR`.
   headless session is listed as remote and is unaffected by the move.
 - Procedure:
   1. register the headless host if not already registered
-  2. `den host attach <headless> <session>` creates an ssh session on the
-     headless host; wait for it to appear in `den list -j` with the `host`
-     field set and `window_alive` absent
+  2. create an ordinary detached workspace on the headless host with `den open
+     <dir> -- sh -c 'sleep 60'`, then attach to it with `den host attach
+     <headless> <session>`; wait for its `viewed_from` viewer and for a remote
+     row in `den list -j` with the `host` field set and `window_alive` absent
   3. open a workspace on the local machine; confirm the headless session is
      still listed
   4. move the workspace to the remote graphical host (REC-05's pattern);
      confirm the headless session is still listed and unchanged
 - Expected: the headless session appears as a remote row (host field set,
-  window_alive absent); it survives both the local open and the move.
-- Pass: all six checks green.
+  window_alive absent) without requiring the optional new-workspace picker; it
+  survives both the local open and the move.
+- Pass: all checks green.
 - Automated: `REC-07` in `scripts/den_test/cases/test_move.py`, run with
   `--remote USER@HOST --headless USER@HOST`.
 
@@ -924,7 +1014,7 @@ NOSUCHVAR`.
   both addresses listed, `invalid-argument` 1.
 - Pass: exact exit codes.
 
-#### ERR-02 remote error codes - `auto`, one part open (KI-06)
+#### ERR-02 remote error codes - `auto`, one part gap
 
 - Objective: `unreachable-host` and `taken-over` behave as documented.
 - Procedure: stop sshd (or cut the link) on `<client>` and `den focus
@@ -933,8 +1023,9 @@ NOSUCHVAR`.
   locally; `taken-over` exits 1, never 255, and is not retried.
 - Pass: exit codes and no local side effect.
 - Automated: `den host add` to a host that never answers (`den-z`: an ssh alias at a
-  closed port) is exit 2 `unreachable-host` and writes nothing. The open half
-  records the observed exit 1 (KI-06).
+  closed port) is exit 2 `unreachable-host` and writes nothing. The open half also
+  requires exit 2 `unreachable-host`. The claim-refusal half remains a documented
+  gap because it needs the move of RMT-07 and the viewer of REC-02.
 
 #### ERR-03 host key errors - `auto`
 
@@ -944,6 +1035,8 @@ NOSUCHVAR`.
 - Expected: exit 1 with `not-provisioned` and `unconfirmed` respectively, the
   fingerprints listed for the second; nothing written to `hosts.toml`.
 - Pass: both refused, file unchanged.
+- Automated: `ERR-03` uses the key-authenticated localhost alias, closed stdin and
+  a 15 second bound so an interactive prompt or network wait cannot hang the run.
 
 #### ERR-04 version skew and malformed input - `auto`
 
@@ -956,21 +1049,19 @@ NOSUCHVAR`.
   fall back to plain).
 - Pass: no hang, no panic, state still correct.
 
-#### ERR-05 unasserted error codes - `auto` (one part needs `--restart`)
+#### ERR-05 unasserted error codes - `auto`
 
 - Objective: the error codes no other case asserts behave as documented.
 - Procedure: `den mount bogus-target`; `den restore` with no workspace;
-  `den tab nonexistent-program <dir>`; `den open --mode ssh <unregistered-host>:<path>`;
-  then register a dead host (`den-z`, an ssh alias at a closed port), restart
-  dend and `den ssh <dead-host>`.
+  `den tab nonexistent-program <dir>`; `den open --mode ssh` to a reachable but
+  unregistered localhost alias and to a closed-port alias.
 - Expected: `invalid-argument` exit 1 for the bad mount target, the bare restore
-  and the nonexistent program; `not-provisioned` exit 1 for a reachable
-  unregistered host; `unreachable-host` exit 2 for the dead registered host.
-  The remote path is resolved over ssh before the registration check runs, so
-  an unreachable unregistered host reports the ssh error (exit 2) instead of
-  `not-provisioned`; the case records that variant as a gap, not a failure.
-- Pass: exact exit codes.
-- Automated: `ERR-05` in `scripts/den_test/cases/test_err.py`.
+  and the nonexistent program; `not-provisioned` exit 1 for the reachable
+  unregistered host; `unreachable-host` exit 2 for the unreachable unregistered
+  host. Neither open changes `hosts.toml`.
+- Pass: exact exit codes and unchanged registration state.
+- Automated: `ERR-05` in `scripts/den_test/cases/test_err.py`. The dead registered
+  host variant is independent in ERR-07 and needs `--restart`.
 
 #### ERR-06 host and config error paths - `auto`
 
@@ -987,6 +1078,14 @@ NOSUCHVAR`.
 - Pass: each path behaves as stated and the daemon survives.
 - Automated: `ERR-06` in `scripts/den_test/cases/test_err.py`.
 
+#### ERR-07 dead registered host after restart - `auto --restart`
+
+- Objective: registration does not hide an unreachable host after a daemon restart.
+- Procedure: register the closed-port `den-z` alias, restart dend, and run
+  `den ssh panda@den-z` with closed stdin; restore the host file and restart again.
+- Expected: `unreachable-host` exit 2, with no interactive wait.
+- Automated: `ERR-07` in `scripts/den_test/cases/test_err.py`, run with `--restart`.
+
 ### 4.13 EDT
 
 #### EDT-01 editor integration - `auto`
@@ -998,20 +1097,36 @@ NOSUCHVAR`.
 - Expected: the tab session and tab appear without an error notification; the line
   arrives on the client; the explicit clipboard is not overridden.
 - Automated: `nvim-open` finds the workspace's Neovim through
-  `$XDG_RUNTIME_DIR/nvim/<hash>.sock` and edits the file there, and fails loudly
-  when nothing answers. The clipboard half is den.nvim's own test.
+  `$XDG_RUNTIME_DIR/nvim/<hash>.sock` and edits the file there. The query uses
+  `nvim --headless --server`, and the case stops only its own recorded PID before
+  checking the no-editor failure. The clipboard half is den.nvim's own test.
 - Pass: tab opens, string arrives, user setting wins.
+
+#### EDT-02 editor without nvim - `auto --headless-local`
+
+- Objective: `nvim-open` fails cleanly when Neovim and its socket are absent.
+- Procedure: run the integration script with a controlled PATH containing only
+  bash and realpath, an empty runtime directory, closed stdin and a valid workspace
+  name; inspect the exit code and error.
+- Expected: exit 1 with an `nvim-open: no Neovim` error and no raw
+  `command not found` failure or desktop notification.
+- Automated: `EDT-02` in `scripts/den_test/cases/test_clp_edt.py`; DOCKER-02
+  repeats the variant after temporarily removing nvim from a disposable container.
 
 ### 4.14 PNL
 
 #### PNL-01 client socket operations - `auto+remote`
 
 - Objective: `open-project`, `ensure-tab`, `close` behave as documented.
-- Procedure: send each `ClientRequest` (panel or `socat`) for a workspace the client
-  draws; send `ensure-tab` twice for one session; `close` a workspace.
-- Expected: members open as tabs, `ensure-tab` never duplicates and focuses, `close`
-  closes the tabs and leaves the sessions running.
-- Pass: counts as stated, sessions survive.
+- Procedure: record the exact niri window IDs before opening a remote workspace,
+  after the initial open, after `close`, after `open-project` reopens it, and after
+  two `ensure-tab` requests. Wait for the close animation and check the IDs again
+  before taking the close screenshot.
+- Expected: the initial open adds exactly one window; `close` removes its tabs and
+  restores the original window IDs; reopening adds exactly one window; repeated
+  `ensure-tab` preserves the IDs and focuses the existing tab. Sessions survive.
+- Pass: every exact window set matches, the settled close screenshot shows only the
+  original windows, and sessions survive.
 
 #### PNL-02 focus-tab and notify - `auto+remote`
 
@@ -1041,12 +1156,35 @@ NOSUCHVAR`.
 
 #### ROB-02 budgets and viewers - `auto+remote`
 
-- Objective: a host cannot flood the screen; viewers are bounded.
-- Procedure: emit 70 `open-project` requests within a minute; attach one session
-  from five ptys; read `den list`.
-- Expected: refusals begin near the documented budget (60/min); all viewers attach
-  and listings stay consistent.
-- Pass: refusal near the budget, no crash, listings correct.
+- Objective: repeated opens cannot duplicate viewers, and a host cannot flood the
+  screen; viewers are bounded.
+- Procedure: open one remote workspace with eight members and send ten identical
+  `open-project` requests. Record niri window IDs and exact `attach-session`
+  wrapper counts after the first request and after the remaining nine.
+- Expected: the first open draws every member once in one window. Allowed repeats
+  add no window or wrapper. Refusals begin when the 60 member-screen slots for the
+  minute are spent; three of ten requests are refused with eight members on a
+  fresh budget. Listings stay consistent and the daemon stays healthy.
+- Pass: window IDs and wrapper counts are unchanged, a refusal is observed, and
+  cleanup leaves no viewer. Rust regressions cover concurrent and picker repeats,
+  close, wrapper-loss and dead-PID reopens, plus recovery of a raw SSH launch.
+  Raw `den open host:path` SSH processes and `den host attach` wrappers are both
+  identified from `/proc` with their host, session and surface ID; the marked host
+  must also match the SSH argv. `close` prunes dead registrations and recovers
+  live ones before signalling them. Spawn reservation and registration are atomic:
+  a different live PID gets best-effort presentation without replacing the
+  original registration or starting another SSH, while same-PID reconnects and
+  the first PID-less picker registration proceed. An unknown existing owner
+  fails the duplicate attach rather than silently doing nothing.
+  Failed spawns leave no registry entry, spawn marker or journal spawn record and
+  can be retried immediately. A late `remote-tab-gone` whose pid or process start
+  does not match the live replacement is ignored; pending opens still recover
+  that replacement. A spawn already owned by another path is reported as
+  existing, not as a new launch.
+- Automated: `ROB-02` and strict `PNL-01` in
+  `scripts/den_test/cases/test_err_rob.py`, plus the open-workspace and direct-SSH
+  regressions in `crates/daemon/src/server/tests/remote_driven.rs` and
+  `crates/daemon/src/server/remote_driven_procfs.rs`.
 
 ### 4.16 PKG
 
@@ -1108,13 +1246,11 @@ NOSUCHVAR`.
 
 ### 5.1 Automation status
 
-68 of the 69 cases run from `scripts/den_test/run.py`, which writes the draft
-report with PASS/FAIL/SKIP per case and the reason for a skip. RMT-11 is the
-exception: it needs a dend that runs outside a compositor session, which the
-runner does not arrange, so it is recorded by hand (5.4). The pass table below is a
-historical measurement of the previous 53-case set on the VM pair (before RMT-11,
-REC-05, RMT-16, RMT-17, ERR-05, ERR-06, PNL-02 and CFG-03 were added); re-measure it
-on the next full pass.
+All 78 cases run from `scripts/den_test/run.py`, which writes the draft report
+with PASS/FAIL/SKIP per case and the reason for a skip. No case is manual-only.
+Current measurements are in DEN-STR-001. The pass table below is a historical
+measurement of the previous 53-case set on the VM pair, retained only to explain
+the old report format; it is not a result for the current inventory.
 
 | pass            | command                                  | passed | skipped |
 | --------------- | ---------------------------------------- | ------ | ------- |
@@ -1124,7 +1260,7 @@ on the next full pass.
 
 A `mode` skip means the pass cannot run the case by nature: the remote cases need
 the other machine, the recovery cases need the restart pass and the headless cases
-need the bare server, so the passes together cover all 68 automated cases.
+need the bare server, so the passes together cover all 78 automated cases.
 A `gap` skip means the case could have run and a precondition was missing (`socat`,
 `nvim`, a second workspace name).
 
@@ -1134,13 +1270,13 @@ Recorded so a run reports them once instead of as a new defect each time.
 
 | ID    | deviation                                                                                                                                                                                                                                     | case           | status         |
 | ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | -------------- |
-| KI-01 | A session a client screen draws, but whose route is gone, is handled locally instead of refused; on a host whose output is disabled that ends as `focus-unverified` with a message that guesses the cause                                     | WIN-05, RMT-10 | open           |
+| KI-01 | On a host whose output is disabled, focus ends as `focus-unverified` with a message that guesses the cause. The related route-gone local-handling deviation is not reproduced by RMT-10 in 0.10.7 | WIN-05, RMT-10 | WIN-05 open; RMT-10 verified fixed |
 | KI-02 | Closed by #23: identity rides on the `DEN_LAUNCH` marker, not a title token; tabs register launches too, so the screen flag stops reading `?` for tabs. See the note below.                                                                    | SES-01         | fixed in 0.9.0 |
 | KI-03 | An empty tab name is accepted and yields a session named `<workspace>:` instead of `invalid-argument`                                                                                                                                          | TOOL-01        | fixed in 0.7.7 |
-| KI-06 | `den open --mode ssh <host>:<path>` onto a host that does not answer attaches a tab, prints ssh's own error and exits 1 instead of `unreachable-host` with exit 2; a live ssh ControlMaster hides the dead link from the request that decides | ERR-02         | open           |
-| KI-07 | A routed `den tab` for the workspace a routed `den open` just opened is refused with "workspace ... is not open from <host> here", although the open drew it on this screen                                                                      | RMT-08         | open           |
-| KI-08 | After a daemon restart the `/run/user/<uid>/den-client-*.sock` files of the previous run stay behind with no listener (`ss -x` lists none of them), one file per client screen the daemon ever served                                         | REC-04         | open           |
-| KI-09 | In a full pass an image copied on the host reaches the host clipboard but never this screen's, although the same case is green alone; the viewer and route bookkeeping of the earlier remote opens is the candidate | CLP-02         | not seen in 0.7.11 |
+| KI-06 | `den open --mode ssh <host>:<path>` onto a host that does not answer used to attach a tab and exit 1 instead of `unreachable-host` with exit 2 | ERR-02 | verified fixed in 0.10.7 |
+| KI-07 | A routed `den tab` for the workspace a routed `den open` just opened was refused although the open drew it on this screen | RMT-08 | fixed in 0.10.7 |
+| KI-08 | After a daemon restart the `/run/user/<uid>/den-client-*.sock` files of the previous run used to stay behind with no listener | REC-04 | verified fixed in 0.10.7 |
+| KI-09 | In a full pass an image copied on the host formerly reached the host clipboard but not this screen's clipboard | CLP-02 | not reproduced in 0.10.7 |
 
 KI-02 is closed by #23. A screen's identity no longer rides on a title token
 that shells overwrite: every launch carries a `DEN_LAUNCH` marker in its
@@ -1164,13 +1300,18 @@ are the Software Test Report for the run. Record: date, machines, versions, per-
 status, and for a failure the command, the observed output and the severity from
 DEN-STP-001 section 6.
 
-Every step is photographed on the machine that runs the pass, with `grim`, into
-`shots/<CASE>/<step>-<status>.png`, and `tesseract` reads the text back into the
-`.txt` beside it. `00-before.png` is the screen the case started from. The `screen`
-column of the report and the `shot` field of the case line in `results.ndjson` name
-the last step's screen.
+For visual cases only, every executed step is photographed on the machine that
+runs the pass, with `grim`, into `shots/<CASE>/<step>-<status>.png`, and
+`tesseract` reads the text back into the `.txt` beside it. `00-before.png` is the
+screen the case started from. The `screen` column of the report and the `shot`
+field of the case line in `results.ndjson` name the last step's screen.
 
-The screen is part of the result, not a decoration:
+Headless cases never call `grim` or `tesseract` and have no `shots/` directory.
+Their evidence is the assertion output, exit codes, NDJSON, files, socket state
+and zmx observations. Running a command headlessly is not, by itself, a reason
+to take a screenshot.
+
+For a visual case, the screen is part of the result, not a decoration:
 
 - the text of each screen is compared with the one before it, and a step whose new
   text carries an error (`panic`, `error:`, `command not found`, `No such file or
@@ -1178,22 +1319,20 @@ The screen is part of the result, not a decoration:
 - a case that is about failures says so once with `run.expect_errors()`, and a step
   that asserted a non-zero exit code expects its own error line;
 - a case whose screen is missing, unreadable or not a PNG fails as well;
-- a skipped case takes no screen, because nothing ran to photograph.
+- a case that skips before its first executed step keeps at most the visual
+  `00-before.png` baseline and has no post-step screens;
 
-Keep the `shots/` directory with the report; it is the visual proof a person who was
+Keep any visual `shots/` directory with the report; it is the proof a person who was
 not in front of the machine can check a case against. It is not part of the product
 and never goes into git.
 
 ### 5.4 What a run still leaves to a person
 
-One case is recorded by hand: RMT-11 (a session host without a compositor), because
-it needs a `dend` on the host started outside the compositor session with
-`NIRI_SOCKET` unset, and the runner keeps both machines inside theirs. Its commands,
-exit codes and what both screens showed are written down as in 5.3.
+No test case is manual-only. RMT-11 arranges its headless target through the
+normal `--headless` role and records machine readable evidence like every other
+case. Visual cases automate the pickers through `FZF_DEFAULT_OPTS=--filter=` and
+read screen titles through `niri msg --json`.
 
-Nothing else is left as a list to work through: the cases that were manual assert
-what den writes and what `niri msg --json` reports, including the pickers (through
-`FZF_DEFAULT_OPTS=--filter=`) and the screen titles. What stays with a person is a
-prompt that needs a keyboard (a host key on a pair that is not registered yet, a
-`sudo` password) and the judgement call when a case fails: whether the screen
-showed what the step line says it should.
+What stays with a person is a prompt that genuinely needs a keyboard (a host key
+on a pair that is not registered yet, a `sudo` password) and the judgement call
+when a case fails: whether the evidence shows what the step line says it should.

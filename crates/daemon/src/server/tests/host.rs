@@ -488,6 +488,7 @@ async fn host_add_unreachable_host_is_exit_two() {
             detach_after: Mutex::new(None),
             lists: Mutex::new(0),
             fail_kill_once: Mutex::new(false),
+            fail_launch_once: Mutex::new(false),
             gone_after_kill: Mutex::new(false),
         }),
         registry,

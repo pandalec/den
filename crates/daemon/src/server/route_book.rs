@@ -1,6 +1,6 @@
 use super::remote_driven::{
-    CLIENT_BUDGET, CLIENT_OP_BUDGET, ClientAttach, LocalTabScreen, MAX_VIEWERS, NextAttach,
-    member_name,
+    CLIENT_BUDGET, CLIENT_OP_BUDGET, ClientAttach, ExistingTab, LocalTabScreen, MAX_VIEWERS,
+    NextAttach, SPAWNED_STILL_DRAWN, member_name,
 };
 use super::*;
 use crate::journal_entry::JournalEntry;
@@ -16,6 +16,8 @@ pub struct RouteBook {
     host_tab_screens: std::sync::Mutex<HashMap<(String, String), LocalTabScreen>>,
     client_sockets: std::sync::Mutex<HashMap<String, PathBuf>>,
     client_bind: tokio::sync::Mutex<()>,
+    client_open: tokio::sync::Mutex<()>,
+    client_spawning: std::sync::Mutex<HashMap<(String, String), std::time::Instant>>,
     client_budget: std::sync::Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
     client_op_budget: std::sync::Mutex<HashMap<String, VecDeque<std::time::Instant>>>,
     journal: std::sync::Mutex<Option<crate::journal::Journal>>,
@@ -38,6 +40,8 @@ impl RouteBook {
             host_tab_screens: std::sync::Mutex::new(HashMap::new()),
             client_sockets: std::sync::Mutex::new(HashMap::new()),
             client_bind: tokio::sync::Mutex::new(()),
+            client_open: tokio::sync::Mutex::new(()),
+            client_spawning: std::sync::Mutex::new(HashMap::new()),
             client_budget: std::sync::Mutex::new(HashMap::new()),
             client_op_budget: std::sync::Mutex::new(HashMap::new()),
             journal: std::sync::Mutex::new(None),
@@ -343,16 +347,93 @@ impl RouteBook {
         }
     }
 
+    #[cfg(test)]
     pub fn add_tab(&self, host: &str, session: &str, tab: LocalTabScreen) {
         self.host_tab_screens
             .lock_or_recover()
             .insert((host.to_string(), session.to_string()), tab);
     }
 
-    pub fn forget_tab(&self, host: &str, session: &str) {
-        self.host_tab_screens
+    pub fn register_tab_cas(
+        &self,
+        host: &str,
+        session: &str,
+        tab: LocalTabScreen,
+    ) -> Result<(), ExistingTab> {
+        let key = (host.to_string(), session.to_string());
+        let mut tabs = self.host_tab_screens.lock_or_recover();
+        if tabs
+            .get(&key)
+            .is_some_and(|existing| existing.is_live() && existing.pid != tab.pid)
+        {
+            let existing = tabs.get_mut(&key).expect("the live tab remains locked");
+            if existing.screen == tab.screen && existing.owner_class.is_none() {
+                existing.owner_class = tab.owner_class.clone();
+            }
+            return Err(ExistingTab {
+                screen: existing.screen.clone(),
+                owner_class: existing.owner_class.clone(),
+            });
+        }
+        let mark_spawning = tab.start.is_none();
+        tabs.insert(key.clone(), tab);
+        let mut spawning = self.client_spawning.lock_or_recover();
+        if mark_spawning {
+            spawning.insert(key, std::time::Instant::now());
+        } else {
+            spawning.remove(&key);
+        }
+        Ok(())
+    }
+
+    pub fn forget_tab_cas(&self, host: &str, session: &str, expected_start: Option<u64>) -> bool {
+        let key = (host.to_string(), session.to_string());
+        let mut tabs = self.host_tab_screens.lock_or_recover();
+        if !tabs
+            .get(&key)
+            .is_some_and(|tab| tab.start == expected_start)
+        {
+            return false;
+        }
+        tabs.remove(&key);
+        self.client_spawning.lock_or_recover().remove(&key);
+        true
+    }
+
+    pub fn reserve_spawn(&self, host: &str, session: &str) -> bool {
+        let key = (host.to_string(), session.to_string());
+        let tabs = self.host_tab_screens.lock_or_recover();
+        let mut spawning = self.client_spawning.lock_or_recover();
+        if tabs.get(&key).is_some_and(LocalTabScreen::is_live) {
+            return false;
+        }
+        if spawning
+            .get(&key)
+            .is_some_and(|at| at.elapsed() <= SPAWNED_STILL_DRAWN)
+        {
+            return false;
+        }
+        spawning.insert(key, std::time::Instant::now());
+        true
+    }
+
+    pub fn clear_spawning(&self, host: &str, session: &str) {
+        self.client_spawning
             .lock_or_recover()
             .remove(&(host.to_string(), session.to_string()));
+    }
+
+    pub fn spawning_within(&self, host: &str, session: &str, ttl: std::time::Duration) -> bool {
+        let key = (host.to_string(), session.to_string());
+        let mut spawning = self.client_spawning.lock_or_recover();
+        let Some(at) = spawning.get(&key).copied() else {
+            return false;
+        };
+        if at.elapsed() > ttl {
+            spawning.remove(&key);
+            return false;
+        }
+        true
     }
 
     pub fn has_tab(&self, host: &str, session: &str) -> bool {
@@ -361,10 +442,35 @@ impl RouteBook {
             .contains_key(&(host.to_string(), session.to_string()))
     }
 
-    pub fn drop_workspace_tabs(&self, host: &str, workspace: &str) {
+    pub fn tab_screen(&self, host: &str, session: &str) -> Option<LocalTabScreen> {
         self.host_tab_screens
             .lock_or_recover()
-            .retain(|(h, _), tab| !(h == host && tab.workspace == workspace));
+            .get(&(host.to_string(), session.to_string()))
+            .cloned()
+    }
+
+    pub fn owner_class_for_screen(&self, screen: &str) -> Option<String> {
+        let classes: HashSet<String> = self
+            .host_tab_screens
+            .lock_or_recover()
+            .values()
+            .filter(|tab| tab.screen == screen)
+            .filter_map(|tab| tab.owner_class.clone())
+            .collect();
+        if classes.len() == 1 {
+            classes.into_iter().next()
+        } else {
+            None
+        }
+    }
+
+    pub fn tab_screens(&self, host: &str) -> Vec<(String, LocalTabScreen)> {
+        self.host_tab_screens
+            .lock_or_recover()
+            .iter()
+            .filter(|((h, _), _)| h == host)
+            .map(|((_, session), tab)| (session.clone(), tab.clone()))
+            .collect()
     }
 
     pub fn take_workspace_tabs(&self, host: &str, workspace: &str) -> Vec<(String, u32)> {
@@ -374,7 +480,9 @@ impl RouteBook {
             .filter(|((h, _), tab)| h == host && tab.workspace == workspace)
             .filter_map(|((_, session), tab)| Some((session.clone(), tab.pid?)))
             .collect();
+        let mut spawning = self.client_spawning.lock_or_recover();
         tabs.retain(|(h, _), tab| !(h == host && tab.workspace == workspace));
+        spawning.retain(|(h, session), _| h != host || !member_name(session, workspace));
         mine
     }
 
@@ -382,7 +490,7 @@ impl RouteBook {
         self.host_tab_screens
             .lock_or_recover()
             .iter()
-            .find(|((h, _), tab)| h == host && tab.workspace == workspace)
+            .find(|((h, _), tab)| h == host && tab.workspace == workspace && !tab.screen.is_empty())
             .map(|(_, tab)| tab.screen.clone())
     }
 
@@ -390,7 +498,7 @@ impl RouteBook {
         self.host_tab_screens
             .lock_or_recover()
             .get(&(host.to_string(), session.to_string()))
-            .map(|tab| tab.screen.clone())
+            .and_then(|tab| (!tab.screen.is_empty()).then(|| tab.screen.clone()))
     }
 
     pub fn client_socket(&self, host: &str) -> Option<PathBuf> {
@@ -428,6 +536,10 @@ impl RouteBook {
     /// without holding a lock across the probe.
     pub async fn binding(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.client_bind.lock().await
+    }
+
+    pub async fn open_workspace_slot(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.client_open.lock().await
     }
 
     pub fn charge_host_screen_budget(&self, host: &str, cost: usize) -> Result<(), ApiError> {
@@ -696,6 +808,50 @@ mod tests {
         );
         assert_eq!(read.entries[1]["route"].as_str(), Some(route.as_str()));
         assert!(book.routes_empty().await);
+    }
+
+    #[test]
+    fn conflicting_owner_classes_for_one_screen_are_not_guessed() {
+        let book = RouteBook::new();
+        for (host, session, class) in [
+            ("one", "abcd1234-den", "den.sone"),
+            ("two", "bbbb2222-other", "den.stwo"),
+        ] {
+            book.add_tab(
+                host,
+                session,
+                LocalTabScreen {
+                    workspace: session.to_string(),
+                    screen: "0x111".to_string(),
+                    owner_class: Some(class.to_string()),
+                    pid: None,
+                    start: None,
+                },
+            );
+        }
+        assert_eq!(book.owner_class_for_screen("0x111"), None);
+    }
+
+    #[test]
+    fn one_shared_owner_class_remains_available_across_hosts() {
+        let book = RouteBook::new();
+        for (host, session) in [("one", "abcd1234-den"), ("two", "bbbb2222-other")] {
+            book.add_tab(
+                host,
+                session,
+                LocalTabScreen {
+                    workspace: session.to_string(),
+                    screen: "0x111".to_string(),
+                    owner_class: Some("den.sshared".to_string()),
+                    pid: None,
+                    start: None,
+                },
+            );
+        }
+        assert_eq!(
+            book.owner_class_for_screen("0x111").as_deref(),
+            Some("den.sshared")
+        );
     }
 
     #[test]

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import re
+
+from common import force_copy_provisioning, known_hosts_fingerprint, session_name
 
 
 def remote_home(run) -> str:
@@ -146,31 +149,52 @@ def test_rec_07_a_third_machine_hosts_a_session_alongside_the_move(run):
     home = bare.shell('printf %s "$HOME"').out.strip()
     den = f"{home}/.local/bin/den"
 
-    digits = re.sub(r"\D", "", run.cfg.stamp)
-    headless_session = f"ssh-newproject-{digits}"
-
     run.local.shell(f"ssh-keygen -R {hostname} >/dev/null 2>&1; rm -f ~/.ssh/known_hosts.old")
-    scanned = run.local.shell(
-        f"ssh -o StrictHostKeyChecking=accept-new {address} true; "
-        f"ssh-keyscan -t ed25519 {hostname} 2>/dev/null | ssh-keygen -lf - | awk '{{print $2}}'"
-    ).out.strip()
-    fingerprint = scanned.splitlines()[-1] if scanned else ""
+    run.local.shell(f"ssh -o StrictHostKeyChecking=accept-new {address} true")
+    fingerprint = known_hosts_fingerprint(run.local, hostname)
     hosts = run.local.shell('cat "$HOME/.config/den/hosts.toml" 2>/dev/null').out
     active = bare.shell("systemctl --user is-active den.service 2>/dev/null || true").out.strip()
     if address not in hosts or active != "active":
-        added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
+        with force_copy_provisioning(run.local, bare):
+            added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
         run.check("the headless host was registered", added.code == 0, added.text)
 
-    pid = run.spawn_detached(f"den host attach {address} {headless_session}")
-
-    def headless_created() -> bool:
-        return f'session "{headless_session}" created' in run.detached_output()
-
-    run.local.wait(headless_created, timeout=30)
+    digits = re.sub(r"\D", "", run.cfg.stamp)
+    headless_dir = f"{home}/ws/third-{digits}"
+    created = bare.shell(
+        f"mkdir -p '{headless_dir}' && {den} open '{headless_dir}' -- sh -c 'sleep 60'"
+    )
+    headless_session = next(
+        (session_name(line) for line in created.text.splitlines() if session_name(line)),
+        "",
+    )
     run.check(
-        "the headless host created its session",
-        headless_created(),
-        run.detached_output()[:200],
+        "the headless host created its workspace",
+        created.code == 0 and bool(headless_session),
+        created.text[:300],
+    )
+    if not headless_session:
+        return
+    pid = run.spawn_detached(
+        f"script -qec 'den host attach {address} {headless_session}' /dev/null"
+    )
+
+    def headless_attached() -> bool:
+        listing = bare.shell(f"{den} list -j")
+        try:
+            rows = json.loads(listing.out)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(rows, list) and any(
+            row.get("name") == headless_session and row.get("viewed_from") is not None
+            for row in rows
+        )
+
+    attached = run.local.wait(headless_attached, timeout=15)
+    run.check(
+        "the headless session is attached from here",
+        attached,
+        run.detached_output()[:300],
     )
 
     def headless_listed() -> bool:
@@ -204,6 +228,7 @@ def test_rec_07_a_third_machine_hosts_a_session_alongside_the_move(run):
     if not project:
         run.stop_detached(pid)
         run.local.den("kill", "--force", f"{address}/{headless_session}")
+        bare.shell(f"{den} kill --workspace --force {headless_session} >/dev/null 2>&1 || true")
         return
 
     still_there = any(
@@ -238,5 +263,5 @@ def test_rec_07_a_third_machine_hosts_a_session_alongside_the_move(run):
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
     run.stop_detached(pid)
     run.local.den("kill", "--force", f"{address}/{headless_session}")
-    bare.shell(f"{den} kill --force {headless_session} >/dev/null 2>&1 || true")
+    bare.shell(f"{den} kill --workspace --force {headless_session} >/dev/null 2>&1 || true")
     run.close_screens()

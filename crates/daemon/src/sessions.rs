@@ -1,5 +1,5 @@
 use den_protocol::CaptureFormat;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ZmxSession {
@@ -36,8 +36,6 @@ pub fn parse_list(output: &str) -> Vec<ZmxSession> {
         .collect()
 }
 
-/// Session names, labels and paths end up in the user's terminal and in other
-/// programs' arguments; a remote host's listing is not trusted to omit escapes.
 fn has_control_chars(line: &str) -> bool {
     line.chars().any(|c| c.is_control() && c != '\t')
 }
@@ -145,15 +143,27 @@ pub trait Sessions: Send + Sync {
         argv: &[String],
     ) -> Result<(), SessionError>;
 
-    /// Fire-and-forget spawn of a long-running helper; the default no-op
-    /// keeps test fakes from spawning real processes.
+    async fn launch_detached_session(
+        &self,
+        session: &str,
+        dir: Option<&std::path::Path>,
+        env: &[(String, String)],
+        labels: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), SessionError> {
+        let _ = (session, dir, env, labels, argv);
+        Err(SessionError::Failed {
+            command: "zmx run".to_string(),
+            status: "unsupported".to_string(),
+            stderr: "this backend cannot launch detached sessions".to_string(),
+        })
+    }
+
     async fn launch_detached(&self, argv: &[String]) -> Result<(), SessionError> {
         let _ = argv;
         Ok(())
     }
 
-    /// Run argv and capture stdout; the default refuses so callers can tell
-    /// an unverifiable probe from a real answer.
     async fn run_capture(&self, argv: &[String]) -> Result<String, SessionError> {
         let _ = argv;
         Err(SessionError::Failed {
@@ -207,6 +217,34 @@ pub fn zmx_attach_argv(
     out
 }
 
+const DETACHED_LABEL_SCRIPT: &str = r#"session=$1; shift; labels=(); while [[ $1 != -- ]]; do labels+=("$1"); shift; done; shift; if ((${#labels[@]})); then zmx set "$session" "${labels[@]}" || exit; fi; exec "$@""#;
+
+fn detached_argv(
+    session: &str,
+    env: &[(String, String)],
+    labels: &[(String, String)],
+    argv: &[String],
+) -> Vec<String> {
+    let labels = crate::naming::both_label_spellings(labels);
+    let mut out = vec![
+        "zmx".to_string(),
+        "run".to_string(),
+        session.to_string(),
+        "-d".to_string(),
+        "bash".to_string(),
+        "-c".to_string(),
+        DETACHED_LABEL_SCRIPT.to_string(),
+        "bash".to_string(),
+        session.to_string(),
+    ];
+    out.extend(labels.iter().map(|(key, value)| format!("{key}={value}")));
+    out.push("--".to_string());
+    out.push("env".to_string());
+    out.extend(crate::env::env_args(env));
+    out.extend(argv.iter().cloned());
+    out
+}
+
 pub fn ensure_socket_parents(argv: &[String]) {
     for arg in argv {
         let Some(parent) = std::path::Path::new(arg).parent() else {
@@ -216,6 +254,66 @@ pub fn ensure_socket_parents(argv: &[String]) {
             std::fs::create_dir_all(parent).ok();
         }
     }
+}
+
+fn session_pid(output: &str, session: &str) -> Option<u32> {
+    for line in output.lines() {
+        let Some(line) = strip_to_first_field(line) else {
+            continue;
+        };
+        let fields: Vec<(&str, &str)> = line.split('\t').filter_map(split_field).collect();
+        let get = |key: &str| {
+            fields
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map(|(_, value)| *value)
+        };
+        if get("name").or_else(|| get("session_name")) != Some(session) {
+            continue;
+        }
+        return get("pid").and_then(|value| value.parse().ok());
+    }
+    None
+}
+
+fn env_value_in_process_tree(root: &std::path::Path, pid: u32, key: &str) -> Option<String> {
+    let mut queue = VecDeque::from([pid]);
+    let mut seen = HashSet::new();
+    while let Some(pid) = queue.pop_front() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        if seen.len() > 256 {
+            return None;
+        }
+        let process = root.join(pid.to_string());
+        let Ok(data) = std::fs::read(process.join("environ")) else {
+            continue;
+        };
+        for entry in data.split(|byte| *byte == 0) {
+            let Some(separator) = entry.iter().position(|byte| *byte == b'=') else {
+                continue;
+            };
+            if &entry[..separator] != key.as_bytes() {
+                continue;
+            }
+            let value = String::from_utf8_lossy(&entry[separator + 1..]).to_string();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+        let children = process.join("task").join(pid.to_string()).join("children");
+        let Ok(children) = std::fs::read_to_string(children) else {
+            continue;
+        };
+        let mut child_pids: Vec<u32> = children
+            .split_whitespace()
+            .filter_map(|value| value.parse().ok())
+            .collect();
+        child_pids.sort_unstable();
+        queue.extend(child_pids);
+    }
+    None
 }
 
 pub struct ZmxCli;
@@ -229,6 +327,15 @@ impl ZmxCli {
         }
         Ok(output)
     }
+
+    async fn proc_env_var(&self, session: &str, key: &str) -> Option<String> {
+        let output = self
+            .run(&["zmx".to_string(), "list".to_string()])
+            .await
+            .ok()?;
+        let pid = session_pid(&String::from_utf8_lossy(&output.stdout), session)?;
+        env_value_in_process_tree(std::path::Path::new("/proc"), pid, key)
+    }
 }
 
 #[async_trait::async_trait]
@@ -239,16 +346,27 @@ impl Sessions for ZmxCli {
     }
 
     async fn env_var(&self, session: &str, key: &str) -> Result<Option<String>, SessionError> {
-        let output = self
+        let printed = self
             .run(&[
                 "zmx".to_string(),
                 "print-env".to_string(),
                 session.to_string(),
                 key.to_string(),
             ])
-            .await?;
-        let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok((!value.is_empty()).then_some(value))
+            .await;
+        if let Ok(output) = &printed {
+            let value = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            if !value.is_empty() {
+                return Ok(Some(value));
+            }
+        }
+        if let Some(value) = self.proc_env_var(session, key).await {
+            return Ok(Some(value));
+        }
+        match printed {
+            Ok(_) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     async fn kill(&self, names: &[String]) -> Result<(), SessionError> {
@@ -309,6 +427,75 @@ impl Sessions for ZmxCli {
             return Err(SessionError::failed(argv, &output));
         }
         Ok(())
+    }
+
+    async fn launch_detached_session(
+        &self,
+        session: &str,
+        dir: Option<&std::path::Path>,
+        env: &[(String, String)],
+        labels: &[(String, String)],
+        argv: &[String],
+    ) -> Result<(), SessionError> {
+        let command = detached_argv(session, env, labels, argv);
+        let mut process = crate::process::command(&command)?;
+        process
+            .envs(env.iter().cloned())
+            .env_remove("ZMX_SESSION")
+            .env_remove(crate::terminal::current().screen_env_var())
+            .current_dir(dir.unwrap_or(std::path::Path::new("/")));
+        let output = crate::process::output(process, None, crate::process::LAUNCH_TIMEOUT).await?;
+        if !output.status.success() {
+            return Err(SessionError::failed(&command, &output));
+        }
+        let expected: BTreeMap<String, String> = crate::naming::both_label_spellings(labels)
+            .into_iter()
+            .collect();
+        if expected.is_empty() {
+            return Ok(());
+        }
+        let get = vec!["zmx".to_string(), "get".to_string(), session.to_string()];
+        let visible = async {
+            loop {
+                if let Ok(output) = self.run(&get).await {
+                    let actual = String::from_utf8_lossy(&output.stdout);
+                    let found: BTreeMap<String, String> = actual
+                        .split_whitespace()
+                        .filter_map(|field| {
+                            field
+                                .split_once('=')
+                                .map(|(key, value)| (key.to_string(), value.to_string()))
+                        })
+                        .collect();
+                    if expected
+                        .iter()
+                        .all(|(key, value)| found.get(key) == Some(value))
+                    {
+                        return true;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        if tokio::time::timeout(crate::process::LOCAL_TIMEOUT, visible)
+            .await
+            .unwrap_or(false)
+        {
+            return Ok(());
+        }
+        let _ = self
+            .run(&[
+                "zmx".to_string(),
+                "kill".to_string(),
+                session.to_string(),
+                "--force".to_string(),
+            ])
+            .await;
+        Err(SessionError::Failed {
+            command: "zmx get".to_string(),
+            status: "timeout".to_string(),
+            stderr: format!("labels did not appear for {session}"),
+        })
     }
 
     async fn launch_detached(&self, argv: &[String]) -> Result<(), SessionError> {
@@ -519,6 +706,55 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         assert_eq!(
             hostile,
             vec!["zmx", "attach", "n", "den", "gate", "--", "a b", "$(x)"]
+        );
+    }
+
+    #[test]
+    fn process_tree_env_finds_detached_command_variables() {
+        let root = crate::testutil::unique_dir("proc-env");
+        let parent = root.join("100");
+        let first = root.join("101");
+        let second = root.join("102");
+        std::fs::create_dir_all(parent.join("task/100")).unwrap();
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        std::fs::write(parent.join("environ"), b"DEN_LAUNCH=parent\0").unwrap();
+        std::fs::write(parent.join("task/100/children"), "102 101\n").unwrap();
+        std::fs::write(first.join("environ"), b"DEN_SESSION=child\0").unwrap();
+        std::fs::write(second.join("environ"), b"DEN_LAUNCH=second\0").unwrap();
+        assert_eq!(
+            env_value_in_process_tree(&root, 100, "DEN_LAUNCH").as_deref(),
+            Some("parent")
+        );
+        assert_eq!(
+            env_value_in_process_tree(&root, 100, "DEN_SESSION").as_deref(),
+            Some("child")
+        );
+        assert_eq!(env_value_in_process_tree(&root, 100, "MISSING"), None);
+        let listing = "name=other\tpid=99\tclients=0\n  name=abcd1234-den\tpid=100\tclients=0\n";
+        assert_eq!(session_pid(listing, "abcd1234-den"), Some(100));
+        assert_eq!(session_pid(listing, "missing"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detached_argv_preserves_arguments_and_labels() {
+        let env = vec![("DEN_SESSION".to_string(), "name".to_string())];
+        let labels = vec![("kind".to_string(), "project".to_string())];
+        let argv = vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "a b".to_string(),
+            "$(x)".to_string(),
+        ];
+        let got = detached_argv("name", &env, &labels, &argv);
+        assert_eq!(&got[..4], ["zmx", "run", "name", "-d"]);
+        let delimiter = got.iter().position(|arg| arg == "--").unwrap();
+        assert!(got[..delimiter].iter().any(|arg| arg == "kind=project"));
+        assert!(got[..delimiter].iter().any(|arg| arg == "kind=workspace"));
+        assert_eq!(
+            &got[delimiter + 1..],
+            ["env", "DEN_SESSION=name", "sh", "-c", "a b", "$(x)"]
         );
     }
 

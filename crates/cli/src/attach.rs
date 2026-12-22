@@ -149,12 +149,24 @@ impl Reconnect {
     }
 }
 
+fn process_start() -> Option<u64> {
+    let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(19)?
+        .parse()
+        .ok()
+}
+
 pub(crate) fn run_remote_attach(host: &str, session: &str) -> std::process::ExitCode {
+    let start = process_start();
     let surface = std::env::var("GHOSTTY_SURFACE_ID")
         .ok()
         .filter(|s| !s.is_empty());
     let mut state = Reconnect::default();
     let mut code = std::process::ExitCode::SUCCESS;
+    let mut send_gone = true;
     // A bad or missing den.toml only means no color: the tab must still work.
     let color = den_config::Config::path()
         .ok()
@@ -183,7 +195,13 @@ pub(crate) fn run_remote_attach(host: &str, session: &str) -> std::process::Exit
             Reply::Ok(value) => {
                 match serde_json::from_value::<den_protocol::reply::RemoteArgvReply>(value.clone())
                 {
-                    Ok(reply) => reply.argv,
+                    Ok(reply) => {
+                        if reply.existing {
+                            send_gone = false;
+                            break;
+                        }
+                        reply.argv
+                    }
                     Err(e) => {
                         eprintln!("den: the daemon sent no ssh command: {e}");
                         return std::process::ExitCode::FAILURE;
@@ -232,10 +250,14 @@ pub(crate) fn run_remote_attach(host: &str, session: &str) -> std::process::Exit
         print!("\x1b]111\x07");
         let _ = std::io::stdout().flush();
     }
-    let _ = request(Request::RemoteTabGone {
-        host: host.to_string(),
-        session: session.to_string(),
-    });
+    if send_gone {
+        let _ = request(Request::RemoteTabGone {
+            host: host.to_string(),
+            session: session.to_string(),
+            pid: Some(std::process::id()),
+            start,
+        });
+    }
     code
 }
 

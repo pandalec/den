@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-import json
+import hashlib
+import shlex
 import time
 
 
@@ -130,22 +131,35 @@ def test_ses_04_session_kinds_and_gate(run):
         all(kind in {"project", "tool", "ssh"} for kind in kinds.values()),
         str(kinds)[:160],
     )
-    gate_name = f"gate-{run.cfg.stamp}"
-    run.local.run(
-        ["zmx", "run", gate_name, "den", "gate", "--", "sh", "-c", f"printf DEN-GATE-{run.cfg.stamp}"]
+    digest = hashlib.sha256(run.cfg.stamp.encode()).hexdigest()[:8]
+    gate_name = f"gate-{digest}"
+    marker = run.cfg.work("gate") / "ran"
+    mark = f"DEN-GATE-{run.cfg.stamp}"
+    command = f"printf %s {shlex.quote(mark)} > {shlex.quote(str(marker))}; sleep 60"
+    pid = ""
+    try:
+        launched = run.local.run(
+            ["zmx", "run", gate_name, "-d", "den", "gate", "--", "sh", "-c", command]
+        )
+        run.check("the detached gate starts", launched.code == 0, launched.first())
+        time.sleep(1)
+        run.check("the gated command waits for a client", not marker.exists(), str(marker))
+        pid = run.spawn_detached(
+            f"script -qec {shlex.quote(f'zmx attach {gate_name}')} /dev/null"
+        )
+        printed = run.local.wait(
+            lambda: marker.exists() and marker.read_text() == mark,
+            timeout=15,
+        )
+        run.check("the gated command runs after a client attaches", bool(printed), str(marker))
+    finally:
+        run.stop_detached(pid)
+        run.local.run(["zmx", "kill", gate_name, "--force"])
+    gone = run.local.wait(
+        lambda: not any(row.get("name") == gate_name for row in run.local.zmx()),
+        timeout=10,
     )
-    printed = run.local.wait(
-        lambda: f"DEN-GATE-{run.cfg.stamp}"
-        in run.local.run(["zmx", "history", gate_name, "--screen"]).out,
-        timeout=15,
-    )
-    run.check(
-        "a gated command runs without a client",
-        bool(printed),
-        run.local.run(["zmx", "history", gate_name, "--screen"]).out[:160],
-    )
-    run.local.run(["zmx", "kill", gate_name, "--force"])
-    run.local.wait(lambda: not any(row.get("name") == gate_name for row in run.local.zmx()), timeout=10)
+    run.check("the gate session kills cleanly", bool(gone), gate_name)
     run.kill_workspace(project)
 
 

@@ -12,6 +12,11 @@ RUN pacman -Syu --noconfirm --needed \
     iproute2 \
     procps-ng \
     sudo \
+    python3 \
+    fzf \
+    sshfs \
+    jq \
+    fish \
     && pacman -Sc --noconfirm
 
 RUN useradd -m -G wheel -s /bin/bash panda \
@@ -31,10 +36,16 @@ COPY dend /usr/local/bin/dend
 COPY zmx /usr/local/bin/zmx
 RUN chmod 755 /usr/local/bin/den /usr/local/bin/dend /usr/local/bin/zmx
 
+COPY den_test /opt/den-test/scripts/den_test
+COPY integrations /opt/den-test/integrations
+COPY Cargo.toml /opt/den-test/Cargo.toml
+RUN chmod -R a+rX /opt/den-test \
+    && chmod 755 /opt/den-test/integrations/nvim/nvim-open \
+    && install -d -m 755 -o panda -g panda /opt/den-test/target
+
 RUN ssh-keygen -A \
     && mkdir -p /run/sshd
 
-# the harness exports the caller's XDG_RUNTIME_DIR (/run/user/1000) into every ssh command
 ENV XDG_RUNTIME_DIR=/run/user/1000
 RUN install -d -m 700 -o panda -g panda /run/user/1000
 

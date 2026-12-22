@@ -274,6 +274,16 @@ async fn open_with_host_path_creates_remote_workspace() {
     assert_eq!(value["session"], format!("testhost/{expected}"));
     let launches = daemon.sessions.launches.lock().unwrap();
     assert_eq!(launches.len(), 1);
+    assert!(
+        launches[0]
+            .iter()
+            .any(|arg| arg == "DEN_REMOTE_HOST=testhost")
+    );
+    assert!(
+        launches[0]
+            .iter()
+            .any(|arg| arg == &format!("DEN_REMOTE_SESSION={expected}"))
+    );
     let command = launches[0].last().unwrap();
     assert!(
         command.starts_with("cd /home/panda/Git/den && den open . -- nvim"),

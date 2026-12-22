@@ -93,14 +93,27 @@ impl<S: Sessions + 'static> Daemon<S> {
         if !self.can_draw() {
             return 0;
         }
-        let mut wanted: HashMap<Token, String> =
-            self.registry.unbound_launches().await.into_iter().collect();
+        let listed = self.listed_sessions().await;
+        let mut wanted: HashMap<Token, String> = self
+            .registry
+            .unbound_launches()
+            .await
+            .into_iter()
+            .filter(|(_, session)| listed.contains(session))
+            .collect();
         if wanted.is_empty() {
             return 0;
         }
         let appid_bound = self.correlate_by_app_id(&wanted).await;
         if appid_bound > 0 {
-            wanted = self.registry.unbound_launches().await.into_iter().collect();
+            let listed = self.listed_sessions().await;
+            wanted = self
+                .registry
+                .unbound_launches()
+                .await
+                .into_iter()
+                .filter(|(_, session)| listed.contains(session))
+                .collect();
             if wanted.is_empty() {
                 return appid_bound;
             }
@@ -136,12 +149,37 @@ impl<S: Sessions + 'static> Daemon<S> {
             let Some(session) = wanted.get(&token) else {
                 continue;
             };
-            if let Some(id) = screen_of(root, pid, &by_pid) {
-                self.registry.bind_launch(token, session, id).await;
+            if let Some(id) = screen_of(root, pid, &by_pid)
+                && self.bind_launch_if_listed(token, session, id).await
+            {
                 bound += 1;
             }
         }
         bound
+    }
+
+    async fn listed_sessions(&self) -> std::collections::HashSet<String> {
+        self.table
+            .with(|table| {
+                let mut names: std::collections::HashSet<String> =
+                    table.local.iter().map(|s| s.name.clone()).collect();
+                for (host, sessions) in &table.hosts {
+                    for s in sessions {
+                        names.insert(format!("{host}/{}", s.name));
+                    }
+                }
+                names
+            })
+            .await
+    }
+
+    async fn bind_launch_if_listed(&self, token: Token, session: &str, screen: ScreenId) -> bool {
+        let _listing = self.reconciler.lock().await;
+        if !self.listed_sessions().await.contains(session) {
+            return false;
+        }
+        self.registry.bind_launch(token, session, screen).await;
+        true
     }
 
     async fn correlate_by_app_id(&self, wanted: &HashMap<Token, String>) -> usize {
@@ -154,29 +192,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 by_class.entry(app_id).or_insert(w.id);
             }
         }
-        // Binding an unlisted session lifts launch_pending while the reconcile
-        // still sees it as gone: the cascade would end it and close the screen.
-        let listed = self
-            .table
-            .with(|table| {
-                let mut names: std::collections::HashSet<String> =
-                    table.local.iter().map(|s| s.name.clone()).collect();
-                for (host, sessions) in &table.hosts {
-                    for s in sessions {
-                        names.insert(format!("{host}/{}", s.name));
-                    }
-                }
-                names
-            })
-            .await;
         let mut bound = 0;
         for (token, session) in wanted {
-            if !listed.contains(session) {
-                continue;
-            }
             let class = crate::naming::screen_class(session);
-            if let Some(id) = by_class.get(class.as_str()) {
-                self.registry.bind_launch(*token, session, *id).await;
+            if let Some(id) = by_class.get(class.as_str())
+                && self.bind_launch_if_listed(*token, session, *id).await
+            {
                 bound += 1;
             }
         }

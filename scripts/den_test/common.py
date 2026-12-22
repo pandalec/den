@@ -38,9 +38,60 @@ def session_name(line: str) -> str:
     return ""
 
 
+def known_hosts_fingerprint(local, hostname: str) -> str:
+    found = local.shell(
+        f"ssh-keygen -F {shlex.quote(hostname)} -f ~/.ssh/known_hosts | "
+        "grep -v '^#' | ssh-keygen -lf - | awk '{print $2}'"
+    )
+    lines = [line for line in found.out.splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+@contextlib.contextmanager
+def force_copy_provisioning(local, remote):
+    base = (
+        "test ! -e /usr/local/bin/curl && sudo install -d /usr/local/bin && "
+        "sudo tee /usr/local/bin/curl >/dev/null && sudo chmod 755 /usr/local/bin/curl"
+    )
+    commands = (
+        (
+            local,
+            base
+            + " && rm -f \"$HOME\"/.cache/den/den/*/*.sha256"
+            + " \"$HOME\"/.cache/den/zmx/*/*.sha256",
+        ),
+        (remote, base),
+    )
+    staged = []
+    for machine, command in commands:
+        setup = machine.shell(command, input="#!/bin/sh\nexit 1\n")
+        if setup.code != 0:
+            for installed in staged:
+                installed.shell("sudo rm -f /usr/local/bin/curl")
+            raise RuntimeError(f"could not stage the copy-only provisioning fixture: {setup.text}")
+        staged.append(machine)
+    try:
+        yield
+    finally:
+        for machine in reversed(staged):
+            machine.shell("sudo rm -f /usr/local/bin/curl")
+
+
 def close_confirmation(machine) -> bool:
     proc = machine.shell("ghostty +show-config 2>/dev/null | grep -m1 '^confirm-close-surface'")
     return proc.out.strip().endswith("true")
+
+
+def worker_owns_pid(pid: int, root: str | None = None, proc: Path | None = None) -> bool:
+    worker = root if root is not None else os.environ.get("DEN_TEST_WORKER_ROOT")
+    if not worker:
+        return True
+    process = (proc or Path("/proc")) / str(pid)
+    try:
+        entries = process.joinpath("environ").read_bytes().split(b"\0")
+    except OSError:
+        return False
+    return f"DEN_TEST_WORKER_ROOT={worker}".encode() in entries
 
 
 def watcher_pids(machine) -> dict[int, int]:
@@ -48,7 +99,12 @@ def watcher_pids(machine) -> dict[int, int]:
     found = {}
     for line in proc.out.splitlines():
         fields = line.split(None, 2)
-        if len(fields) >= 2 and fields[0].isdigit() and fields[1].isdigit():
+        if (
+            len(fields) >= 2
+            and fields[0].isdigit()
+            and fields[1].isdigit()
+            and worker_owns_pid(int(fields[0]))
+        ):
             found[int(fields[0])] = int(fields[1])
     return found
 
@@ -112,13 +168,17 @@ def png_size(path: Path) -> tuple[int, int]:
 
 def wrapper_pids(machine) -> list[int]:
     proc = machine.shell("ps -eo pid,args | grep -E '[d]en host attach' || true")
-    return sorted(
-        int(line.split(None, 1)[0]) for line in proc.out.splitlines() if line.split(None, 1)[:1]
-    )
+    found = [
+        int(line.split(None, 1)[0])
+        for line in proc.out.splitlines()
+        if line.split(None, 1)[:1]
+    ]
+    return sorted(pid for pid in found if worker_owns_pid(pid))
 
 
 def ensure_anchor(machine) -> set[int] | None:
-    """ghostty quits with its last screen, so the pass keeps one screen of its own."""
+    if not machine.compositor():
+        return None
     if machine.screens():
         return None
     for _ in range(2):
@@ -135,7 +195,6 @@ def config_file(name: str) -> Path:
 
 
 def clipboard_opt_in_text(text: str) -> str:
-    """`text` with [remote] clipboard = true, everything else preserved."""
     out: list[str] = []
     in_remote = False
     seen_remote = False
@@ -240,6 +299,15 @@ class Machine:
     def has(self, program: str) -> bool:
         return self.run(["bash", "-c", f"command -v {program}"]).code == 0
 
+    def compositor(self) -> bool:
+        return self.run(
+            [
+                "bash",
+                "-c",
+                'command -v niri >/dev/null 2>&1 && test -n "${NIRI_SOCKET:-}" && test -S "$NIRI_SOCKET"',
+            ]
+        ).code == 0
+
     def screens(self) -> list[dict]:
         proc = self.run(["niri", "msg", "--json", "windows"])
         try:
@@ -284,10 +352,9 @@ class Machine:
         return value
 
     def prep(self) -> dict[str, str]:
-        env = {
-            "XDG_RUNTIME_DIR": runtime_dir(),
-            "WAYLAND_DISPLAY": os.environ.get("WAYLAND_DISPLAY", "wayland-1"),
-        }
+        env = {"XDG_RUNTIME_DIR": runtime_dir()}
+        if os.environ.get("WAYLAND_DISPLAY"):
+            env["WAYLAND_DISPLAY"] = os.environ["WAYLAND_DISPLAY"]
         socket = niri_socket()
         if socket:
             env["NIRI_SOCKET"] = socket
@@ -299,6 +366,19 @@ class Local(Machine):
 
     def run(self, argv, input=None, env=None):
         full_env = {**os.environ, **self.prep(), **(env or {})}
+        if os.environ.get("DEN_TEST_HEADLESS_LOCAL"):
+            for name in (
+                "WAYLAND_DISPLAY",
+                "DISPLAY",
+                "NIRI_SOCKET",
+                "GHOSTTY_SURFACE_ID",
+                "DEN_SESSION",
+                "DEN_WORKSPACE",
+                "DEN_PROJECT",
+                "DEN_ROUTE",
+                "DEN_CLIENT",
+            ):
+                full_env.pop(name, None)
         started = time.monotonic()
         try:
             proc = subprocess.run(
@@ -324,16 +404,120 @@ class Ssh(Machine):
         command = shlex.join(argv)
         if remote_env:
             command = f"{remote_env} {command}"
-        command = (
-            f"export XDG_RUNTIME_DIR=\"{runtime_dir()}\" "
-            f"WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-1}}\"; "
-            f"export NIRI_SOCKET=$(ls \"$XDG_RUNTIME_DIR\" 2>/dev/null | grep '^niri\\.' "
-            f"| head -1 | sed \"s|^|$XDG_RUNTIME_DIR/|\"); {command}"
-        )
+        if os.environ.get("DEN_TEST_HEADLESS_LOCAL"):
+            command = (
+                "unset WAYLAND_DISPLAY DISPLAY NIRI_SOCKET GHOSTTY_SURFACE_ID "
+                "DEN_SESSION DEN_WORKSPACE DEN_PROJECT DEN_ROUTE DEN_CLIENT; "
+                f"export XDG_RUNTIME_DIR={shlex.quote(runtime_dir())}; {command}"
+            )
+        else:
+            command = (
+                f"export XDG_RUNTIME_DIR=\"{runtime_dir()}\" "
+                f"WAYLAND_DISPLAY=\"${{WAYLAND_DISPLAY:-wayland-1}}\"; "
+                f"export NIRI_SOCKET=$(ls \"$XDG_RUNTIME_DIR\" 2>/dev/null | grep '^niri\\.' "
+                f"| head -1 | sed \"s|^|$XDG_RUNTIME_DIR/|\"); {command}"
+            )
         return Local().run(["ssh", self.address, command], input=input)
 
     def hostname(self) -> str:
         return self.run(["hostname"]).out.strip()
+
+
+_WORKER_DAEMONS = []
+
+
+DAEMON_FALLBACK_GRACE = 2.0
+
+
+def start_system_daemon(machine: Machine, attempts: int, interval: float) -> bool:
+    machine.run(["systemctl", "--user", "start", "den"])
+    next_fallback = time.monotonic() + DAEMON_FALLBACK_GRACE
+    for _ in range(attempts):
+        if machine.den("daemon", "status").code == 0:
+            return True
+        state = machine.shell("systemctl --user is-active den").out.strip()
+        running = bool(machine.shell("pgrep -x dend").out.strip())
+        now = time.monotonic()
+        if (
+            not running
+            and state not in ("active", "activating")
+            and now >= next_fallback
+        ):
+            machine.run(["niri", "msg", "action", "spawn", "--", "den", "daemon"])
+            next_fallback = now + DAEMON_FALLBACK_GRACE
+        time.sleep(interval)
+    return machine.den("daemon", "status").code == 0
+
+
+def worker_root() -> Path:
+    value = os.environ.get("DEN_TEST_WORKER_ROOT")
+    if not value:
+        raise RuntimeError("DEN_TEST_WORKER_ROOT is not set")
+    return Path(value)
+
+
+def start_isolated_daemon() -> bool:
+    existing = Local().den_json("ping", "--json")
+    if isinstance(existing, dict) and existing.get("compositor") is False:
+        return True
+    root = worker_root()
+    log = (root / f"dend-{time.time_ns()}.log").open("wb")
+    proc = subprocess.Popen(
+        ["dend"],
+        env=os.environ.copy(),
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    _WORKER_DAEMONS.append((proc, log))
+    (root / "daemon.pid").write_text(str(proc.pid))
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            break
+        ping = Local().den_json("ping", "--json")
+        if isinstance(ping, dict) and ping.get("compositor") is False:
+            return True
+        time.sleep(0.1)
+    stop_isolated_daemon()
+    return False
+
+
+def stop_isolated_daemon() -> bool:
+    root = worker_root()
+    pidfile = root / "daemon.pid"
+    if not pidfile.exists():
+        return Local().den("daemon", "status").code != 0
+    pid = int(pidfile.read_text().strip())
+    for index, (proc, log) in enumerate(_WORKER_DAEMONS):
+        if proc.pid != pid:
+            continue
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        log.close()
+        _WORKER_DAEMONS.pop(index)
+        break
+    pidfile.unlink(missing_ok=True)
+    return Local().den("daemon", "status").code != 0
+
+
+def stop_all_isolated_daemons() -> None:
+    for proc, log in list(_WORKER_DAEMONS):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        log.close()
+    _WORKER_DAEMONS.clear()
+    worker_root().joinpath("daemon.pid").unlink(missing_ok=True)
 
 
 @dataclass
@@ -343,8 +527,14 @@ class Config:
     docker: str | None = None
     restart: bool = False
     only: str | None = None
+    headless_local: bool = False
+    isolated: bool = False
+    jobs: int = 1
+    worker: str | None = None
     out: Path = field(default_factory=lambda: ROOT / "target" / "test-reports" / "pytest")
-    stamp: str = field(default_factory=lambda: time.strftime("%Y%m%dT%H%M%S"))
+    stamp: str = field(
+        default_factory=lambda: f"{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
+    )
     band: str = "pytest"
     baseline_sessions: set[str] = field(default_factory=set)
     baseline_host_sessions: set[str] = field(default_factory=set)
@@ -386,7 +576,11 @@ class Config:
         return Ssh(self.docker) if self.docker else Local()
 
     def work(self, name: str) -> Path:
-        path = Path("/tmp") / f"dentest-{self.stamp}" / name
+        if os.environ.get("DEN_TEST_WORK_DIR"):
+            base = Path(os.environ["DEN_TEST_WORK_DIR"])
+        else:
+            base = Path("/tmp") / f"dentest-{self.stamp}"
+        path = base / name
         path.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -398,11 +592,19 @@ class Config:
 
 
 class Run:
-    def __init__(self, case_id: str, title: str, cfg: Config, results: list[Result]) -> None:
+    def __init__(
+        self,
+        case_id: str,
+        title: str,
+        cfg: Config,
+        results: list[Result],
+        visual: bool = True,
+    ) -> None:
         self.case = case_id
         self.title = title
         self.cfg = cfg
         self.results = results
+        self.visual = visual
         self.steps = 0
         self.last_step = -1
         self.shot: str | None = None
@@ -448,6 +650,12 @@ class Run:
         self.look(SKIP, True, name="00-before")
 
     def look(self, status: str, errors_ok: bool, name: str | None = None) -> None:
+        if (
+            not self.visual
+            or self.cfg.headless_local
+            or not os.environ.get("WAYLAND_DISPLAY")
+        ):
+            return
         stem = name or f"{self.steps:02d}-{status.lower()}"
         path = self.cfg.shots / self.case / f"{stem}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -542,6 +750,8 @@ class Run:
         return bool(self.local.wait(lambda: self.is_shown(name), timeout=timeout))
 
     def wait_screen_id(self, name: str, timeout: float = 10) -> bool:
+        if self.cfg.headless_local:
+            return False
         def has_screen_id() -> bool:
             proc = self.local.run(["zmx", "print-env", name, "GHOSTTY_SURFACE_ID"])
             return bool(proc.out.strip())
@@ -573,8 +783,6 @@ class Run:
         self.local.wait(lambda: self.local.shell(f"kill -0 {pid} 2>/dev/null").code != 0, timeout=10)
 
     def stream_head(self, command: str, lines: int) -> list[str]:
-        """`den events` keeps streaming when its reader goes away, so a pipe into
-        `head` would wait for a process that never ends."""
         out = self.cfg.work(self.case) / "stream.out"
         pidfile = self.cfg.work(self.case) / "stream.pid"
         out.unlink(missing_ok=True)
@@ -590,8 +798,6 @@ class Run:
         return out.read_text().splitlines()[:lines] if out.exists() else []
 
     def stream_until(self, command: str, marker: str, span: float = 10) -> str:
-        """A tab command never returns on its own, so a case that wants to read
-        what it prints has to watch it from the outside and end it."""
         out = self.cfg.work(self.case) / "stream.out"
         pidfile = self.cfg.work(self.case) / "stream.pid"
         out.unlink(missing_ok=True)
@@ -644,7 +850,6 @@ class Run:
 
     @contextlib.contextmanager
     def clipboard_opt_in(self):
-        """The bridge is opt-in since #45; a CLP case enables it on both sides."""
         machines = [self.local, self.host] if self.cfg.remote else [self.local]
         saved = []
         for machine in machines:
@@ -725,16 +930,23 @@ class Run:
 
     def remote_restart(self) -> bool:
         host = self.host
-        host.run(["systemctl", "--user", "restart", "den"])
-        for _ in range(60):
-            if host.den("daemon", "status").code == 0:
-                return True
+        host.run(["systemctl", "--user", "stop", "den"])
+        for _ in range(20):
+            pid = host.shell("pgrep -x dend | head -1").out.strip()
+            if not pid:
+                break
+            host.run(["kill", "-TERM", pid])
+            time.sleep(0.25)
+        pid = host.shell("pgrep -x dend | head -1").out.strip()
+        if pid:
+            host.run(["kill", "-KILL", pid])
+        for _ in range(20):
             if not host.shell("pgrep -x dend").out.strip():
-                host.run(["pkill", "-x", "dend"])
-                time.sleep(1)
-                host.run(["niri", "msg", "action", "spawn", "--", "den", "daemon"])
-            time.sleep(0.5)
-        return host.den("daemon", "status").code == 0
+                break
+            time.sleep(0.25)
+        if host.shell("pgrep -x dend").out.strip():
+            return False
+        return start_system_daemon(host, 60, 0.5)
 
     def open_tab(self, tab: str, path: Path, *argv: str) -> str:
         proc = self.local.den("tab", tab, str(path), *(["--", *argv] if argv else []))
@@ -781,7 +993,6 @@ class Run:
         return [str(window["id"]) for window in self.local.screens() if window["id"] not in mine]
 
     def restart_terminal(self) -> None:
-        """Start ghostty again: a burst of screens wedges it, closes stop taking effect."""
         self.local.run(["pkill", "-x", "ghostty"])
         self.local.wait(lambda: not self.local.shell("pgrep -x ghostty").out.strip(), timeout=10)
         started = ensure_anchor(self.local)
@@ -798,6 +1009,8 @@ class Run:
         ]
 
     def dend_stop(self) -> bool:
+        if self.cfg.isolated:
+            return stop_isolated_daemon()
         self.local.run(["systemctl", "--user", "stop", "den"])
         for _ in range(20):
             pid = self.local.shell("pgrep -x dend | head -1").out.strip()
@@ -808,17 +1021,16 @@ class Run:
         pid = self.local.shell("pgrep -x dend | head -1").out.strip()
         if pid:
             self.local.run(["kill", "-KILL", pid])
+        for _ in range(20):
+            if not self.local.shell("pgrep -x dend").out.strip():
+                break
+            time.sleep(0.25)
         return not self.local.shell("pgrep -x dend").out.strip()
 
     def dend_start(self) -> bool:
-        self.local.run(["systemctl", "--user", "start", "den"])
-        for _ in range(40):
-            if self.local.den("daemon", "status").code == 0:
-                return True
-            if not self.local.shell("pgrep -x dend").out.strip():
-                self.local.run(["niri", "msg", "action", "spawn", "--", "den", "daemon"])
-            time.sleep(0.25)
-        return self.local.den("daemon", "status").code == 0
+        if self.cfg.isolated:
+            return start_isolated_daemon()
+        return start_system_daemon(self.local, 40, 0.25)
 
     def dend_restart(self) -> bool:
         return self.dend_stop() and self.dend_start()
@@ -884,12 +1096,11 @@ class Run:
 
     def reset(self) -> None:
         self.clean()
-        self.ensure_terminal()
+        if self.visual:
+            self.ensure_terminal()
         self.start_state = self.state()
 
     def dirty(self, settle: float = HOST_TABLE_SETTLE) -> str:
-        """A session killed on the other PC is gone from this listing only after
-        its host table is polled again."""
         deadline = time.monotonic() + settle
         while True:
             left = {
@@ -902,13 +1113,15 @@ class Run:
             time.sleep(0.25)
         return "; ".join(f"{kind}: {', '.join(items)}" for kind, items in left.items())
 
-    def finish(self) -> None:
-        left = self.dirty()
-        if left and self.status != FAIL:
-            self.step()
-            self._record(FAIL, f"left the machine dirty: {left}", abort=False)
-        self.clean()
-        self.ensure_terminal(abort=False)
+    def finish(self, clean: bool = True) -> None:
+        if clean:
+            left = self.dirty()
+            if left and self.status != FAIL:
+                self.step()
+                self._record(FAIL, f"left the machine dirty: {left}", abort=False)
+            self.clean()
+            if self.visual:
+                self.ensure_terminal(abort=False)
         status = self.status or SKIP
         elapsed = time.monotonic() - self.started
         self.results.append(Result(self.case, status, None, 0, elapsed, self.shot))
@@ -934,17 +1147,24 @@ def write_report(cfg: Config, results: list[Result], plan: list[tuple[str, str]]
 
     den_version = Local().den("--version").out.strip() or "unknown"
     report = cfg.out / "software-test-report.md"
+    shots = sorted({result.shot for result in results if result.shot})
+    evidence = f"\nscreens: {cfg.out / 'shots'}" if shots else ""
     with report.open("w") as handle:
         handle.write("# den software test report (draft)\n\n")
         handle.write(f"Run: {cfg.stamp}\n\n")
         handle.write(f"Version under test: {den_version}\n\n")
-        handle.write(f"Modus: restart={int(cfg.restart)} remote={cfg.remote or 'none'} only={cfg.only or 'all'}\n\n")
         handle.write(
-            "Every step is photographed in `shots/<CASE>/`, and tesseract reads the screen "
-            "back: a step whose new text carries an error fails its case, unless the case "
-            "expects failures. The screen below is the last step of the case.\n\n"
+            f"Mode: restart={int(cfg.restart)} remote={cfg.remote or 'none'} "
+            f"headless={cfg.headless or 'none'} docker={cfg.docker or 'none'} "
+            f"headless_local={int(cfg.headless_local)} isolated={int(cfg.isolated)} "
+            f"jobs={cfg.jobs} worker={cfg.worker or 'none'} only={cfg.only or 'all'}\n\n"
         )
-        handle.write("| case | result | screen |\n| --- | --- | --- |\n")
+        handle.write(
+            "Visual cases store grim screenshots in `shots/<CASE>/` and tesseract checks "
+            "new screen text for errors. Headless cases use exit codes, JSON, zmx, sockets "
+            "and files as evidence and do not take screenshots.\n\n"
+        )
+        handle.write("| case | result | screenshot |\n| --- | --- | --- |\n")
         for case_id, title in plan:
             if case_id in per_case:
                 handle.write(
@@ -952,12 +1172,12 @@ def write_report(cfg: Config, results: list[Result], plan: list[tuple[str, str]]
                 )
         handle.write(
             f"\ncases: {len(per_case)}  passed: {passed}  failed: {failed}  skipped: {skipped}\n"
-            f"\nscreens: {cfg.shots}\n"
+            f"{evidence}\n"
         )
     print(
         f"\n----------------------------------------\n"
         f"cases: {len(per_case)}  passed: {passed}  failed: {failed}  skipped: {skipped}\n"
-        f"report: {report}\nraw:    {ndjson}\nscreens: {cfg.shots}",
+        f"report: {report}\nraw:    {ndjson}{evidence}",
         file=sys.stderr,
         flush=True,
     )

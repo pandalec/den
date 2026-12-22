@@ -220,6 +220,8 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             Request::RemoteTabGone {
                 host: "testhost".to_string(),
                 session: "abcd1234-den".to_string(),
+                pid: None,
+                start: None,
             },
         ),
         ("ping", Request::Ping),
