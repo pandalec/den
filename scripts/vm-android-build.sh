@@ -6,8 +6,8 @@ SDK_ROOT=${SDK_ROOT:-$HOME/android-sdk}
 GRADLE_ROOT=${GRADLE_ROOT:-$HOME/gradle-9.9.3}
 EVIDENCE_ROOT=${EVIDENCE_ROOT:-$HOME/den-android-target/evidence}
 GRADLE_USER_HOME=${GRADLE_USER_HOME:-$HOME/den-android-target/gradle-home}
-GRADLE_JVM_XMX=${GRADLE_JVM_XMX:-1024m}
-KOTLIN_DAEMON_XMX=${KOTLIN_DAEMON_XMX:-256m}
+GRADLE_JVM_XMX=${GRADLE_JVM_XMX:-768m}
+KOTLIN_DAEMON_XMX=${KOTLIN_DAEMON_XMX:-192m}
 MAX_WORKERS=${MAX_WORKERS:-1}
 EXPECTED_UNIT_TESTS=${EXPECTED_UNIT_TESTS:-270}
 
@@ -107,16 +107,23 @@ stop_kotlin_daemons
 run_gradle :app:lintDebug
 stop_kotlin_daemons
 run_gradle :app:assembleDebug
+stop_kotlin_daemons
+run_gradle :app:assembleDebugAndroidTest
 
 APK="$SOURCE_DIR/app/build/outputs/apk/debug/app-debug.apk"
+TEST_APK="$SOURCE_DIR/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 [[ -f $APK ]] || die "assembleDebug did not produce $APK"
+[[ -f $TEST_APK ]] || die "assembleDebugAndroidTest did not produce $TEST_APK"
 "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > "$EVIDENCE_DIR/apk-badging.txt"
+"$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$TEST_APK" > "$EVIDENCE_DIR/androidTest-apk-badging.txt"
 grep -F "package: name='de.pandale.den.android'" "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "application-label:'Den'" "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "uses-permission: name='android.permission.INTERNET'" "$EVIDENCE_DIR/apk-badging.txt"
 cp "$APK" "$EVIDENCE_DIR/app-debug.apk"
-(cd "$EVIDENCE_DIR" && sha256sum app-debug.apk) | tee "$EVIDENCE_DIR/apk-sha256.txt"
+cp "$TEST_APK" "$EVIDENCE_DIR/app-debug-androidTest.apk"
+(cd "$EVIDENCE_DIR" && sha256sum app-debug.apk app-debug-androidTest.apk) | tee "$EVIDENCE_DIR/apk-sha256.txt"
 stat -c 'apk-size=%s' "$APK" | tee "$EVIDENCE_DIR/apk-size.txt"
+stat -c 'androidTest-apk-size=%s' "$TEST_APK" | tee "$EVIDENCE_DIR/androidTest-apk-size.txt"
 stop_kotlin_daemons
 trap - EXIT
 printf 'evidence-complete=%s\n' "$EVIDENCE_DIR"
