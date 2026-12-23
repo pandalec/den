@@ -229,9 +229,11 @@ Google's published cmdline-tools SHA-1 and Gradle's official SHA-256, and idempo
 installs platform android-37.1, build-tools 36.0.0 and 37.0.0, platform-tools and
 Gradle 9.9.3. It deliberately excludes emulator system images.
 `scripts/vm-android-build.sh` also runs only inside `den-d`; its constrained defaults
-are a 512 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. It runs core and app
-tests, lint and `assembleDebug`, then records a unique evidence directory with the
-APK hash and `aapt2` package and launcher-label proof.
+are a 512 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. Test, lint and
+`assembleDebug` run in separate daemon lifetimes, and only Kotlin daemons belonging to
+the build's dedicated GRADLE_USER_HOME are stopped between phases after measured OOM
+failures. The script records a unique evidence directory with the APK hash and `aapt2`
+package and launcher-label proof.
 
 The approved headless bring-up uses `MEM=2048 SMP=2 GL=none HOST_RESERVE_MB=1024`.
 Its first boot can wait about two minutes for network online before cloud-init

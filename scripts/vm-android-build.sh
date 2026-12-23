@@ -15,6 +15,34 @@ die() {
     exit 1
 }
 
+stop_kotlin_daemons() {
+    local proc pid cmd alive attempt
+    local -a pids=()
+    for proc in /proc/[0-9]*/cmdline; do
+        [[ -r $proc ]] || continue
+        cmd=$(tr '\0' ' ' < "$proc" 2>/dev/null) || continue
+        if [[ $cmd == *KotlinCompileDaemon* && $cmd == *"$GRADLE_USER_HOME"* ]]; then
+            pid=${proc#/proc/}
+            pid=${pid%/cmdline}
+            pids+=("$pid")
+        fi
+    done
+    ((${#pids[@]} == 0)) && return 0
+    printf 'stopping build Kotlin daemons: %s\n' "${pids[*]}"
+    kill -TERM "${pids[@]}" 2>/dev/null || true
+    for ((attempt = 0; attempt < 40; attempt++)); do
+        alive=0
+        for pid in "${pids[@]}"; do
+            if [[ -r /proc/$pid/status ]] && ! grep -q '^State:.*Z' "/proc/$pid/status"; then
+                alive=1
+            fi
+        done
+        ((alive == 0)) && break
+        sleep 0.25
+    done
+    ((alive == 0)) || die "Kotlin daemon did not stop: ${pids[*]}"
+}
+
 [[ $(hostname) == den-d ]] || die "run only inside the den-d test VM"
 [[ $GRADLE_JVM_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid Gradle heap"
 [[ $KOTLIN_DAEMON_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid Kotlin daemon heap"
@@ -33,22 +61,29 @@ export ANDROID_SDK_ROOT="$SDK_ROOT"
 export GRADLE_USER_HOME
 export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx$GRADLE_JVM_XMX -Dkotlin.daemon.jvm.options=-Xmx$KOTLIN_DAEMON_XMX"
 
+run_gradle() {
+    "$GRADLE_ROOT/bin/gradle" \
+        --no-daemon \
+        --max-workers="$MAX_WORKERS" \
+        "-Pkotlin.daemon.jvm.options=-Xmx$KOTLIN_DAEMON_XMX" \
+        --init-script ci/maven-central-mirror.init.gradle \
+        "$@" \
+        --stacktrace
+}
+
+trap stop_kotlin_daemons EXIT
 cd "$SOURCE_DIR"
 printf 'source=%s\n' "$SOURCE_DIR"
 if [[ -f $SOURCE_DIR/SOURCE_REVISION ]]; then
     printf 'revision=%s\n' "$(cat "$SOURCE_DIR/SOURCE_REVISION")"
 fi
 printf 'evidence=%s\n' "$EVIDENCE_DIR"
-"$GRADLE_ROOT/bin/gradle" \
-    --no-daemon \
-    --max-workers="$MAX_WORKERS" \
-    "-Pkotlin.daemon.jvm.options=-Xmx$KOTLIN_DAEMON_XMX" \
-    --init-script ci/maven-central-mirror.init.gradle \
-    :core:test \
-    :app:testDebugUnitTest \
-    :app:lintDebug \
-    :app:assembleDebug \
-    --stacktrace
+stop_kotlin_daemons
+run_gradle :core:test :app:testDebugUnitTest
+stop_kotlin_daemons
+run_gradle :app:lintDebug
+stop_kotlin_daemons
+run_gradle :app:assembleDebug
 
 APK="$SOURCE_DIR/app/build/outputs/apk/debug/app-debug.apk"
 [[ -f $APK ]] || die "assembleDebug did not produce $APK"
@@ -57,4 +92,6 @@ grep -F "package: name='de.pandale.den.android'" "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "application-label:'Den'" "$EVIDENCE_DIR/apk-badging.txt"
 sha256sum "$APK" | tee "$EVIDENCE_DIR/apk-sha256.txt"
 stat -c 'apk-size=%s' "$APK" | tee "$EVIDENCE_DIR/apk-size.txt"
+stop_kotlin_daemons
+trap - EXIT
 printf 'evidence-complete=%s\n' "$EVIDENCE_DIR"
