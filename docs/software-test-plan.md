@@ -266,8 +266,19 @@ are flushed through piped stdio. Final candidate evidence
 `route-helper-workspace-test-final-2.log` records 855 passed, zero failed and 3
 ignored across 23 suites; `route-helper-clippy-4.log` and
 `route-helper-build-final-2.log` pass with the locked dependency graph. These are
-host and host-JVM results, not Android runtime proof. The Android binary endpoint,
-its real two-VM route-helper tests and emulator acceptance remain pending.
+host and host-JVM results, not Android runtime proof.
+
+Den-android commit `dd4e382` adds the binary codec, no-PTY cbssh adapter and a
+single-connection ClientRequest endpoint increment. Evidence `run.viz7K3` records
+98 hermetic tests with zero failures, errors or skips across 14 XML files, followed
+by lint and APK assembly. Evidence `ssh-run.OGqvfm` records 14 real two-VM tests
+with zero failures, errors or skips: a real den UNIX ClientRequest and answering
+CLOSE through the Android endpoint, a 3 MB remote-exit tail with status and capped
+stderr, and the earlier transport/takeover cases. The unfixed tail regression is
+retained in `ssh-run.OD1B7s` (1,138,688 of 3,000,000 bytes); the fixed run passes.
+These are host-JVM tests between den-d and den-c, not Android runtime proof. Full
+multi-connection endpoint behavior, Compose UI and emulator acceptance remain
+pending.
 
 The approved headless bring-up uses `MEM=2048 SMP=2 GL=none HOST_RESERVE_MB=1024`.
 Its first boot can wait about two minutes for network online before cloud-init
