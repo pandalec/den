@@ -41,7 +41,7 @@ async fn a_headless_daemon_opens_a_detached_workspace() {
     assert_eq!(launches.len(), 1);
     assert_eq!(launches[0][0], "detached");
     assert_eq!(launches[0][1], workspace);
-    assert!(launches[0].iter().any(|arg| arg == "kind=project"));
+    assert!(launches[0].iter().any(|arg| arg == "kind=workspace"));
     assert!(!launches[0].iter().any(|arg| arg == "ghostty"));
 }
 
@@ -94,11 +94,11 @@ async fn a_headless_daemon_creates_a_detached_tab() {
     assert_eq!(launches.len(), 1);
     assert_eq!(launches[0][0], "detached");
     assert_eq!(launches[0][1], format!("{workspace}:lazygit"));
-    assert!(launches[0].iter().any(|arg| arg == "kind=tool"));
+    assert!(launches[0].iter().any(|arg| arg == "kind=tab"));
     assert!(
         launches[0]
             .iter()
-            .any(|arg| arg == &format!("project={workspace}"))
+            .any(|arg| arg == &format!("workspace={workspace}"))
     );
     assert!(!launches[0].iter().any(|arg| arg == "ghostty"));
 }
@@ -170,7 +170,8 @@ async fn a_headless_daemon_still_answers_attach_session_and_remote_argv() {
     let mut master = session(&workspace, 1);
     master.cwd = Some("file:///home/p/x".to_string());
     let mut tab = host_session(&format!("{workspace}:lazygit"), 20, 0);
-    tab.labels.insert("project".to_string(), workspace.clone());
+    tab.labels
+        .insert("workspace".to_string(), workspace.clone());
     let daemon = headless_daemon(vec![master]).await;
     put_host_table(&daemon, vec![tab]).await;
 

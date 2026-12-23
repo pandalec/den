@@ -47,21 +47,12 @@ fn is_zmx_attach_in(root: &std::path::Path, pid: u32, session: &str) -> bool {
 }
 
 pub(super) fn wrapper_session<'a>(args: &[&'a [u8]], host: &str) -> Option<&'a str> {
-    if !program_is(args, "den") {
+    if !program_is(args, "den") || args.len() < 5 {
         return None;
     }
-    if args.len() < 4 {
-        return None;
-    }
-    let tail = &args[args.len() - 4..args.len() - 1];
-    if tail[0] == b"remote-attach" && tail[1] == host.as_bytes() {
-        return std::str::from_utf8(tail[2]).ok();
-    }
-    if args.len() >= 5 {
-        let tail = &args[args.len() - 5..args.len() - 1];
-        if tail[0] == b"host" && tail[1] == b"attach" && tail[2] == host.as_bytes() {
-            return std::str::from_utf8(tail[3]).ok();
-        }
+    let tail = &args[args.len() - 5..args.len() - 1];
+    if tail[0] == b"host" && tail[1] == b"attach" && tail[2] == host.as_bytes() {
+        return std::str::from_utf8(tail[3]).ok();
     }
     None
 }
@@ -378,7 +369,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapper_is_recognised_by_the_tail_of_its_argv() {
+    fn legacy_remote_attach_argv_is_not_recovered() {
         let argv: [&[u8]; 5] = [
             b"den",
             b"remote-attach",
@@ -386,10 +377,7 @@ mod tests {
             b"abcd1234-den:neovim",
             b"",
         ];
-        assert_eq!(
-            wrapper_session(&argv, "panda@box"),
-            Some("abcd1234-den:neovim")
-        );
+        assert_eq!(wrapper_session(&argv, "panda@box"), None);
         assert_eq!(wrapper_session(&argv, "other"), None);
         assert_eq!(wrapper_session(&argv[..2], "panda@box"), None);
         let shell: [&[u8]; 5] = [b"den", b"ssh", b"panda@box", b"x", b""];
@@ -397,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapper_is_recognised_by_the_new_spelling_too() {
+    fn current_host_attach_argv_is_recovered() {
         let argv: [&[u8]; 6] = [
             b"den",
             b"host",

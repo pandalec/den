@@ -739,7 +739,7 @@ impl crate::status::TailSpawner for ScriptedSpawner {
 
 pub(crate) fn tab_session(name: &str) -> ZmxSession {
     let mut labels = BTreeMap::new();
-    labels.insert("kind".to_string(), "tool".to_string());
+    labels.insert("kind".to_string(), "tab".to_string());
     ZmxSession {
         name: name.to_string(),
         clients: 1,
@@ -929,7 +929,7 @@ pub(crate) async fn tailed_daemon(
 pub(crate) fn mount_session(name: &str) -> ZmxSession {
     let mut session = session(name, 0);
     session.labels = BTreeMap::from([
-        ("kind".to_string(), "project".to_string()),
+        ("kind".to_string(), "workspace".to_string()),
         ("mode".to_string(), "mount".to_string()),
     ]);
     session
@@ -1023,9 +1023,9 @@ pub(crate) fn host_session(name: &str, created: u64, clients: u32) -> ZmxSession
 
 pub(crate) fn host_tab(name: &str, workspace: &str, created: u64) -> ZmxSession {
     let mut s = host_session(name, created, 0);
-    s.labels.insert("kind".to_string(), "tool".to_string());
+    s.labels.insert("kind".to_string(), "tab".to_string());
     s.labels
-        .insert("project".to_string(), workspace.to_string());
+        .insert("workspace".to_string(), workspace.to_string());
     s
 }
 
@@ -1435,7 +1435,7 @@ pub(crate) fn ok_shape(label: &str, reply: &Reply) -> String {
         }
         "host-add" => mask_value(&mut text, "den_note", DEN_NOTE_MARK),
         "open-local" => mask_session_hash(&mut text, "session", "-proj"),
-        "tool" => mask_session_hash(&mut text, "session", "-x:shell"),
+        "tab" => mask_session_hash(&mut text, "session", "-x:shell"),
         _ => {}
     }
     format!("{label}\n{text}")
@@ -1455,7 +1455,7 @@ pub(crate) const GOLDEN_REPLY_SHAPES: &str = r#"list
     "attached": true,
     "created": 1700000000,
     "display": "den",
-    "kind": "project",
+    "kind": "workspace",
     "name": "abcd1234-den"
   }
 ]
@@ -1525,8 +1525,8 @@ ping
   "backend": "fake",
   "capabilities": CAPS,
   "compositor": true,
-  "protocol_min": 1,
-  "protocol_version": 1,
+  "protocol_min": 2,
+  "protocol_version": 2,
   "runtime_dir": "RUNTIME_DIR",
   "version": "VERSION"
 }
@@ -1566,7 +1566,7 @@ remote-argv
   ],
   "existing": false
 }
-open-remote-project
+open-remote-workspace
 {
   "attach": {
     "argv": [
@@ -1612,7 +1612,7 @@ host-remove
   "unregistered": true,
   "warnings": []
 }
-tool
+tab
 {
   "existing": false,
   "session": "HASH-x:shell"
@@ -1679,13 +1679,13 @@ ssh-den-mode
 {
   "host": "testhost",
   "mode": "den",
-  "projects": [
+  "shell": "ssh-testhost",
+  "workspaces": [
     {
       "attached": true,
       "display": "den",
       "name": "abcd1234-den",
       "sessions": 1
     }
-  ],
-  "shell": "ssh-testhost"
+  ]
 }"#;

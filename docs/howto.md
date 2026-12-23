@@ -72,8 +72,7 @@ existing tab keeps the environment it started with.
 ### Open a set of tabs with every workspace
 
 `[[workspace.autostart]]` lists the tabs that den starts when it opens a
-workspace with no live sessions (the older `[[project.autostart]]` spelling
-is still read this release). The first entry becomes the screen's first tab.
+workspace with no live sessions. The first entry becomes the screen's first tab.
 The others follow as more tabs. If autostart is configured, it replaces
 `[launcher] command`.
 
@@ -147,8 +146,7 @@ yazi = "yz"
 ```
 
 - `keep`: den sets no tab title of its own.
-- `tab` (default): the title is the tab or workspace name (the older mode
-  name `tool` is still read this release).
+- `tab` (default): the title is the tab or workspace name.
 - `icon`: `<icon>  <name>`. If the tab has no icon, den uses the plain name.
   den looks up the icon by tab name, or by program name for a workspace
   session. Use a Nerd Font glyph (or any text).
@@ -170,12 +168,12 @@ typos. Run `den config check` after every edit.
 | `[screen] backend`                                      | `"auto"` | `auto`, `niri` or `none`; `auto` takes the compositor it finds and falls back to `none` |
 | `[terminal] backend`                                | `"ghostty"` | terminal emulator backend; `ghostty` is the only implementation today |
 | `[launcher] command`                                | `"nvim"` | program for new workspace sessions: string or array            |
-| `[tab_title] mode`                                  | `"tab"`  | `keep`, `tab` or `icon` (the older `tool` is still read)     |
+| `[tab_title] mode`                                  | `"tab"`  | `keep`, `tab` or `icon`                                     |
 | `[tab_title.icons]`                                 | empty    | map of tab name to icon text                                |
 | `[remote.colors]` `"user@host" = "#rrggbb"`         | none     | background color of that host's tabs (OSC 11), `#rgb` or `#rrggbb`; the bare host name works too |
 | `[remote] clipboard`                                | `false`  | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
 | `[port.<name>]` `host`, `remote`                    | none     | forward `host:remote` to `127.0.0.1` here for every session den starts; the session env carries `DEN_PORT_<NAME>` (uppercased name) |
-| `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened (the older `[[project.autostart]]` is still read) |
+| `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened |
 
 `den config reload` applies everything except `[screen] backend` and
 `[terminal] backend`, which the daemon reads once at startup: a reload
@@ -232,11 +230,11 @@ den list --kind workspace                       # workspaces only, local and rem
 den kill --workspace panda@server/<workspace>   # that workspace and all its tabs
 ```
 
-`den list` prints a header row so the columns are named: KIND, STATE, WINDOW,
-TITLE, NAME. WINDOW is `yes` when a window on this machine shows the session,
+`den list` prints a header row so the columns are named: KIND, STATE, SCREEN,
+TITLE, NAME. SCREEN is `yes` when a screen on this machine shows the session,
 `no` when none here does, and `remote` for a session that lives on a host
 (NAME then reads `<host>/<name>`). Rows sort by kind, then name. `den list -j`
-is unchanged and keeps the raw fields, including `window_alive`.
+is unchanged and keeps the raw fields, including `screen_alive`.
 
 `den host add` does these steps:
 
@@ -280,15 +278,22 @@ is unchanged and keeps the raw fields, including `window_alive`.
 6. It records what it installed in `~/.local/state/den/host-add` on the host,
    one line per item with whether it was there before.
 
+Host add currently requires direct `ssh-keyscan` reachability. A ProxyJump-only
+alias fails before registration even when ssh itself works and the key is already
+pinned; a confirmed fingerprint does not bypass that scan. ProxyJump-only targets
+are therefore not covered by host add.
+
 `den` lands in `~/.local/bin` on the host, which is where ssh commands look for
 it whether or not it is on the PATH of a login shell. If you want to type `den`
 in a shell on the server yourself, put `~/.local/bin` on that shell's PATH.
 
 `den host status [user@host]` is the other direction: one row per provisioned
-item, what den wants there, what the host has, and what differs. A host you
-deleted `~/.local/bin/den` on by hand shows it, and `den host update <host>`
-puts it back (`update` is `add` again, without the host key question when the
-key is already pinned). With no host it reports every registered one, and the
+item, what den wants there, what the host has, and what differs. Status resolves
+binaries through the remote PATH like a session does. When the managed copy is
+the resolved path or the fallback, deleting `~/.local/bin/den` by hand shows the
+drift and `den host update <host>` puts it back; an earlier PATH installation
+can satisfy the probe instead. `update` is `add` again, without the host key
+question when the key is already pinned. With no host it reports every registered one, and the
 exit code is non-zero while anything drifted, so a script can gate on it:
 
 ```bash
@@ -305,7 +310,7 @@ den host status panda@server
 `den host remove <user@host>` undoes step 6 first: it stops and disables the
 unit, deletes the files it recorded as its own (den, dend, zmx and the terminfo
 entry it pushed), turns linger off again if add turned it on, and leaves
-everything that was there before. Each path is reported once, and a tool still
+everything that was there before. Each path is reported once, and a binary still
 present but missing from the record (an add by an older den) is left in place
 and named in a warning. Then it drops the
 host from `~/.config/den/hosts.toml`. `den host remove --keep` only forgets the
@@ -367,12 +372,15 @@ A daemon on backend `none` never draws:
 - `den attach-session`, `remote-argv` and the listings keep working: those
   are how a screen draws the server's sessions.
 - `den list` on the server shows `no` in the SCREEN column for every session:
-  a window is never known there, which is not the same as closed (that would
-  mean "re-attach it"; `den list -j` tells the two apart, `window_alive` is
+  a screen is never known there, which is not the same as closed (that would
+  mean "re-attach it"; `den list -j` tells the two apart, `screen_alive` is
   absent rather than `false`).
 
 `den ssh --plain <host>` asks for the plain shell even on a host that runs
-den, which is the way back if the picker is not what you want.
+den, which is the way back if the picker is not what you want. Arguments after
+`--` are the initial remote command when a plain durable session is created.
+An existing session answers `already open` and does not run a second command or
+return one-off command stdout; use plain `ssh <host> <command>` for that.
 
 `den ssh` to a host you did not register is a plain `ssh`, without a route
 and without workspaces or tabs on your screen, but it still runs in a local
@@ -484,7 +492,7 @@ your dend then takes it back from the tab wrappers themselves (their argv and
 their screen), so `den tab` inside a remote tab keeps working across an
 upgrade. The host rebuilds its side the same way: the tab's `zmx attach` and
 the ssh command above it say which screen draws the session and where its
-images go, so a listing on the host still reads `on <screen>` after a restart.
+images go, so a listing on the host still reads `on <client-hostname>` after a restart.
 
 To use two PCs, run `den host add` on each side. Every machine names its own
 workspaces, from the machine and the path relative to its own home directory.
@@ -587,8 +595,7 @@ the process list for a moment. Do not send secrets on a shared machine.
 ## Making tabs talk to your editor
 
 den starts your tabs and tells each one which workspace it belongs to
-(`DEN_WORKSPACE`, `DEN_SESSION`; older sessions also set `DEN_PROJECT`,
-which the CLI still reads as a fallback). It does not connect one tab to another. "Open this file from yazi
+(`DEN_WORKSPACE`, `DEN_SESSION`). It does not connect one tab to another. "Open this file from yazi
 in my Neovim" is a small convention between the two programs. It keeps
 working when dend is down.
 
@@ -605,8 +612,7 @@ The pattern has three steps:
    ```
 
 2. **Tabs inherit the workspace variables.** Everything that you start with
-   `den tab` gets `DEN_WORKSPACE` (older sessions set `DEN_PROJECT` too; the
-   scripts under [integrations/](../integrations/) read both).
+   `den tab` gets `DEN_WORKSPACE`.
    So `DEN_WORKSPACE=0123abcd-den` maps to
    `$XDG_RUNTIME_DIR/nvim/0123abcd.sock`.
 3. **A script turns "open this" into a call on that socket.**
@@ -643,6 +649,20 @@ fish wrappers `s` and `n` are one-liners around `den ssh` and `den open`.
 A running daemon keeps the old code until it restarts. `den daemon status`
 shows its version.
 
+0.10.9 is a breaking vocabulary release. Before upgrading, change `[project]`
+to `[workspace]`, `[[project.autostart]]` to `[[workspace.autostart]]`, `[wm]`
+to `[screen]`, and tab_title mode `tool` to `tab`; update wrappers to use
+`DEN_WORKSPACE` and the frozen command names. The old forms are rejected.
+Protocol version 2 refuses v1-only peers for den-routed mode, so upgrade den and
+dend on every machine before remote use. Plain SSH remains available with an
+upgrade hint. Rollback requires reinstalling 0.10.8 on every machine. Sessions
+identified only by legacy zmx labels must be recreated; standard 0.10.8 sessions
+also carry frozen labels and remain readable. Use the matching 0.10.9 CLI for
+all mutations. A preserved 0.10.8 CLI can read some v2 listings, but it is not
+mutation-safe: retired optional fields can be ignored, so a mutation can fail or
+apply only to the named session. Do not use it for kill, restore, tab, or other
+changes.
+
 The Arch packages restart dend for you when they upgrade it. The package
 checks how each running dend was started:
 
@@ -655,6 +675,12 @@ Your sessions and screens stay: they live in zmx and in the registry file. A
 dend that does not run `/usr/bin/dend` (for example one built into
 `~/.local/bin`) is left alone; restart that one yourself. If the automatic
 restart fails, the package prints a note and you run `den daemon`.
+
+Registry entries written with the retired `window` key are read without their
+former screen binding; that key is not honored as the current `screen` key.
+Reopen or attach those workspaces to recreate the mapping. The local CLI also
+does not check the local daemon's protocol version before sending v2 requests,
+so use the matching CLI and restart dend after every upgrade.
 
 Workspace names have changed twice. Up to 0.2.x the hash was the absolute
 path; then it became the path relative to `$HOME`; now the machine is part of

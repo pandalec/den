@@ -20,7 +20,7 @@ def test_docker_01_smoke(run):
     pong = machine.wait(lambda: machine.den_json("ping", "--json"), timeout=20)
     run.check(
         "the docker machine's dend answers den ping",
-        isinstance(pong, dict) and "protocol_version" in pong,
+        isinstance(pong, dict) and pong.get("protocol_version") == 2,
         str(pong)[:200],
     )
     digits = re.sub(r"\D", "", run.cfg.stamp)

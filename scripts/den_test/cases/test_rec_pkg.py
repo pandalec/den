@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-from common import ROOT
+from common import Proc, ROOT
 
 
 def test_rec_01_tabs_after_a_restart(run):
@@ -32,30 +33,38 @@ def test_rec_02_listings_name_the_screen(run):
     directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/screen-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
     project = run.open_remote_workspace(directory)
-    named = run.host.wait(
-        lambda: sum(
-            1 for row in (run.host.den_json("list", "-j") or []) if row.get("viewed_from")
-        ),
-        timeout=10,
-    )
-    run.check(
-        "sessions on the host name the screen that draws them",
-        bool(named),
-        f"{named or 0} named",
-    )
-    if not named:
-        run.skip(f"the host names no screen for {project}")
+    run.check("the remote workspace is drawn here", bool(project), project or "no workspace")
+    if not project:
         return
-    run.check("dend restarted here", run.dend_restart())
-    after = run.host.wait(
-        lambda: sum(
-            1 for row in (run.host.den_json("list", "-j") or []) if row.get("viewed_from")
-        ),
-        timeout=20,
+    client = run.local.shell("hostname").out.strip()
+
+    def member_rows() -> list[dict]:
+        return [
+            row
+            for row in (run.host.den_json("list", "-j") or [])
+            if row.get("name") == project or row.get("name", "").startswith(project + ":")
+        ]
+
+    def named_members() -> bool:
+        rows = member_rows()
+        return bool(rows) and all(row.get("viewed_from") == client for row in rows)
+
+    named = run.host.wait(named_members, timeout=15)
+    before = sorted(row.get("name", "") for row in member_rows())
+    run.check(
+        "every session of the workspace names this client on the host",
+        bool(named) and bool(client),
+        f"client={client!r} rows={member_rows()}",
     )
-    run.check("the naming survives a restart of this daemon", bool(after), f"{after or 0} named")
-    if project:
-        run.kill_workspace(project)
+    run.check("dend restarted on the host", run.remote_restart())
+    after_named = run.host.wait(named_members, timeout=25)
+    after = sorted(row.get("name", "") for row in member_rows())
+    run.check(
+        "the same sessions keep the client identity after the host restart",
+        bool(after_named) and after == before,
+        f"{before} -> {after} rows={member_rows()}",
+    )
+    run.kill_workspace(project)
 
 
 def test_rec_03_restore_and_no_auto_restore(run):
@@ -136,7 +145,7 @@ def test_rec_06_marker_re_correlation_after_restart(run):
     def bound(name: str) -> bool:
         for row in run.local.den_list():
             if row.get("name") == name:
-                return row.get("window_alive") is True
+                return row.get("screen_alive") is True
         return False
 
     run.check(
@@ -205,31 +214,219 @@ def test_pkg_01_version_after_install(run):
     run.check("ping after install answers", run.local.shell("den ping").out.startswith("protocol "))
 
 
+def _package_identity(run, path: str) -> tuple[Proc, dict[str, str]]:
+    proc = run.local.run(["pacman", "-Qip", path])
+    fields = {}
+    for line in proc.out.splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip() in ("Name", "Version"):
+            fields[key.strip()] = value.strip()
+    return proc, fields
+
+
+def _installed_version(run, package: str) -> str:
+    proc = run.local.run(["pacman", "-Q", package])
+    if proc.code != 0:
+        return ""
+    fields = proc.out.strip().split()
+    return fields[-1] if len(fields) == 2 else ""
+
+
+def _daemon_status(run) -> dict:
+    status = run.local.den_json("daemon", "status")
+    return status if isinstance(status, dict) else {}
+
+
+def _daemon_pids(run) -> list[int]:
+    return sorted(
+        int(line) for line in run.local.shell("pgrep -x dend").out.splitlines() if line.isdigit()
+    )
+
+
+def _record_transaction(run, name: str, proc: Proc) -> None:
+    directory = run.cfg.out / "package-transactions"
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{name}.txt").write_text(
+        f"exit={proc.code}\nargv={' '.join(proc.argv)}\n--- stdout ---\n{proc.out}\n"
+        f"--- stderr ---\n{proc.err}\n"
+    )
+
+
+def _upgrade_package(run, path: str) -> Proc:
+    argv = ["sudo", "-n", "pacman", "-U"]
+    if run.local.run(["pacman", "-Q", "zmx"]).code != 0:
+        version = run.local.run(["zmx", "version"])
+        fields = version.out.split()
+        if version.code == 0 and len(fields) >= 2:
+            argv.extend(["--assume-installed", f"zmx={fields[1]}"])
+    for file in ("/usr/bin/den", "/usr/bin/dend"):
+        exists = run.local.run(["test", "-e", file])
+        owned = run.local.run(["pacman", "-Qo", file])
+        if exists.code == 0 and owned.code != 0:
+            argv.extend(["--overwrite", file])
+    argv.extend(["--noconfirm", path])
+    return run.local.run(argv)
+
+
+def _restore_package_candidate(run, package: str, path: str, version: str) -> None:
+    installed = _installed_version(run, package)
+    running = _daemon_status(run).get("version")
+    if installed == version and running == version.rsplit("-", 1)[0]:
+        return
+    restored = _upgrade_package(run, path)
+    _record_transaction(run, "candidate-restore", restored)
+    print(f"PKG-02 candidate restore exit {restored.code}: {restored.first(3)}", file=sys.stderr)
+    if running != version.rsplit("-", 1)[0]:
+        run.dend_restart()
+
+
 def test_pkg_02_upgrade_keeps_sessions(run):
     if not run.cfg.restart:
         run.skip_mode("needs --restart")
         return
-    project = run.open_workspace(run.workspace_dir("a"))
-    run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
-    if not project:
+    if run.cfg.isolated or run.cfg.jobs != 1 or run.cfg.worker:
+        run.skip_mode("needs the non-isolated guest package database")
         return
-    before = sorted(run.session_names(project))
-    run.check("there is something to restart", bool(before), " ".join(before))
-    run.check("dend stopped and came back", run.dend_restart())
-    status = run.local.den_json("daemon", "status") or {}
-    uptime = status.get("uptime_secs")
+    if run.cfg.headless_local or not run.local.compositor():
+        run.skip_mode("needs a niri-spawned /usr/bin/dend")
+        return
+    old_path = os.environ.get("DEN_TEST_OLD_PACKAGE", "")
+    new_path = os.environ.get("DEN_TEST_NEW_PACKAGE", "")
+    if not old_path or not new_path:
+        run.skip(
+            "real upgrade needs DEN_TEST_OLD_PACKAGE and DEN_TEST_NEW_PACKAGE",
+            gap=True,
+        )
+        return
+    old_probe, old = _package_identity(run, old_path)
+    new_probe, new = _package_identity(run, new_path)
     run.check(
-        "the daemon is new, as an upgrade would leave it",
-        isinstance(uptime, int) and uptime < 900,
-        f"uptime {uptime}s",
+        "both staged packages are readable",
+        old_probe.code == 0 and new_probe.code == 0,
+        f"{old_probe.first()} | {new_probe.first()}",
     )
-    after = sorted(run.session_names(project))
+    package = new.get("Name", "")
+    old_full = old.get("Version", "")
+    new_full = new.get("Version", "")
     run.check(
-        "the session survived the restart",
-        before == after,
-        f"{before} -> {after}",
+        "both packages have the same name and distinct versions",
+        bool(package)
+        and old.get("Name") == package
+        and bool(old_full)
+        and bool(new_full)
+        and old_full != new_full,
+        f"{old} -> {new}",
     )
-    run.kill_workspace(project)
+    cargo = ""
+    for line in (ROOT / "Cargo.toml").read_text().splitlines():
+        if line.startswith("version") and "=" in line:
+            cargo = line.split("=", 1)[1].strip().strip('"')
+            break
+    run.check(
+        "the new package contains the candidate version",
+        new_full.rsplit("-", 1)[0] == cargo,
+        f"{new_full} against {cargo}",
+    )
+    old_version = old_full.rsplit("-", 1)[0]
+    new_version = new_full.rsplit("-", 1)[0]
+    attempted = False
+    project = ""
+    try:
+        attempted = True
+        installed_old = _upgrade_package(run, old_path)
+        _record_transaction(run, "previous-install", installed_old)
+        run.check(
+            "the previous package installs for upgrade arrangement",
+            installed_old.code == 0,
+            installed_old.first(3),
+        )
+        run.check("the previous daemon stops for arrangement", run.dend_stop())
+        spawned = run.local.run(["niri", "msg", "action", "spawn", "--", "/usr/bin/dend"])
+        run.check("niri spawns the previous daemon", spawned.code == 0, spawned.first())
+        run.check(
+            "the previous daemon answers before the upgrade",
+            bool(
+                run.local.wait(
+                    lambda: _daemon_status(run).get("version") == old_version,
+                    timeout=15,
+                )
+            ),
+            str(_daemon_status(run)),
+        )
+        before_pids = _daemon_pids(run)
+        run.check("exactly one previous daemon runs", len(before_pids) == 1, str(before_pids))
+        project = run.open_workspace(run.workspace_dir("a"))
+        run.check("the previous workspace is open", bool(project) and run.wait_listed(project), project)
+        if not project:
+            return
+        tab = run.open_tab("shell", run.workspace_dir("a"))
+        run.check("the previous tab is open", bool(tab) and run.wait_listed(tab), tab)
+        before = sorted(run.session_names(project))
+        run.check(
+            "the previous package has a workspace and tab",
+            len(before) >= 2,
+            " ".join(before),
+        )
+        upgraded = _upgrade_package(run, new_path)
+        _record_transaction(run, "candidate-upgrade", upgraded)
+        run.check("pacman upgrades to the candidate", upgraded.code == 0, upgraded.first(4))
+        run.check(
+            "the package hook restarts the spawned daemon",
+            "restarting dend" in upgraded.text and "(spawned)" in upgraded.text,
+            upgraded.first(4),
+        )
+        run.check(
+            "the candidate daemon answers without a manual restart",
+            bool(
+                run.local.wait(
+                    lambda: _daemon_status(run).get("version") == new_version,
+                    timeout=20,
+                )
+            ),
+            str(_daemon_status(run)),
+        )
+        run.check(
+            "pacman records the candidate version",
+            _installed_version(run, package) == new_full,
+            _installed_version(run, package),
+        )
+        run.check(
+            "the installed CLI is the candidate",
+            run.local.den("--version").out.strip() == f"den {new_version}",
+            run.local.den("--version").first(),
+        )
+        status = _daemon_status(run)
+        uptime = status.get("uptime_secs")
+        run.check(
+            "the candidate daemon is new",
+            status.get("version") == new_version
+            and isinstance(uptime, int)
+            and uptime < 60,
+            str(status),
+        )
+        after_pids = _daemon_pids(run)
+        run.check(
+            "the package hook replaced the daemon process",
+            len(after_pids) == 1 and after_pids != before_pids,
+            f"{before_pids} -> {after_pids}",
+        )
+        if len(after_pids) == 1:
+            exe = run.local.run(["readlink", f"/proc/{after_pids[0]}/exe"]).out.strip()
+            run.check("the new process executes /usr/bin/dend", exe == "/usr/bin/dend", exe)
+        run.check(
+            "the workspace and tab survive the package upgrade",
+            bool(
+                run.local.wait(
+                    lambda: sorted(run.session_names(project)) == before,
+                    timeout=15,
+                )
+            ),
+            f"{before} -> {sorted(run.session_names(project))}",
+        )
+        run.kill_workspace(project)
+    finally:
+        if attempted:
+            _restore_package_candidate(run, package, new_path, new_full)
 
 
 def test_pkg_03_release_artefacts_and_packaging(run):

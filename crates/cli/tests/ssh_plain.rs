@@ -34,7 +34,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
         .args(args)
         .env("XDG_RUNTIME_DIR", dir)
         .env_remove("DEN_SESSION")
-        .env_remove("DEN_PROJECT")
+        .env_remove("DEN_WORKSPACE")
         .env_remove("DEN_ROUTE")
         .env_remove("DEN_CLIENT")
         .stdin(std::process::Stdio::null())

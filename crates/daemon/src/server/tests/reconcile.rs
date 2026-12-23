@@ -28,10 +28,10 @@ async fn a_no_op_poll_appends_nothing() {
     let opened = &after_first[0];
     assert_eq!(opened["session"].as_str(), Some("abcd1234-den:vibe"));
     assert_eq!(opened["origin"].as_str(), Some("observed"));
-    assert_eq!(opened["kind"].as_str(), Some("tool"));
+    assert_eq!(opened["kind"].as_str(), Some("tab"));
     assert_eq!(
         opened["labels"]["kind"].as_str(),
-        Some("tool"),
+        Some("tab"),
         "the labels are recorded as observed"
     );
 

@@ -1,9 +1,3 @@
-# lazygit -> Neovim, for a lazygit started with `den tool lazygit`.
-#
-# Merge the `os:` block into ~/.config/lazygit/config.yml (and install
-# integrations/nvim/nvim-open somewhere on PATH). Editing a file, editing it
-# at a line and opening a directory then go to the project's running Neovim
-# instead of starting a new editor inside lazygit.
 os:
   # lazygit shell-quotes {{filename}} and {{dir}} itself
   edit: nvim-open -- {{filename}}

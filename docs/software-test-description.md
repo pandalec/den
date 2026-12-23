@@ -3,7 +3,7 @@
 Document ID: DEN-STD-001
 Version: 3.0
 Date: 2026-12-22
-Applies to: den 0.10.8 and later
+Applies to: den 0.10.9 and later
 Companion to: DEN-STP-001 (Software Test Plan)
 
 Structure follows the MIL-STD-498 data item "Software Test Description": Scope,
@@ -12,6 +12,18 @@ covers 78 workflow cases, all automated by `scripts/den_test/run.py`. It adds
 headless detached-session behavior, isolated parallel workers, disposable Docker
 targets, and explicit variants with and without systemd, fzf, Neovim and other
 tools. RMT-11 is automated; no case is recorded only by hand.
+
+The Objective and Expected paragraphs state the feature contract and intended
+procedure. Only assertions present in the case code and recorded in
+`results.ndjson` are executed evidence. A top-level PASS never covers a half that
+its Automated note or section 5.5 identifies as a gap; the Software Test Report
+maps the actual proof instead of inferring it from the intended procedure.
+
+Protocol v2 is the only accepted external contract: `protocol_min` and
+`protocol_version` are 2, frozen workspace/tab/screen/host names are used on
+the wire, and v1-only peers are refused for den-routed mode. Retired CLI, config, environment,
+wire and zmx label forms are rejected or ignored as specified, never accepted
+as aliases. The `MountReply` literal wire key `path` remains unchanged.
 
 ## 1. Scope
 
@@ -32,12 +44,12 @@ writes a draft Software Test Report; this document says what each result means.
 | ENV   | daemon, protocol, CLI commands, socket privacy, daemon down              | 3     |
 | SES   | sessions: listing, kill, input and capture, kinds and gate, hand-kill and shared-screen cascades | 6     |
 | PRJ   | workspaces: open, dirs and picker, autostart, missing fzf, detached headless open | 5     |
-| TOOL  | tab sessions, environment, detached headless tabs, derived tool presence | 4     |
+| TOOL  | tab sessions, environment, detached headless tabs, derived tab presence | 4     |
 | WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
 | STA   | tab status and its relay                                                | 2     |
 | EVT   | event stream                                                            | 1     |
 | CFG   | `den.toml`: validation, reload, colours, option behaviors               | 3     |
-| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset, window reuse | 18    |
+| RMT   | hosts, ssh, mounts, modes, routing, picker, no-compositor host, label charset, screen reuse | 18    |
 | CLP   | clipboard text and images                                               | 4     |
 | REC   | restart and upgrade recovery, session moves                             | 7     |
 | ERR   | error codes, exit codes, host keys, version skew, error paths           | 7     |
@@ -72,14 +84,16 @@ Work through this list before a pass; each line is one command to check it.
    marker of the change (`strings /usr/bin/dend | grep -c journal.log`).
    `cargo build --release --workspace`, then install `target/release/den` and
    `target/release/dend` as `/usr/bin/den` and `/usr/bin/dend` and restart the
-   daemon - or install the package and take it from there. On the VM pair
+   daemon - or install the package and take it from there. The provisioned VMs
+   also have `~/.local/bin` copies which niri can resolve first, so install both
+   locations and start the explicit `/usr/bin/den` path. On the VM pair
    `scripts/vm-den-test.sh sync all` copies into `~/den` only, so the install
    follows it:
 
    ```bash
    for m in a b; do
-     scripts/vm-den-test.sh ssh $m 'sudo install -m755 ~/den/target/release/den /usr/bin/den; sudo install -m755 ~/den/target/release/dend /usr/bin/dend; pkill -x dend'
-     scripts/vm-den-test.sh exec $m 'niri msg action spawn -- den daemon'
+     scripts/vm-den-test.sh ssh $m 'mkdir -p ~/.local/bin; sudo install -m755 ~/den/target/release/den /usr/bin/den; sudo install -m755 ~/den/target/release/dend /usr/bin/dend; install -m755 ~/den/target/release/den ~/.local/bin/den; install -m755 ~/den/target/release/dend ~/.local/bin/dend; pkill -x dend'
+     scripts/vm-den-test.sh exec $m 'niri msg action spawn -- /usr/bin/den daemon'
    done
    ```
 
@@ -103,7 +117,9 @@ Work through this list before a pass; each line is one command to check it.
 6. The machine starts clean: `den list` shows nothing from an earlier run. The
    runner resets between cases and backs up `den.toml` and `hosts.toml` itself; it
    never kills a session it did not create. The dirty check waits longer than the
-   five-second host poll plus jitter before calling leftover state dirty.
+   five-second host poll plus jitter before calling leftover state dirty. Case
+   cleanup also waits for extra niri windows to disappear before killing attach
+   wrappers or starting the next case.
 
 For local headless logic, the compositor, ghostty and screenshot preparations do
 not apply. Run inside a disposable VM or container, never directly on a bare
@@ -125,8 +141,9 @@ exit codes, JSON, files, sockets and zmx observations and take no screenshots.
 
 ### 3.2 The second machine, for the `--remote` passes
 
-1. Both machines carry the same version and protocol: `den --version` and
-   `den ping` on each.
+1. Both machines carry the same version and protocol v2: `den --version` and
+   `den ping --json` on each must report `protocol_min` = 2 and
+   `protocol_version` = 2. A v1-only peer is refused before remote cases run.
 2. The trust exists in both directions: `den host add <user>@<host> --fingerprint
    SHA256:...` on each side, or `scripts/vm-den-test.sh pair` on the VM pair where
    `den-vm-pair` already does it at boot. RMT-01 asserts it, and every other
@@ -153,7 +170,7 @@ exit codes, JSON, files, sockets and zmx observations and take no screenshots.
    `--headless USER@HOST`. Its `den ping --json` must answer
    `"compositor": false`; the case no longer stops or rearranges a compositor
    daemon. It checks detached local `den open` and `den tab`, listings with no
-   `window_alive` claim, and exit 2 from `focus`, `attach` and `restore`. The
+   `screen_alive` claim, and exit 2 from `focus`, `attach` and `restore`. The
    same target can be a headless VM or a disposable Docker SSH endpoint.
 8. In a remote pass the runner keeps one anchor screen on each machine. It checks
    `niri msg --json windows` for a real screen and restores the anchor before and
@@ -178,28 +195,35 @@ and 5.3.
 
 #### ENV-01 daemon health and socket privacy - `auto`
 
-- Objective: the daemon answers, reports itself, and refuses strangers.
+- Objective: the daemon answers, reports protocol v2, and refuses strangers.
 - Procedure:
-  1. `den daemon status | jq -e '.version and .protocol_version and (.hosts|type=="array")'`
-  2. `den ping`; `den ping --json | jq -e .version`
+  1. `den daemon status | jq -e '.version and .protocol_version == 2 and (.hosts|type=="array")'`
+  2. `den ping`; `den ping --json | jq -e '.version and .protocol_version == 2 and .protocol_min == 2'`
   3. `stat -c '%a' $XDG_RUNTIME_DIR/den.sock`
   4. `den daemon` (a second instance)
   5. `sudo -u nobody socat - UNIX-CONNECT:$XDG_RUNTIME_DIR/den.sock` with a `list` line
-- Expected: status carries version, protocol, backend, session counts and a hosts
-  array with `client_socket_bound`; ping prints `protocol 1 - den <v> - compositor
-yes`; socket mode 600; the second daemon refuses with the socket named; the
-  foreign user gets no reply.
+- Expected: status carries version, protocol 2, backend, session counts and a hosts
+  array with `client_socket_bound`; ping prints `protocol 2 - den <v> - compositor
+yes` and its JSON reports both `protocol_min` and `protocol_version` as 2; socket
+  mode 600; the second daemon refuses with the socket named; the foreign user gets
+  no reply.
 - Pass: all five as stated; a refusal never takes the running daemon down.
 
 #### ENV-02 CLI commands, version and help - `auto`
 
-- Objective: every command is documented and the installed binary is the tree
-  under test.
+- Objective: every frozen command is documented, the installed binary is the tree
+  under test, and retired CLI forms are refused.
 - Procedure: `den --version`; `den <cmd> --help` for every command in
-  `den --help`; `den completions bash | bash -n`; `den completions fish | fish -n`.
-- Expected: version equals the tree's; no command fails `--help`; both completion
-  scripts parse.
-- Pass: no missing help, version matches.
+  `den --help`; `den pick-workspace --help`; `den completions bash | bash -n`;
+  `den completions fish | fish -n`. Probe the retired `den tool`, `den path`,
+  `den pick-dir` and `den remote-attach` commands, `den open --window`,
+  `den capture --screen`, `den kill --project`, `den list --kind project` and
+  `den list --kind tool`.
+- Expected: version equals the tree's; every frozen command, including the hidden
+  `den pick-workspace`, answers `--help`; both completion scripts parse; every
+  retired command, flag and kind value is rejected and changes no state. The
+  frozen counterparts used by the other cases work.
+- Pass: no missing help, version matches, and every legacy CLI probe is refused.
 
 #### ENV-03 daemon down - `auto` with `--restart`
 
@@ -221,11 +245,12 @@ yes`; socket mode 600; the second daemon refuses with the socket named; the
      `den list --host nosuchhost`
   3. compare the NAME column with `zmx list`
 - Expected: a header row (KIND STATE SCREEN TITLE NAME), then one row per
-  session with kind, state (`attached`, `detached` or `on <client>`), a window
+  session with kind, state (`attached`, `detached` or `on <client>`), a screen
   flag (`yes`, `no` or `remote`), display name and address, sorted by kind then
   name; filters show only their kind, `workspace` including one whose live
-  sessions are tabs only; `-j` is an array; an unknown host gives only the
-  header row and exit 0.
+  sessions are tabs only; `-j` is an array using only the frozen kind values and
+  `screen_alive`, never the retired `window_alive` field; an unknown host gives only
+  the header row and exit 0.
 - Pass: sets agree with `zmx list`; no invented or missing row.
 
 #### SES-02 kill semantics - `auto`
@@ -252,12 +277,16 @@ NOSUCHVAR`.
 
 - Objective: classification, and a command that waits for a client.
 - Procedure:
-  1. open a workspace and a tab; read `kind` for both in `den list -j`
-  2. `zmx attach <free name>` for a plain shell and check it is `other`
+  1. open a workspace and a tab; read `kind` for both in `den list -j` and
+     inspect their den-written zmx labels
+  2. `zmx run <free name> -d` for a plain session and check it is `other`
   3. `zmx run <name> -d den gate -- <cmd>`, check the command has not run,
      then attach a client and check it runs
-- Expected: the workspace and the tab are classified, the plain attach is `other`;
-  the gated command does not run before a client appears.
+- Expected: the workspace and tab are classified as `workspace` and `tab`, and the
+  plain session is `other`; their kind and identity labels use `kind=workspace` or
+  `kind=tab` and `workspace` or `tab`, never the retired `kind=project`,
+  `kind=tool`, `project` or `tool` aliases; the gated command does not run before a
+  client appears.
 - Pass: no session under two kinds; gated command runs after the attach only.
 
 #### SES-05 a hand-killed session cascades - `auto`
@@ -284,7 +313,7 @@ NOSUCHVAR`.
 #### SES-06 a tab end preserves a shared screen - `auto`
 
 - Objective: a tab that closes itself must not close a screen still used by a
-  live sibling tab; the window stays open with the remaining tab.
+  live sibling tab; the screen stays open with the remaining tab.
 - Procedure:
   1. open a scratch workspace and two tabs; confirm both are listed and drawn
      on the same niri screen
@@ -295,9 +324,9 @@ NOSUCHVAR`.
   3. wait one poll interval plus margin; inspect `den list -j` and
      `niri msg --json windows`
 - Expected: the second tab is ended; the first tab remains listed with
-  `window_alive=true`; the workspace remains listed; the original niri screen
+  `screen_alive=true`; the workspace remains listed; the original niri screen
   remains open and is not closed.
-- Pass: the window and the remaining tab survive the self-closing tab.
+- Pass: the screen and the remaining tab survive the self-closing tab.
   SES-05 continues to cover the single-session hand-kill cascade.
 - Automated: `SES-06` in `scripts/den_test/cases/test_ses.py`. The deterministic
   unit proof is `crates/daemon/src/server/tests/journal_cascade.rs`
@@ -349,10 +378,11 @@ NOSUCHVAR`.
 - Objective: local `den open` works without a compositor without claiming a screen.
 - Procedure: open a workspace headlessly; inspect its row, zmx labels and process
   environment; open it again; run `den focus`, `den attach` and `den restore`.
-- Expected: the workspace is listed with `attached=false` and no `window_alive`;
-  its kind label and DEN_WORKSPACE/DEN_LAUNCH environment remain readable; a
-  repeated open adds nothing; all three screen actions refuse with exit 2 and
-  change nothing.
+- Expected: the workspace is listed with `attached=false` and no `screen_alive`;
+  its den-written kind label is `kind=workspace`, and `DEN_WORKSPACE`, `DEN_KIND`
+  and `DEN_LAUNCH` remain readable; `DEN_PROJECT` is absent and is not used as a
+  fallback; a repeated open adds nothing; all three screen actions refuse with exit
+  2 and change nothing.
 - Automated: `PRJ-05` in `scripts/den_test/cases/test_prj.py`, plus the Rust
   headless tests in `crates/daemon/src/server/tests/headless.rs`.
 
@@ -373,25 +403,30 @@ NOSUCHVAR`.
 
 #### TOOL-02 tab environment - `auto`
 
-- Objective: `--env` reaches the tab process.
+- Objective: `--env` reaches the tab process and `DEN_PROJECT` is not a workspace fallback.
 - Procedure: `den tab envtool <dir> --env FOO=MARK -- sh -c 'echo $FOO > file'`,
-  then read the file.
-- Expected: the file contains `MARK` in both visual and detached headless launches.
-- Pass: variable present.
+  then read the file; inspect the tab environment with `DEN_PROJECT` cleared;
+  then set only `DEN_PROJECT` to another workspace and verify that it does not
+  route the request.
+- Expected: the file contains `MARK` in both visual and detached headless launches;
+  `DEN_WORKSPACE` and frozen `DEN_KIND` values are present, `DEN_PROJECT` is not
+  emitted, and `DEN_PROJECT` alone neither selects nor routes a workspace.
+- Pass: variable present and no legacy environment fallback.
 
 #### TOOL-03 headless detached tabs - `auto --headless-local`
 
 - Objective: local `den tab` creates and reuses detached sessions without a screen.
 - Procedure: open a workspace and tab headlessly; inspect the tab row; repeat the
   tab command; run `focus`, `attach` and `restore`.
-- Expected: the tab has no client and no `window_alive`; the repeat adds no row;
-  the screen actions exit 2 and preserve the tab.
+- Expected: the tab has no client and no `screen_alive`; its den-written kind label
+  is `kind=tab`, never `kind=tool`; the repeat adds no row; the screen actions exit 2
+  and preserve the tab.
 - Automated: `TOOL-03` in `scripts/den_test/cases/test_tool.py`.
 
-#### TOOL-04 derived tool presence - `auto --headless-local`
+#### TOOL-04 derived tab presence - `auto --headless-local`
 
 - Objective: a tab whose name is its command checks that the program exists.
-- Procedure: request a missing derived tool; create an executable in the workspace
+- Procedure: request a missing derived tab; create an executable in the workspace
   and request it as `./custom-tool`; observe the error, session name and marker.
 - Expected: the missing program exits 1 and creates nothing; the existing program
   resolves against the workspace, runs, and is listed under its slugified name.
@@ -401,40 +436,56 @@ NOSUCHVAR`.
 
 #### WIN-01 focus a live screen - `auto`
 
-- Objective: focus moves, does not recreate.
-- Procedure: open a workspace, focus another screen, `den focus <workspace>`; then
-  close the workspace screen and `den focus <workspace>` again.
-- Expected: `focused <workspace>` and the workspace screen is focused with no new
-  screen; after the close exactly one screen comes back with the live tabs.
-- Pass: screen count unchanged in the first step, exactly one screen in the second.
+- Objective: focus moves to the existing screen and does not recreate it.
+- Procedure: open a uniquely named workspace and record the strict niri window
+  IDs; focus a baseline screen; run `den focus <workspace>`; read the focused ID
+  and the complete window set again.
+- Expected: `focused <workspace>` names the session, the focused ID is the one
+  added by the open, and the before/after window sets are identical.
+- Pass: exact focused ID and exact window-set equality. A failed niri query fails
+  the case through `screens_strict`; it cannot become an empty-window pass.
+- Automated: close-and-reopen title behavior is covered separately by WIN-06, not
+  by this case.
 
 #### WIN-02 attach and restore - `auto`
 
-- Objective: reattach one session, restore a whole workspace.
-- Procedure: `den attach <session>`; `den restore <workspace>`.
-- Expected: attach answers and shows the session; restore prints `restored` per live
-  session and gives one screen with one tab per session.
-- Pass: tab count equals live session count.
+- Objective: reattach one session and request restoration of a whole workspace.
+- Procedure: open a workspace and one shell tab, run `den restore <workspace>` and
+  require output beginning with `restored `, then run `den attach <session>` and
+  require exit 0 while the attached screen is visible in the step screenshot.
+- Expected: restore reports at least one restored name and attach presents the session.
+- Pass: the executed restore-output, attach-exit and visible-screen assertions hold.
+- Automated: exact restored-line counts, one-screen/one-tab-per-session counts and
+  equality with the live session count are not asserted by this case.
 
 #### WIN-03 titles and launcher - `auto`
 
 - Objective: `[tab_title] mode` and `[launcher] command` in both forms.
-- Procedure: set each of `keep`, `tab`, `icon`, reload, open a tab, read the tab
-  title; set the launcher as a string, then as an array with an argument that
-  holds a space, and read what the launcher received. The launcher stays alive
-  briefly after writing argv so the workspace listing can catch up.
-- Expected: the three modes differ as documented; both launcher forms run with the
-  right argv.
-- Pass: title follows the mode, argv matches the config.
+- Procedure: set each of `keep`, `tab`, `icon`, reload, open a workspace and a
+  uniquely named `titleprobe` tab, request focus and read the focused title through
+  strict niri JSON. Set the launcher as an array with one argument that holds a
+  space, then as a string; the launcher writes its exact argv to a file and prints
+  a `launcher-argv=` marker into the captured terminal before staying alive briefly.
+- Expected: `tab` produces exactly `titleprobe`; `icon` produces the configured
+  `N` prefix and that name; both launcher forms deliver the configured argv.
+- Pass: exact title and file content match, and the launcher marker is visible in
+  the step screenshot. For `keep`, the e2e assertion is that den does not pin the
+  unique tab name; an empty or prior terminal title is valid. The Rust regression
+  `tab_tab_title_respects_the_keep_mode` separately proves that no title flag is
+  supplied, so the e2e frame is not claimed to prove focus through a title change.
 
 #### WIN-04 claim and hand-back - `auto+remote`
 
-- Objective: exactly one screen draws a workspace; `claim` gives it up.
-- Procedure: with the workspace drawn on `<client>`, `den open <workspace>` on the
-  dom machine; then `den claim <workspace>` on the machine that has it.
-- Expected: the new opener claims it, the other screen's tabs close (`taken-over`),
-  `claim` closes the local screen without touching the sessions.
-- Pass: one screen draws it, sessions survive.
+- Objective: `claim` closes the local screen without ending the workspace sessions.
+- Procedure: open and show a local workspace, record strict niri window IDs, run
+  `den claim <workspace>`, wait for exactly one named window ID to disappear, then
+  read the session listing. When `--remote` is present, the case also checks that
+  the peer answers `den list -j` with an array.
+- Expected: exactly the claimed local screen closes and the workspace remains listed.
+- Pass: exact window-ID delta and session survival. The final frame is expected to
+  show the empty desktop after the claim; session survival is NDJSON/listing proof,
+  not something inferred from that blank frame. The two-machine takeover refusal
+  and its `claimed-by-other` hint are covered by RMT-07, not by this local claim case.
 
 #### WIN-06 a reopened screen shows the plain title - `auto`
 
@@ -482,11 +533,22 @@ NOSUCHVAR`.
 
 #### STA-02 status relay - `auto+remote`
 
-- Objective: the screen that draws a session sees its status.
-- Procedure: with a remote workspace on `<client>`, send a status on the host; read
-  `den status` and the panel view on the client.
-- Expected: the status appears for `<host>/<session>` within a few seconds.
-- Pass: visible on the screen that draws it.
+- Objective: the client that draws a session reads its relayed status without
+  duplicate windows.
+- Procedure: require a compositor on the host and successful strict niri window
+  queries on both machines. Open a remote shell workspace on `<client>` and require
+  exactly one additional client window and no host window. Create its status tab
+  through the routed session and require that tab to be live in the same client
+  window before any explicit attach. Send a status on the host and read
+  `den status` on the client, then use explicit `den attach` and require exactly
+  one additional client window. A failed query fails the case.
+- Expected: the client status reply reports `state=working` for
+  `<host>/<session>` within a few seconds and the host window IDs are unchanged.
+  The routed tab reuses the initial client window; only explicit attach adds a
+  second view, exactly one.
+- Pass: the initial, routed-tab and explicit-attach window sets all match, the
+  client status reply carries the emitted state, and there is no host-side
+  duplicate. A separate panel implementation is not read by this case.
 
 ### 4.7 EVT
 
@@ -495,53 +557,64 @@ NOSUCHVAR`.
 - Objective: events are streamed and can be replayed.
 - Procedure: `timeout 8 den events -j` while a workspace opens; `den events --since N`;
   `den events` (human form).
-- Expected: NDJSON with `seq` per line, the open visible as an event; `--since`
-  replays only later events; the human form prints `1 daemon-started` style lines.
-- Pass: JSON parses, replay respects the sequence, old clients do not crash on
-  unknown types (see ERR-04).
+- Expected: NDJSON with `seq` per line, the open visible as `screen-opened` or
+  `session-updated`; `--since` replays only later events; the human form prints
+  `1 daemon-started` style lines. Event tags use frozen screen names; retired
+  `window-opened`/`window-closed` tags are not emitted or accepted as aliases.
+- Pass: JSON parses, replay respects the sequence, unknown types are skipped under
+  the v2 rules, and no v1 compatibility fallback is assumed (see ERR-04).
 
 ### 4.8 CFG
 
 #### CFG-01 config validation - `auto`
 
-- Objective: bad config fails loudly, a good one loads.
-- Procedure: `den config check`; then files with an unknown key, an unknown
-  `[screen] backend`, an unknown title mode, an invalid `[remote.colors]` value.
-- Expected: the default file passes; each bad file exits 1 naming the key, the
-  running daemon keeps its config.
-- Pass: four rejections, each naming its key.
+- Objective: bad or retired config fails loudly, and frozen config loads.
+- Procedure: `den config check`; verify frozen `[workspace]`,
+  `[[workspace.autostart]]`, `[screen]` and `tab_title` mode `tab`; then check
+  files with an unknown key, an unknown `[screen] backend`, an unknown title mode,
+  an invalid `[remote.colors]` value, and the retired `[project]`,
+  `[[project.autostart]]`, `[wm]` and `tab_title` mode `tool` forms.
+- Expected: the default and frozen files pass; each bad or retired file exits 1
+  naming its key, section or mode, and the running daemon keeps its config.
+- Pass: every bad or retired file is rejected; no legacy section or mode is an alias.
 
 #### CFG-02 config reload and colours - `auto+remote`
 
-- Objective: changes apply without a restart, and the one exception says so.
-- Procedure: change `[tab_title] mode`, reload, open a tab; set `[screen] backend`,
-  reload; set `[remote.colors]` for `<client>`, open a remote workspace, close
-  its initial screen without killing the host session, and read the escape from
-  a bounded `den host attach <client> <workspace>` in a PTY; remove the entry
-  and repeat after the first attach wrapper has exited.
-- Expected: `reloaded <path>` and the new mode in effect; a note that
-  `screen.backend` needs a restart; both probes stay attached until their
-  bounded timeout and leave no wrapper; `OSC 11` carries the tint with the entry
-  and carries none without it.
-- Pass: no restart needed except for the backend.
+- Objective: config reload and per-host colours apply without a restart, and the
+  backend exception produces a note.
+- Procedure: reload a valid `tab_title` mode and require exit 0; set
+  `[screen] backend`, reload and require a note; set `[remote.colors]` for
+  `<client>`, open a remote workspace, close its initial screen without killing
+  the host session, and read the escape from a bounded
+  `den host attach <client> <workspace>` in a PTY; remove the entry and repeat
+  after the first attach wrapper has exited.
+- Expected: the valid reload succeeds; a backend note is present; both probes
+  stay attached until their bounded timeout and leave no wrapper; `OSC 11`
+  carries the tint with the entry and carries none without it.
+- Pass: no restart is needed for the colour change, and the executed reload,
+  tint, timeout and wrapper-cleanup assertions hold.
+- Automated: actual title rendering is covered by WIN-03. CFG-02 does not assert
+  the exact `reloaded <path>` text or the backend note's full wording.
 
 #### CFG-03 config option behaviors - `auto` (parts need `--restart`, `--remote`)
 
-- Objective: the config options change behavior as documented - the tab title
-  modes, the `screen.backend` escape hatch, and the clipboard bridge being off by
-  default.
+- Objective: config reload validation, the `screen.backend` escape hatch, and the
+  clipboard bridge being off by default behave as documented.
 - Procedure:
-  1. set `[tab_title] mode = "tab"`, reload, open a workspace with an autostart
-     tab, focus the tab and read the title; repeat with `mode = "keep"`
+  1. reload `tab`, `keep` and `icon` title modes and require legacy `tool` to be
+     rejected with exit 1
   2. set `[screen] backend = "none"`, restart dend, read `den daemon status` and
      `den ping`; restore the config and restart again
   3. with the clipboard bridge at its default (off), copy an image on the host
      of a remote workspace and check this machine's clipboard
-- Expected: mode `tab` puts the tab name in the title and mode `keep` does not;
-  `daemon status` reports `"backend": "none"` and ping reports `compositor no`;
-  with the bridge off the image does not cross.
-- Pass: each option's documented behavior holds.
-- Automated: `CFG-03` in `scripts/den_test/cases/test_evt_cfg.py`.
+- Expected: the reload replies match each acceptance or refusal; `daemon status`
+  reports `"backend": "none"` and ping reports `compositor no`; with the bridge
+  off the image does not cross.
+- Pass: each executed reply, status and clipboard assertion holds.
+- Automated: `CFG-03` in `scripts/den_test/cases/test_evt_cfg.py`. Actual title
+  rendering is asserted once by WIN-03 and is not duplicated here. All CFG-03
+  evidence is exit codes, JSON, ping text and clipboard queries, so this case is
+  machine-evidence only and takes no screenshots.
 
 ### 4.9 RMT
 
@@ -558,15 +631,24 @@ NOSUCHVAR`.
   with `--remote panda@den-c-docker` for the #85 cutover. The container registers
   den-c with a fingerprint from an authenticated `known_hosts` entry before the
   pass; the assertions check the registration and daemon reply without a screenshot.
+  ProxyJump-only aliases are outside host-add automation: provisioning uses direct
+  `ssh-keyscan`, which does not traverse ProxyJump even when ssh and `known_hosts`
+  work. A visual container registration arranged after an exact fingerprint match
+  is not RMT-01 host-add evidence.
 
 #### RMT-02 ssh sessions - `auto+remote`
 
-- Objective: `den ssh` gives a session that survives the screen, and reuses it.
-- Procedure: `den ssh <host>` from the client; `den list --kind ssh` on the host;
-  run it again; `den ssh <host> -- uptime`.
-- Expected: one `ssh` session per host, reused on the second run; arguments reach
-  the remote command; the caller's terminal is free afterwards.
-- Pass: one session, output of the remote command visible.
+- Objective: `den ssh` gives a durable session that survives the screen, reuses it,
+  and passes initial argv when creating a plain session.
+- Procedure: run `den ssh <host>` from the client and require one listed `ssh`
+  session; run it again and require reuse; kill that session; run
+  `den ssh <host> -- 'printf ssh-args-ok > <marker>'` with no terminal and require
+  the marker on the remote machine.
+- Expected: one `ssh` session per host is reused on the second run. Argv belongs to
+  session creation; an existing session answers `already open` and does not run a
+  second command or return one-off command stdout.
+- Pass: exact session count and reuse, exit 0 on creation, and exact marker content.
+  This is not a test of `ssh host command` as a one-off output API.
 
 #### RMT-03 attach-session - `auto`
 
@@ -583,13 +665,17 @@ NOSUCHVAR`.
 
 - Objective: `den mount` mounts a remote directory and is idempotent.
 - Procedure: `den mount <host>:$HOME` (a path below the mount root, which is the
-  user's home directory on the host); list it; run it again; check `findmnt`.
+  user's home directory on the host); inspect the raw `mount` reply; list it; run
+  it again; check `findmnt`.
 - Expected: an absolute local path with the remote content, the same path on the
-  second call.
-- Pass: readable mount, same path twice.
+  second call; the raw reply keeps the literal `MountReply` key `path` alongside
+  `host` and `mode`, not a renamed `mount_path` key.
+- Pass: readable mount, same path twice, and the literal `path` key verified.
 - Automated: `RMT-04` in `scripts/den_test/cases/test_rmt.py`, run from den-c
-  with `--remote panda@den-c-docker` for the #85 cutover. The runner needs sshfs;
-  the case checks the printed path, idempotence and `findmnt`, not a screenshot.
+  with `--remote panda@den-c-docker` for the #85 cutover. The runner needs
+  sshfs; on a fresh den-c install it with
+  `sudo pacman -Syu --noconfirm --needed sshfs`. The case checks the printed
+  path, idempotence and `findmnt`, not a screenshot.
 
 #### RMT-05 open modes - `auto+remote`
 
@@ -597,9 +683,20 @@ NOSUCHVAR`.
 - Procedure: `den open --mode mount <target>`; `den open --mode ssh <target>`;
   `den open --reopen --mode ssh <target>`; `den list -j` on both machines.
 - Expected: mount mode gives a local workspace over the mount, ssh mode gives
-  `<host>/<workspace>` rows with the host owning the sessions; `--reopen` leaves one
-  mode in effect and no leftovers.
-- Pass: exactly one mode per workspace afterwards.
+  `<host>/<workspace>` rows with the host owning the sessions; `--reopen` removes
+  the old host session and creates a fresh replacement after the old one is gone,
+  leaving one mode in effect and no leftovers. A cached member alone does not
+  count as the replacement. The hidden `open-detached` reuse check must recreate
+  a cached member absent from a fresh zmx listing and reuse a live member without
+  another launch.
+- Pass: exactly one mode per workspace afterwards, with a new host creation
+  sequence. The Rust regressions `open_detached_recreates_a_member_missing_from_the_fresh_listing`
+  and `open_detached_reuses_a_member_in_the_fresh_listing` pin both sides of that
+  reuse decision. The refresh-failure fallback, launcher-slot latency,
+  non-detached creator race and claim-back interaction are documented limitations,
+  not covered behavior.
+- Automated: `RMT-05` in `scripts/den_test/cases/test_rmt.py`, with repeated
+  focused remote runs and host/client journal sequences checked in the STR.
 
 #### RMT-06 reconnect after a drop - `auto+remote`
 
@@ -607,8 +704,10 @@ NOSUCHVAR`.
 - Procedure: find the attach wrapper of the exact session on the client, kill
   only those PIDs and wait for them to exit; check the tab and `den list` on the
   host, then open the same remote directory again.
-- Expected: the wrapper reconnects, the same session is attached, no second session.
-- Pass: same session, one tab.
+- Expected: the wrapper reconnects, the same session name is attached, and no
+  second host row or logical wrapper appears.
+- Pass: reopened name equals the original, exactly one matching host row, and one
+  logical attach wrapper.
 - Automated: `RMT-06` in `scripts/den_test/cases/test_rmt.py`. The wrapper wait
   and kill are session-specific so another case's process cannot satisfy or be
   killed by the assertion.
@@ -616,14 +715,18 @@ NOSUCHVAR`.
 #### RMT-07 a lost workspace is not taken back - `auto+remote`
 
 - Objective: a tab of a screen that lost the workspace does not take it back.
-- Procedure: with the workspace on the client, `den open <workspace>` on the dom
-  machine; watch the client tab.
-- Expected: the tab ends with `taken-over` and a hint to `den ssh <host>`; no
-  re-attach loop.
-- Pass: exit path `taken-over`, one screen owns it.
-- Automated: the open here registers the screen, `den open` on the other machine
-  takes it back, and the wrapper of the tab that lost it prints the hint and does
-  not retry.
+- Procedure: with the workspace on the client, run `den open <workspace>` on the
+  other machine; require one owner; probe the lost tab through
+  `timeout 20 script -qec "den host attach ..."` and read its output and status.
+- Expected: the tab prints the `claimed-by-other` reason and a hint to
+  `den ssh <host>`, and the bounded probe ends instead of retrying forever.
+- Pass: one screen owns the workspace, both hint fragments are present, and the
+  probe does not hit timeout exit 124.
+- Automated: the wrapper's numeric exit is not asserted as the protocol error code.
+  A direct VM probe showed that `zmx attach` can return 0 after its session command
+  exits 2, so the outer zmx/PTY status can mask the inner `den attach-session`
+  status. The direct `claimed-by-other` to exit-1 mapping remains a Rust protocol
+  assertion, not an e2e wrapper-status claim.
 
 #### RMT-08 routed open and tab - `auto+remote`
 
@@ -637,22 +740,26 @@ NOSUCHVAR`.
 - Pass: exact window IDs are preserved for terminal reuse, one window is added
   for `--screen`, and the host window count is unchanged.
 - Automated: a shell is the workspace's master session, three routed directories
-  are typed into it, and exact local window IDs plus both host counts are compared.
+  are typed into it, and strict niri queries compare exact local window IDs and
+  host counts. The explicit `--screen` delta must be exactly +1, not merely positive.
   The Rust regressions in `server/tests/remote_driven.rs` also require the asking
-  surface's recorded class on `+new-tab` and refuse an explicit surface whose
+  screen's recorded class on `+new-tab` and refuse an explicit screen whose
   owner class is unknown instead of opening one new window per member.
 
 #### RMT-09 ssh picker - `auto+remote`
 
-- Objective: the workspace picker inside `den ssh`.
-- Procedure: `den ssh <host>` on the client and choose a workspace.
-- Expected: the list is populated on the first try (also right after
-  `den host add`), including workspaces with only tabs; the chosen workspace opens
-  as tabs on the client.
-- Pass: non-empty list, chosen workspace opens.
-- Automated: the list and the pick run through `FZF_DEFAULT_OPTS=--filter=<name>`
-  in a pty, so the pick is the first match of the real list. A second pick of the
-  same workspace has to end on its own (a wedged picker is a failure).
+- Objective: the workspace picker inside `den ssh` offers a listed host workspace
+  and attaches the chosen one through the client terminal.
+- Procedure: create a host workspace, find its row and display name in the local
+  listing, then run `den ssh <host>` in a pty with
+  `FZF_DEFAULT_OPTS=--filter=<display>` and require the host row to name this client.
+- Expected: the filtered real listing selects the workspace and the host records
+  the client viewer.
+- Pass: nonempty listing row/display and the expected `viewed_from` identity.
+- Automated: first-try population immediately after `den host add`, tabs-only
+  workspaces, and a second bounded pick of the same workspace are not exercised by
+  this case. RMT-17 separately proves repeated picker reuse with exact window and
+  wrapper IDs.
 
 #### RMT-10 drawn elsewhere without a route - `auto+remote`
 
@@ -661,9 +768,11 @@ NOSUCHVAR`.
   the exact session and wait for them to exit; immediately run `den focus
   <workspace>` on the host and compare the `niri windows` count before and after.
 - Expected: inside the daemon's ten-second dead-viewer grace period, focus
-  returns `unreachable-host`, exit 2, naming `<client>` and the two ways out;
-  nothing is drawn on the host.
-- Pass: the host's screen count does not change and the exit code is 2.
+  returns `unreachable-host`, exit 2, and names `<client>`; nothing is drawn on
+  the host.
+- Pass: strict host window counts do not change, the exit code is 2, and the
+  error text contains the client hostname. The exact wording of two recovery
+  options is not asserted.
 - Automated: `RMT-10` in `scripts/den_test/cases/test_rmt.py`. It proves the
   viewer existed before the kill and is gone afterward. The focus call stays
   before the post-kill screenshot and OCR assertions so those slow checks cannot
@@ -678,7 +787,7 @@ NOSUCHVAR`.
 - Procedure: on that target, open a workspace and a tab with explicit commands;
   read `den list -j`; run `den focus`, `den attach` and `den restore`; list again
   and kill the workspace.
-- Expected: open and tab succeed and are listed; no row claims `window_alive`;
+- Expected: open and tab succeed and are listed; no row claims `screen_alive`;
   focus, attach and restore exit 2 with the no-screen error; both sessions survive
   the refusals. Visual remote-driven behavior remains covered by the RMT cases
   that use `--remote` and a compositor.
@@ -708,9 +817,10 @@ NOSUCHVAR`.
   `~/.config/den/hosts.toml` on `den-a`.
 - Expected: before the add, no den, no unit and `Linger=no`; after it, both
   binaries and the unit exist, linger is on, the unit is `active`, `den
-  --version` answers and the server's dend answers `den ping --json` with a
-  matching protocol version - no compositor anywhere. After the remove, den,
-  dend, zmx, the unit and the terminfo entry are gone, linger is off again, the
+  --version` answers and the server's dend answers `den ping --json` with
+  `protocol_min` = 2 and `protocol_version` = 2 - no compositor anywhere. After
+  the remove, den, dend, zmx, the unit and the terminfo entry are gone, linger is
+  off again, the
   unit is `inactive` and the host no longer appears in `hosts.toml`.
 - Pass: every state check holds and both commands exit 0. Evidence is the remote
   command output and filesystem state; this headless case takes no screenshot.
@@ -737,7 +847,9 @@ NOSUCHVAR`.
   what `den host add` would put there - is readable, and repairing den's own
   files is one command. Optional tools are reported separately.
 - Preparation: `den-c` provisioned by `den host add` (RMT-12/RMT-13 leave it
-  registered).
+  registered). Record the `den` that remote commands resolve. The deletion probe
+  requires that path to be `~/.local/bin/den`, either directly or through the
+  probe's fallback when no PATH copy exists.
 - Procedure: `den host status panda@den-c`; `rm ~/.local/bin/den` there; `den
   host status` again; `den host update panda@den-c`; `den host status` again.
 - Expected: the first lists one row per item (den, dend, zmx, fzf when den is
@@ -746,9 +858,11 @@ NOSUCHVAR`.
   and no drift outside optional fzf. It exits 0 when fzf is present and 1 when
   only the optional fzf row is missing, and the binary runs there (`test -x`).
 - Pass: the status/update sequence behaves as above and every row is present in
-  their output.
+  their output. An earlier PATH installation that satisfies the probe instead of
+  the managed copy is a gap SKIP, not a passing deletion probe.
 - Automated: `RMT-14` in `scripts/den_test/cases/test_rmt.py`, run with
-  `--headless panda@den-c`.
+  `--headless panda@den-c`. It records the resolved path and isolates the remote
+  PATH before attempting the deletion.
 
 #### RMT-15 session labels carry no user text - `auto+remote`
 
@@ -760,21 +874,21 @@ NOSUCHVAR`.
   3. `den tab "my tool@x" <scratch dir> -- sh -c "sleep 60"` - a tab whose
      name carries a space and an `@`; without `-- argv` the tab name is the
      command, so the hostile name only stays a label when argv is given
-  4. `zmx get <session>` for every session the case created
+  4. `zmx get <session>` for every session the case created; check every label
+     value against the zmx charset
 - Expected: the mount opens and lists; the scratch workspace is drawn; the
   hostile tab still opens into it (the #18 class cannot recur); every label
   value of every created session matches `^[A-Za-z0-9._-]+$` - no user text,
   no `@`, no spaces.
-- Pass: the charset holds on every label of every created session.
+- Pass: the drawn-workspace assertions and the value charset hold.
 - Automated: `RMT-15` in `scripts/den_test/cases/test_rmt.py`, run with
   `--remote USER@HOST`. For the #85 cutover the runner is visual den-a and the
   target is `panda@den-c-docker` through its SSH ProxyJump; this case keeps its
-  screenshots because it asserts a drawn workspace. The Rust-level proofs are
-  the charset assertions in `crates/daemon/src/server/tests/open.rs`
-  (`assert_labels_clean` and the hostile `my tool@x` attach) and
-  `crates/daemon/src/server/tests/tab.rs`
-  (`every_label_den_writes_survives_zmx_validation`), plus the fake-zmx
-  charset validation in `crates/daemon/src/testutil.rs`.
+  screenshots because it asserts a drawn workspace. This Python case does not
+  whitelist every key/kind value or probe recreation of a legacy-only session.
+  Frozen key/kind emissions have Rust-level proofs in
+  `crates/daemon/src/server/tests/open.rs` and `tab.rs`, and PRJ-05 checks the
+  detached workspace kind label; legacy-only recreation remains an automation gap.
 
 #### RMT-16 attach finds the tools outside the ssh PATH - `auto+headless`
 
@@ -794,9 +908,9 @@ NOSUCHVAR`.
 - Automated: `RMT-16` in `scripts/den_test/cases/test_rmt.py`, run with
   `--headless USER@HOST`.
 
-#### RMT-17 ssh reuses the current window - `auto+remote` (direct half needs `--restart`)
+#### RMT-17 ssh reuses the current screen - `auto+remote` (direct half needs `--restart`)
 
-- Objective: `den ssh`, picked from inside a workspace screen, reuses that window
+- Objective: `den ssh`, picked from inside a workspace screen, reuses that screen
   instead of opening a new one, including a direct attach after a dend restart.
 - Procedure: open a local workspace and read its `GHOSTTY_SURFACE_ID`; open a
   remote workspace on the host and find its display name in `den list`; run
@@ -839,9 +953,11 @@ NOSUCHVAR`.
 
 - Objective: the docker container role answers as a test machine without a
   compositor.
-- Procedure: build and start the disposable image with
-  `scripts/docker/den-c.sh build` and `scripts/docker/den-c.sh start`, then run
-  with `--docker USER@HOST` from the test VM.
+- Procedure: on a fresh den-c, install and start Docker with
+  `sudo pacman -Syu --noconfirm --needed docker` and
+  `sudo systemctl enable --now docker`. Build and start the disposable image
+  with `scripts/docker/den-c.sh build` and `scripts/docker/den-c.sh start`, then
+  run with `--docker USER@HOST` from the test VM.
 - Expected: ssh answers, `den ping --json` reports the container, and a bare
   session opens, lists and kills cleanly.
 - Pass: all four checks answer without a screenshot.
@@ -867,11 +983,15 @@ NOSUCHVAR`.
 #### CLP-01 text stays with the terminal - `auto`
 
 - Objective: den does not touch the text clipboard.
-- Procedure: `wl-copy` a unique string here and read it back; then read the
-  clipboard of the other machine.
+- Procedure: `wl-copy` a unique string here and require both copy and readback to
+  succeed; seed the other machine's clipboard with a different unique sentinel,
+  then require its readback to succeed and still equal that sentinel.
 - Expected: the text stays where it was copied. den forwards `image/*` only; text
   crosses because the terminal (an ssh tab) carries it, not den.
-- Pass: the text is readable here and absent on the other machine.
+- Pass: both clipboard queries succeed, the local string matches, and the remote
+  sentinel is unchanged. A failed or empty remote read cannot pass as absence.
+- Automated: this case needs a Wayland display for wl-clipboard but no screenshot;
+  its evidence is command exit codes and exact clipboard content.
 
 #### CLP-02 images both ways - `auto+remote`
 
@@ -882,59 +1002,75 @@ NOSUCHVAR`.
 - Procedure: `wl-copy < pixel.png` on the host, then `wl-paste --list-types` on the
   client; then the other way round.
 - Expected: `image/png` with the same byte count on the receiving side.
-- Pass: type and size match.
+- Pass: type and size match. The automated case compares `wl-paste | wc -c` with
+  the source file size in both directions.
 
 #### CLP-03 images after a restart - `auto+remote --restart`
 
 - Objective: the forwards survive a daemon restart.
 - Preparation: as CLP-02, the case opts both machines into the bridge first.
-- Procedure: copy on the client, restart dend on the host, copy again, check the
-  host; `ls $XDG_RUNTIME_DIR/clip-*.sock` on the client.
-- Expected: the second image arrives without reopening the tab.
-- Pass: image arrives, forward socket present.
-- Automated: the case first proves an image crosses at all and records a `gap` when
-  it does not, because the forward hangs on the viewer of REC-02.
+- Procedure: copy an image on the host and require it on the client, restart dend
+  on the host, copy a second image on the host and check the client again; list
+  `$XDG_RUNTIME_DIR/clip-*.sock` on the client.
+- Expected: both images arrive and a forward socket is present after the restart.
+- Pass: image type arrives before and after restart, and the forward socket exists.
+- Automated: failure of the first crossing is a case FAIL, not a gap. Reuse of the
+  exact pre-restart tab/wrapper is asserted by RMT-17; CLP-03 does not independently
+  prove that identity.
 
 #### CLP-04 the clipboard follows the session - `auto+remote`
 
-- Objective: the bridge targets the session's current viewer, so an image copied
-  on the host reaches whichever screen holds the tab, across a move.
+- Objective: the bridge targets the session's current viewer across repeated moves.
 - Preparation: as CLP-02, the case opts both machines into the bridge first.
-- Procedure: open a remote workspace, copy an image on the host and check the
-  client; move the session to the host, copy again, reopen it here, copy again.
-- Expected: each round's image arrives on the screen that holds the tab.
-- Pass: every round's check holds.
+- Procedure: open a remote workspace; in each of two rounds copy an image on the
+  host and check the client, move the session to the host, then reopen it here and
+  require the client view before the next round.
+- Expected: each executed round's image arrives on the client and the session moves
+  in both directions.
+- Pass: every executed round's clipboard and move checks hold.
+- Automated: a copy made while the host holds the session, with proof of where that
+  image does or does not arrive, remains an automation gap; the current two rounds
+  copy only while the client view is present.
 
 ### 4.11 REC
 
 #### REC-01 tabs after a restart - `auto --restart`
 
-- Objective: a restarted daemon does not cut a running workspace off.
-- Procedure: open a workspace with a tab and wait until the tab is listed; take
-  the pre-restart listing only after that wait; `systemctl --user restart den`;
-  `den list`; from the remote neovim open a tab through `den.nvim`.
-- Expected: workspace and tab survive; the tab opens without
-  `workspace ... is not open from ... here`.
-- Pass: sessions survive, `den tab` works inside the session.
+- Objective: a restarted local daemon does not cut a running workspace off.
+- Procedure: open a local workspace with a tab and wait until the tab is listed;
+  take the pre-restart session-name set; restart the local daemon; read the set again.
+- Expected: the exact workspace and tab names survive.
+- Pass: sorted before/after session-name sets are identical.
+- Automated: opening a new tab from inside the surviving session after restart is
+  not exercised here; routed post-restart behavior is covered separately by REC-06
+  and RMT-17 within their stated assertions.
 
 #### REC-02 listings name the screen - `auto+remote --restart`
 
-- Objective: the host knows which screen draws its sessions (0.7.6).
-- Procedure: with remote tabs attached, restart dend on the host; `den list`;
-  `den list -j | jq -r '.[] | select(.viewed_from != null) | .name'`; witness with
-  `ss -xp | grep zmx` and the client's `ps`.
-- Expected: those rows read `on <client>` and carry `viewed_from`, instead of plain
-  `attached`.
-- Pass: every session the client draws names it, and none claims to be local.
+- Objective: the host knows which client screen draws every session of a remote
+  workspace, including across a host daemon restart.
+- Procedure: open a remote workspace; select exactly its workspace and tab rows on
+  the host; require every row to carry `viewed_from` equal to the client hostname;
+  restart dend on the host with `remote_restart`; require the same sorted row names
+  and the same client identity afterward.
+- Expected: every row of the exact workspace names this client before and after the
+  host restart; no unrelated row can satisfy the assertion.
+- Pass: nonempty exact membership, all `viewed_from` values match, and the sorted
+  names are unchanged. RMT-17 separately covers a client-daemon restart.
 
 #### REC-03 restore and no auto-restore - `auto --restart`
 
-- Objective: restore brings screens back, and a client-owned workspace is left alone.
-- Procedure: close the workspace screen, restart dend, `den restore <workspace>`;
-  check that no screen appeared without a command for a workspace the client draws.
-- Expected: restore prints one line per session and opens one screen; no spontaneous
-  screen on the host for a client-drawn workspace.
-- Pass: tab count matches, screen count unchanged without a command.
+- Objective: restore brings a screen back after a local restart without inventing a
+  remote viewer in the local listing.
+- Procedure: open and show a local workspace, close its screens, restart the local
+  daemon, run `den restore <workspace>`, wait for the screen count to rise, and check
+  that no local row claims `viewed_from`.
+- Expected: restore exits 0, at least one screen returns, and no local row claims a
+  remote viewer.
+- Pass: the executed exit-code, screen-count and listing assertions hold.
+- Automated: exact restored-line/tab counts, exactly one restored screen, and a
+  client-drawn workspace with no spontaneous host screen remain automation gaps;
+  this local case does not prove those halves.
 
 #### REC-04 stale client sockets - `auto --restart`
 
@@ -966,7 +1102,7 @@ NOSUCHVAR`.
   title stays a plain human name, and focus still works.
 - Procedure:
   1. open a workspace with a tab; confirm the SCREEN column is bound
-     (`window_alive` in `den list -j`, not absent)
+     (`screen_alive` in `den list -j`, not absent)
   2. restart dend (the harness restart helper, REC-01's pattern)
   3. wait one poll interval plus margin; read `den list -j`,
      `niri msg --json windows` and `den focus <workspace>`
@@ -992,13 +1128,13 @@ NOSUCHVAR`.
   2. create an ordinary detached workspace on the headless host with `den open
      <dir> -- sh -c 'sleep 60'`, then attach to it with `den host attach
      <headless> <session>`; wait for its `viewed_from` viewer and for a remote
-     row in `den list -j` with the `host` field set and `window_alive` absent
+     row in `den list -j` with the `host` field set and `screen_alive` absent
   3. open a workspace on the local machine; confirm the headless session is
      still listed
   4. move the workspace to the remote graphical host (REC-05's pattern);
      confirm the headless session is still listed and unchanged
 - Expected: the headless session appears as a remote row (host field set,
-  window_alive absent) without requiring the optional new-workspace picker; it
+  screen_alive absent) without requiring the optional new-workspace picker; it
   survives both the local open and the move.
 - Pass: all checks green.
 - Automated: `REC-07` in `scripts/den_test/cases/test_move.py`, run with
@@ -1018,11 +1154,11 @@ NOSUCHVAR`.
 
 #### ERR-02 remote error codes - `auto`, one part gap
 
-- Objective: `unreachable-host` and `taken-over` behave as documented.
+- Objective: `unreachable-host` and `claimed-by-other` behave as documented.
 - Procedure: stop sshd (or cut the link) on `<client>` and `den focus
-<client>/<workspace>` from the host; then produce a `taken-over` (see RMT-07).
+<client>/<workspace>` from the host; then produce a `claimed-by-other` (see RMT-07).
 - Expected: exit 2 with a message that the host did not answer and nothing changed
-  locally; `taken-over` exits 1, never 255, and is not retried.
+  locally; `claimed-by-other` exits 1, never 255, and is not retried.
 - Pass: exit codes and no local side effect.
 - Automated: `den host add` to a host that never answers (`den-z`: an ssh alias at a
   closed port) is exit 2 `unreachable-host` and writes nothing. The open half also
@@ -1042,14 +1178,35 @@ NOSUCHVAR`.
 
 #### ERR-04 version skew and malformed input - `auto`
 
-- Objective: old clients and junk input are survivable.
-- Procedure: `printf 'not json\n' | socat - UNIX-CONNECT:.../den.sock`, then
-  `den daemon status`; run `list` and `status` with the previous release `den`
-  (`target/prev/den`, built from the last tag; CI fetches it).
-- Expected: an error reply per junk line and a healthy daemon; the old CLI works or
-  fails with a clear message (`malformed request` handling lets a routed request
-  fall back to plain).
-- Pass: no hang, no panic, state still correct.
+- Objective: malformed input is survivable; the kept-aside 0.10.8 CLI can read
+  frozen v2 replies but cannot emit retired forms, and protocol tests prove
+  v1-only refusal and v2 range overlap.
+- Preparation: copy the published 0.10.8 CLI to `target/prev/den` before syncing
+  it to the test machines. Verify that `target/prev/den --version` prints
+  `den 0.10.8` and record its SHA256; never substitute a working-tree build.
+- Procedure: send malformed JSON and retired `tool` and `mount-path` ops through
+  `socat`, then check `den daemon status`; open a workspace and run `list` and
+  `status` with `target/prev/den`; probe its legacy `list --kind workspace` emit
+  and legacy `tab` op, comparing session names before and after. With a workspace
+  and tab present, run `target/prev/den kill --project --force <workspace>` and
+  record which sessions that retired alias actually ends. Use the independent
+  `zmx list` names, not den list's synthetic tab-only workspace row, to decide
+  whether the root and tab sessions still exist. The protocol
+  and daemon unit tests cover the v1/v2 negotiation ranges, the remaining
+  retired fields, kind values, event tags and error names, and ssh-mode opens
+  to incompatible or missing den peers.
+- Expected: an error reply per junk or retired op and a healthy daemon; the
+  previous CLI reads the frozen listing and gets a status reply or documented
+  error; its legacy kind and tab emits are refused without changing sessions.
+  The retired `kill --project` alias can report success while ending only the
+  named session and leaving its tab; that partial mutation is proof that the
+  old CLI is not mutation-safe, not a compatibility guarantee. A v1-only remote
+  peer is refused for den-routed mode and for ssh-mode open
+  before any screen is drawn; plain SSH keeps its upgrade hint. Mixed-version
+  remote opening is unsupported in both directions, and no retired wire alias
+  is accepted.
+- Pass: no hang or panic, previous-CLI reading and legacy-emission refusal are
+  observed, the negotiation unit matrix is green, and state remains correct.
 
 #### ERR-05 unasserted error codes - `auto`
 
@@ -1119,28 +1276,35 @@ NOSUCHVAR`.
 
 #### PNL-01 client socket operations - `auto+remote`
 
-- Objective: `open-project`, `ensure-tab`, `close` behave as documented.
-- Procedure: record the exact niri window IDs before opening a remote workspace,
-  after the initial open, after `close`, after `open-project` reopens it, and after
-  two `ensure-tab` requests. Wait for the close animation and check the IDs again
-  before taking the close screenshot.
-- Expected: the initial open adds exactly one window; `close` removes its tabs and
-  restores the original window IDs; reopening adds exactly one window; repeated
-  `ensure-tab` preserves the IDs and focuses the existing tab. Sessions survive.
-- Pass: every exact window set matches, the settled close screenshot shows only the
-  original windows, and sessions survive.
+- Objective: `open-workspace`, `ensure-tab`, `close` behave as documented.
+- Procedure: require a compositor on the host and successful niri window queries
+  on both machines. Record the exact client and host window IDs before opening
+  a remote workspace with the default launcher, after the initial open, after
+  `close`, after `open-workspace` reopens it, and after two `ensure-tab` requests
+  carrying the frozen `workspace` field. Wait for the close animation and check
+  the IDs again before taking the close screenshot. A failed query on either machine fails
+  the case rather than comparing two empty lists.
+- Expected: the initial open adds exactly one client window and no host window;
+  `close` removes its tabs and restores the original client window IDs;
+  reopening adds exactly one client window; repeated `ensure-tab` preserves the
+  IDs and focuses the existing tab. Host IDs stay unchanged and sessions survive.
+- Pass: every exact window set matches on both machines, the settled close
+  screenshot shows only the original client windows, the repeated ensure-tab
+  focuses the expected display title, and sessions survive.
 
 #### PNL-02 focus-tab and notify - `auto+remote`
 
 - Objective: the client socket operations `focus-tab` and `notify` behave as
   documented, including their error codes.
-- Procedure: with a remote workspace drawn here and a tab on the host, send
-  `focus-tab` for the tab and for an unknown session; send `notify` with a body
-  and with an empty body (panel or `socat`).
+- Procedure: require a compositor and successful niri window queries on the
+  host. Open a remote shell workspace on the client, create a tab through the
+  routed session, then send `focus-tab` for the tab and for an unknown session;
+  send `notify` with a body and with an empty body (panel or `socat`).
 - Expected: `focus-tab` answers ok and focuses; `focus-tab` for an unknown
   session is `not-found`; `notify` answers ok; `notify` with an empty body is
-  `invalid-argument`.
-- Pass: each reply carries the documented code.
+  `invalid-argument`. The successfully queried host window IDs remain unchanged.
+- Pass: each reply carries the documented code, the requested display title is
+  focused after `focus-tab`, and only the client draws the workspace and tab.
 - Automated: `PNL-02` in `scripts/den_test/cases/test_err_rob.py`, run with
   `--remote USER@HOST` (needs `socat`).
 
@@ -1148,27 +1312,38 @@ NOSUCHVAR`.
 
 #### ROB-01 many sessions and churn - `auto`
 
-- Objective: no leak or wedge under churn.
-- Procedure: 10 tabs in one workspace; list; kill them; `den restore`; repeat a
-  create-and-kill loop; compare `ps -o rss= -p $(pgrep -x dend)` and the runtime dir
-  entry count before and after.
-- Expected: every session appears and disappears; RSS and entry count do not grow
-  monotonically beyond a small margin.
-- Pass: no stuck session, no unbounded growth.
+- Objective: a workspace accepts ten tabs, lists them, and cleans them up without
+  a stuck session.
+- Procedure: open one workspace, create ten named tabs with explicit argv, wait
+  for at least eleven workspace/tab rows, kill the workspace, and wait until none
+  of its session names remains.
+- Expected: all ten tab commands succeed, the sessions are listed, and cleanup
+  removes the workspace membership.
+- Pass: the executed create, list and cleanup assertions hold.
+- Automated: `den restore`, repeated create-and-kill rounds, RSS comparison and
+  runtime-directory growth measurements are not implemented in ROB-01 and remain
+  automation gaps; this case is not a memory-leak proof.
 
 #### ROB-02 budgets and viewers - `auto+remote`
 
 - Objective: repeated opens cannot duplicate viewers, and a host cannot flood the
   screen; viewers are bounded.
-- Procedure: open one remote workspace with eight members and send ten identical
-  `open-project` requests. Record niri window IDs and exact `attach-session`
-  wrapper counts after the first request and after the remaining nine.
-- Expected: the first open draws every member once in one window. Allowed repeats
-  add no window or wrapper. Refusals begin when the 60 member-screen slots for the
-  minute are spent; three of ten requests are refused with eight members on a
-  fresh budget. Listings stay consistent and the daemon stays healthy.
-- Pass: window IDs and wrapper counts are unchanged, a refusal is observed, and
-  cleanup leaves no viewer. Rust regressions cover concurrent and picker repeats,
+- Procedure: require a compositor and successful niri window queries on the
+  host. Open one remote shell workspace, create eight members through the
+  routed session, and send ten identical `open-workspace` requests carrying
+  `workspace`. Record client and host window IDs and logical wrapper counts
+  after the first request and after the remaining nine. Only an exact `den host
+  attach <remote> <session>` process counts as a parent; terminal command lines
+  that merely contain those words are excluded. A direct marked SSH attach is
+  the fallback when no parent exists, so a parent and its child are never
+  counted twice.
+- Expected: the first open draws every member once in one client window and no
+  host window. Allowed repeats add no window or wrapper. Refusals begin when the
+  60 member-screen slots for the minute are spent; at least one of ten requests
+  is refused with eight members on a fresh budget. Listings stay consistent and
+  the daemon stays healthy.
+- Pass: client and host window IDs and logical wrapper counts are unchanged, a
+  refusal is observed, and cleanup leaves no viewer. Rust regressions cover concurrent and picker repeats,
   close, wrapper-loss and dead-PID reopens, plus recovery of a raw SSH launch.
   Raw `den open host:path` SSH processes and `den host attach` wrappers are both
   identified from `/proc` with their host, session and surface ID; the marked host
@@ -1199,10 +1374,33 @@ NOSUCHVAR`.
 
 #### PKG-02 upgrade keeps sessions - `auto --restart`
 
-- Objective: the package restarts the daemon and sessions survive it.
-- Procedure: note `uptime_secs`, upgrade the package, `den daemon status`, `den list`.
-- Expected: uptime near zero, sessions from before the upgrade listed.
-- Pass: new daemon, sessions preserved, no manual restart needed.
+- Objective: a real pacman upgrade restarts the daemon and sessions survive it.
+- Preparation: stage the previous published Arch package and the candidate Arch
+  package with the same `pkgname` and the install hook from
+  `packaging/den-session.install`. Set `DEN_TEST_OLD_PACKAGE` and
+  `DEN_TEST_NEW_PACKAGE` to their absolute paths. The candidate package version
+  must match `Cargo.toml`. The disposable guests copy zmx 1.0.2 instead of
+  registering it with pacman, so the runner supplies that exact version with
+  `--assume-installed`; every other dependency remains checked. Unowned copied
+  den/dend files are adopted with path-specific `--overwrite` rules only when
+  `pacman -Qo` shows that no package owns them.
+- Procedure: install the previous package as the arrangement, stop its daemon
+  and spawn `/usr/bin/dend` through niri, then open a workspace and a tab. Record
+  the daemon PID and session names. Run
+  `sudo -n pacman -U --noconfirm "$DEN_TEST_NEW_PACKAGE"` with the virtual zmx
+  package described above. Do not restart the daemon manually after this
+  transaction. Wait for the candidate daemon, then read `pacman -Q`,
+  `den --version`, `den daemon status`, `/proc/<pid>/exe`, and `den list`.
+- Expected: the install hook reports that it restarts the spawned daemon; the
+  package, CLI and daemon are the candidate; one new PID executes
+  `/usr/bin/dend`; `uptime_secs` is below 60; the workspace and tab names are
+  unchanged.
+- Pass: every check holds and the complete pacman transactions are preserved in
+  `package-transactions/` beside `results.ndjson`. Missing package variables are
+  a gap SKIP. Isolated workers and lanes without niri are mode SKIPs because
+  they cannot exercise the guest package database and spawned-daemon hook.
+  Arrangement or transaction failures restore the candidate before the runner
+  cleans up, without turning the original failure into a pass.
 
 #### PKG-03 release artefacts and packaging - `auto`
 
@@ -1321,8 +1519,15 @@ For a visual case, the screen is part of the result, not a decoration:
 - a case that is about failures says so once with `run.expect_errors()`, and a step
   that asserted a non-zero exit code expects its own error line;
 - a case whose screen is missing, unreadable or not a PNG fails as well;
-- a case that skips before its first executed step keeps at most the visual
-  `00-before.png` baseline and has no post-step screens;
+- a case that skips before its first executed step retains no `shots/<CASE>/`
+  directory and has a null top-level `shot`; its unused baseline is removed at finish;
+
+The top-level `shot` is only the last captured frame, not proof of every assertion.
+Negative window-set claims, exact IDs and focus titles rely on strict niri JSON and
+NDJSON. `grim` captures only the local machine, so a host-side no-window claim relies
+on the host's strict query, not on the local PNG. A reviewer must inspect the relevant
+step frames and machine-readable rows together rather than treating one final image
+as universal proof.
 
 Keep any visual `shots/` directory with the report; it is the proof a person who was
 not in front of the machine can check a case against. It is not part of the product
@@ -1338,3 +1543,42 @@ read screen titles through `niri msg --json`.
 What stays with a person is a prompt that genuinely needs a keyboard (a host key
 on a pair that is not registered yet, a `sudo` password) and the judgement call
 when a case fails: whether the evidence shows what the step line says it should.
+
+### 5.5 Known automation and evidence limits
+
+This table is part of the pass criteria. A case PASS covers its recorded steps,
+not the unexecuted half listed here or in its own Automated note.
+
+| case or scope | limit that must not be inferred from PASS |
+| --- | --- |
+| WIN-02 | Exact restored-line, screen and tab counts are not asserted. |
+| WIN-03 | `keep` allows an empty or prior terminal title; the e2e frame does not establish its origin. The Rust regression proves that no title flag is supplied. Point-in-time frames can lag workspace cleanup. |
+| WIN-06 | Polling at 250 ms cannot exclude a token title that appears and disappears between polls. |
+| CLP-03 | The exact pre-restart tab and wrapper identity is not asserted in this clipboard scenario. |
+| CLP-04 | No image is copied while the host holds the session; that routing half is unexecuted. |
+| REC-01 | No new tab is opened from inside the surviving session after restart. |
+| REC-03 | Exact restore counts and a client-drawn workspace with no spontaneous host screen are unexecuted. |
+| RMT-01 | Host add requires direct `ssh-keyscan` reachability. ProxyJump-only aliases fail before registration even with a working ssh alias and pinned key; fingerprint-verified manual test registration is not host-add coverage. |
+| RMT-02 | Creation-time argv is tested; passing new argv to an already existing session is code-verified but not directly asserted end to end. Detached ssh evidence is the argv marker and host JSON; retained frames can be idle desktop only. |
+| RMT-05 | The Python case does not independently prove replacement freshness; the focused host journal creation/route sequence is required evidence. |
+| RMT-06 | A frame can lag wrapper process state by one capture; strict process and window queries are authoritative. |
+| RMT-07 | Outer zmx/PTY status can mask the inner protocol status; only the hint, ownership and bounded no-retry behavior are asserted end to end. |
+| RMT-09 | First-try listing immediately after host add, tabs-only workspaces and a second bounded pick are not exercised here. Detached picker evidence is machine-readable; retained frames can be idle desktop only. |
+| RMT-10 | The error must name the client, but the exact two-recovery-option wording is not asserted. |
+| RMT-14 | Status resolves binaries through the remote PATH like a session. Deleting `~/.local/bin/den` proves drift only when that managed copy is the resolved path or the fallback; an earlier PATH installation can mask the deletion and produces a gap SKIP. |
+| RMT-15 | The Python case checks value charset, not a complete key/kind whitelist or legacy-only recreation. |
+| CFG-02 | Exact `reloaded <path>` and full backend-note wording are not asserted. Final frames can be blank; tint claims rest on captured OSC output, process counts and host JSON. |
+| STA-02 | No separate panel implementation is read; proof is the client status reply and strict window sets. |
+| ROB-01 | Restore rounds, RSS and runtime-directory growth are not measured; this is not a memory-leak proof. |
+| ERR-02 | The claim-refusal half remains a documented gap SKIP. |
+| PKG-03 | AUR metadata version/checksum gaps remain SKIP until the local metadata is refreshed after publication. |
+| remote visual evidence | `grim` is local-only. Host-side claims require host strict JSON/process evidence; local PNGs cannot prove them. Raw host JSON is not retained in the lane bundle; strict checks are code-verified under exit 0 but cannot be independently re-derived from retained artifacts alone. |
+| retained machine evidence | Raw strict local/host query and command outputs are not uniformly retained. NDJSON OK rows are code-verified under exit 0 but are not independent raw output; package transaction logs and identity captures are retained only where the lane produces them. |
+| visual-pass index | Top-level shot and visual-pass entries name only the last frame, not per-step proof. Final frames can be blank, idle-control-only or chrome-only; relevant intermediate frames and machine rows are required, and no final PNG is universal proof. |
+| visual OCR | The OCR gate checks the documented ERROR_MARKS, not every possible error string. Neovim E1568 DSR warnings can appear in captured frames; they are environmental noise, are not suppressed, and are not treated as product failures. |
+| focused monitor evidence | One-second sampling cannot exclude sub-second duplicate windows or wrappers. |
+
+The final STR repeats the limits that apply to its candidate and records any
+additional residual product or packaging limits. Excluded platforms are not turned
+into coverage by this inventory: physical bare metal, a real workstation, non-niri,
+non-Ghostty, mixed v1/v2 remote opening and aarch64 runtime are not claimed.

@@ -1,10 +1,3 @@
-# yazi -> Neovim, for a yazi started with `den tool yazi`.
-#
-# Put this into ~/.config/yazi/keymap.toml (and install integrations/nvim/
-# nvim-open somewhere on PATH). Enter or e opens the selected files (or the
-# hovered one) in the project's Neovim and quits yazi so its tab closes;
-# v and s open the hovered file in a vertical or horizontal split.
-#
 # `shell --orphan` runs nvim-open detached from yazi; `ya emit quit` ends
 # yazi afterwards (sxyazi/yazi#3047: the tab would otherwise stay open).
 [[mgr.prepend_keymap]]

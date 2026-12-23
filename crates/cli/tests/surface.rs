@@ -30,7 +30,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
         .args(args)
         .env("XDG_RUNTIME_DIR", dir)
         .env_remove("DEN_SESSION")
-        .env_remove("DEN_PROJECT")
+        .env_remove("DEN_WORKSPACE")
         .env_remove("DEN_ROUTE")
         .env_remove("DEN_CLIENT")
         .env_remove("ZMX_SESSION")
@@ -51,27 +51,27 @@ fn the_command_surface_and_its_text_output_are_pinned() {
         (
             "list",
             &["list"],
-            r#"[{"attached":true,"created":1700000000,"display":"den","kind":"project","name":"abcd1234-den"}]"#,
+            r#"[{"attached":true,"created":1700000000,"display":"den","kind":"workspace","name":"abcd1234-den"}]"#,
         ),
         (
             "list-tab",
             &["list"],
-            r#"[{"attached":true,"created":1700000000,"display":"nvim","kind":"tool","name":"abcd1234-den:nvim"}]"#,
+            r#"[{"attached":true,"created":1700000000,"display":"nvim","kind":"tab","name":"abcd1234-den:nvim"}]"#,
         ),
         (
             "list-sort",
             &["list"],
             concat!(
-                r#"[{"attached":true,"created":1,"display":"zeta","kind":"project","name":"bbbb-zeta"},"#,
-                r#"{"attached":true,"created":2,"display":"nvim","kind":"tool","name":"bbbb-zeta:nvim","window_alive":true},"#,
-                r#"{"attached":false,"created":3,"display":"alpha","kind":"project","name":"aaaa-alpha"},"#,
-                r#"{"attached":true,"created":4,"display":"remote-ws","host":"panda@box","kind":"project","name":"cccc-remote","window_alive":true}]"#
+                r#"[{"attached":true,"created":1,"display":"zeta","kind":"workspace","name":"bbbb-zeta"},"#,
+                r#"{"attached":true,"created":2,"display":"nvim","kind":"tab","name":"bbbb-zeta:nvim","screen_alive":true},"#,
+                r#"{"attached":false,"created":3,"display":"alpha","kind":"workspace","name":"aaaa-alpha"},"#,
+                r#"{"attached":true,"created":4,"display":"remote-ws","host":"panda@box","kind":"workspace","name":"cccc-remote","screen_alive":true}]"#
             ),
         ),
         (
             "list-json",
             &["list", "--json"],
-            r#"[{"attached":true,"created":1700000000,"display":"den","kind":"project","name":"abcd1234-den"}]"#,
+            r#"[{"attached":true,"created":1700000000,"display":"den","kind":"workspace","name":"abcd1234-den"}]"#,
         ),
         ("dirs", &["dirs"], r#"{"dirs":["/home/p/a","/home/p/b"]}"#),
         (
@@ -98,7 +98,7 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             "ping",
             &["ping"],
             concat!(
-                r#"{"arch":"x86_64","backend":"niri","capabilities":15,"compositor":true,"protocol_min":1,"protocol_version":1,"runtime_dir":null,"version":""#,
+                r#"{"arch":"x86_64","backend":"niri","capabilities":15,"compositor":true,"protocol_min":2,"protocol_version":2,"runtime_dir":null,"version":""#,
                 env!("CARGO_PKG_VERSION"),
                 r#""}"#
             ),
@@ -137,11 +137,6 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             r#"{"existing":true,"session":"e44b16a9-proj:nvim"}"#,
         ),
         (
-            "tab-alias",
-            &["tool", "nvim", "/p"],
-            r#"{"existing":true,"session":"e44b16a9-proj:nvim"}"#,
-        ),
-        (
             "status",
             &["status"],
             r#"{"abcd1234-den:nvim":"working","abcd1234-den:yazi":"blocked"}"#,
@@ -154,11 +149,6 @@ fn the_command_surface_and_its_text_output_are_pinned() {
         (
             "mount",
             &["mount", "desk:/home/p/x"],
-            r#"{"host":"desk","mode":"mount","path":"/home/p/.den/mnt/x"}"#,
-        ),
-        (
-            "mount-alias",
-            &["path", "desk:/home/p/x"],
             r#"{"host":"desk","mode":"mount","path":"/home/p/.den/mnt/x"}"#,
         ),
         (
@@ -220,6 +210,34 @@ fn the_command_surface_and_its_text_output_are_pinned() {
     assert_eq!(out, GOLDEN_SURFACE);
 }
 
+#[test]
+fn legacy_cli_spellings_are_rejected() {
+    let dir = private_dir("legacy");
+    let cases: &[(&[&str], &str)] = &[
+        (&["open", "--window", "/p"], "unexpected argument"),
+        (&["tool", "nvim", "/p"], "unrecognized subcommand"),
+        (
+            &["kill", "--project", "abcd1234-den", "--force"],
+            "unexpected argument",
+        ),
+        (
+            &["capture", "abcd1234-den", "--screen"],
+            "unexpected argument",
+        ),
+        (&["path", "desk:/home/p/x"], "unrecognized subcommand"),
+        (&["pick-dir"], "unrecognized subcommand"),
+        (&["list", "--kind", "project"], "unknown kind"),
+        (&["list", "--kind", "tool"], "unknown kind"),
+    ];
+    for (args, message) in cases {
+        let (stdout, stderr, code) = run(&dir, args);
+        assert_ne!(code, 0, "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(stderr.contains(message), "{args:?}: {stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const GOLDEN_SURFACE: &str = r#"### list
 code 0
 --stdout--
@@ -249,7 +267,7 @@ code 0
     "attached": true,
     "created": 1700000000,
     "display": "den",
-    "kind": "project",
+    "kind": "workspace",
     "name": "abcd1234-den"
   }
 ]
@@ -285,7 +303,7 @@ e44b16a9-proj already open
 ### ping
 code 0
 --stdout--
-protocol 1 - den VERSION - compositor yes - caps draw, zmx, tabs, user-session - x86_64
+protocol 2 - den VERSION - compositor yes - caps draw, zmx, tabs, user-session - x86_64
 --stderr--
 ### focus
 code 0
@@ -318,11 +336,6 @@ code 0
 --stdout--
 e44b16a9-proj:nvim already open
 --stderr--
-### tab-alias
-code 0
---stdout--
-e44b16a9-proj:nvim already open
---stderr--
 ### status
 code 0
 --stdout--
@@ -335,11 +348,6 @@ code 0
 working
 --stderr--
 ### mount
-code 0
---stdout--
-/home/p/.den/mnt/x
---stderr--
-### mount-alias
 code 0
 --stdout--
 /home/p/.den/mnt/x
@@ -395,7 +403,7 @@ Usage: den <COMMAND>
 Commands:
   open            Open a workspace session (focus or create) in a directory
   env             Print a tracked session environment variable
-  tab             Open a session as a tab on the workspace screen (alias: den tool, deprecated). With no `-- argv` the tab name is the command (a program on PATH, or `shell` for $SHELL); with `-- argv` the name is only the tab's label
+  tab             Open a session as a tab on the workspace screen. With no `-- argv` the tab name is the command (a program on PATH, or `shell` for $SHELL); with `-- argv` the name is only the tab's label
   restore         Reattach a workspace's screen and all its tabs
   ssh             ssh inside a zmx session that survives screen close
   focus           Focus a session's screen, or reopen it on a new screen
@@ -408,7 +416,7 @@ Commands:
   host            Manage remote hosts
   status          Show tab session status (OSC 7501, OSC 9;4 progress, notifications)
   events          Stream daemon events (NDJSON) until Ctrl-C
-  mount           Mount a remote directory here and print where it is (alias: den path, deprecated)
+  mount           Mount a remote directory here and print where it is
   port            Forward a host port to 127.0.0.1 and print the local endpoint
   pick            Pick a session with fzf and focus it
   ping            Report protocol version and capabilities (`den ssh` asks this of a host)

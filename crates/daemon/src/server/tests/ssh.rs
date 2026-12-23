@@ -56,9 +56,9 @@ async fn a_host_that_says_it_has_no_zmx_is_a_plain_shell_with_a_reason() {
 }
 
 #[tokio::test]
-async fn a_peer_ahead_of_us_says_which_protocols_and_what_it_can_still_do() {
+async fn an_incompatible_peer_says_which_protocols_and_what_it_can_still_do() {
     use den_protocol::Capabilities;
-    let ahead = ping_json_range(2, 3, Capabilities::DRAW.union(Capabilities::ZMX));
+    let ahead = ping_json_range(3, 3, Capabilities::DRAW.union(Capabilities::ZMX));
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ahead))]).await;
     let reply = ask(
         &daemon,
@@ -75,7 +75,7 @@ async fn a_peer_ahead_of_us_says_which_protocols_and_what_it_can_still_do() {
     };
     assert_eq!(value["session"], "ssh-testhost", "{value}");
     let hint = value["hint"].as_str().unwrap_or_default();
-    assert!(hint.contains("protocol 2-3"), "{value}");
+    assert!(hint.contains("protocol 3"), "{value}");
     assert!(hint.contains("draw, zmx"), "{value}");
 }
 
@@ -185,7 +185,7 @@ async fn ssh_to_a_den_host_offers_its_workspaces_and_nothing_else() {
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    let workspaces = value["projects"].as_array().unwrap();
+    let workspaces = value["workspaces"].as_array().unwrap();
     assert_eq!(workspaces.len(), 1, "{workspaces:?}");
     assert_eq!(workspaces[0]["name"], "abcd1234-den");
     assert_eq!(workspaces[0]["attached"], true);
@@ -199,7 +199,7 @@ async fn ssh_to_a_host_never_polled_still_offers_its_workspaces() {
         (
             "zmx",
             ok_output(
-                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=project\tdir=/home/p\n",
+                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=workspace\tdir=/home/p\n",
             ),
         ),
     ])
@@ -218,7 +218,7 @@ async fn ssh_to_a_host_never_polled_still_offers_its_workspaces() {
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    let workspaces = value["projects"].as_array().unwrap();
+    let workspaces = value["workspaces"].as_array().unwrap();
     assert_eq!(workspaces.len(), 1, "{workspaces:?}");
     assert_eq!(workspaces[0]["name"], "abcd1234-den");
     assert_eq!(workspaces[0]["sessions"], 1);
@@ -321,7 +321,7 @@ async fn ssh_falls_back_to_the_plain_session_without_den_or_workspaces_or_when_a
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    assert_eq!(value["projects"], serde_json::json!([]));
+    assert_eq!(value["workspaces"], serde_json::json!([]));
     assert_eq!(value["shell"], "ssh-testhost");
     let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
     put_host_table(&daemon, vec![host_session("abcd1234-den", 10, 1)]).await;
@@ -357,7 +357,7 @@ async fn ssh_to_a_host_without_a_compositor_offers_its_workspaces() {
         panic!("ssh failed");
     };
     assert_eq!(value["mode"], "den");
-    let workspaces = value["projects"].as_array().unwrap();
+    let workspaces = value["workspaces"].as_array().unwrap();
     assert_eq!(workspaces.len(), 1, "{workspaces:?}");
     assert_eq!(workspaces[0]["name"], "abcd1234-den");
     assert_eq!(workspaces[0]["sessions"], 2);

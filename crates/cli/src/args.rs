@@ -14,7 +14,7 @@ pub(crate) enum Command {
     Open {
         dir: Option<String>,
         /// Open on a new screen even when run from a terminal
-        #[arg(long, alias = "window")]
+        #[arg(long)]
         screen: bool,
         /// How to reach a remote directory: auto (default), ssh or mount
         #[arg(long, value_name = "MODE")]
@@ -25,12 +25,17 @@ pub(crate) enum Command {
         #[arg(last = true)]
         cmd: Vec<String>,
     },
+    #[command(hide = true)]
+    OpenDetached {
+        dir: Option<String>,
+        #[arg(last = true)]
+        cmd: Vec<String>,
+    },
     /// Print a tracked session environment variable
     Env { session: String, key: String },
-    /// Open a session as a tab on the workspace screen (alias: den tool, deprecated).
-    /// With no `-- argv` the tab name is the command (a program on PATH, or
-    /// `shell` for $SHELL); with `-- argv` the name is only the tab's label.
-    #[command(alias = "tool")]
+    #[command(
+        about = "Open a session as a tab on the workspace screen. With no `-- argv` the tab name is the command (a program on PATH, or `shell` for $SHELL); with `-- argv` the name is only the tab's label"
+    )]
     Tab {
         name: String,
         dir: Option<String>,
@@ -57,7 +62,7 @@ pub(crate) enum Command {
     /// List sessions
     #[command(
         after_long_help = "Columns: KIND (workspace, tab, ssh, other), STATE (attached, \
-         detached, or on <client> when a remote screen draws the session), WINDOW (yes = a window \
+         detached, or on <client> when a remote screen draws the session), SCREEN (yes = a screen \
          is active on this machine, no = none here, remote = the session lives on a host), TITLE, \
          NAME (host/name for remote sessions). Rows sort by kind, then name. The --json output \
          is unchanged by the text columns."
@@ -77,8 +82,7 @@ pub(crate) enum Command {
     Kill {
         /// Session names, or <host>/<name> (also <host>/<workspace> with --workspace)
         sessions: Vec<String>,
-        /// Take every tab session of the named workspaces too (alias: --project, deprecated)
-        #[arg(long, alias = "project")]
+        #[arg(long, help = "Take every tab session of the named workspaces too")]
         workspace: bool,
         /// Do not ask for confirmation at a terminal
         #[arg(long)]
@@ -89,7 +93,7 @@ pub(crate) enum Command {
     /// Dump a session's visible output or scrollback
     Capture {
         session: String,
-        #[arg(long, alias = "screen")]
+        #[arg(long)]
         visible: bool,
         #[arg(long)]
         html: bool,
@@ -117,8 +121,7 @@ pub(crate) enum Command {
         #[arg(short, long)]
         json: bool,
     },
-    /// Mount a remote directory here and print where it is (alias: den path, deprecated)
-    #[command(alias = "path")]
+    #[command(about = "Mount a remote directory here and print where it is")]
     Mount {
         /// host:path
         target: String,
@@ -139,7 +142,7 @@ pub(crate) enum Command {
     AttachSession { session: String },
     /// Pick folders with fzf and open them as workspaces (the "new workspace"
     /// tab of `den ssh`, runs on the host)
-    #[command(hide = true, alias = "pick-dir")]
+    #[command(hide = true)]
     PickWorkspace,
     /// Close this machine's own screen of a workspace (another screen claimed it)
     Claim { workspace: String },

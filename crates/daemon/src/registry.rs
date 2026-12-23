@@ -31,7 +31,6 @@ pub enum ScreenEvent {
 pub struct Entry {
     pub session: String,
     pub token: Token,
-    #[serde(alias = "window")]
     pub screen: Option<ScreenId>,
 }
 
@@ -568,6 +567,25 @@ mod tests {
             r.focus_decision_for("abcd1234-proj"),
             FocusDecision::FocusScreen(ScreenId(5))
         );
+    }
+
+    #[test]
+    fn registry_entries_read_screen_and_ignore_legacy_window() {
+        let token = Token::generate();
+        let current: Entry = serde_json::from_value(serde_json::json!({
+            "session": "abcd1234-proj",
+            "token": token,
+            "screen": 5,
+        }))
+        .unwrap();
+        assert_eq!(current.screen, Some(ScreenId(5)));
+        let legacy: Entry = serde_json::from_value(serde_json::json!({
+            "session": "abcd1234-proj",
+            "token": token,
+            "window": 5,
+        }))
+        .unwrap();
+        assert_eq!(legacy.screen, None);
     }
 
     #[test]

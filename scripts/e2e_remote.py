@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 
-TOOL = "abcd1234-den:vibe"
+TAB = "abcd1234-den:vibe"
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000002000000020802000000fdd4"
     "9a730000001349444154789c63f8cfc0f09f81010cfe3330000b7d02fe391d"
@@ -54,7 +54,7 @@ def ask(path, request):
 
 
 def start_zmx_session(state, arrival):
-    path = os.path.join(state, "zmx", TOOL)
+    path = os.path.join(state, "zmx", TAB)
     if os.path.exists(path):
         os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -66,7 +66,7 @@ def start_zmx_session(state, arrival):
 
     def handle(conn):
         header = conn.recv(8)
-        check("dend tails the tool session", header[:1] == b"\x17", f"tag={header[:1]}")
+        check("dend tails the tab session", header[:1] == b"\x17", f"tag={header[:1]}")
         conn.sendall(frame(b"\x1b]9;build needs you\x07"))
         for _ in range(300):
             if os.path.exists(arrival):
@@ -153,7 +153,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=(
             "Start a dend with its own runtime, config and state directories and "
-            "drive it over its socket: does the host relay a tool's status to the "
+            "drive it over its socket: does the host relay a tab's status to the "
             "screen that views it, and do copied images cross both ways. Needs a "
             "Wayland session with wl-clipboard and a built dend."
         )
@@ -191,7 +191,7 @@ def main():
     with open(fake_zmx, "w") as f:
         f.write(
             "#!/bin/sh\ncase \"$1\" in\n"
-            f"  list) printf 'name={TOOL}\\tclients=0\\tcreated=1700000000\\tcwd=/home/p\\tcmd=vibe\\tkind=tool\\n' ;;\n"
+            f"  list) printf 'name={TAB}\\tclients=0\\tcreated=1700000000\\tcwd=/home/p\\tcmd=vibe\\tkind=tab\\tworkspace=abcd1234-den\\ttab=vibe\\n' ;;\n"
             "esac\nexit 0\n"
         )
     os.chmod(fake_zmx, 0o755)
@@ -227,7 +227,7 @@ def main():
             sock,
             {
                 "op": "attach-session",
-                "session": TOOL,
+                "session": TAB,
                 "route": os.path.join(state, "route.sock"),
                 "client": "notebook",
             },
@@ -236,7 +236,7 @@ def main():
         relayed = wait_for(lambda: first(route_lines, "status"))
         check(
             "a screen that attaches late learns the status already there",
-            relayed == {"op": "status", "session": TOOL, "status": "blocked"},
+            relayed == {"op": "status", "session": TAB, "status": "blocked"},
             str(relayed),
         )
 
@@ -245,10 +245,10 @@ def main():
         relayed = wait_for(lambda: first(route_lines, "status"))
         check(
             "a later status change is relayed to the screen",
-            relayed == {"op": "status", "session": TOOL, "status": "working"},
+            relayed == {"op": "status", "session": TAB, "status": "working"},
             str(relayed),
         )
-        local = ask(sock, {"op": "status", "session": TOOL})
+        local = ask(sock, {"op": "status", "session": TAB})
         check(
             "the host's own status table agrees",
             local.get("ok", {}).get("status") == "working",

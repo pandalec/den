@@ -30,7 +30,7 @@ fn den(dir: &Path, args: &[&str]) -> i32 {
         .args(args)
         .env("XDG_RUNTIME_DIR", dir)
         .env_remove("DEN_SESSION")
-        .env_remove("DEN_PROJECT")
+        .env_remove("DEN_WORKSPACE")
         .stdin(std::process::Stdio::null())
         .status()
         .unwrap();

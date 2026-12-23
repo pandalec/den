@@ -23,6 +23,8 @@ HEADLESS_CASES = frozenset(
         "STA-01",
         "EVT-01",
         "CFG-01",
+        "CFG-03",
+        "CLP-01",
         "RMT-01",
         "RMT-03",
         "RMT-04",

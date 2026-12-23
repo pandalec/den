@@ -43,6 +43,7 @@ impl<S: Sessions + 'static> Daemon<S> {
                 mode,
                 reopen,
             } => open::run(self, dir, cmd, attach, mode, reopen, ownership).await,
+            Request::OpenDetached { dir, cmd } => open::run_detached(self, dir, cmd).await,
             Request::Ping => Ok(self.ping()),
             Request::AttachSession {
                 session,

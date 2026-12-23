@@ -39,8 +39,8 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
     );
     let labels_idx = argv.iter().position(|a| *a == "--labels").unwrap();
     let labels = &argv[labels_idx + 1];
-    assert!(labels.contains("kind=tool"));
-    assert!(labels.contains(&format!("project={workspace}")));
+    assert!(labels.contains("kind=tab"));
+    assert!(labels.contains(&format!("workspace={workspace}")));
     for pair in labels.split(' ') {
         let (_, value) = pair.split_once('=').expect("k=v");
         assert!(
@@ -57,6 +57,100 @@ async fn open_spawns_the_autostart_tab_as_the_screens_first_tab() {
 }
 
 #[tokio::test]
+async fn open_detached_with_an_explicit_command_never_spawns_a_screen() {
+    let dir = "/home/p/x";
+    let workspace = naming::workspace_name(Path::new(dir));
+    let daemon = tab_daemon(vec![], &workspace).await;
+    let reply = ask(
+        &daemon,
+        Request::OpenDetached {
+            dir: Some(dir.to_string()),
+            cmd: vec!["sh".to_string(), "-c".to_string(), "sleep 30".to_string()],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected a detached open, got {reply:?}");
+    };
+    assert_eq!(value["existing"], false);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0][0], "detached");
+    assert_eq!(launches[0][1], workspace);
+    assert!(launches[0].iter().any(|arg| arg == "sleep 30"));
+    assert!(!launches[0].iter().any(|arg| arg == "ghostty"));
+}
+
+#[tokio::test]
+async fn open_detached_with_the_default_launcher_never_spawns_a_screen() {
+    let dir = "/home/p/y";
+    let workspace = naming::workspace_name(Path::new(dir));
+    let daemon = tab_daemon(vec![], &workspace).await;
+    let reply = ask(
+        &daemon,
+        Request::OpenDetached {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected a detached open, got {reply:?}");
+    };
+    assert_eq!(value["existing"], false);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0][0], "detached");
+    assert_eq!(launches[0][1], workspace);
+    assert!(launches[0].iter().any(|arg| arg == "nvim"));
+    assert!(!launches[0].iter().any(|arg| arg == "ghostty"));
+}
+
+#[tokio::test]
+async fn open_detached_recreates_a_member_missing_from_the_fresh_listing() {
+    let dir = "/home/p/stale";
+    let workspace = naming::workspace_name(Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
+    *daemon.sessions.gone_after_kill.lock().unwrap() = true;
+    let reply = ask(
+        &daemon,
+        Request::OpenDetached {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected a detached open, got {reply:?}");
+    };
+    assert_eq!(value["existing"], false);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    assert_eq!(launches[0][0], "detached");
+    assert_eq!(launches[0][1], workspace);
+}
+
+#[tokio::test]
+async fn open_detached_reuses_a_member_in_the_fresh_listing() {
+    let dir = "/home/p/live";
+    let workspace = naming::workspace_name(Path::new(dir));
+    let daemon = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
+    let reply = ask(
+        &daemon,
+        Request::OpenDetached {
+            dir: Some(dir.to_string()),
+            cmd: vec![],
+        },
+    )
+    .await;
+    let Reply::Ok(value) = reply else {
+        panic!("expected a detached open, got {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn open_attaches_the_first_member_in_the_callers_terminal() {
     let dir = "/home/p/x";
     let workspace = naming::workspace_name(Path::new(dir));
@@ -64,10 +158,10 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
     let mut existing = session(&tab, 0);
     existing
         .labels
-        .insert("tool".to_string(), "neovim".to_string());
+        .insert("tab".to_string(), "neovim".to_string());
     existing
         .labels
-        .insert("project".to_string(), workspace.clone());
+        .insert("workspace".to_string(), workspace.clone());
     let daemon = tab_daemon(vec![existing], &workspace).await;
     let reply = ask(
         &daemon,
@@ -109,7 +203,7 @@ async fn open_attaches_the_first_member_in_the_callers_terminal() {
         .map(|l| l.as_str().unwrap_or_default())
         .collect::<Vec<_>>()
         .join(" ");
-    assert!(labels.contains("kind=tool"));
+    assert!(labels.contains("kind=tab"));
     let launches = daemon.sessions.launches.lock().unwrap();
     assert!(
         launches.is_empty(),
@@ -233,10 +327,13 @@ async fn open_rejects_relative_dirs_and_normalizes_absolute_ones() {
 async fn open_with_host_path_creates_remote_workspace() {
     let command: &'static str =
         Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
-    let daemon = remote_daemon(vec![(
-        command,
-        ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
-    )])
+    let daemon = remote_daemon(vec![
+        (
+            command,
+            ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+        ),
+        ("ping --json", ok_output(&ping_json(true))),
+    ])
     .await;
     let reply = ask(
         &daemon,
@@ -286,8 +383,10 @@ async fn open_with_host_path_creates_remote_workspace() {
     );
     let command = launches[0].last().unwrap();
     assert!(
-        command.starts_with("cd /home/panda/Git/den && den open . -- nvim"),
-        "the tab lets the host create the workspace first, got {command}"
+        command.starts_with(
+            "cd /home/panda/Git/den && env \"$(command -v den || echo $HOME/.local/bin/den)\" open-detached . -- nvim >/dev/null && "
+        ),
+        "the tab lets the host create the workspace without drawing there, got {command}"
     );
     assert!(
         command.contains(&format!("attach-session {expected}")),
@@ -315,6 +414,106 @@ async fn open_ssh_mode_on_an_unregistered_host_is_a_typed_error() {
     assert_eq!(error.code, ErrorCode::NotProvisioned);
     assert!(error.message.contains("host add"), "{}", error.message);
     assert!(error.message.contains("--mode mount"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn open_ssh_mode_refuses_an_incompatible_host_before_drawing() {
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let daemon = remote_daemon(vec![
+        (
+            command,
+            ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+        ),
+        (
+            "ping --json",
+            ok_output(&ping_json_range(
+                1,
+                1,
+                den_protocol::Capabilities::default(),
+            )),
+        ),
+    ])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_config::HostMode::Ssh),
+            reopen: false,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("an incompatible host must not be reported as open, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert!(error.message.contains("protocol 1"), "{}", error.message);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn open_ssh_mode_refuses_a_host_without_zmx_before_drawing() {
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let daemon = remote_daemon(vec![
+        (
+            command,
+            ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+        ),
+        (
+            "ping --json",
+            ok_output(&ping_json_range(2, 2, den_protocol::Capabilities::DRAW)),
+        ),
+    ])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_config::HostMode::Ssh),
+            reopen: false,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("a host without zmx must not be reported as open, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::NotProvisioned);
+    assert!(error.message.contains("no zmx"), "{}", error.message);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn open_ssh_mode_refuses_a_host_without_den_before_drawing() {
+    let command: &'static str =
+        Box::leak(crate::ssh::remote_path_command("~/Git/den").into_boxed_str());
+    let daemon = remote_daemon(vec![(
+        command,
+        ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
+    )])
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Open {
+            dir: Some("testhost:~/Git/den".to_string()),
+            cmd: vec![],
+            attach: false,
+            mode: Some(den_config::HostMode::Ssh),
+            reopen: false,
+        },
+    )
+    .await;
+    let Reply::Err(error) = reply else {
+        panic!("a host without den must not be reported as open, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::NotProvisioned);
+    assert!(error.message.contains("host add"), "{}", error.message);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -355,7 +554,7 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
     let listing: &'static str = Box::leak(
         format!(
             "name={workspace}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\t\
-             kind=project\n"
+             kind=workspace\n"
         )
         .into_boxed_str(),
     );
@@ -365,6 +564,7 @@ async fn reopen_does_not_answer_already_open_and_leave_the_other_mode_there() {
             ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
         ),
         ("zmx", ok_output(listing)),
+        ("ping --json", ok_output(&ping_json(true))),
     ])
     .await;
     let reply = ask(
@@ -406,6 +606,7 @@ async fn reopen_tolerates_a_kill_that_reports_a_session_already_gone() {
                 ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
             ),
             ("zmx list", ok_output("")),
+            ("ping --json", ok_output(&ping_json(true))),
         ],
         vec![local],
     )
@@ -448,6 +649,7 @@ async fn reopen_reports_a_kill_that_left_the_workspace_listed() {
                 ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
             ),
             ("zmx list", ok_output("")),
+            ("ping --json", ok_output(&ping_json(true))),
         ],
         vec![local],
     )

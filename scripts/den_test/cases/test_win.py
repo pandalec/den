@@ -24,18 +24,48 @@ def test_win_01_focus_a_live_window(run):
     if not run.local.has("niri"):
         run.skip_mode("niri is not on PATH")
         return
-    session = run.open_workspace(run.workspace_dir("a"))
+
+    def window_ids() -> set[int]:
+        return {window["id"] for window in run.local.screens_strict()}
+
+    def focused_id() -> int | None:
+        return next(
+            (window["id"] for window in run.local.screens_strict() if window.get("is_focused")),
+            None,
+        )
+
+    baseline = window_ids()
+    session = run.open_workspace(run.workspace_dir("win01"))
+    opened = window_ids() - baseline
     run.check(
-        "the workspace is open, listed and shown",
-        bool(session) and run.wait_listed(session) and run.wait_shown(session),
-        session,
+        "the workspace is open, listed and shown on exactly one new screen",
+        bool(session)
+        and run.wait_listed(session)
+        and run.wait_shown(session)
+        and len(opened) == 1,
+        f"{session} windows={sorted(opened)}",
     )
-    if not session:
+    if not session or not opened or not baseline:
         return
-    before = run.local.screen_count()
-    run.check("focus the workspace answers", run.local.den("focus", session).code == 0)
-    after = run.local.screen_count()
-    run.check("focus did not open a screen", after <= before, f"was {before}, now {after}")
+    other = min(baseline)
+    run.local.run(["niri", "msg", "action", "focus-window", "--id", str(other)])
+    run.check(
+        "another screen is focused before the request",
+        bool(run.local.wait(lambda: focused_id() == other, timeout=10)),
+        f"focused={focused_id()} wanted={other}",
+    )
+    before = window_ids()
+    focused = run.local.den("focus", session)
+    landed = run.local.wait(lambda: focused_id() in opened, timeout=10)
+    after = window_ids()
+    run.check(
+        "focus answers, presents the existing screen and adds no screen",
+        focused.code == 0
+        and focused.out.strip() == f"focused {session}"
+        and bool(landed)
+        and after == before,
+        f"{focused.first()} focused={focused_id()} windows={sorted(before)}->{sorted(after)}",
+    )
     run.kill_workspace(session)
 
 
@@ -57,10 +87,22 @@ def test_win_03_titles_and_launcher(run):
     if not run.local.has("niri"):
         run.skip_mode("niri is not on PATH")
         return
+
+    def focused_title() -> str:
+        return next(
+            (
+                window.get("title") or ""
+                for window in run.local.screens_strict()
+                if window.get("is_focused")
+            ),
+            "",
+        )
+
     work = run.cfg.work("win03")
     launcher = work / "launcher"
     launcher.write_text(
-        f'#!/bin/sh\nprintf "%s" "$*" > "{work}/launcher.out"\nsleep 8\n'
+        f'#!/bin/sh\nprintf "%s" "$*" > "{work}/launcher.out"\n'
+        f'printf "launcher-argv=%s\\n" "$*"\nsleep 8\n'
     )
     launcher.chmod(0o755)
     launch_dir = work / "proj"
@@ -69,9 +111,48 @@ def test_win_03_titles_and_launcher(run):
         for mode in ("keep", "tab", "icon"):
             write_config(
                 f'[tab_title]\nmode = "{mode}"\n'
-                f'[launcher]\ncommand = ["{launcher}", "two"]\n'
+                f'[tab_title.icons]\ntitleprobe = "N"\n\n'
+                f'[launcher]\ncommand = ["sh", "-c", "sleep 60"]\n'
             )
             run.check(f"config reload accepts mode={mode}", run.local.den("config", "reload").code == 0)
+            session = run.open_workspace(launch_dir)
+            tab = f"{session}:titleprobe"
+            opened = run.local.den(
+                "tab", "titleprobe", str(launch_dir), "--", "sh", "-c", "sleep 60"
+            )
+            run.check(
+                f"mode {mode} opens a unique tab on a shown workspace",
+                bool(session)
+                and run.wait_listed(session)
+                and run.wait_shown(session)
+                and opened.code == 0
+                and run.wait_listed(tab),
+                f"{session} {opened.first()}",
+            )
+            focused = run.local.den("focus", tab)
+            if mode == "keep":
+                title_ok = lambda title: title != "titleprobe" and title.split() != ["N", "titleprobe"]
+                label = "keep mode does not pin the unique tab name"
+            elif mode == "tab":
+                title_ok = lambda title: title == "titleprobe"
+                label = "tab mode gives the exact focused tab title"
+            else:
+                title_ok = lambda title: title.split() == ["N", "titleprobe"]
+                label = "icon mode gives the configured prefix and focused tab title"
+            landed = run.local.wait(lambda: title_ok(focused_title()), timeout=10)
+            title = focused_title()
+            run.check(
+                label,
+                focused.code == 0
+                and focused.out.strip() == f"focused {tab}"
+                and bool(landed),
+                f"{focused.first()} title={title!r}",
+            )
+            run.kill_workspace(session)
+            run.check(
+                f"mode {mode} workspace is gone before the next mode",
+                bool(run.local.wait(lambda: not run.session_names(session), timeout=10)),
+            )
         write_config(
             f'[tab_title]\nmode = "icon"\n\n[launcher]\ncommand = ["{launcher}", "two words"]\n'
         )
@@ -121,14 +202,19 @@ def test_win_04_takeover_and_claim(run):
             isinstance(listed, list),
             repr(listed)[:80],
         )
-    before = run.local.screen_count()
+    before = {window["id"] for window in run.local.screens_strict()}
     claimed = run.local.den("claim", session)
     run.check("claim answers", claimed.code == 0, claimed.first())
-    closed = run.local.wait(lambda: run.local.screen_count() < before, timeout=10)
+
+    def remaining() -> set[int]:
+        return {window["id"] for window in run.local.screens_strict()}
+
+    closed = run.local.wait(lambda: len(before - remaining()) == 1, timeout=10)
+    after = remaining()
     run.check(
-        "the local screen closes",
-        bool(closed),
-        f"{before} -> {run.local.screen_count()}",
+        "exactly the claimed local screen closes",
+        bool(closed) and len(after) == len(before) - 1,
+        f"{sorted(before)} -> {sorted(after)}",
     )
     run.check("the sessions survive", run.wait_listed(session, timeout=10))
     run.kill_workspace(session)
@@ -183,7 +269,7 @@ def test_win_06_reopened_screen_shows_the_plain_title(run):
             "config reload accepts an icon title and an autostart editor",
             run.local.den("config", "reload").code == 0,
         )
-        before = {window["id"] for window in run.local.screens()}
+        before = {window["id"] for window in run.local.screens_strict()}
         project = run.open_workspace(run.workspace_dir("a"))
         editor = f"{project}:editor" if project else ""
         run.check(
@@ -196,7 +282,7 @@ def test_win_06_reopened_screen_shows_the_plain_title(run):
         first = []
 
         def appeared() -> bool:
-            for window in run.local.screens():
+            for window in run.local.screens_strict():
                 if window["id"] not in before:
                     first.append(window.get("title") or "")
                     return True
@@ -232,12 +318,12 @@ def test_win_06_reopened_screen_shows_the_plain_title(run):
         )
         run.check("closing the focused screen answers", run.close_focused())
         run.check("closing the screen kept the session", run.wait_listed(editor, timeout=10))
-        opened = {window["id"] for window in run.local.screens()}
+        opened = {window["id"] for window in run.local.screens_strict()}
         run.check("restore brings the tab back", run.local.den("restore", project).code == 0)
         redrawn = []
 
         def reappeared() -> bool:
-            for window in run.local.screens():
+            for window in run.local.screens_strict():
                 if window["id"] not in opened:
                     redrawn.append(window.get("title") or "")
                     return True
@@ -262,9 +348,9 @@ def test_win_06_reopened_screen_shows_the_plain_title(run):
             and title.startswith("N"),
             ", ".join(redrawn + again) or "no screen",
         )
-        before_count = run.local.screen_count()
+        before_count = len(run.local.screens_strict())
         run.local.den("focus", editor)
-        after_count = run.local.screen_count()
+        after_count = len(run.local.screens_strict())
         run.check(
             "focus presents the screen instead of opening another",
             before_count == after_count,

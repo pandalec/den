@@ -428,9 +428,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         let display = naming::workspace_display(workspace).to_string();
         let mut labels = Vec::new();
         if tab_name.is_some() {
-            labels.push(("kind".to_string(), "tool".to_string()));
-            labels.push(("tool".to_string(), naming::argv_hash(argv)));
-            labels.push(("project".to_string(), naming::slug(workspace)));
+            labels.push(("kind".to_string(), "tab".to_string()));
+            labels.push(("tab".to_string(), naming::argv_hash(argv)));
+            labels.push(("workspace".to_string(), naming::slug(workspace)));
         }
         labels.extend(extra.labels.iter().cloned());
         let attach = zmx_attach_argv(session, &labels, argv, true);
@@ -645,14 +645,16 @@ impl<S: Sessions + 'static> Daemon<S> {
         dir: &Path,
         argv: &[String],
         explicit_cmd: bool,
-    ) -> Result<(Vec<String>, Vec<String>), ApiError> {
+    ) -> Result<(bool, Vec<String>, Vec<String>), ApiError> {
         let _serialized = self.tab_launcher.slot().await;
+        let _ = tokio::time::timeout(REQUEST_RELIST_WITHIN, self.refresh_local()).await;
         let members = self
             .table
             .with(|table| self.workspace_members(table, workspace))
             .await;
-        if !members.is_empty() {
-            return Ok((member_names(&members), Vec::new()));
+        let existing = !members.is_empty();
+        if existing {
+            return Ok((true, member_names(&members), Vec::new()));
         }
         self.mark_spawned(workspace).await;
         let config = self.config();
@@ -662,7 +664,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             restore_plan(workspace, &members, Some(dir), &config.workspace.autostart)?
         };
         match plan {
-            RestorePlan::Members => Ok((member_names(&members), Vec::new())),
+            RestorePlan::Members => Ok((existing, member_names(&members), Vec::new())),
             RestorePlan::Autostart { dir, .. } => {
                 let hash = naming::dir_hash(dir);
                 let runtime = crate::config::runtime_dir();
@@ -672,9 +674,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                     let session = naming::tab_name(workspace, &tab.name);
                     let command = tab.argv_for(dir, &hash, &runtime);
                     let labels = vec![
-                        ("kind".to_string(), "tool".to_string()),
-                        ("tool".to_string(), naming::argv_hash(&command)),
-                        ("project".to_string(), naming::slug(workspace)),
+                        ("kind".to_string(), "tab".to_string()),
+                        ("tab".to_string(), naming::argv_hash(&command)),
+                        ("workspace".to_string(), naming::slug(workspace)),
                     ];
                     let mut env = env_for(&session, Some(workspace), SessionKind::Tab);
                     env.extend(self.port_env(&session).await?);
@@ -690,16 +692,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                         Err(error) => errors.push(format!("{session}: {}", error.message)),
                     }
                 }
-                Ok((created, errors))
+                Ok((existing, created, errors))
             }
             RestorePlan::Launcher { dir } => {
                 let display = naming::workspace_display(workspace).to_string();
-                let labels = vec![("kind".to_string(), "project".to_string())];
+                let labels = vec![("kind".to_string(), "workspace".to_string())];
                 let mut env = env_for(workspace, Some(workspace), SessionKind::Workspace);
                 env.extend(self.port_env(workspace).await?);
                 self.launch_detached(workspace, &display, Some(dir), &labels, env, argv)
                     .await?;
-                Ok((vec![workspace.to_string()], Vec::new()))
+                Ok((existing, vec![workspace.to_string()], Vec::new()))
             }
         }
     }
@@ -731,9 +733,9 @@ impl<S: Sessions + 'static> Daemon<S> {
             ));
         }
         let mut labels = vec![
-            ("kind".to_string(), "tool".to_string()),
-            ("tool".to_string(), naming::argv_hash(command)),
-            ("project".to_string(), naming::slug(workspace_name)),
+            ("kind".to_string(), "tab".to_string()),
+            ("tab".to_string(), naming::argv_hash(command)),
+            ("workspace".to_string(), naming::slug(workspace_name)),
         ];
         labels.extend(extra.labels.iter().cloned());
         let mut env = env_for(tab_session, Some(workspace_name), SessionKind::Tab);
@@ -783,7 +785,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             workspace,
             &display,
             Some(dir),
-            &[("kind".to_string(), "project".to_string())],
+            &[("kind".to_string(), "workspace".to_string())],
             env,
             &command,
             None,
@@ -861,9 +863,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         // zmx accepts only [a-zA-Z0-9-_.] in a label value and refuses the whole attach
         // otherwise: a tab name with a space would kill the tab instead of drawing it.
         let mut labels = vec![
-            ("kind".to_string(), "tool".to_string()),
-            ("tool".to_string(), naming::argv_hash(command)),
-            ("project".to_string(), naming::slug(workspace_name)),
+            ("kind".to_string(), "tab".to_string()),
+            ("tab".to_string(), naming::argv_hash(command)),
+            ("workspace".to_string(), naming::slug(workspace_name)),
         ];
         labels.extend(extra_labels.iter().cloned());
         let address = Target {
@@ -1080,6 +1082,9 @@ impl<S: Sessions + 'static> Daemon<S> {
 
     async fn focus_screen(&self, target: &Target) -> Result<(), ApiError> {
         let address = target.address();
+        if target.host.is_none() {
+            self.correlate_launches().await;
+        }
         match self.registry.focus_query(&address).await? {
             FocusDecision::FocusScreen(id) => {
                 let focused = self.screen.focus(id).await;

@@ -204,8 +204,7 @@ pub fn zmx_attach_argv(
     gate: bool,
 ) -> Vec<String> {
     let mut out = vec!["zmx".to_string(), "attach".to_string()];
-    let labels = crate::naming::both_label_spellings(labels);
-    if let Some(labels) = labels_string(&labels) {
+    if let Some(labels) = labels_string(labels) {
         out.push("--labels".to_string());
         out.push(labels);
     }
@@ -225,7 +224,6 @@ fn detached_argv(
     labels: &[(String, String)],
     argv: &[String],
 ) -> Vec<String> {
-    let labels = crate::naming::both_label_spellings(labels);
     let mut out = vec![
         "zmx".to_string(),
         "run".to_string(),
@@ -448,9 +446,7 @@ impl Sessions for ZmxCli {
         if !output.status.success() {
             return Err(SessionError::failed(&command, &output));
         }
-        let expected: BTreeMap<String, String> = crate::naming::both_label_spellings(labels)
-            .into_iter()
-            .collect();
+        let expected: BTreeMap<String, String> = labels.iter().cloned().collect();
         if expected.is_empty() {
             return Ok(());
         }
@@ -548,8 +544,8 @@ mod tests {
     }
 
     const SAMPLE: &str = "\
-\u{2192} name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=project\tdir=/home/panda/Git/github.com/den
-name=abcd1234-den:vibe\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Git/github.com/den\tcmd=zmx\targs=\towner=panda\tkind=tool\tproject=abcd1234-den
+\u{2192} name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=workspace\tdir=/home/panda/Git/github.com/den
+name=abcd1234-den:vibe\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Git/github.com/den\tcmd=zmx\targs=\towner=panda\tkind=tab\tworkspace=abcd1234-den
 name=ssh-pandale.de\tclients=1\tcreated=1700000100\tcwd=file:///home/panda\tcmd=ssh\targs=pandale.de
 name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
 ";
@@ -589,7 +585,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         assert_eq!(workspace.cmd, "nvim");
         assert_eq!(
             workspace.labels.get("kind").map(String::as_str),
-            Some("project")
+            Some("workspace")
         );
         assert_eq!(
             workspace.labels.get("dir").map(String::as_str),
@@ -740,7 +736,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
     #[test]
     fn detached_argv_preserves_arguments_and_labels() {
         let env = vec![("DEN_SESSION".to_string(), "name".to_string())];
-        let labels = vec![("kind".to_string(), "project".to_string())];
+        let labels = vec![("kind".to_string(), "workspace".to_string())];
         let argv = vec![
             "sh".to_string(),
             "-c".to_string(),
@@ -750,8 +746,8 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         let got = detached_argv("name", &env, &labels, &argv);
         assert_eq!(&got[..4], ["zmx", "run", "name", "-d"]);
         let delimiter = got.iter().position(|arg| arg == "--").unwrap();
-        assert!(got[..delimiter].iter().any(|arg| arg == "kind=project"));
         assert!(got[..delimiter].iter().any(|arg| arg == "kind=workspace"));
+        assert!(!got[..delimiter].iter().any(|arg| arg == "kind=project"));
         assert_eq!(
             &got[delimiter + 1..],
             ["env", "DEN_SESSION=name", "sh", "-c", "a b", "$(x)"]

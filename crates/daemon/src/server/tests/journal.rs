@@ -181,10 +181,11 @@ async fn a_spawn_is_recorded_in_the_journal_and_queried_back() {
 async fn an_already_open_detached_workspace_is_not_recorded_as_a_new_spawn() {
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let (daemon, journal) = journaled_daemon(vec![session(&workspace, 1)]).await;
-    let (opened, errors) = daemon
+    let (existing, opened, errors) = daemon
         .open_detached_workspace(&workspace, std::path::Path::new("/home/p/x"), &[], false)
         .await
         .unwrap();
+    assert!(existing);
     assert_eq!(opened, vec![workspace.clone()]);
     assert!(errors.is_empty());
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
@@ -373,7 +374,7 @@ async fn a_pending_next_attach_survives_a_restart() {
     std::fs::write(
         dir.join("journal.log"),
         format!(
-            "{{\"type\":\"journal_header\",\"version\":1}}\n{{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"abcd1234-den:vibe\",\"dir\":\"/home/p/x\",\"argv\":[\"lazygit\"],\"labels\":[\"kind=tool\"],\"env\":[[\"DEN_WORKSPACE\",\"abcd1234-den\"]],\"expires_at\":{expires_at}}}\n"
+            "{{\"type\":\"journal_header\",\"version\":1}}\n{{\"seq\":1,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"abcd1234-den:vibe\",\"dir\":\"/home/p/x\",\"argv\":[\"lazygit\"],\"labels\":[\"kind=tab\"],\"env\":[[\"DEN_WORKSPACE\",\"abcd1234-den\"]],\"expires_at\":{expires_at}}}\n"
         ),
     )
     .unwrap();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shlex
 import shutil
 import struct
@@ -29,24 +30,33 @@ def write_png(path, extra: bytes) -> None:
 
 
 def test_clp_01_text_stays_with_the_terminal(run):
+    if run.cfg.headless_local or not os.environ.get("WAYLAND_DISPLAY"):
+        run.skip_mode("needs a Wayland display for wl-clipboard")
+        return
     if not run.local.has("wl-copy") or not run.local.has("wl-paste"):
         run.skip_mode("needs wl-clipboard")
         return
     text = f"den-clip-{run.cfg.stamp}"
-    run.local.shell(f"wl-copy {shlex.quote(text)} >/dev/null 2>&1")
+    copied = run.local.shell(f"wl-copy {shlex.quote(text)} >/dev/null 2>&1")
+    pasted = run.local.shell("wl-paste --no-newline")
     run.check(
         "text copied here is readable here",
-        run.local.shell("wl-paste --no-newline").out.strip() == text,
-        "the text did not stay",
+        copied.code == 0 and pasted.code == 0 and pasted.out.strip() == text,
+        f"copy={copied.code} paste={pasted.code} {pasted.first()}",
     )
     if not run.cfg.remote:
         run.skip_mode("needs --remote USER@HOST for the other half")
         return
-    other = run.host.shell('wl-paste --no-newline 2>/dev/null').out.strip()
+    other_text = f"den-host-clip-{run.cfg.stamp}"
+    seeded = run.host.shell(f"wl-copy {shlex.quote(other_text)} >/dev/null 2>&1")
+    other = run.host.shell("wl-paste --no-newline")
     run.check(
-        "text did not cross, as documented",
-        other != text,
-        "text crossed although den carries image/png only",
+        "the other clipboard keeps its own text and never receives the unique string",
+        seeded.code == 0
+        and other.code == 0
+        and other.out.strip() == other_text
+        and text not in other.out,
+        f"seed={seeded.code} paste={other.code} {other.first()}",
     )
 
 
@@ -94,23 +104,38 @@ def test_clp_02_images_both_ways(run):
             ]
             detail += "; the host's client sockets: " + ("; ".join(sockets) or "none")
         run.check("an image copied on the host reached this clipboard", arrived, detail)
+        received_size = run.local.shell("wl-paste 2>/dev/null | wc -c").out.strip()
+        run.check(
+            "the image received here has the same byte count",
+            arrived and received_size == str(image.stat().st_size),
+            f"expected {image.stat().st_size}, got {received_size or 'no readback'}",
+        )
         local_image = run.cfg.work("clip") / "pixel-local.png"
         write_png(local_image, b"local")
         run.local.shell(f"wl-copy --type image/png < {local_image} >/dev/null 2>&1")
 
-        def host_offered() -> str:
+        def host_shell(command: str):
             uid = run.host.shell("id -u").out.strip() or "1000"
             display = run.host.shell('printf %s "${WAYLAND_DISPLAY:-wayland-1}"').out.strip()
             return run.host.shell(
                 f"export XDG_RUNTIME_DIR=/run/user/{uid} WAYLAND_DISPLAY={display or 'wayland-1'}; "
-                "wl-paste --list-types 2>/dev/null"
-            ).out
+                + command
+            )
+
+        def host_offered() -> str:
+            return host_shell("wl-paste --list-types 2>/dev/null").out
 
         arrived_back = bool(run.host.wait(lambda: "image/png" in host_offered(), timeout=10))
         run.check(
             "an image copied here reached the host's clipboard",
             arrived_back,
             f"the host clipboard offers: {host_offered().strip() or 'nothing'}",
+        )
+        host_size = host_shell("wl-paste 2>/dev/null | wc -c").out.strip()
+        run.check(
+            "the image received on the host has the same byte count",
+            arrived_back and host_size == str(local_image.stat().st_size),
+            f"expected {local_image.stat().st_size}, got {host_size or 'no readback'}",
         )
         if project:
             run.local.den("kill", "--workspace", "--force", project)

@@ -12,7 +12,7 @@ def remote_home(run) -> str:
 
 def shown_here(run, workspace: str) -> bool:
     return any(
-        row.get("name") == workspace and row.get("window_alive") for row in run.local.den_list()
+        row.get("name") == workspace and row.get("screen_alive") for row in run.local.den_list()
     )
 
 
@@ -45,7 +45,7 @@ def test_rec_05_a_session_moves_between_the_screens(run):
     for round_no in (1, 2, 3):
         move_to_host(run, directory)
         on_host = run.host.wait(
-            lambda: host_row(run, project).get("window_alive")
+            lambda: host_row(run, project).get("screen_alive")
             and host_row(run, project).get("viewed_from") is None,
             timeout=12,
         )
@@ -69,8 +69,8 @@ def test_rec_05_a_session_moves_between_the_screens(run):
         )
         run.check(
             f"round {round_no}: exactly one screen draws the session",
-            shown_here(run, project) != bool(host_row(run, project).get("window_alive")),
-            f"here={shown_here(run, project)} host={host_row(run, project).get('window_alive')}",
+            shown_here(run, project) != bool(host_row(run, project).get("screen_alive")),
+            f"here={shown_here(run, project)} host={host_row(run, project).get('screen_alive')}",
         )
     run.kill_workspace(project)
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
@@ -214,7 +214,7 @@ def test_rec_07_a_third_machine_hosts_a_session_alongside_the_move(run):
     )
     run.check(
         "the headless session is listed here as remote",
-        bool(row) and "window_alive" not in row,
+        bool(row) and "screen_alive" not in row,
         str(row),
     )
 
@@ -243,7 +243,7 @@ def test_rec_07_a_third_machine_hosts_a_session_alongside_the_move(run):
 
     move_to_host(run, directory)
     on_host = run.host.wait(
-        lambda: host_row(run, project).get("window_alive")
+        lambda: host_row(run, project).get("screen_alive")
         and host_row(run, project).get("viewed_from") is None,
         timeout=12,
     )

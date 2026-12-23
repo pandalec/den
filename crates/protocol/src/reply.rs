@@ -129,7 +129,7 @@ pub struct ClipboardReply {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MountReply {
-    #[serde(rename = "path", alias = "mount_path")]
+    #[serde(rename = "path")]
     pub mount_path: String,
     pub host: String,
     pub mode: String,
@@ -238,7 +238,7 @@ pub struct RemoteWorkspace {
 pub struct DenModeReply {
     pub host: String,
     pub mode: String,
-    #[serde(default, rename = "projects", alias = "workspaces")]
+    #[serde(default)]
     pub workspaces: Vec<RemoteWorkspace>,
     pub shell: String,
 }

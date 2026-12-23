@@ -329,9 +329,7 @@ impl SessionTarget {
 }
 
 fn new_workspace_pid(name: &str) -> Option<u32> {
-    let pid = name
-        .strip_prefix("ssh-newworkspace-")
-        .or_else(|| name.strip_prefix("ssh-newproject-"))?;
+    let pid = name.strip_prefix("ssh-newworkspace-")?;
     if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
@@ -394,7 +392,7 @@ fn pending_attach_reply(session: &str, spec: NextAttach) -> Reply {
         "attach": {
             "session": session,
             "dir": spec.dir.as_ref().map(|d| d.display().to_string()),
-            "labels": naming::both_label_spellings_str(&spec.labels),
+            "labels": spec.labels,
             "argv": spec.argv,
             "env": env_args(&spec.env),
         },
@@ -712,11 +710,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             None => Self::tab_argv(tab),
         };
         ensure_socket_parents(&argv);
-        let labels = naming::both_label_spellings_str(&[
-            "kind=tool".to_string(),
-            format!("tool={}", naming::argv_hash(&argv)),
-            format!("project={}", naming::slug(&workspace)),
-        ]);
+        let labels = vec![
+            "kind=tab".to_string(),
+            format!("tab={}", naming::argv_hash(&argv)),
+            format!("workspace={}", naming::slug(&workspace)),
+        ];
         let env = env_for(session, Some(&workspace), SessionKind::Tab);
         Ok(Reply::ok(serde_json::json!({
             "session": session,
@@ -2004,9 +2002,9 @@ impl<S: Sessions + 'static> Daemon<S> {
                         Some(path),
                         command,
                         vec![
-                            "kind=tool".to_string(),
-                            format!("tool={tab_hash}"),
-                            format!("project={}", naming::slug(&workspace)),
+                            "kind=tab".to_string(),
+                            format!("tab={tab_hash}"),
+                            format!("workspace={}", naming::slug(&workspace)),
                         ],
                         vars,
                     ),
@@ -2129,12 +2127,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 Some(_tab) => (
                     SessionKind::Tab,
                     vec![
-                        "kind=tool".to_string(),
-                        format!("tool={}", naming::argv_hash(&argv)),
-                        format!("project={}", naming::slug(workspace)),
+                        "kind=tab".to_string(),
+                        format!("tab={}", naming::argv_hash(&argv)),
+                        format!("workspace={}", naming::slug(workspace)),
                     ],
                 ),
-                None => (SessionKind::Workspace, vec!["kind=project".to_string()]),
+                None => (SessionKind::Workspace, vec!["kind=workspace".to_string()]),
             };
             self.add_pending(
                 &session,
@@ -2346,7 +2344,7 @@ mod tests {
         );
         assert_eq!(
             SessionTarget::parse("ssh-newproject-4242"),
-            SessionTarget::NewWorkspace(4242)
+            SessionTarget::Ssh
         );
         for other in [
             "ssh-newworkspace-",

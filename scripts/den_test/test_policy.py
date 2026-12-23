@@ -12,7 +12,98 @@ import common
 import policy
 import run as runner
 from cases.test_err_rob import wait_for_budget_expiry
-from cases.test_rmt import attach_wrapper_pattern, registered_hosts
+from cases.test_rec_pkg import _upgrade_package
+from cases.test_rmt import (
+    attach_wrapper_pattern,
+    logical_attach_pids,
+    registered_hosts,
+)
+
+
+class RestartMachine:
+    def __init__(
+        self,
+        systemd=False,
+        executable="/usr/bin/dend",
+        pids=(4242,),
+        live=True,
+        socket_pids=None,
+    ):
+        self.systemd = systemd
+        self.executable = executable
+        self.executables = {}
+        self.systemd_pids = None
+        self.pids = list(pids)
+        self.socket_pids = list(socket_pids) if socket_pids is not None else list(pids)
+        self.live = set(pids) if live else set()
+        self.calls = []
+        self.status_calls = 0
+        self.status_after = 1
+        self.term_kills = True
+        self.start_code = 0
+        self.spawn_code = 0
+        self.stop_code = 0
+        self.new_pid = 4343
+
+    def run(self, argv, input=None, env=None):
+        self.calls.append(list(argv))
+        code = 0
+        out = ""
+        if argv[:2] == ["kill", "-0"]:
+            code = 0 if int(argv[2]) in self.live else 1
+        elif argv[:2] in (["kill", "-TERM"], ["kill", "-KILL"]):
+            pid = int(argv[2])
+            if argv[1] == "-KILL" or self.term_kills:
+                self.live.discard(pid)
+        elif argv[0] == "readlink":
+            pid = int(argv[1].split("/")[2])
+            if pid in self.live:
+                out = f"{self.executables.get(pid, self.executable)}\n"
+            else:
+                code = 1
+        elif argv[0] == "grep":
+            pid = int(argv[-1].split("/")[2])
+            systemd = (
+                self.systemd
+                if self.systemd_pids is None
+                else pid in self.systemd_pids
+            )
+            code = 0 if systemd and pid in self.live else 1
+        elif argv[:3] == ["systemctl", "--user", "stop"]:
+            code = self.stop_code
+        elif argv[:3] == ["systemctl", "--user", "start"]:
+            code = self.start_code
+            if code == 0:
+                self.pids.append(self.new_pid)
+                self.socket_pids.append(self.new_pid)
+                self.live.add(self.new_pid)
+        elif argv[:4] == ["niri", "msg", "action", "spawn"]:
+            code = self.spawn_code
+            if code == 0:
+                self.pids.append(self.new_pid)
+                self.socket_pids.append(self.new_pid)
+                self.live.add(self.new_pid)
+        return common.Proc(argv, code, out, "", 0)
+
+    def shell(self, command, **kw):
+        self.calls.append(["shell", command])
+        out = ""
+        if command.startswith("ss -xlpn"):
+            out = "".join(
+                f'users:(("dend",pid={pid},fd=10))\n'
+                for pid in self.socket_pids
+                if pid in self.live
+            )
+        elif command == "systemctl --user is-active den":
+            out = "active\n" if self.systemd and self.live else "inactive\n"
+        return common.Proc(["bash", "-c", command], 0, out, "", 0)
+
+    def den(self, *args, **kw):
+        self.calls.append(["den", *args])
+        self.status_calls += 1
+        answering = any(pid in self.live for pid in self.socket_pids)
+        code = 0 if answering and self.status_calls >= self.status_after else 1
+        return common.Proc(["den", *args], code, "", "", 0)
 
 
 class PolicyTests(unittest.TestCase):
@@ -39,6 +130,42 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(case.visual)
         self.assertFalse(case.parallel)
 
+    def test_machine_only_config_and_text_clipboard_cases_do_not_capture_screens(self):
+        for case_id in ("CFG-03", "CLP-01"):
+            with self.subTest(case=case_id):
+                self.assertIn(case_id, policy.HEADLESS_CASES)
+                self.assertFalse(policy.make_case(case_id, case_id, lambda run: None).visual)
+
+    def test_mode_only_skip_drops_its_unused_baseline_shots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = common.Config(out=Path(directory))
+            results = []
+            run = common.Run("WIN-01", "visual", cfg, results, visual=True)
+            run.status = common.SKIP
+            run.shot = "WIN-01/00-before.png"
+            shots = cfg.shots / "WIN-01"
+            shots.mkdir(parents=True)
+            (shots / "00-before.png").write_bytes(b"png")
+            with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}):
+                run.finish(clean=False)
+            self.assertFalse(shots.exists())
+            self.assertIsNone(results[-1].shot)
+
+    def test_executed_visual_case_keeps_its_shots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = common.Config(out=Path(directory))
+            results = [common.Result("WIN-01", common.OK, "shown", 1)]
+            run = common.Run("WIN-01", "visual", cfg, results, visual=True)
+            run.status = "PASS"
+            run.shot = "WIN-01/01-ok.png"
+            shots = cfg.shots / "WIN-01"
+            shots.mkdir(parents=True)
+            (shots / "01-ok.png").write_bytes(b"png")
+            with mock.patch.dict(os.environ, {"WAYLAND_DISPLAY": "wayland-1"}):
+                run.finish(clean=False)
+            self.assertTrue((shots / "01-ok.png").exists())
+            self.assertEqual(results[-1].shot, "WIN-01/01-ok.png")
+
     def test_inventory_matches_the_plan(self):
         planned = [case_id for case_id, _ in runner.PLAN]
         self.assertEqual(len(planned), len(set(planned)))
@@ -49,6 +176,36 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue(runner.wanted("SES-03", "ENV,SES-03"))
         self.assertTrue(runner.wanted("SES-03", "SES"))
         self.assertFalse(runner.wanted("SES-03", "ENV"))
+
+    def test_package_upgrade_only_relieves_copied_vm_files(self):
+        class Local:
+            def __init__(self, installed):
+                self.installed = installed
+                self.calls = []
+
+            def run(self, argv, input=None, env=None):
+                self.calls.append(list(argv))
+                code = 0 if self.installed else 1
+                out = "zmx\t\t1.0.2\n" if argv == ["zmx", "version"] else ""
+                if argv == ["zmx", "version"] or argv[0] == "test":
+                    code = 0
+                if argv[:3] == ["sudo", "-n", "pacman"]:
+                    code = 0
+                return common.Proc(argv, code, out, "", 0)
+
+        copied = Local(installed=False)
+        _upgrade_package(SimpleNamespace(local=copied), "/tmp/candidate.pkg")
+        transaction = copied.calls[-1]
+        self.assertIn("--assume-installed", transaction)
+        self.assertIn("zmx=1.0.2", transaction)
+        self.assertEqual(transaction.count("--overwrite"), 2)
+        self.assertNotIn("--nodeps", transaction)
+
+        owned = Local(installed=True)
+        _upgrade_package(SimpleNamespace(local=owned), "/tmp/candidate.pkg")
+        transaction = owned.calls[-1]
+        self.assertNotIn("--assume-installed", transaction)
+        self.assertNotIn("--overwrite", transaction)
 
     def test_visual_case_skips_without_calling_the_case(self):
         called = []
@@ -64,6 +221,60 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(called, [])
             self.assertEqual(results[-1].status, common.SKIP)
             self.assertFalse((Path(directory) / "shots").exists())
+
+    def test_clean_waits_for_close_before_killing_wrappers(self):
+        class Local:
+            def __init__(self):
+                self.events = []
+                self.closed = False
+
+            def den(self, *args, **kw):
+                return common.Proc(["den", *args], 0, "", "", 0)
+
+            def den_list(self):
+                return []
+
+            def screens(self):
+                return [] if self.closed else [{"id": 2}]
+
+            def run(self, argv, input=None, env=None):
+                self.events.append(("run", tuple(argv)))
+                return common.Proc(argv, 0, "", "", 0)
+
+            def wait(self, predicate, timeout=8, interval=0.25):
+                self.events.append(("wait",))
+                self.closed = True
+                return predicate()
+
+        local = Local()
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(
+            local=local,
+            pristine={},
+            baseline_sessions=set(),
+            baseline_screens={1},
+            remote=None,
+        )
+        with (
+            mock.patch.object(common.time, "sleep", lambda _: None),
+            mock.patch.object(common, "orphan_watchers", return_value=[42]),
+            mock.patch.object(common, "wrapper_pids", return_value=[43]),
+            mock.patch.object(common, "deaf_sockets", return_value=[]),
+        ):
+            run.clean()
+        close = next(
+            index
+            for index, event in enumerate(local.events)
+            if event[0] == "run" and "close-window" in event[1]
+        )
+        wait = local.events.index(("wait",))
+        kill = next(
+            index
+            for index, event in enumerate(local.events)
+            if event[0] == "run" and event[1][:2] == ("kill", "-9")
+        )
+        self.assertLess(close, wait)
+        self.assertLess(wait, kill)
 
     def test_headless_look_does_not_capture(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -81,6 +292,24 @@ class PolicyTests(unittest.TestCase):
             path.write_text(expected.as_json() + "\n")
             self.assertEqual(runner.read_results(path), [expected])
 
+    def test_strict_screens_distinguishes_an_empty_desktop_from_query_failure(self):
+        machine = SimpleNamespace(
+            name="den-b",
+            run=mock.Mock(
+                return_value=common.Proc(["niri"], 1, "", "socket missing", 0)
+            ),
+        )
+        with self.assertRaises(RuntimeError):
+            common.Machine.screens_strict(machine)
+        machine.run.return_value = common.Proc(["niri"], 0, "[]", "", 0)
+        self.assertEqual(common.Machine.screens_strict(machine), [])
+        machine.run.return_value = common.Proc(["niri"], 0, "not json", "", 0)
+        with self.assertRaises(RuntimeError):
+            common.Machine.screens_strict(machine)
+        machine.run.return_value = common.Proc(["niri"], 0, "{}", "", 0)
+        with self.assertRaises(RuntimeError):
+            common.Machine.screens_strict(machine)
+
     def test_attach_wrapper_pattern_is_session_specific(self):
         pattern = attach_wrapper_pattern("abc123")
         self.assertRegex("ssh -t host attach-session abc123", pattern)
@@ -88,6 +317,44 @@ class PolicyTests(unittest.TestCase):
         self.assertNotRegex("ssh -t host attach-session abc123:nvim", pattern)
         self.assertNotRegex("ssh -t host attach-session prefixabc123", pattern)
         self.assertNotRegex("bash -c pgrep -f '[a]ttach-session.*abc123'", pattern)
+
+    def test_logical_attach_ignores_terminal_cmdline_lookalikes(self):
+        run = SimpleNamespace(
+            cfg=SimpleNamespace(remote="panda@den-b"),
+            local=SimpleNamespace(
+                shell=mock.Mock(
+                    return_value=SimpleNamespace(
+                        out=(
+                            "123 den host attach panda@den-b abc123\n"
+                            "124 ghostty --class=den -e env DEN_LAUNCH=1 den host attach panda@den-b abc123\n"
+                            "125 den host attach panda@den-b abc123:nvim\n"
+                            "126 den host attach panda@den-b prefixabc123\n"
+                            "127 den host attach panda@den-c abc123\n"
+                            "128 den host attach panda@den-b abc123 extra\n"
+                        )
+                    )
+                )
+            ),
+        )
+        self.assertEqual(logical_attach_pids(run, "abc123"), [123])
+        self.assertEqual(run.local.shell.call_count, 1)
+
+    def test_logical_attach_prefers_the_parent_and_falls_back_to_ssh(self):
+        run = SimpleNamespace(
+            cfg=SimpleNamespace(remote="panda@den-b"),
+            local=SimpleNamespace(
+                shell=mock.Mock(
+                    return_value=SimpleNamespace(
+                        out="123 /usr/bin/den host attach panda@den-b abc123\n"
+                    )
+                )
+            ),
+        )
+        self.assertEqual(logical_attach_pids(run, "abc123"), [123])
+        self.assertEqual(run.local.shell.call_count, 1)
+        run.local.shell.side_effect = [SimpleNamespace(out=""), SimpleNamespace(out="456\n")]
+        self.assertEqual(logical_attach_pids(run, "abc123"), [456])
+        self.assertEqual(run.local.shell.call_count, 3)
 
     def test_registered_hosts_matches_complete_entries(self):
         hosts = registered_hosts('hosts = ["panda@den-b", "panda@den-c-docker"]')
@@ -170,109 +437,296 @@ class PolicyTests(unittest.TestCase):
             )
 
     def test_remote_restart_stops_the_old_daemon_before_starting(self):
-        class Host:
-            def __init__(self):
-                self.calls = []
-                self.pids = iter(["4242\n", ""])
-
-            def run(self, argv, input=None, env=None):
-                self.calls.append(list(argv))
-                if argv[:2] == ["kill", "-TERM"]:
-                    self.pids = iter([""])
-                return common.Proc(argv, 0, "", "", 0)
-
-            def shell(self, command, **kw):
-                self.calls.append(["shell", command])
-                out = next(self.pids, "") if command.startswith("pgrep -x dend") else ""
-                return common.Proc(["bash", "-c", command], 0, out, "", 0)
-
-            def den(self, *args, **kw):
-                self.calls.append(["den", *args])
-                return common.Proc(["den", *args], 0, "", "", 0)
-
-        host = Host()
+        host = RestartMachine(systemd=True)
         run = object.__new__(common.Run)
-        run.cfg = SimpleNamespace(host=host)
+        run.cfg = SimpleNamespace(host=host, daemon_launches={})
         with mock.patch.object(common.time, "sleep", lambda _: None):
             self.assertTrue(run.remote_restart())
-        self.assertEqual(host.calls[0], ["systemctl", "--user", "stop", "den"])
+        stop = ["systemctl", "--user", "stop", "den"]
         killed = host.calls.index(["kill", "-TERM", "4242"])
         started = host.calls.index(["systemctl", "--user", "start", "den"])
+        self.assertLess(host.calls.index(stop), killed)
         self.assertLess(killed, started)
 
     def test_remote_restart_waits_for_kill_to_be_reaped(self):
-        class Host:
-            def __init__(self):
-                self.calls = []
-                self.pid = "4242\n"
-                self.killed = False
-
-            def run(self, argv, input=None, env=None):
-                self.calls.append(list(argv))
-                if argv[:2] == ["kill", "-KILL"]:
-                    self.killed = True
-                return common.Proc(argv, 0, "", "", 0)
-
-            def shell(self, command, **kw):
-                self.calls.append(["shell", command])
-                out = self.pid if command.startswith("pgrep -x dend") else ""
-                if self.killed:
-                    self.pid = ""
-                return common.Proc(["bash", "-c", command], 0, out, "", 0)
-
-            def den(self, *args, **kw):
-                self.calls.append(["den", *args])
-                return common.Proc(["den", *args], 0, "", "", 0)
-
-        host = Host()
+        host = RestartMachine(systemd=True)
+        host.term_kills = False
         run = object.__new__(common.Run)
-        run.cfg = SimpleNamespace(host=host)
+        run.cfg = SimpleNamespace(host=host, daemon_launches={})
         with mock.patch.object(common.time, "sleep", lambda _: None):
             self.assertTrue(run.remote_restart())
         self.assertIn(["kill", "-KILL", "4242"], host.calls)
         self.assertIn(["systemctl", "--user", "start", "den"], host.calls)
 
-    def test_remote_restart_never_spawns_a_second_daemon_during_systemd_start(self):
-        class Host:
-            def __init__(self):
-                self.calls = []
-                self.pids = iter(["4242\n", ""])
-                self.status_calls = 0
-
-            def run(self, argv, input=None, env=None):
-                self.calls.append(list(argv))
-                return common.Proc(argv, 0, "", "", 0)
-
-            def shell(self, command, **kw):
-                self.calls.append(["shell", command])
-                if command == "systemctl --user is-active den":
-                    out = "activating\n"
-                elif command.startswith("pgrep -x dend"):
-                    out = next(self.pids, "")
-                else:
-                    out = ""
-                return common.Proc(["bash", "-c", command], 0, out, "", 0)
-
-            def den(self, *args, **kw):
-                self.calls.append(["den", *args])
-                self.status_calls += 1
-                code = 0 if self.status_calls >= 3 else 1
-                return common.Proc(["den", *args], code, "", "", 0)
-
-        host = Host()
+    def test_remote_restart_polls_systemd_start_without_spawning(self):
+        host = RestartMachine(systemd=True)
+        host.status_after = 3
         run = object.__new__(common.Run)
-        run.cfg = SimpleNamespace(host=host)
-        with (
-            mock.patch.object(common, "DAEMON_FALLBACK_GRACE", 0, create=True),
-            mock.patch.object(common.time, "monotonic", return_value=100),
-            mock.patch.object(common.time, "sleep", lambda _: None),
-        ):
+        run.cfg = SimpleNamespace(host=host, daemon_launches={})
+        with mock.patch.object(common.time, "sleep", lambda _: None):
             self.assertTrue(run.remote_restart())
         self.assertEqual(host.status_calls, 3)
-        self.assertNotIn(
-            ["niri", "msg", "action", "spawn", "--", "den", "daemon"],
+        self.assertFalse(any(call[0] == "niri" for call in host.calls))
+
+    def test_restart_preserves_daemon_launch_mode_and_executable(self):
+        for systemd in (False, True):
+            local = RestartMachine(
+                systemd=systemd,
+                executable="/home/panda/.local/bin/dend",
+            )
+            run = object.__new__(common.Run)
+            run.cfg = SimpleNamespace(
+                isolated=False,
+                local=local,
+                daemon_launches={},
+            )
+            with mock.patch.object(common.time, "sleep", lambda _: None):
+                self.assertTrue(run.dend_restart())
+            self.assertEqual(
+                ["systemctl", "--user", "stop", "den"] in local.calls,
+                systemd,
+            )
+            self.assertEqual(
+                ["systemctl", "--user", "start", "den"] in local.calls,
+                systemd,
+            )
+            spawned = [
+                "niri",
+                "msg",
+                "action",
+                "spawn",
+                "--",
+                "/home/panda/.local/bin/dend",
+            ]
+            self.assertEqual(spawned in local.calls, not systemd)
+
+        host = RestartMachine(executable="/usr/local/bin/dend")
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(host=host, daemon_launches={})
+        with mock.patch.object(common.time, "sleep", lambda _: None):
+            self.assertTrue(run.remote_restart())
+        self.assertIn(
+            ["niri", "msg", "action", "spawn", "--", "/usr/local/bin/dend"],
             host.calls,
         )
+
+    def test_start_uses_recorded_mode_when_daemon_is_down(self):
+        for systemd in (False, True):
+            local = RestartMachine(systemd=systemd, live=False)
+            run = object.__new__(common.Run)
+            run.cfg = SimpleNamespace(
+                isolated=False,
+                local=local,
+                daemon_launches={
+                    "local": common.DaemonLaunch(
+                        systemd,
+                        "/usr/bin/dend",
+                        (4242,),
+                    )
+                },
+            )
+            with mock.patch.object(common.time, "sleep", lambda _: None):
+                self.assertTrue(run.dend_start())
+            self.assertEqual(
+                ["systemctl", "--user", "start", "den"] in local.calls,
+                systemd,
+            )
+            self.assertEqual(
+                ["niri", "msg", "action", "spawn", "--", "/usr/bin/dend"]
+                in local.calls,
+                not systemd,
+            )
+
+    def test_direct_start_without_launch_identity_fails(self):
+        local = RestartMachine(live=False, pids=())
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(
+            isolated=False,
+            local=local,
+            daemon_launches={},
+        )
+        self.assertFalse(run.dend_start())
+        self.assertNotIn(["systemctl", "--user", "start", "den"], local.calls)
+        self.assertFalse(any(call[0] == "niri" for call in local.calls))
+
+    def test_restart_targets_only_the_socket_owner(self):
+        local = RestartMachine(
+            executable="/home/panda/.local/bin/dend",
+            pids=(759, 5696),
+            socket_pids=(759,),
+        )
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(
+            isolated=False,
+            local=local,
+            daemon_launches={},
+        )
+        with mock.patch.object(common.time, "sleep", lambda _: None):
+            self.assertTrue(run.dend_restart())
+        self.assertIn(["kill", "-TERM", "759"], local.calls)
+        self.assertNotIn(["kill", "-TERM", "5696"], local.calls)
+        self.assertNotIn(["kill", "-KILL", "5696"], local.calls)
+        self.assertIn(5696, local.live)
+
+    def test_start_rejects_the_existing_socket_owner(self):
+        local = RestartMachine()
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(
+            isolated=False,
+            local=local,
+            daemon_launches={},
+        )
+        with mock.patch.object(common.time, "sleep", lambda _: None):
+            self.assertFalse(run.dend_start())
+        self.assertIn(
+            ["niri", "msg", "action", "spawn", "--", "/usr/bin/dend"],
+            local.calls,
+        )
+
+    def test_start_rejects_foreign_daemon_identity(self):
+        wrong_mode = RestartMachine(systemd=False)
+        with mock.patch.object(common.time, "sleep", lambda _: None):
+            self.assertFalse(
+                common.start_daemon(
+                    wrong_mode,
+                    common.DaemonLaunch(True, "/usr/bin/dend"),
+                    1,
+                    0,
+                )
+            )
+        wrong_executable = RestartMachine(
+            systemd=False,
+            executable="/usr/local/bin/dend",
+        )
+        with mock.patch.object(common.time, "sleep", lambda _: None):
+            self.assertFalse(
+                common.start_daemon(
+                    wrong_executable,
+                    common.DaemonLaunch(False, "/usr/bin/dend"),
+                    1,
+                    0,
+                )
+            )
+
+    def test_restart_rejects_launch_identity_mismatch(self):
+        for recorded_systemd, detected_systemd in ((True, False), (False, True)):
+            local = RestartMachine(systemd=detected_systemd)
+            run = object.__new__(common.Run)
+            run.cfg = SimpleNamespace(
+                isolated=False,
+                local=local,
+                daemon_launches={
+                    "local": common.DaemonLaunch(
+                        recorded_systemd,
+                        "/usr/bin/dend",
+                        (4242,),
+                    )
+                },
+            )
+            self.assertFalse(run.dend_restart())
+            self.assertFalse(any(call[:2] == ["kill", "-TERM"] for call in local.calls))
+
+        local = RestartMachine(executable="/usr/local/bin/dend")
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(
+            isolated=False,
+            local=local,
+            daemon_launches={
+                "local": common.DaemonLaunch(False, "/usr/bin/dend", (4242,))
+            },
+        )
+        self.assertFalse(run.dend_restart())
+        self.assertFalse(any(call[:2] == ["kill", "-TERM"] for call in local.calls))
+
+    def test_start_and_stop_fail_closed(self):
+        spawn_failure = RestartMachine(pids=(5150,))
+        spawn_failure.spawn_code = 1
+        self.assertFalse(
+            common.start_daemon(
+                spawn_failure,
+                common.DaemonLaunch(False, "/usr/bin/dend", (4242,)),
+                1,
+                0,
+            )
+        )
+        start_failure = RestartMachine(systemd=True, pids=(5150,))
+        start_failure.start_code = 1
+        self.assertFalse(
+            common.start_daemon(
+                start_failure,
+                common.DaemonLaunch(True, "/usr/bin/dend", (4242,)),
+                1,
+                0,
+            )
+        )
+        stop_failure = RestartMachine(systemd=True)
+        stop_failure.stop_code = 1
+        self.assertFalse(
+            common.stop_daemon(
+                stop_failure,
+                common.DaemonLaunch(True, "/usr/bin/dend", (4242,)),
+            )
+        )
+        relative = RestartMachine()
+        self.assertFalse(
+            common.start_daemon(
+                relative,
+                common.DaemonLaunch(False, "dend", (4242,)),
+                1,
+                0,
+            )
+        )
+        self.assertFalse(any(call[0] == "niri" for call in relative.calls))
+
+    def test_unknown_identity_fails_all_restart_entry_points(self):
+        local = RestartMachine(live=False, pids=())
+        run = object.__new__(common.Run)
+        run.cfg = SimpleNamespace(
+            isolated=False,
+            local=local,
+            daemon_launches={},
+        )
+        self.assertFalse(run.dend_stop())
+        self.assertFalse(run.dend_restart())
+        host = RestartMachine(live=False, pids=())
+        run.cfg = SimpleNamespace(host=host, daemon_launches={})
+        self.assertFalse(run.remote_restart())
+
+    def test_detect_rejects_ambiguous_socket_owners(self):
+        different_executables = RestartMachine(
+            pids=(759, 5696),
+            socket_pids=(759, 5696),
+        )
+        different_executables.executables = {
+            759: "/home/panda/.local/bin/dend",
+            5696: "/usr/local/bin/dend",
+        }
+        self.assertIsNone(common.detect_daemon_launch(different_executables))
+        different_modes = RestartMachine(
+            pids=(759, 5696),
+            socket_pids=(759, 5696),
+        )
+        different_modes.systemd_pids = {759}
+        self.assertIsNone(common.detect_daemon_launch(different_modes))
+        missing_executable = RestartMachine()
+        missing_executable.executables = {4242: ""}
+        self.assertIsNone(common.detect_daemon_launch(missing_executable))
+
+    def test_recorded_identity_rechecks_ambiguous_owners(self):
+        local = RestartMachine(
+            pids=(759, 5696),
+            socket_pids=(759, 5696),
+        )
+        local.executables = {
+            759: "/home/panda/.local/bin/dend",
+            5696: "/usr/local/bin/dend",
+        }
+        cfg = SimpleNamespace(
+            daemon_launches={
+                "local": common.DaemonLaunch(False, "/usr/bin/dend", (4242,))
+            }
+        )
+        self.assertIsNone(common.recorded_daemon_launch(cfg, "local", local))
 
     def test_worker_pid_ownership(self):
         with tempfile.TemporaryDirectory() as directory:

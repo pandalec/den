@@ -99,7 +99,7 @@ mod tests {
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"claim_placed\",\"workspace\":\"bbbb2222-den\"}".to_string());
         push("{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"claim_lifted\",\"workspace\":\"aaaa1111-den\"}".to_string());
         push(format!(
-            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"bbbb2222-den:vibe\",\"dir\":\"/home/p/x\",\"argv\":[\"lazygit\"],\"labels\":[\"kind=tool\"],\"env\":[],\"expires_at\":{}}}",
+            "{{\"seq\":0,\"boot\":\"aa\",\"at\":1,\"type\":\"next_attach_recorded\",\"session\":\"bbbb2222-den:vibe\",\"dir\":\"/home/p/x\",\"argv\":[\"lazygit\"],\"labels\":[\"kind=tab\"],\"env\":[],\"expires_at\":{}}}",
             now + 600_000
         ));
         push(format!(

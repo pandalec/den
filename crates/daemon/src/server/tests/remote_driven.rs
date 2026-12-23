@@ -20,7 +20,7 @@ impl CommandRunner for ProbeRunner {
             return Ok(fail_output("den is being reinstalled"));
         }
         Ok(ok_output(
-            r#"{"protocol_version":1,"protocol_min":1,"compositor":false,"runtime_dir":"/run/user/1000","capabilities":14,"arch":"x86_64"}"#,
+            r#"{"protocol_version":2,"protocol_min":2,"compositor":false,"runtime_dir":"/run/user/1000","capabilities":14,"arch":"x86_64"}"#,
         ))
     }
 }
@@ -1237,7 +1237,7 @@ async fn client_open_workspace_asks_for_a_screen_when_the_asking_tab_is_unknown(
             den_protocol::ClientRequest::OpenWorkspace {
                 workspace: "abcd1234-den".to_string(),
                 members: vec!["abcd1234-den:neovim".to_string()],
-                from: Some("ssh-newproject-123".to_string()),
+                from: Some("ssh-newworkspace-123".to_string()),
             },
         )
         .await;
@@ -1722,7 +1722,7 @@ async fn a_routed_open_of_a_new_workspace_plans_its_sessions_and_hands_them_to_t
         from,
     } = request
     else {
-        panic!("expected open-project");
+        panic!("expected open-workspace");
     };
     assert_eq!(workspace, name);
     assert!(!members.is_empty());
@@ -1748,11 +1748,11 @@ async fn a_routed_open_of_a_new_workspace_plans_its_sessions_and_hands_them_to_t
 async fn a_routed_open_that_attaches_names_the_asking_tab() {
     let daemon = test_daemon(vec![], Box::new(|_| {})).await;
     let (route, seen) = fake_route("route-open-attach").await;
-    daemon.bind_route("ssh-newproject-123", route).await;
+    daemon.bind_route("ssh-newworkspace-123", route).await;
     let reply = ask(
         &daemon,
         Request::Routed {
-            from: "ssh-newproject-123".to_string(),
+            from: "ssh-newworkspace-123".to_string(),
             request: Box::new(Request::Open {
                 dir: Some("/home/p/newproj".to_string()),
                 cmd: vec![],
@@ -1773,7 +1773,7 @@ async fn a_routed_open_that_attaches_names_the_asking_tab() {
             members: vec![naming::workspace_name(std::path::Path::new(
                 "/home/p/newproj"
             ))],
-            from: Some("ssh-newproject-123".to_string()),
+            from: Some("ssh-newworkspace-123".to_string()),
         }
     );
 }
@@ -2627,7 +2627,7 @@ async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
     );
     let listing: &'static str = Box::leak(
         format!(
-            "name={workspace}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\tkind=project\n"
+            "name={workspace}\tclients=1\tcreated=10\tcwd=file:///home/panda/Git/den\tcmd=nvim\tkind=workspace\n"
         )
         .into_boxed_str(),
     );
@@ -2637,6 +2637,7 @@ async fn a_workspace_opened_over_ssh_mode_accepts_a_routed_tab_from_inside() {
             ok_output("/home/panda/Git/den\n/home/panda\n\nhostbox\n"),
         ),
         ("zmx", ok_output(listing)),
+        ("ping --json", ok_output(&ping_json(true))),
     ])
     .await;
     let reply = ask(
