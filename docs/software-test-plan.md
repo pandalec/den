@@ -107,6 +107,7 @@ nothing but a Linux host with KVM: no root, no libvirt.
 | client | `den-b`, 10.10.10.11               | runs `den ssh <user>@den-a`                        |
 | server | `den-c`, 10.10.10.12               | a bare VM server: terminal, user, neovim, systemd; no compositor or ghostty |
 | docker | `den-c-docker`, container in den-c | disposable Arch container, ssh port 2225, manual dend, no systemd manager; fzf/nvim variants |
+| android (headless) | `den-d`, 10.10.10.13 | dedicated SDK and host-build guest; emulator acceptance pending memory approval |
 | shared | niri 26.04 + ghostty + zmx on a/b  | `den-a`/`den-b` are clones of one image, same den version, sshd on all three |
 
 Each guest is Arch with 2 vCPU and 3 GiB and is reached from the host over
@@ -130,7 +131,7 @@ guest. A pass that opens screens runs there, one screen per machine. The niri
 `open-on-output "HDMI-A-1"` rule for titles matching `^QEMU \(den-` keeps these
 test windows on the right-hand output during visual lanes.
 
-All state lives in `images/vm/`, which is gitignored:
+State for `den-a`, `den-b` and `den-c` lives in `images/vm/`, which is gitignored:
 
 ```
 base.qcow2      provisioned image, backing file of both clones
@@ -206,6 +207,36 @@ The VM pair is driven by `scripts/vm-den-test.sh`:
 
 `GL=none` starts a guest without virgl (`MEM`, `SMP`, `DISK_GB`, `MCAST`, `PORT_A`,
 `PORT_B` are the other knobs).
+
+The Android client guest `den-d` has an independent lifecycle in
+`scripts/vm-android-test.sh` and state in `images/vm-android/`; the destructive
+`all` and `destroy` commands for the original guests do not include it. `prepare`
+copies the base, then creates a thin overlay, CIDATA-label NoCloud seed and dedicated
+SSH key without overwriting existing state. The default guest is 4 vCPU, 6 GiB and
+40 GiB. `boot` refuses to start unless MemAvailable covers the guest plus a 1 GiB host
+reserve and port 2226 is free. `console` attaches to the private serial Unix socket,
+which also keeps an append-only log. `trust` pins the scanned ED25519 key only when
+its fingerprint matches that console, or an `EXPECTED_FINGERPRINT` independently
+read from it. `ssh` always uses strict host-key checking and the dedicated known_hosts
+file. `stop` preserves guest state; `recreate --yes` requires a stopped guest and
+preserves only the dedicated base and SSH key while replacing the overlay, seed,
+console and trust state.
+
+`sync` mirrors the sibling den-android source over the same strict SSH transport,
+records base and worktree hashes, and verifies the mirror with a checksum dry-run.
+`scripts/vm-android-provision.sh` runs only inside `den-d`, requires Java 21, verifies
+Google's published cmdline-tools SHA-1 and Gradle's official SHA-256, and idempotently
+installs platform android-37.1, build-tools 36.0.0 and 37.0.0, platform-tools and
+Gradle 9.9.3. It deliberately excludes emulator system images.
+`scripts/vm-android-build.sh` also runs only inside `den-d`; its constrained defaults
+are a 512 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. It runs core and app
+tests, lint and `assembleDebug`, then records a unique evidence directory with the
+APK hash and `aapt2` package and launcher-label proof.
+
+The approved headless bring-up uses `MEM=2048 SMP=2 GL=none HOST_RESERVE_MB=1024`.
+Its first boot can wait about two minutes for network online before cloud-init
+finishes. Emulator images and acceptance need a separate memory decision. A graphical
+boot's QEMU title matches the existing niri rule and opens on `HDMI-A-1`.
 
 ### 3.5 Test data
 
