@@ -452,6 +452,55 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   (the host dend sends it the client requests below); otherwise, or when
   the route is dead, they are handled normally.
 
+### Thin-client route bridge
+
+The hidden `den route-bridge <absolute-path>` command serves a client UNIX route
+over its stdin/stdout byte stream. It is for SSH clients that cannot request
+OpenSSH streamlocal forwarding themselves. It uses the same matching daemon/CLI
+version contract as capability 32; it adds no daemon operation or TCP listener.
+
+Both sides first exchange the eight ASCII bytes `DENRTE01`. Every frame then has
+a 9-byte header: type `u8`, connection id `u32` big-endian, and payload length
+`u32` big-endian, followed by the payload.
+
+| type | value | direction | payload |
+| ---- | ----- | --------- | ------- |
+| `OPEN` | 1 | host to client | empty; allocates a host-assigned nonzero id |
+| `DATA` | 2 | both | 1 to 65536 bytes; JSON may be fragmented across frames |
+| `CLOSE` | 3 | both | empty; the sender will send no more DATA on this id (half-close) |
+| `ERROR` | 4 | both | 1 to 1024 bytes of UTF-8; aborts this connection |
+
+The client answers only on an id opened by the host. IDs increase monotonically,
+are never reused, and exhaustion is stream-fatal. At most 64 connections are
+active and 64 retired ids are remembered so late frames cannot confuse a new
+connection. All queues are bounded. A CLOSE still permits the other direction to
+finish its reply. ERROR aborts both directions. Bad magic, unknown frame types,
+and invalid lengths are stream-fatal because framing cannot be resynchronized.
+Unknown ids, app OPEN, and DATA after the sender's CLOSE abort only that
+connection; frames for recently retired ids are ignored.
+
+The helper refuses relative and pre-existing paths, so every attach uses a fresh
+nonce path. It requires a private owner-checked parent, creates the socket with
+mode 0600 before accepting, and accepts only peers with its own uid. The private
+parent prevents other uids from using the bind-to-chmod window. It removes the
+path on exit only when it is still the same socket inode and owner. SSH stream
+EOF or transport loss stops the helper; invalid framing remains stream-fatal.
+Every magic and frame write is flushed, including through piped stdio. Its
+connection-map mutex protects only ids, state, and channel senders; socket and
+channel I/O happens after releasing that lock. Normal DATA and CLOSE frames share
+one ordered writer queue per connection and direction, so CLOSE cannot overtake
+a pending reply. Queue overflow aborts only that connection immediately instead
+of blocking den's UNIX write or the shared SSH reader. The command refuses
+terminal stdio; the exec stream runs without a PTY and keeps stderr separate.
+
+Den's route client currently opens one UNIX connection per request, writes one
+JSON line, reads one reply, and closes. The helper remains a transparent byte
+multiplexer. The Android endpoint must also accept repeated request/reply lines
+on one connection until CLOSE. It must support up to 64 simultaneous connections,
+reassemble newline-delimited `ClientRequest` and `Reply` JSON across DATA frames,
+cap each JSON line at den's 24 MiB request limit, and send CLOSE only when that
+connection closes, behind all pending reply DATA.
+
 ### Client socket
 
 The client socket speaks only `ClientRequest` (`crates/protocol`), a type of

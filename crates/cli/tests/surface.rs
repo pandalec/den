@@ -1,7 +1,18 @@
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 fn private_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("den-surface-{tag}-{}", std::process::id()));
@@ -20,7 +31,6 @@ fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<String>
         let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         let _ = std::io::BufRead::read_line(&mut reader, &mut line);
-        use std::io::Write;
         let _ = stream.write_all(format!("{reply}\n").as_bytes());
         line
     })
@@ -235,6 +245,74 @@ fn detach_viewer_sends_the_exact_session_and_route() {
             route: "/tmp/route one.sock".to_string(),
         }
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn route_bridge_rejects_a_relative_path_before_daemon_access() {
+    let dir = private_dir("route-bridge-relative");
+    let (stdout, stderr, code) = run(&dir, &["route-bridge", "relative-route.sock"]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("must be absolute"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn route_bridge_flushes_frames_through_piped_stdio() {
+    let dir = private_dir("route-bridge-piped");
+    let route = dir.join("route.sock");
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_den"))
+            .arg("route-bridge")
+            .arg(&route)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = child.0.stdout.take().unwrap();
+    let (frame_tx, frame_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut magic = [0_u8; 8];
+        stdout.read_exact(&mut magic).unwrap();
+        frame_tx.send(magic.to_vec()).unwrap();
+        for _ in 0..2 {
+            let mut header = [0_u8; 9];
+            stdout.read_exact(&mut header).unwrap();
+            frame_tx.send(header.to_vec()).unwrap();
+        }
+    });
+    stdin.write_all(b"DENRTE01").unwrap();
+    stdin.flush().unwrap();
+    let magic = frame_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(magic.as_slice(), b"DENRTE01");
+
+    let client = UnixStream::connect(&route).unwrap();
+    let open = frame_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(open, vec![1, 0, 0, 0, 1, 0, 0, 0, 0]);
+    drop(client);
+    let close = frame_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(close[0], 3);
+    assert_eq!(&close[1..5], &open[1..5]);
+    assert_eq!(&close[5..], &[0, 0, 0, 0]);
+    reader.join().unwrap();
+
+    drop(stdin);
+    let status = child.0.wait().unwrap();
+    assert!(status.success());
+    let mut stderr = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.is_empty(), "{stderr}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

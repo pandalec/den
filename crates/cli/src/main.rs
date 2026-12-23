@@ -41,6 +41,24 @@ fn done(code: std::process::ExitCode) -> Plan {
     Plan::Done(code)
 }
 
+fn run_route_bridge(route: &str) -> std::process::ExitCode {
+    if std::io::stdin().is_terminal() || std::io::stdout().is_terminal() {
+        eprintln!("den: route bridge requires a non-PTY exec stream");
+        return std::process::ExitCode::FAILURE;
+    }
+    match den_route_bridge::run(
+        std::path::Path::new(route),
+        std::io::stdin(),
+        std::io::stdout(),
+    ) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("den: route bridge: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
 fn planned(request: Result<Request, String>) -> Plan {
     match request {
         Ok(request) => Plan::Run(request),
@@ -118,6 +136,7 @@ impl Command {
                 session: session.clone(),
                 route: route.clone(),
             }),
+            Command::RouteBridge { route } => done(run_route_bridge(route)),
             Command::PickWorkspace => done(run_pick_workspace()),
             Command::Config {
                 command: ConfigCommand::Check { path },

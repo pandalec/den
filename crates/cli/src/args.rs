@@ -148,6 +148,8 @@ pub(crate) enum Command {
     },
     #[command(hide = true, about = "Forget an exact client viewer route")]
     DetachViewer { session: String, route: String },
+    #[command(hide = true, about = "Serve a thin-client UNIX route over stdio")]
+    RouteBridge { route: String },
     /// Pick folders with fzf and open them as workspaces (the "new workspace"
     /// tab of `den ssh`, runs on the host)
     #[command(hide = true)]

@@ -252,10 +252,22 @@ claimed-by-other over a real PTY, binary remote forwarding in both directions, r
 workspace takeover/detach, and two ClaimBack/reconnect variants with one claim,
 exact legacy-route cleanup and a dropped old transport. The route fixture answers and
 records real ClientRequest messages; both reconnect tests assert the Close request
-and remote leg termination. Candidate den-c evidence
+and remote leg termination. The earlier attach-ready candidate evidence
 `attach-ready-review4-workspace.log` records 828 passed, zero failed and 3 ignored
-across 21 suites, followed by a successful workspace build. This is host-JVM
-evidence, not Android runtime proof.
+across 21 suites, followed by a successful workspace build.
+
+The subsequent den route-helper candidate adds the generic UNIX-to-exec framed
+multiplexer. Focused evidence `route-helper-8-test.log` records 25 passed and zero
+failed, including fragmented and simultaneous connections, ordered pending DATA
+before CLOSE, connection-local overflow, 25 abrupt transport-loss iterations,
+security checks and shutdown races. The real CLI test
+`route_bridge_flushes_frames_through_piped_stdio` proves that magic, OPEN and CLOSE
+are flushed through piped stdio. Final candidate evidence
+`route-helper-workspace-test-final-2.log` records 855 passed, zero failed and 3
+ignored across 23 suites; `route-helper-clippy-4.log` and
+`route-helper-build-final-2.log` pass with the locked dependency graph. These are
+host and host-JVM results, not Android runtime proof. The Android binary endpoint,
+its real two-VM route-helper tests and emulator acceptance remain pending.
 
 The approved headless bring-up uses `MEM=2048 SMP=2 GL=none HOST_RESERVE_MB=1024`.
 Its first boot can wait about two minutes for network online before cloud-init
