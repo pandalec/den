@@ -16,8 +16,6 @@ pub fn for_host(draws: bool, user_session: bool, zmx: bool) -> Capabilities {
     caps
 }
 
-/// First match on the PATH, then ~/.local/bin, which a user unit's PATH does
-/// not always carry.
 fn find_tool(name: &str, path: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(path) = path {
         for dir in std::env::split_paths(path) {
@@ -40,7 +38,6 @@ fn tool_on_path(name: &str) -> bool {
     .is_some()
 }
 
-/// On the PATH, or in ~/.local/bin, which a user unit's PATH does not always carry.
 pub fn zmx_on_path() -> bool {
     tool_on_path("zmx")
 }
@@ -70,6 +67,7 @@ pub fn of_this_host(draws: bool) -> Capabilities {
         zmx_on_path(),
     )
     .union(Capabilities::ATTACH_EXISTING)
+    .union(Capabilities::ATTACH_READY)
 }
 
 #[cfg(test)]
@@ -96,10 +94,12 @@ mod tests {
     }
 
     #[test]
-    fn this_host_advertises_attach_existing() {
+    fn this_host_advertises_attach_operations() {
         let caps = of_this_host(false);
         assert!(caps.contains(Capabilities::ATTACH_EXISTING));
+        assert!(caps.contains(Capabilities::ATTACH_READY));
         assert_eq!(Capabilities::ATTACH_EXISTING.0, 16);
+        assert_eq!(Capabilities::ATTACH_READY.0, 32);
     }
 
     #[test]

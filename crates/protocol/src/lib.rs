@@ -19,13 +19,15 @@ impl Capabilities {
     pub const TABS: Self = Self(1 << 2);
     pub const USER_SESSION: Self = Self(1 << 3);
     pub const ATTACH_EXISTING: Self = Self(1 << 4);
+    pub const ATTACH_READY: Self = Self(1 << 5);
 
-    const NAMED: [(Self, &'static str); 5] = [
+    const NAMED: [(Self, &'static str); 6] = [
         (Self::DRAW, "draw"),
         (Self::ZMX, "zmx"),
         (Self::TABS, "tabs"),
         (Self::USER_SESSION, "user-session"),
         (Self::ATTACH_EXISTING, "attach-existing"),
+        (Self::ATTACH_READY, "attach-ready"),
     ];
 
     pub const fn contains(self, other: Self) -> bool {
@@ -687,6 +689,8 @@ mod tests {
             Capabilities::ATTACH_EXISTING.names(),
             vec!["attach-existing"]
         );
+        assert_eq!(Capabilities::ATTACH_READY.0, 32);
+        assert_eq!(Capabilities::ATTACH_READY.names(), vec!["attach-ready"]);
         assert_eq!(Capabilities::default().names(), Vec::<&str>::new());
     }
 

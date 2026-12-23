@@ -9,6 +9,7 @@ GRADLE_USER_HOME=${GRADLE_USER_HOME:-$HOME/den-android-target/gradle-home}
 GRADLE_JVM_XMX=${GRADLE_JVM_XMX:-512m}
 KOTLIN_DAEMON_XMX=${KOTLIN_DAEMON_XMX:-256m}
 MAX_WORKERS=${MAX_WORKERS:-1}
+EXPECTED_UNIT_TESTS=${EXPECTED_UNIT_TESTS:-67}
 
 die() {
     printf 'vm-android-build: %s\n' "$*" >&2
@@ -47,6 +48,7 @@ stop_kotlin_daemons() {
 [[ $GRADLE_JVM_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid Gradle heap"
 [[ $KOTLIN_DAEMON_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid Kotlin daemon heap"
 [[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || die "invalid worker count"
+[[ $EXPECTED_UNIT_TESTS =~ ^[1-9][0-9]*$ ]] || die "invalid expected unit test count"
 [[ -f $SOURCE_DIR/settings.gradle.kts ]] || die "source directory is not den-android: $SOURCE_DIR"
 [[ -x $GRADLE_ROOT/bin/gradle ]] || die "Gradle is not provisioned"
 [[ -x $SDK_ROOT/build-tools/37.0.0/aapt2 ]] || die "aapt2 is not provisioned"
@@ -79,7 +81,28 @@ if [[ -f $SOURCE_DIR/SOURCE_REVISION ]]; then
 fi
 printf 'evidence=%s\n' "$EVIDENCE_DIR"
 stop_kotlin_daemons
-run_gradle :core:test :app:testDebugUnitTest
+run_gradle :core:test :app:testDebugUnitTest --rerun-tasks
+python3 - "$SOURCE_DIR" "$EVIDENCE_DIR" "$EXPECTED_UNIT_TESTS" <<'PY'
+import glob
+import os
+import shutil
+import sys
+import xml.etree.ElementTree as ET
+source, evidence, expected = sys.argv[1], sys.argv[2], int(sys.argv[3])
+totals = dict(tests=0, failures=0, errors=0, skipped=0)
+files = []
+for module, relative in (("core", "core/build/test-results/test"), ("app", "app/build/test-results/testDebugUnitTest")):
+    for path in sorted(glob.glob(os.path.join(source, relative, "TEST-*.xml"))):
+        suite = ET.parse(path).getroot()
+        for key in totals:
+            totals[key] += int(suite.attrib.get(key, 0))
+        target = os.path.join(evidence, module + "-" + os.path.basename(path))
+        shutil.copy2(path, target)
+        files.append(target)
+print("unit-junit", totals, "files", len(files))
+if not files or totals != {"tests": expected, "failures": 0, "errors": 0, "skipped": 0}:
+    raise SystemExit("unexpected hermetic test totals")
+PY
 stop_kotlin_daemons
 run_gradle :app:lintDebug
 stop_kotlin_daemons
@@ -90,7 +113,9 @@ APK="$SOURCE_DIR/app/build/outputs/apk/debug/app-debug.apk"
 "$SDK_ROOT/build-tools/37.0.0/aapt2" dump badging "$APK" > "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "package: name='de.pandale.den.android'" "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "application-label:'Den'" "$EVIDENCE_DIR/apk-badging.txt"
-sha256sum "$APK" | tee "$EVIDENCE_DIR/apk-sha256.txt"
+grep -F "uses-permission: name='android.permission.INTERNET'" "$EVIDENCE_DIR/apk-badging.txt"
+cp "$APK" "$EVIDENCE_DIR/app-debug.apk"
+(cd "$EVIDENCE_DIR" && sha256sum app-debug.apk) | tee "$EVIDENCE_DIR/apk-sha256.txt"
 stat -c 'apk-size=%s' "$APK" | tee "$EVIDENCE_DIR/apk-size.txt"
 stop_kotlin_daemons
 trap - EXIT

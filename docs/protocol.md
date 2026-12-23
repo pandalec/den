@@ -273,6 +273,13 @@ a backend name or ask a second question:
 | 4   | `tabs`         | the host can run a tab (zmx, so a session survives)          |
 | 8   | `user-session` | the host has a logged-in user session (`XDG_RUNTIME_DIR`)     |
 | 16  | `attach-existing` | the daemon supports identity-checked attach and exact-route detach |
+| 32  | `attach-ready` | the CLI supports the opt-in attach readiness and error handshake |
+
+Bit 32 is advertised by dend but implemented by the separate `den` CLI, so the
+host must install matching daemon and CLI versions. A client treats a handshake
+timeout, a structured error, or EOF after the ready marker as attach failure.
+Read-only listing requires only bit 16; takeover and reconnect require bit 32
+before mutation.
 
 When `capabilities` is absent, a caller knows only what `compositor` said, and
 `den ssh` reads that as "unknown" rather than as "no": it will not claim a host
@@ -385,12 +392,18 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   client's hostname) names the screen in listings (`client`).
 - The internal `den attach-existing <session> <created> <pid>` CLI sends the exact
   identity, route, and client to the daemon. On success it execs plain
-  `zmx attach <session>` and removes `DEN_ROUTE` from the attach environment.
-  Accepted limitation: if the session disappears after daemon validation and before
-  or during the zmx handoff, plain `zmx attach` can create and attach a replacement.
-  The CLI does not guarantee full identity protection. The internal
-  `den detach-viewer <session> <route>` command idempotently forgets only that exact
-  viewer route and never kills zmx.
+  `zmx attach <session>` and removes `DEN_ROUTE` and `DEN_ATTACH_READY` from the
+  attach environment. With `DEN_ATTACH_READY=1`, it first writes and flushes
+  `DEN_ATTACH_READY_V1:` on stdout immediately before exec. Pre-exec failures
+  emit `DEN_ATTACH_ERROR_V1 ` followed by the `ApiError` JSON on stdout, so the
+  client reads both markers from one stream; human diagnostics stay on stderr.
+  Capability 32 lets a client require this handshake before attempting an attach;
+  without the opt-in, CLI behavior is unchanged. Readiness proves daemon acceptance before exec,
+  not that zmx stayed alive. Accepted limitation: if the session disappears after
+  daemon validation and before or during the zmx handoff, plain `zmx attach` can
+  create and attach a replacement. The CLI does not guarantee full identity
+  protection. The internal `den detach-viewer <session> <route>` command
+  idempotently forgets only that exact viewer route and never kills zmx.
 - The picker of `den ssh` starts with `+ new workspace`. It opens a tab whose
   session is `ssh-newworkspace-<pid>`; the host runs the fixed built-in
   `den pick-workspace` in it (fzf over `den dirs`, then `den open`, routed to

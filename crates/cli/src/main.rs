@@ -248,7 +248,7 @@ impl Command {
             if let Some(hint) = &attach.hint {
                 eprintln!("den: {hint}");
             }
-            return if run_attach(&attach.attach) {
+            return if run_attach(&attach.attach, false) {
                 std::process::ExitCode::SUCCESS
             } else {
                 std::process::ExitCode::FAILURE

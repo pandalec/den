@@ -34,6 +34,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
         .env_remove("DEN_WORKSPACE")
         .env_remove("DEN_ROUTE")
         .env_remove("DEN_CLIENT")
+        .env_remove("DEN_ATTACH_READY")
         .env_remove("ZMX_SESSION")
         .env_remove("GHOSTTY_SURFACE_ID")
         .stdin(std::process::Stdio::null())
@@ -253,7 +254,7 @@ fn attach_existing_sends_identity_and_execs_plain_zmx() {
     let zmx = bin.join("zmx");
     std::fs::write(
         &zmx,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/argv\"\nprintf '%s' \"${DEN_ROUTE-unset}\" > \"$CAPTURE_DIR/route\"\nprintf '%s' \"${DEN_CLIENT-unset}\" > \"$CAPTURE_DIR/client\"\n",
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/argv\"\nprintf '%s' \"${DEN_ROUTE-unset}\" > \"$CAPTURE_DIR/route\"\nprintf '%s' \"${DEN_CLIENT-unset}\" > \"$CAPTURE_DIR/client\"\nprintf '%s' \"${DEN_ATTACH_READY-unset}\" > \"$CAPTURE_DIR/ready\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&zmx, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -265,6 +266,7 @@ fn attach_existing_sends_identity_and_execs_plain_zmx() {
         .env("CAPTURE_DIR", &capture)
         .env("DEN_ROUTE", "/tmp/route.sock")
         .env("DEN_CLIENT", "android")
+        .env_remove("DEN_ATTACH_READY")
         .env_remove("DEN_SESSION")
         .env_remove("DEN_WORKSPACE")
         .env_remove("ZMX_SESSION")
@@ -276,6 +278,7 @@ fn attach_existing_sends_identity_and_execs_plain_zmx() {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(output.stdout.is_empty(), "handshake was not opt-in");
     assert_eq!(
         serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
         den_protocol::Request::AttachExisting {
@@ -298,7 +301,138 @@ fn attach_existing_sends_identity_and_execs_plain_zmx() {
         std::fs::read_to_string(capture.join("client")).unwrap(),
         "android"
     );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("ready")).unwrap(),
+        "unset"
+    );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn attach_existing_ready_marker_is_flushed_before_zmx() {
+    let dir = private_dir("attach-existing-ready");
+    let handle = answering(
+        &dir,
+        "{\"ok\":{\"session\":\"workspace-one:editor\",\"existing\":true,\"attach\":{\"session\":\"workspace-one:editor\",\"labels\":[],\"argv\":[],\"env\":[\"DEN_ROUTE=/daemon-route\",\"DEN_ATTACH_READY=1\"]}}}",
+    );
+    let bin = dir.join("bin");
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&capture).unwrap();
+    let zmx = bin.join("zmx");
+    std::fs::write(
+        &zmx,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/argv\"\nprintf '%s' \"${DEN_ATTACH_READY-unset}\" > \"$CAPTURE_DIR/ready\"\nprintf '%s' \"${DEN_ROUTE-unset}\" > \"$CAPTURE_DIR/route\"\nprintf 'zmx-output'",
+    )
+    .unwrap();
+    std::fs::set_permissions(&zmx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([&bin]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["attach-existing", "workspace-one:editor", "42", "1234"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("PATH", &path)
+        .env("CAPTURE_DIR", &capture)
+        .env("DEN_ROUTE", "/tmp/route.sock")
+        .env("DEN_CLIENT", "android")
+        .env("DEN_ATTACH_READY", "1")
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let request = handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "DEN_ATTACH_READY_V1:zmx-output"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("argv")).unwrap(),
+        "attach\nworkspace-one:editor\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("ready")).unwrap(),
+        "unset"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("route")).unwrap(),
+        "unset"
+    );
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::AttachExisting {
+            session: "workspace-one:editor".to_string(),
+            created: 42,
+            pid: 1234,
+            route: Some("/tmp/route.sock".to_string()),
+            client: Some("android".to_string()),
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn assert_attach_ready_error(tag: &str, reply: Option<&'static str>, code: &str) {
+    let dir = private_dir(tag);
+    let handle = reply.map(|reply| answering(&dir, reply));
+    let output = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["attach-existing", "workspace-one:editor", "42", "1234"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("DEN_ATTACH_READY", "1")
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("DEN_ROUTE")
+        .env_remove("DEN_CLIENT")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    if let Some(handle) = handle {
+        handle.join().unwrap();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let marker = stdout.lines().next().expect("missing error marker");
+    let payload = marker
+        .strip_prefix("DEN_ATTACH_ERROR_V1 ")
+        .expect("wrong error marker");
+    let error: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(error["code"], code);
+    assert!(stderr.contains("den: "), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn attach_existing_ready_errors_carry_wire_codes() {
+    assert_attach_ready_error(
+        "attach-existing-claimed",
+        Some("{\"err\":{\"code\":\"claimed-by-other\",\"message\":\"claimed by another screen\"}}"),
+        "claimed-by-other",
+    );
+    assert_attach_ready_error(
+        "attach-existing-missing",
+        Some("{\"err\":{\"code\":\"no-session\",\"message\":\"no existing session\"}}"),
+        "no-session",
+    );
+    assert_attach_ready_error(
+        "attach-existing-malformed",
+        Some("{\"ok\":{\"session\":42}}"),
+        "unsupported",
+    );
+    assert_attach_ready_error(
+        "attach-existing-empty-session",
+        Some(
+            "{\"ok\":{\"session\":\"workspace-one:editor\",\"existing\":true,\"attach\":{\"session\":\"\",\"labels\":[],\"argv\":[]}}}",
+        ),
+        "invalid-argument",
+    );
+    assert_attach_ready_error("attach-existing-daemon-down", None, "io");
 }
 
 #[test]

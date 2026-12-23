@@ -229,11 +229,33 @@ Google's published cmdline-tools SHA-1 and Gradle's official SHA-256, and idempo
 installs platform android-37.1, build-tools 36.0.0 and 37.0.0, platform-tools and
 Gradle 9.9.3. It deliberately excludes emulator system images.
 `scripts/vm-android-build.sh` also runs only inside `den-d`; its constrained defaults
-are a 512 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. Test, lint and
-`assembleDebug` run in separate daemon lifetimes, and only Kotlin daemons belonging to
-the build's dedicated GRADLE_USER_HOME are stopped between phases after measured OOM
-failures. The script records a unique evidence directory with the APK hash and `aapt2`
-package and launcher-label proof.
+are a 512 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. Hermetic tests use
+`--rerun-tasks`; test, lint and `assembleDebug` run in separate daemon lifetimes, and
+only Kotlin daemons belonging to the build's dedicated GRADLE_USER_HOME are stopped
+between phases after measured OOM failures. The script checks exact JUnit totals and
+records a unique evidence directory with the XML, sideloadable APK, APK hash and
+`aapt2` package, launcher-label and Internet-permission proof. Evidence `run.cBgXm6`
+forced all 29 test tasks and passed 67 hermetic tests (57 core and 10 app), with zero
+failures, errors or skips, followed by lint and APK assembly.
+
+`scripts/vm-android-ssh-test.sh` runs the separate `:app:sshIntegrationTest` task
+inside den-d. The normal unit-test task excludes `*IntegrationTest`, so GitHub stays
+hermetic. The SSH suite requires the endpoint, username, private and wrong-key paths,
+pinned host-key type and bytes, plus `DEN_SSH_TEST_RUNTIME` and `DEN_SSH_TEST_BIN` for
+an isolated candidate den/dend and unchanged zmx fixture on den-c. It never uses the
+system daemon or user sessions. Unique `ssh-run.*` evidence directories contain the
+command log and JUnit XML. Evidence `ssh-run.qiPYRp` passed 11 real two-VM tests with
+zero failures, errors or skips: strict host-key and authentication rejection, large
+exec drains and the wired 16 MiB cap, exec timeout and transport reuse, PTY
+input/resize, normal local close and exceptional remote EOF, post-close exec,
+claimed-by-other over a real PTY, binary remote forwarding in both directions, real
+workspace takeover/detach, and two ClaimBack/reconnect variants with one claim,
+exact legacy-route cleanup and a dropped old transport. The route fixture answers and
+records real ClientRequest messages; both reconnect tests assert the Close request
+and remote leg termination. Candidate den-c evidence
+`attach-ready-review4-workspace.log` records 828 passed, zero failed and 3 ignored
+across 21 suites, followed by a successful workspace build. This is host-JVM
+evidence, not Android runtime proof.
 
 The approved headless bring-up uses `MEM=2048 SMP=2 GL=none HOST_RESERVE_MB=1024`.
 Its first boot can wait about two minutes for network online before cloud-init

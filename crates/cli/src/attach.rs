@@ -2,6 +2,24 @@ use crate::client::{exit_code, print_reply, request};
 use den_protocol::{Reply, Request};
 use std::io::Write;
 
+const ATTACH_READY_ENV: &str = "DEN_ATTACH_READY";
+const ATTACH_READY_MARKER: &[u8] = b"DEN_ATTACH_READY_V1:";
+const ATTACH_ERROR_PREFIX: &str = "DEN_ATTACH_ERROR_V1 ";
+
+fn emit_attach_ready() -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(ATTACH_READY_MARKER)?;
+    stdout.flush()
+}
+
+fn emit_attach_error(error: &den_protocol::ApiError) {
+    if let Ok(payload) = serde_json::to_string(error) {
+        let mut stdout = std::io::stdout().lock();
+        let _ = writeln!(stdout, "{ATTACH_ERROR_PREFIX}{payload}");
+        let _ = stdout.flush();
+    }
+}
+
 fn is_executable(path: &std::path::Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.metadata()
@@ -31,11 +49,18 @@ fn resolve_zmx(
     (std::path::PathBuf::from("zmx"), None)
 }
 
-pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
+pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec, ready: bool) -> bool {
     use std::os::unix::process::CommandExt;
     let session = &attach.session;
     if session.is_empty() {
-        eprintln!("den: open attach reply has no session");
+        let message = "open attach reply has no session";
+        if ready {
+            emit_attach_error(&den_protocol::ApiError::new(
+                den_protocol::ErrorCode::InvalidArgument,
+                message,
+            ));
+        }
+        eprintln!("den: {message}");
         return false;
     }
     let dir = attach.dir.as_deref();
@@ -66,13 +91,23 @@ pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
         cmd.env("PWD", dir);
     }
     cmd.env_remove("ZMX_SESSION");
-    // The route is a fact about this connection, not about the session:
-    // the session must not carry it into later attaches.
-    cmd.env_remove("DEN_ROUTE");
     for var in attach.env.iter().flatten() {
         if let Some((key, value)) = var.split_once('=') {
             cmd.env(key, value);
         }
+    }
+    // The route is a fact about this connection, not about the session:
+    // the session must not carry it into later attaches.
+    cmd.env_remove("DEN_ROUTE");
+    cmd.env_remove("DEN_ATTACH_READY");
+    if ready && let Err(error) = emit_attach_ready() {
+        let message = format!("open: could not confirm attach readiness: {error}");
+        emit_attach_error(&den_protocol::ApiError::new(
+            den_protocol::ErrorCode::Io,
+            &message,
+        ));
+        eprintln!("den: {message}");
+        return false;
     }
     let err = cmd.exec();
     eprintln!("den: open: could not attach to {session}: {err}");
@@ -81,22 +116,29 @@ pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
 
 pub(crate) fn run_attach_session(session: &str) -> std::process::ExitCode {
     let (route, client) = route_client();
-    run_attach_request(Request::AttachSession {
-        session: session.to_string(),
-        route,
-        client,
-    })
+    run_attach_request(
+        Request::AttachSession {
+            session: session.to_string(),
+            route,
+            client,
+        },
+        false,
+    )
 }
 
 pub(crate) fn run_attach_existing(session: &str, created: u64, pid: u32) -> std::process::ExitCode {
     let (route, client) = route_client();
-    run_attach_request(Request::AttachExisting {
-        session: session.to_string(),
-        created,
-        pid,
-        route,
-        client,
-    })
+    let ready = std::env::var(ATTACH_READY_ENV).is_ok_and(|value| value == "1");
+    run_attach_request(
+        Request::AttachExisting {
+            session: session.to_string(),
+            created,
+            pid,
+            route,
+            client,
+        },
+        ready,
+    )
 }
 
 fn route_client() -> (Option<String>, Option<String>) {
@@ -105,10 +147,16 @@ fn route_client() -> (Option<String>, Option<String>) {
     (route, client)
 }
 
-fn run_attach_request(req: Request) -> std::process::ExitCode {
+fn run_attach_request(req: Request, ready: bool) -> std::process::ExitCode {
     let reply = match request(req) {
         Ok(reply) => reply,
         Err(down) => {
+            if ready {
+                emit_attach_error(&den_protocol::ApiError::new(
+                    den_protocol::ErrorCode::Io,
+                    down.to_string(),
+                ));
+            }
             eprintln!("den: {down}");
             return std::process::ExitCode::FAILURE;
         }
@@ -118,16 +166,37 @@ fn run_attach_request(req: Request) -> std::process::ExitCode {
             let attach =
                 serde_json::from_value::<den_protocol::reply::SessionAttach>(value.clone());
             match attach {
-                Ok(attach) if run_attach(&attach.attach) => std::process::ExitCode::SUCCESS,
-                _ => std::process::ExitCode::FAILURE,
+                Ok(attach) if run_attach(&attach.attach, ready) => std::process::ExitCode::SUCCESS,
+                Ok(_) => std::process::ExitCode::FAILURE,
+                Err(error) => {
+                    let message = format!("invalid attach reply from daemon: {error}");
+                    if ready {
+                        emit_attach_error(&den_protocol::ApiError::new(
+                            den_protocol::ErrorCode::Unsupported,
+                            &message,
+                        ));
+                    }
+                    eprintln!("den: {message}");
+                    std::process::ExitCode::FAILURE
+                }
             }
         }
-        Reply::Err(_) => {
+        Reply::Err(error) => {
+            if ready {
+                emit_attach_error(error);
+            }
             print_reply(&reply, false);
             std::process::ExitCode::from(exit_code(&reply))
         }
         _ => {
-            eprintln!("den: unexpected reply from daemon (version mismatch?)");
+            let message = "unexpected reply from daemon (version mismatch?)";
+            if ready {
+                emit_attach_error(&den_protocol::ApiError::new(
+                    den_protocol::ErrorCode::Unsupported,
+                    message,
+                ));
+            }
+            eprintln!("den: {message}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -187,15 +256,12 @@ pub(crate) fn run_remote_attach(host: &str, session: &str) -> std::process::Exit
     let mut state = Reconnect::default();
     let mut code = std::process::ExitCode::SUCCESS;
     let mut send_gone = true;
-    // A bad or missing den.toml only means no color: the tab must still work.
     let color = den_config::Config::path()
         .ok()
         .and_then(|path| den_config::Config::load(&path).ok())
         .and_then(|c| c.remote.color_for(host).map(str::to_string));
     loop {
         if let Some(color) = &color {
-            // OSC 11: background. Again after each reconnect, a remote
-            // program may have reset it.
             print!("\x1b]11;{color}\x07");
             let _ = std::io::stdout().flush();
         }
