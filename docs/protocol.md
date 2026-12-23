@@ -402,11 +402,13 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   cannot block the host. A plain `focus` of a session a client screen views
   counts as opening it here and takes the workspace back the same way.
 - A request made from inside a session that a client screen shows (`routed`
-  `focus`, `open` and `tab`; `restore` runs where it was asked) never takes
-  its own workspace away from that screen. If the screen does not answer, the
-  request fails with `unreachable-host` and nothing changes: the route and the
-  viewer stay. A screen that refuses the connection or closes it without
-  answering gets one retry after 250 ms first, for a dend that is restarting.
+  `focus`, `open` and `tab`) never takes its own workspace away from that
+  screen. A live-viewed routed `restore` is also refused with
+  `unreachable-host` rather than drawing on the host. If the screen does not
+  answer, the request fails with `unreachable-host` and nothing changes: the
+  route and the viewer stay. A screen that refuses the connection or closes it
+  without answering gets one retry after 250 ms first, for a dend that is
+  restarting.
 - The viewer table and the routes are rebuilt when the host's dend starts: a
   tab that outlived the restart still has its `zmx attach` (`DEN_CLIENT` and
   `DEN_SESSION` in its environment), and the ssh command that started it, a

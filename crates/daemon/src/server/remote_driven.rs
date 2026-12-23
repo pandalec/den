@@ -1932,6 +1932,9 @@ impl<S: Sessions + 'static> Daemon<S> {
         // A session a client screen shows must not have its workspace taken away:
         // when the screen is unreachable, nothing is drawn here and nothing is claimed back.
         let viewed = self.is_viewed(from).await;
+        if viewed && matches!(&request, Request::Restore { .. }) {
+            return Err(no_screen());
+        }
         let Some(route) = self.display_route(from).await else {
             return Box::pin(self.dispatch(request, ownership_for(viewed))).await;
         };

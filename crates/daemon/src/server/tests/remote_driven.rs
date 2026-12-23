@@ -2519,19 +2519,13 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
         )
         .await
         .unwrap();
-    for (request, drawn_on_the_route) in [
-        (
-            Request::Focus {
-                session: tab.to_string(),
-            },
-            true,
-        ),
-        (
-            Request::Restore {
-                workspace: Some("abcd1234-den".to_string()),
-            },
-            false,
-        ),
+    for request in [
+        Request::Focus {
+            session: tab.to_string(),
+        },
+        Request::Restore {
+            workspace: Some("abcd1234-den".to_string()),
+        },
     ] {
         let reply = ask(
             &daemon,
@@ -2541,15 +2535,13 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
             },
         )
         .await;
-        if drawn_on_the_route {
-            let Reply::Err(error) = &reply else {
-                panic!("a viewed screen keeps its workspace: {reply:?}");
-            };
-            assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
-        } else {
-            assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
-        }
+        let Reply::Err(error) = &reply else {
+            panic!("a viewed screen keeps its workspace: {reply:?}");
+        };
+        assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
     }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert_eq!(daemon.registry.count().await, 0);
     assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
     assert!(daemon.session_routes.claimed_empty().await);
     assert!(
@@ -2562,6 +2554,28 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
     );
     attach.kill().unwrap();
     let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_routed_restore_without_a_live_viewer_runs_here() {
+    let tab = "abcd1234-den:lazygit";
+    let daemon = tab_daemon(
+        vec![session("abcd1234-den", 0), session(tab, 0)],
+        "abcd1234-den",
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Routed {
+            from: tab.to_string(),
+            request: Box::new(Request::Restore {
+                workspace: Some("abcd1234-den".to_string()),
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(&reply, Reply::Ok(_)), "{reply:?}");
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
