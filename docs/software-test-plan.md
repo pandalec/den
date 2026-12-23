@@ -229,19 +229,23 @@ Google's published cmdline-tools SHA-1 and Gradle's official SHA-256, and idempo
 installs platform android-37.1, build-tools 36.0.0 and 37.0.0, platform-tools and
 Gradle 9.9.3. It deliberately excludes emulator system images.
 `scripts/vm-android-build.sh` also runs only inside `den-d`; its constrained defaults
-are a 768 MiB Gradle heap, 192 MiB Kotlin daemon and one worker. A 1024 MiB/256 MiB
-attempt was kernel-OOM-killed in the fixed 2 GiB guest, while 768 MiB/192 MiB has
-passed repeatedly. Hermetic tests use `--rerun-tasks`; test, lint, `assembleDebug`
-and `assembleDebugAndroidTest` run in separate daemon lifetimes, and only Kotlin
-daemons belonging to the build's dedicated GRADLE_USER_HOME are stopped between
-phases after measured OOM failures. The script checks exact JUnit totals and records
-a unique evidence directory with the XML, both sideloadable APKs, both hashes and
-`aapt2` package, launcher-label and Internet-permission proof. Evidence `run.vnO35A`
-passed 270 hermetic tests with zero failures, errors or skips across 21 XML files,
-followed by lint and both APK assemblies. The app APK is 16,259,763 bytes with
-SHA-256 `24b788ebf32441f09ea2e5b52e64e6e1135ea1ba38afc0a0e0c27630debeb0b1`; the
-androidTest APK is 1,134,250 bytes with SHA-256
-`2864bed91efa5025cc82c9466b1028aa4ee9546c14bb0be4d487d2a080150abb`.
+are phase-specific because the guest is fixed at 2 GiB: tests and lint use a 512 MiB
+Gradle heap with a 192 MiB Kotlin daemon, and the assemble-only invocations use a
+768 MiB Gradle heap after the Kotlin daemons stop, all with one worker. A 1024 MiB/256 MiB
+attempt was kernel-OOM-killed in the fixed 2 GiB guest, a 768 MiB test-phase heap was
+also kernel-OOM-killed, and a 512 MiB assemble heap OOM-failed in `mergeExtDexDebug`,
+which is why the phases are split. Hermetic tests use `--rerun-tasks`; test, lint,
+`assembleDebug` and `assembleDebugAndroidTest` run in separate daemon lifetimes, and
+only Kotlin daemons belonging to the build's dedicated GRADLE_USER_HOME are stopped
+between phases after measured OOM failures. The script checks exact JUnit totals and
+records a unique evidence directory with the XML, both sideloadable APKs, both hashes,
+the APK content listing (which must contain `lib/x86_64/libjni_cb_term.so`), and
+`aapt2` package, launcher-label and Internet-permission proof. Evidence `run.c9ofTY`
+passed 278 hermetic tests with zero failures, errors or skips across 22 XML files,
+followed by lint and both APK assemblies. The app APK is 33,679,380 bytes with
+SHA-256 `7678a14f202fdd65b601d2d0acc2668b938aa671d32d29bce9acc98ef4f00d41`; the
+androidTest APK is 1,167,576 bytes with SHA-256
+`5ca71af2970b5aced8b8fee609b09cacc210461fc750a8e0aef6e97d32578640`.
 
 `scripts/vm-android-ssh-test.sh` runs the separate `:app:sshIntegrationTest` task
 inside den-d. The normal unit-test task excludes `*IntegrationTest`, so GitHub stays
@@ -249,9 +253,10 @@ hermetic. The SSH suite requires the endpoint, username, private and wrong-key p
 pinned host-key type and bytes, plus `DEN_SSH_TEST_RUNTIME` and `DEN_SSH_TEST_BIN` for
 an isolated candidate den/dend and unchanged zmx fixture on den-c. It never uses the
 system daemon or user sessions. Unique `ssh-run.*` evidence directories contain the
-command log and JUnit XML. Evidence `ssh-run.2SU3I3` passed 18 real two-VM tests with
+command log and JUnit XML. Evidence `ssh-run.u24BJm` passed 18 real two-VM tests with
 zero failures, errors or skips across 3 XML files: 12 cbssh transport tests, 2 real
-DenClientSession tests, and 4 real DenWorkspaceIntegration tests. They cover strict
+DenClientSession tests, and 4 real DenWorkspaceIntegration tests, run against the
+exact `run.c9ofTY` source. They cover strict
 host-key and authentication rejection, large exec drains and the wired 16 MiB cap,
 exec timeout and transport reuse, PTY input/resize, normal local close and exceptional
 remote EOF, simultaneous real route requests, existing workspace and real-tab listing,
@@ -277,18 +282,23 @@ host and host-JVM results, not Android runtime proof.
 
 The current den-android candidate adds the concurrent ClientRequest endpoint, typed
 request handling, verified EnsureTab refresh, route-exit status propagation, the
-DenClientSession owner, and the visible Compose Connect/list/takeover/tab/raw-I/O/
-detach/reconnect workflow. Named input writes stay on their target leg during host
+DenClientSession owner, the visible Compose Connect/list/takeover/tab/detach/reconnect
+workflow, and termlib 0.4.0 terminal rendering through a per-leg emulator registry.
+Named input writes stay on their target leg during host
 focus changes, and host-driven tab mutations update the Android tab strip. Evidence
-`run.vnO35A` and `ssh-run.2SU3I3` record the 270 hermetic and 18 real host-JVM results
+`run.c9ofTY` and `ssh-run.u24BJm` record the 278 hermetic and 18 real host-JVM results
 above. Independent endpoint re-review found no remaining blocking, high, or medium
-findings. Den-e evidence `emu-run.FWhIO7-all` separately records `OK (4 tests)` on the
-API 37 x86_64 Android runtime against den-c using the exact `run.vnO35A` APKs. All
-four visual screenshots were inspected, `secret-scan.txt` records zero findings across
-10 files and 8 actual secret patterns, and `den-c-cleanup.txt` records an empty
-isolated zmx list, no route bridge process, and no client route socket. Raw Compose
-output is an interim preview; termlib JNI, special keys, paste, resize, scrollback,
-rotation, network-drop, process-death, and dend-restart acceptance remain pending.
+findings. Den-e evidence `emu-run.WzgWRnmr` separately records `OK (10 tests)` on the
+API 37 x86_64 Android runtime against den-c using the exact `run.c9ofTY` APKs: the
+five acceptance tests cover listing, takeover, tab switching, detach, reconnect,
+visible wrong-host-key error, host-close auto-detach, and a live remote bash session
+where typed keys, pasted text, and a resize reached the remote PTY (remote
+`stty size` reported `33 101` after `emulator.resize(33, 101)`), and the five focused
+termlib tests prove ANSI/VT parsing, byte-exact special keys, bracketed paste
+wrapping, resize callback ordering, and the 1000-line scrollback cap. All five
+visual screenshots were inspected and logcat records the x86_64 JNI load with no
+fatal exceptions. Rotation, network-drop, process-death, and dend-restart acceptance
+remain pending.
 
 The approved headless den-d bring-up uses `MEM=2048 SMP=2 GL=none` and
 `HOST_RESERVE_MB=1024`. The separate den-e emulator bring-up at 4 vCPUs, 8 GiB RAM,
@@ -297,7 +307,7 @@ Its QEMU title matches the existing niri rule and opens on `HDMI-A-1`, the right
 output. Den-e is booted with static LAN `10.10.10.14/24`, nested KVM, Java 21, the
 Android SDK, and AVD `den-e-api37` using exact image
 `system-images;android-37.0;google_apis;x86_64`. Android-to-den-c TCP/SSH routing and
-the four basic Android runtime acceptance tests are proven; den-c and den-d are not
+the ten Android runtime instrumentation tests are proven; den-c and den-d are not
 reconfigured. `scripts/vm-android-emulator-test.sh` manages only the den-e lifecycle
 and strict SSH trust. `scripts/vm-android-emulator-provision.sh` runs inside den-e and
 idempotently configures its static LAN, Java, SDK, exact system image, and AVD.

@@ -6,10 +6,11 @@ SDK_ROOT=${SDK_ROOT:-$HOME/android-sdk}
 GRADLE_ROOT=${GRADLE_ROOT:-$HOME/gradle-9.9.3}
 EVIDENCE_ROOT=${EVIDENCE_ROOT:-$HOME/den-android-target/evidence}
 GRADLE_USER_HOME=${GRADLE_USER_HOME:-$HOME/den-android-target/gradle-home}
-GRADLE_JVM_XMX=${GRADLE_JVM_XMX:-768m}
+GRADLE_JVM_XMX=${GRADLE_JVM_XMX:-512m}
 KOTLIN_DAEMON_XMX=${KOTLIN_DAEMON_XMX:-192m}
+ASSEMBLE_GRADLE_JVM_XMX=${ASSEMBLE_GRADLE_JVM_XMX:-768m}
 MAX_WORKERS=${MAX_WORKERS:-1}
-EXPECTED_UNIT_TESTS=${EXPECTED_UNIT_TESTS:-270}
+EXPECTED_UNIT_TESTS=${EXPECTED_UNIT_TESTS:-278}
 
 die() {
     printf 'vm-android-build: %s\n' "$*" >&2
@@ -47,6 +48,7 @@ stop_kotlin_daemons() {
 [[ $(hostname) == den-d ]] || die "run only inside the den-d test VM"
 [[ $GRADLE_JVM_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid Gradle heap"
 [[ $KOTLIN_DAEMON_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid Kotlin daemon heap"
+[[ $ASSEMBLE_GRADLE_JVM_XMX =~ ^[1-9][0-9]*[mM]$ ]] || die "invalid assemble Gradle heap"
 [[ $MAX_WORKERS =~ ^[1-9][0-9]*$ ]] || die "invalid worker count"
 [[ $EXPECTED_UNIT_TESTS =~ ^[1-9][0-9]*$ ]] || die "invalid expected unit test count"
 [[ -f $SOURCE_DIR/settings.gradle.kts ]] || die "source directory is not den-android: $SOURCE_DIR"
@@ -61,10 +63,11 @@ export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
 export ANDROID_HOME="$SDK_ROOT"
 export ANDROID_SDK_ROOT="$SDK_ROOT"
 export GRADLE_USER_HOME
-export GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx$GRADLE_JVM_XMX -Dkotlin.daemon.jvm.options=-Xmx$KOTLIN_DAEMON_XMX"
 
 run_gradle() {
-    "$GRADLE_ROOT/bin/gradle" \
+    local heap=${GRADLE_HEAP:-$GRADLE_JVM_XMX}
+    GRADLE_OPTS="-Dorg.gradle.jvmargs=-Xmx$heap -Dkotlin.daemon.jvm.options=-Xmx$KOTLIN_DAEMON_XMX" \
+        "$GRADLE_ROOT/bin/gradle" \
         --no-daemon \
         --max-workers="$MAX_WORKERS" \
         "-Pkotlin.daemon.jvm.options=-Xmx$KOTLIN_DAEMON_XMX" \
@@ -80,6 +83,8 @@ if [[ -f $SOURCE_DIR/SOURCE_REVISION ]]; then
     printf 'revision=%s\n' "$(cat "$SOURCE_DIR/SOURCE_REVISION")"
 fi
 printf 'evidence=%s\n' "$EVIDENCE_DIR"
+printf 'heaps=gradle=%s kotlin=%s assemble-gradle=%s\n' \
+    "$GRADLE_JVM_XMX" "$KOTLIN_DAEMON_XMX" "$ASSEMBLE_GRADLE_JVM_XMX"
 stop_kotlin_daemons
 run_gradle :core:test :app:testDebugUnitTest --rerun-tasks
 python3 - "$SOURCE_DIR" "$EVIDENCE_DIR" "$EXPECTED_UNIT_TESTS" <<'PY'
@@ -106,9 +111,9 @@ PY
 stop_kotlin_daemons
 run_gradle :app:lintDebug
 stop_kotlin_daemons
-run_gradle :app:assembleDebug
+GRADLE_HEAP=$ASSEMBLE_GRADLE_JVM_XMX run_gradle :app:assembleDebug
 stop_kotlin_daemons
-run_gradle :app:assembleDebugAndroidTest
+GRADLE_HEAP=$ASSEMBLE_GRADLE_JVM_XMX run_gradle :app:assembleDebugAndroidTest
 
 APK="$SOURCE_DIR/app/build/outputs/apk/debug/app-debug.apk"
 TEST_APK="$SOURCE_DIR/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
@@ -119,6 +124,8 @@ TEST_APK="$SOURCE_DIR/app/build/outputs/apk/androidTest/debug/app-debug-androidT
 grep -F "package: name='de.pandale.den.android'" "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "application-label:'Den'" "$EVIDENCE_DIR/apk-badging.txt"
 grep -F "uses-permission: name='android.permission.INTERNET'" "$EVIDENCE_DIR/apk-badging.txt"
+unzip -l "$APK" > "$EVIDENCE_DIR/apk-contents.txt"
+grep -F 'lib/x86_64/libjni_cb_term.so' "$EVIDENCE_DIR/apk-contents.txt"
 cp "$APK" "$EVIDENCE_DIR/app-debug.apk"
 cp "$TEST_APK" "$EVIDENCE_DIR/app-debug-androidTest.apk"
 (cd "$EVIDENCE_DIR" && sha256sum app-debug.apk app-debug-androidTest.apk) | tee "$EVIDENCE_DIR/apk-sha256.txt"
