@@ -1044,7 +1044,7 @@ mod tests {
         let argv = zmx_attach_argv(
             "abcd1234-den",
             &[
-                ("kind".to_string(), "project".to_string()),
+                ("kind".to_string(), "workspace".to_string()),
                 ("dir".to_string(), "/home/p/my projects".to_string()),
             ],
             &["nvim".to_string()],
@@ -1052,7 +1052,7 @@ mod tests {
         );
         assert_eq!(
             zmx_remote_command(&argv),
-            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels 'kind=project kind=workspace dir=/home/p/my projects' abcd1234-den nvim"
+            "env \"$(command -v zmx || echo $HOME/.local/bin/zmx)\" attach --labels 'kind=workspace dir=/home/p/my projects' abcd1234-den nvim"
         );
     }
 
@@ -1096,10 +1096,10 @@ mod tests {
     #[test]
     fn a_peer_that_only_says_it_draws_is_read_without_capabilities() {
         let probe = parse_ping(
-            "{\"protocol_version\":1,\"compositor\":true,\"runtime_dir\":\"/run/user/1000\"}",
+            "{\"protocol_version\":2,\"compositor\":true,\"runtime_dir\":\"/run/user/1000\"}",
         )
         .unwrap();
-        assert_eq!(probe.protocol_min, 1);
+        assert_eq!(probe.protocol_min, 2);
         assert!(probe.speaks_our_protocol());
         assert!(probe.can_draw());
         assert_eq!(probe.has_zmx(), None);
@@ -1108,11 +1108,20 @@ mod tests {
     }
 
     #[test]
+    fn a_v1_only_peer_is_refused() {
+        let probe = parse_ping(
+            "{\"protocol_version\":1,\"protocol_min\":1,\"compositor\":true,\"runtime_dir\":\"/run/user/1000\"}",
+        )
+        .unwrap();
+        assert!(!probe.speaks_our_protocol());
+    }
+
+    #[test]
     fn announced_capabilities_are_what_the_caller_asks_about() {
         use den_protocol::Capabilities;
         let caps = Capabilities::DRAW.union(Capabilities::USER_SESSION);
         let probe = parse_ping(&format!(
-            "{{\"protocol_version\":1,\"compositor\":true,\"capabilities\":{},\"arch\":\"aarch64\"}}",
+            "{{\"protocol_version\":2,\"compositor\":true,\"capabilities\":{},\"arch\":\"aarch64\"}}",
             caps.0
         ))
         .unwrap();
@@ -1131,7 +1140,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ahead.protocol_range(), "2-3");
-        assert!(!ahead.speaks_our_protocol());
+        assert!(ahead.speaks_our_protocol());
+        let future = parse_ping(
+            "{\"protocol_version\":3,\"protocol_min\":3,\"compositor\":false,\"capabilities\":2}",
+        )
+        .unwrap();
+        assert!(!future.speaks_our_protocol());
         let spanning = parse_ping(
             "{\"protocol_version\":2,\"protocol_min\":1,\"compositor\":false,\"capabilities\":2}",
         )

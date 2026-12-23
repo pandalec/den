@@ -6,14 +6,16 @@ document is the reference for writing a client. The types are in
 [`crates/protocol/src/lib.rs`](../crates/protocol/src/lib.rs). If this text
 and the code disagree, the code is right - please open an issue.
 
-Wire names are frozen for compat with peers older than this release: op tags,
-field names, kind values, error codes and event tags keep their older
-spellings on the wire (for example the `tool` op, the `project` field, the
-kind values `project`/`tool`, the error code `taken-over`). The user-facing
+Wire names use the frozen v2 vocabulary: op tags, field names, kind values,
+error codes and event tags use `workspace`, `tab`, `screen` and `host` (for
+example the `tab` op, the `workspace` field, the kind values
+`workspace`/`tab`, and the error code `claimed-by-other`). The user-facing
 words are the frozen five - workspace, session, tab, screen, host - see
 [vocabulary.md](vocabulary.md). The prose in this document uses the frozen
-words; the literal names in backticks in the tables are the wire and stay
-byte-identical.
+words; the literal names in backticks in the tables are the v2 wire names.
+Legacy v1 wire, CLI, config, environment and zmx label forms are removed.
+Retired ops and required fields are rejected; retired optional fields are
+ignored and never honored as aliases.
 
 ## Transport
 
@@ -42,31 +44,32 @@ marked optional.
 | `list`          | `kind`?, `host`?                                                          | merged local + remote session table                                   |
 | `focus`         | `session`                                                                 | focus the session's screen, or reattach it                            |
 | `open`          | `dir`?, `cmd`? (array), `attach`? (bool), `mode`? (`auto`, `ssh` or `mount`), `reopen`? (bool) | workspace session for `dir` (absolute, or `host:path`): focus or create |
-| `mount`         | `target` (`host:path`)                                                    | mount a remote host directory locally via sshfs (alias `mount-path`)  |
+| `open-detached` | `dir`?, `cmd`? (array)                                               | create or reuse the workspace sessions without focusing or spawning a screen; used by the remote launcher before `attach-session` |
+| `mount`         | `target` (`host:path`)                                                    | mount a remote host directory locally via sshfs                       |
 | `port`          | `target` (`host:port`)                                                    | forward a host port to 127.0.0.1 here through the shared ssh connection and print the local endpoint |
-| `tool`          | `name`, `dir`, `project`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tab session as a tab of the workspace screen                           |
-| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | ssh session in a zmx session; on a den host: workspace picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a screen |
+| `tab`          | `name`, `dir`, `workspace`?, `argv`? (array), `env`? (array of `KEY=VALUE`) | tab session as a tab of the workspace screen                           |
+| `ssh`           | `host`, `args`? (array), `plain`? (bool), `attach`? (bool)                | durable ssh session in zmx; `args` is the initial remote command only when creating a plain session, not a one-off stdout API; an existing session is reused without running new argv; on a den host: workspace picker (`den ssh --plain`: the plain session); `attach`: take the caller's terminal instead of a screen |
 | `attach`        | `session`                                                                 | force a new screen or tab for the session                             |
-| `restore`       | `project`?                                                                | reattach all sessions of a workspace                                    |
-| `kill`          | `sessions` (array), `project`? (bool), `force`? (bool)                    | end sessions                                                          |
+| `restore`       | `workspace`?                                                                | reattach all sessions of a workspace                                    |
+| `kill`          | `sessions` (array), `workspace`? (bool), `force`? (bool)                    | end sessions                                                          |
 | `status`        | `session`?                                                                | idle / working / blocked state of tab sessions                       |
 | `host-add`      | `user_at_host`, `fingerprint`?, `zmx`? (path to a zmx binary to copy)     | register and provision a remote host                                  |
 | `host-status`   | `user_at_host`                                                            | what a host has against what `host-add` would put there: one row per item, one ssh round trip |
 | `host-remove`   | `user_at_host`, `keep`? (bool)                                            | unregister a host and remove what `host-add` provisioned; `keep`: only unregister |
 | `dirs`          | -                                                                         | folder scan for pickers                                               |
 | `send`          | `session`, `text`?                                                        | type text into a session                                              |
-| `capture`       | `session`, `visible`? (bool, alias `screen`), `format`? (`vt` or `html`)                   | scrollback or what is currently visible                               |
+| `capture`       | `session`, `visible`? (bool), `format`? (`vt` or `html`)                                  | scrollback or what is currently visible                               |
 | `events`        | `since`? (seq)                                                            | switch the connection to the event stream                             |
 | `config-reload` | -                                                                         | re-read `den.toml`                                                    |
 | `daemon-status` | -                                                                         | health, version, host reachability                                    |
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
 | `ping`          | -                                                                         | the protocol range, den version, backend, architecture and what the host can do as a capability bitfield (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
-| `remote-argv`   | `host`, `session`, `surface`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen or identifies its existing live wrapper |
+| `remote-argv`   | `host`, `session`, `screen`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen or identifies its existing live wrapper |
 | `remote-tab-gone` | `host`, `session`, `pid`?, `start`?                                      | a remote tab ended; pid and start prevent a late notice from forgetting a replacement |
-| `open-remote-project` | `host`, `project`, `surface`?                                       | open a workspace of a den host: the caller is the first tab             |
+| `open-remote-workspace` | `host`, `workspace`, `screen`?                                       | open a workspace of a den host: the caller is the first tab             |
 | `routed`        | `from`, `request`                                                         | `request`, made inside session `from` (draws on the screen it was attached from) |
-| `claim`         | `project`                                                                 | close this machine's own screen of a workspace                          |
+| `claim`         | `workspace`                                                                 | close this machine's own screen of a workspace                          |
 | `clipboard`     | `mime`, `data` (base64)                                                   | write an image onto this machine's clipboard (see Copied images)      |
 
 Directories must be absolute. dend normalizes them lexically (`.`, `..`,
@@ -87,10 +90,14 @@ A reply is an object with exactly one of two keys:
 ```
 
 A host that cannot be used is an `err`, not a screen: `unreachable-host` when
-ssh does not answer, and an `ok` with a `hint` when the host answers but runs no
-den (or one that speaks another protocol) - the shell that opens instead is a
-plain ssh, and the hint names `den host add`. The daemon states the cause before
-anything is drawn; text in a tab is the fallback, never the only report.
+ssh does not answer. For `ssh`, a host that answers but runs no den or an
+incompatible protocol gets an `ok` with a `hint`, and the shell that opens
+instead is a plain ssh; the hint names `den host add` or the required upgrade.
+For ssh-mode `open`, those cases are `not-provisioned` or `unsupported` errors
+before any screen is drawn. A v1-only den is refused for den-routed mode but
+keeps the plain-shell fallback; no retired wire alias is accepted. The daemon
+states the cause before anything is drawn; text in a tab is the fallback, never
+the only report.
 
 The payload of `ok` depends on the op:
 
@@ -98,7 +105,7 @@ The payload of `ok` depends on the op:
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
 | `list`                | array of session objects (below)                                                                                                   |
 | `focus`, `attach`     | `{"session", "host"}`                                                                                                              |
-| `open`, `tool`, `ssh` | `{"session", "existing"}`; remote targets add `"host"`; `open` with `"attach": true` may return an `attach` object instead (below) |
+| `open`, `tab`, `ssh` | `{"session", "existing"}`; remote targets add `"host"`; `open` with `"attach": true` may return an `attach` object instead (below) |
 | `mount`               | `{"path", "host", "mode"}`; `path` is the local mount point, `mode` is `"mount"`                                                   |
 | `port`                | `{"local"}`; `local` is the 127.0.0.1 endpoint of the forward                                                                 |
 | `restore`             | `{"restored": [...], "errors": [...]}`                                                                                             |
@@ -117,15 +124,20 @@ The payload of `ok` depends on the op:
 | `ping`                | `{"protocol_version", "protocol_min", "version", "backend", "compositor", "runtime_dir"?, "capabilities"?, "arch"?}`; `protocol_min` and `protocol_version` are the oldest and newest version the peer speaks, so skew is a range overlap and not an equality. `capabilities` is the bitfield below, `arch` the machine it runs on. `compositor` and `backend` are left for display only: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
 | `remote-argv`         | `{"argv": [...], "existing": bool}`; `existing: true` carries an empty argv and means a different live wrapper already owns the screen |
-| `open-remote-project` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
-| `ssh` on a den host   | `{"mode": "den", "host", "projects": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-project` |
+| `open-remote-workspace` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
+| `ssh` on a den host   | `{"mode": "den", "host", "workspaces": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-workspace` |
 
 The `attach` object: `open` with `"attach": true` means "the client is a
 terminal and hosts the session itself". When the workspace has no live
 screen, dend does not start one. It returns
 `{"session", "existing", "attach": {"session", "dir", "labels", "argv", "title"}}`
 and the client runs `zmx attach [--labels <labels>] <session> den gate -- <argv>`
-in `dir`, in its own terminal (the CLI does exactly that). The `title` field is
+in `dir`, in its own terminal (the CLI does exactly that). Workspace and tab
+labels use the frozen zmx forms `kind=workspace` and `kind=tab`, with
+`workspace=<value>` and `tab=<value>` identity labels. Legacy label keys and
+values are not emitted or honored. Standard workspace and tab names still
+classify by name shape; sessions identified only by legacy labels must be
+recreated. The `title` field is
 deprecated and unpopulated this release (older releases carried a correlation
 token in it); a client must not rely on it, and clients older than this
 release already treat an absent `title` as none. A client that wants
@@ -133,40 +145,47 @@ dend to open a screen sends `"attach": false`. `attach` may also carry `env`
 (an array of `KEY=VALUE` the client sets for `zmx attach`, so the session
 learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
-Session object (`list`): `name`, `kind` (`project`, `tool`, `ssh`, `other`),
+Session object (`list`): `name`, `kind` (`workspace`, `tab`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
-`project`, `window_alive`, `labels`, `viewed_from`. `viewed_from` is the name
-of the client machine that shows the session over `den ssh`, set on the host
+`workspace`, `screen_alive`, `labels`, `viewed_from`. The `labels` map uses the
+frozen zmx workspace/tab keys and kind values just described. `viewed_from` is
+the name of the client machine that shows the session over `den ssh`, set on the host
 while the session has clients and that connection lives (a workspace shows it
 when one of its tabs does). A session with `viewed_from` is attached, but
 not on this machine's screen; `den list` prints `on <client>`.
 
-An entry of wire kind `project` does not need a session named after it: a
+An entry of wire kind `workspace` does not need a session named after it: a
 workspace that has only tab sessions is reported under that kind too, with
 `created` of its oldest member and, on a host, with `host` set. `host/<name>`
-addresses it like any other workspace, so `kill` with the `project` flag ends
+addresses it like any other workspace, so `kill` with the `workspace` flag ends
 it and its tabs.
 
-Payloads can get new fields. Ignore the keys you do not know.
+Payloads can get new fields. Ignore the keys you do not know. Retired v1 op
+tags and required fields are rejected; retired optional fields are ignored and
+never honored as their former meanings. This makes mixed-version mutation
+unsafe: a v1 kill request can name its workspace flag with a retired key, and v2
+then kills only the named session. Use the matching CLI version for every
+mutation.
 
 ### Error codes
 
 A client must accept codes it does not know and handle them like `io`
 (`den-protocol` decodes them as `unknown`; event types that are not known
-also decode as `unknown`).
+also decode as `unknown`). This applies to new v2 additions and to retired v1
+codes and event tags, which never decode as their former variants.
 
 | code               | meaning                                                                                              | CLI exit |
 | ------------------ | ---------------------------------------------------------------------------------------------------- | -------- |
 | `ambiguous`        | address matched several sessions (`matches` lists them)                                              | 3        |
 | `not-found`        | no such session                                                                                      | 1        |
-| `no-session`       | reserved: declared and mapped to exit code 1, but dend does not send it today                        | 1        |
+| `no-session`       | requested session does not exist and its target type cannot be created by name, such as a plain workspace attach | 1        |
 | `unreachable-host` | remote host did not answer                                                                           | 2        |
 | `spawn-failed`     | the terminal or program could not be started                                                         | 1        |
 | `not-provisioned`  | `host-add` scanned a host key that does not match the confirmed fingerprint (the name is historical) | 1        |
 | `unsupported`      | the op does not apply (for example a remote `env` read)                                              | 1        |
 | `focus-unverified` | the compositor accepted the focus but no focus event followed                                        | 1        |
 | `invalid-argument` | bad directory, host name or config                                                                   | 1        |
-| `taken-over`       | `attach-session` with a route for a workspace that was opened on this host since (see Remote-driven mode) | 1        |
+| `claimed-by-other`       | `attach-session` with a route for a workspace that was opened on this host since (see Remote-driven mode) | 1        |
 | `unconfirmed`      | `host-add` scanned host keys nobody confirmed (`matches` = fingerprints)                             | 1        |
 | `io`               | everything else, including malformed requests                                                        | 1        |
 
@@ -180,8 +199,8 @@ answers with one JSON event per line until one side closes the connection.
 | `daemon-started`  | `seq`                                        |
 | `session-updated` | `seq`, `session`                             |
 | `session-ended`   | `seq`, `session`                             |
-| `window-opened`   | `seq`, `session`                             |
-| `window-closed`   | `seq`, `session`                             |
+| `screen-opened`   | `seq`, `session`                             |
+| `screen-closed`   | `seq`, `session`                             |
 | `focus-changed`   | `seq`, `session`? (absent = nothing focused) |
 | `status-changed`  | `seq`, `session`, `status`                   |
 | `notification`    | `seq`, `session`, `body`                     |
@@ -206,23 +225,36 @@ answers with one JSON event per line until one side closes the connection.
 
 ## Compatibility rules
 
-A client can rely on these rules:
+A client can rely on these v2 rules:
 
-1. Existing ops, fields, event types and error codes keep their meaning.
+1. Existing v2 ops, fields, event types and error codes keep their meaning.
 2. New fields and new event types only add to the protocol. They can appear in
-   any release. A client must ignore object keys it does not know. It must
-   skip events with a `type` it does not know.
+   any release. A client must ignore object keys and skip events with a `type`
+   it does not know. Retired required ops and fields are rejected; retired
+   optional fields are ignored and never honored as their former meanings.
+   Retired error codes and event tags decode as `unknown`, never as their former
+   variants.
 3. New ops and error codes can be added. If you need to know what you talk
-   to, check `protocol_version` from `daemon-status`. It changes only on a
-   breaking change.
+   to, check `protocol_version` from `daemon-status` and the range from `ping`.
+   It changes only on a breaking change.
 4. `den` and `dend` come from one package. But a dend that runs for a long
    time can be older than a newly installed `den`. After an upgrade, restart
-   dend.
+   dend. The local CLI does not negotiate or verify the local daemon's
+   protocol version before sending v2 requests; matching CLI and daemon
+   binaries and restarting dend are required. Mixed v1-only and v2 den-routed
+   peers are not supported. A preserved
+   v1 CLI is read-only against a v2 daemon, not mutation-safe. In particular,
+   its retired optional `project` flag on `kill` is ignored rather than honored
+   as the v2 `workspace` cascade, so it can end only the named session.
 
-`PROTOCOL_VERSION` is 1 today; `PROTOCOL_MIN` is the oldest version this
-build still speaks. A peer announces both, and a caller takes them as a range:
-`protocol_negotiates(peer_min, peer_max)` is true when the ranges overlap. An
-equality check would call a peer that merely added fields incompatible.
+`PROTOCOL_VERSION=2` and `PROTOCOL_MIN=2` are the newest and oldest versions
+this build speaks. A peer announces both, and a caller takes them as a range:
+`protocol_negotiates(peer_min, peer_max)` is true only when the ranges overlap.
+Since this build accepts only v2, a v1-only peer is refused for den-routed mode.
+Legacy wire, CLI, config, environment and zmx label forms are not accepted as
+aliases. The separate plain-SSH fallback remains and carries an upgrade hint.
+An equality check would call a peer that merely added fields incompatible.
+Rollback to the v1 contract requires reinstalling 0.10.8 on all peers.
 
 ### Capabilities
 
@@ -236,10 +268,10 @@ a backend name or ask a second question:
 | 4   | `tabs`         | the host can run a tab (zmx, so a session survives)          |
 | 8   | `user-session` | the host has a logged-in user session (`XDG_RUNTIME_DIR`)     |
 
-A den older than 0.8.1 sends no `capabilities`; a caller then knows only what
-`compositor` said, and `den ssh` reads that as "unknown" rather than as "no":
-it will not claim a host cannot run tabs just because the host did not say
-so. The bits are the only way a caller decides; `backend` is never compared.
+When `capabilities` is absent, a caller knows only what `compositor` said, and
+`den ssh` reads that as "unknown" rather than as "no": it will not claim a host
+cannot run tabs just because the host did not say so. The bits are the only way
+a caller decides; `backend` is never compared.
 
 ## Examples
 
@@ -271,14 +303,15 @@ A registered host that runs den can be used from this machine; its screens
 and tabs are drawn here. The host dend decides, this dend draws. The user
 view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
 
-- `den ssh <host>` asks the host `ping`. A den whose protocol range overlaps
-  this one answers; `ssh` then returns `"mode": "den"` and the
+- `den ssh <host>` asks the host `ping`. A den whose v2 protocol range overlaps
+  this one answers; a v1-only peer is refused for den-routed mode and gets a
+  plain shell with an upgrade hint. For an overlapping peer, `ssh` returns `"mode": "den"` and the
   client picks a workspace (or, with none, goes on with `shell`) and sends
-  `open-remote-project`. `ping` also says whether the host has a compositor
+  `open-remote-workspace`. `ping` also says whether the host has a compositor
   (`"compositor"`, and `"backend": "none"` when it has none): that is what
   the host can do with its own screens, not a condition for driving it. A
   session host without a compositor is driven exactly like a desktop, and it
-  is the only party of the two that must never draw: `open`, `tool` and
+  is the only party of the two that must never draw: `open`, `tab` and
   `focus` addressed to it, and any routed request whose screen does not
   answer, fail with `unreachable-host` and change nothing. A host that says it
   has no `zmx` capability is given a plain shell with the reason, because a tab
@@ -292,27 +325,50 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   with an empty argv. Before registering a direct attach, the daemon recovers
   other surviving wrappers for that session but excludes the calling pid, so a
   restart cannot make the new attach adopt itself or spawn a second ssh for a
-  live screen. Recovery accepts the actual `den remote-attach` or
-  `den host attach` executable and marked ssh processes, not a parent such as
-  `timeout` whose argv merely ends with the same command. If an existing attach
-  cannot be presented to the request, including
-  a second request with no surface id, the daemon refuses it instead of starting
-  a duplicate. The first attach without a surface id remains allowed.
-  The daemon tries to present that existing screen and the CLI exits without
-  ssh or `remote-tab-gone`, so it cannot forget the live registration.
+  live screen. Recovery accepts the actual `den host attach` executable and
+  marked ssh processes, not a parent such as `timeout` whose argv merely ends
+  with the same command. Recovery also needs the `DEN_REMOTE_HOST` and
+  `DEN_REMOTE_SESSION` markers; attaches from before 0.10.8 lack them and
+  cannot be recovered as orphans. If an existing attach cannot be presented to the
+  request, including a second request with no screen id, the daemon refuses it
+  instead of starting a duplicate. The first attach without a screen id remains
+  allowed. The daemon tries to present that existing screen and the CLI exits
+  without ssh or `remote-tab-gone`, so it cannot forget the live registration.
   Presentation is best-effort after an owner is known: a focus failure does not
   start a duplicate attach. If the existing owner is unknown or cannot present,
   the duplicate attach fails instead of silently exiting or starting ssh.
-  Registration also records the surface's terminal owner class, discovered from
-  the surface's own process tree, with a D-Bus-owner-checked local-session
-  fallback. A reused surface keeps that class for later tabs and presentation;
-  den never derives a borrowed window's class from the new remote address. An
+  Registration also records the screen's terminal owner class, discovered from
+  the screen's own process tree, with a D-Bus-owner-checked local-session
+  fallback. A reused screen keeps that class for later tabs and presentation;
+  den never derives a borrowed screen's class from the new remote address. An
   explicit screen with an unknown or ambiguous owner is refused rather than
-  fanning out into new windows; a tab-open request with no screen still opens one
+  fanning out into new screens; a tab-open request with no screen still opens one
   owned new screen. Borrowed classes never enter den's owner spawn or quit cleanup.
   `remote-tab-gone` carries the wrapper pid and process start when available;
   a notice that does not match the live registration is ignored.
-- The tab's ssh runs `den attach-session <name>` on the host. Only the name
+- Before an ssh-mode open draws anything, the client probes the registered
+  host. An unreachable host, a host without den or zmx, and a protocol range
+  that does not include version 2 are typed errors, not a window that later
+  fails. Mixed-version remote opening is not supported in either direction:
+  this preflight protects a new client from an older host, but an older client
+  can still emit the legacy open verb to a new host. Upgrade both sides before
+  using remote workspaces.
+- A new workspace's ssh first runs the hidden `den open-detached` command on
+  the host through the same resolved den path as the attach leg. The host
+  creates or reuses the sessions without drawing there, even when its own
+  daemon has a compositor. Creation must succeed before the attach leg runs;
+  a peer without `open-detached` refuses the unknown operation instead of
+  opening a second host window. The reuse decision refreshes the zmx listing
+  before reading cached members. If that refresh fails or takes more than
+  500 ms, the last table is still used: a stale member can suppress creation,
+  and the settle loops can still answer success after their deadline. The
+  launcher slot is held during the refresh and any cascade it triggers, so a
+  slow listing, journal flush or screen close also serializes other detached
+  opens and tab launches. Non-detached open and restore creators do not share
+  that slot and can still race a detached create for the same name. The hidden
+  op does not run the local open claim-back step; its interaction with an
+  already viewed or claimed workspace remains untested.
+- The tab's ssh then runs `den attach-session <name>` on the host. Only the name
   crosses: the host's own dend builds the command from its own config. The local
   argv starts with `env` and sets `DEN_REMOTE_HOST` and `DEN_REMOTE_SESSION`, so
   recovery still identifies an ssh whose parent CLI has exited.
@@ -322,22 +378,25 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   `attach-session`, which binds it to the session. `DEN_CLIENT` (the
   client's hostname) names the screen in listings (`client`).
 - The picker of `den ssh` starts with `+ new workspace`. It opens a tab whose
-  session is `ssh-newproject-<pid>`; the host runs the fixed built-in
+  session is `ssh-newworkspace-<pid>`; the host runs the fixed built-in
   `den pick-workspace` in it (fzf over `den dirs`, then `den open`, routed to
   the client's screen). The first workspace opens in the picker tab's own
   screen (the terminal that ran `den ssh`); folders picked with `--multi`
-  after the first each open a screen. The tab ends with the picker.
+  after the first each open a screen. The tab ends with the picker. Only the
+  `ssh-newworkspace-<pid>` prefix identifies that picker; a pre-rename
+  `ssh-newproject-<pid>` session is treated as an ordinary ssh session and
+  must be cleaned up explicitly.
 - Taking a workspace back (opened on the host again): the host ends the
   `zmx attach` processes the client screens hold (it records the pid of each
   `attach-session` connection and checks `/proc/<pid>/cmdline` first), asks
   the client to close with a 2 s limit, and remembers the claim. A tab
-  that reconnects later gets error code `taken-over` (exit 1, so its wrapper
+  that reconnects later gets error code `claimed-by-other` (exit 1, so its wrapper
   ends instead of retrying) until the client opens the workspace afresh
   (`claim`). Nothing depends on the client answering: a sleeping notebook
   cannot block the host. A plain `focus` of a session a client screen views
   counts as opening it here and takes the workspace back the same way.
 - A request made from inside a session that a client screen shows (`routed`
-  `focus`, `open` and `tool`; `restore` runs where it was asked) never takes
+  `focus`, `open` and `tab`; `restore` runs where it was asked) never takes
   its own workspace away from that screen. If the screen does not answer, the
   request fails with `unreachable-host` and nothing changes: the route and the
   viewer stay. A screen that refuses the connection or closes it without
@@ -355,15 +414,12 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   attaches, then the session table); a client request timeout shorter than
   that sees the open fail while the host still finishes it. A viewer is
   identified by its pid and start time, so a reused pid is never signalled.
-  Attaches created before 0.10.8 lack the remote environment markers: if their
-  parent CLI crashes and leaves the ssh behind, a restarted daemon cannot find
-  that orphan. Attaches created by 0.10.8 and later carry the markers.
 - Each tab also forwards the other way: `ssh -L` binds
   `<client runtime dir>/clip-<hash of host>.sock` here and ends at the
   host's own `den.sock`, so this dend can send the host one `clipboard`
   request when an image is copied here (Copied images, below).
 - `routed` carries `DEN_SESSION` of the asking shell. If that session has a
-  live route, `open`, `tool` and `focus` are drawn on the client's screen
+  live route, `open`, `tab` and `focus` are drawn on the client's screen
   (the host dend sends it the client requests below); otherwise, or when
   the route is dead, they are handled normally.
 
@@ -380,10 +436,10 @@ nowhere else).
 
 | op             | fields                | does                                                              |
 | -------------- | --------------------- | ----------------------------------------------------------------- |
-| `open-project` | `project`, `members`, `from` (the asking session, when its ask came from a terminal) | first member in the asking tab's screen, else a screen; the others as tabs |
-| `ensure-tab`   | `project`, `session`  | a tab for a member of a workspace opened from that host             |
+| `open-workspace` | `workspace`, `members`, `from` (the asking session, when its ask came from a terminal) | first member in the asking tab's screen, else a screen; the others as tabs |
+| `ensure-tab`   | `workspace`, `session`  | a tab for a member of a workspace opened from that host             |
 | `focus-tab`    | `session`             | bring the tab of a session forward                                |
-| `close`        | `project`             | close the tabs of a workspace here (it is open elsewhere now)       |
+| `close`        | `workspace`             | close the tabs of a workspace here (it is open elsewhere now)       |
 | `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
 | `notify`       | `session`, `body`     | a notification a tab on the host raised: show it here (`notify-send`); the body is cleaned and cut to 256 characters |
 | `clipboard`    | `mime`, `data`        | base64 image from the host's clipboard: put it on this screen's clipboard |
@@ -423,8 +479,7 @@ Both sides then write what they received to their own clipboard. Rules:
 ## Environment for tabs
 
 dend exports `DEN_SESSION`, `DEN_WORKSPACE` and `DEN_KIND` for local tab
-sessions. `DEN_KIND` carries the frozen kind values `workspace`/`tab`;
-older sessions also set `DEN_PROJECT`, which the CLI reads as a fallback.
+sessions. `DEN_KIND` carries the frozen kind values `workspace`/`tab`.
 Sessions also carry `DEN_PORT_<NAME>` for each `[port]` declaration (see
 howto.md, "Port forwards"). With them, a program inside a session can say "my
 workspace" to `den tab`. They are routing hints, not authority. dend checks
@@ -433,7 +488,7 @@ them again. dend does not forward them over ssh.
 Every launch also carries `DEN_LAUNCH`, a per-launch marker (32 hex) that is
 how dend finds the screen a launch drew: zmx records it (`ZMX_TRACK_ENV`), and
 dend reads it back from `/proc/<pid>/environ`, walks up to the ancestor
-process whose pid niri reports for the window, and binds that screen to the
+process whose pid niri reports for the screen, and binds that screen to the
 session. A screen's title is the plain human name from the first frame; titles
 never carry the marker, so what a person reads is never an identifier.
 

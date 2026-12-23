@@ -2,9 +2,9 @@
   "op": "routed",
   "from": "abcd1234-den",
   "request": {
-    "op": "tool",
+    "op": "tab",
     "name": "lazygit",
     "dir": "/home/panda/Git/github.com/den",
-    "project": "abcd1234-den"
+    "workspace": "abcd1234-den"
   }
 }

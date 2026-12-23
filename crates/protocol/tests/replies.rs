@@ -23,6 +23,17 @@ fn a_mount_reply_names_the_point_the_host_and_the_mode() {
   "path": "/home/p/.den/mnt/x"
 }"#
     );
+    let value = serde_json::to_value(&reply).unwrap();
+    let parsed: MountReply = serde_json::from_value(value).unwrap();
+    assert_eq!(parsed, reply);
+    assert!(
+        serde_json::from_value::<MountReply>(serde_json::json!({
+            "mount_path": "/home/p/.den/mnt/x",
+            "host": "desk",
+            "mode": "mount"
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -62,7 +73,7 @@ fn an_attach_spec_carries_only_what_the_tab_needs() {
     let open = AttachSpec {
         session: "abcd1234-den".to_string(),
         dir: Some("/home/p/den".to_string()),
-        labels: vec!["kind=project".to_string()],
+        labels: vec!["kind=workspace".to_string()],
         argv: Vec::new(),
         env: None,
         title: Some("den".to_string()),
@@ -73,7 +84,7 @@ fn an_attach_spec_carries_only_what_the_tab_needs() {
   "argv": [],
   "dir": "/home/p/den",
   "labels": [
-    "kind=project"
+    "kind=workspace"
   ],
   "session": "abcd1234-den",
   "title": "den"
@@ -93,7 +104,7 @@ fn an_attach_spec_carries_only_what_the_tab_needs() {
     "DEN_KIND=ssh"
   ],
   "labels": [
-    "kind=project"
+    "kind=workspace"
   ],
   "session": "abcd1234-den"
 }"#
@@ -143,17 +154,35 @@ fn a_den_mode_reply_lists_the_workspaces_to_pick_from() {
         r#"{
   "host": "desk",
   "mode": "den",
-  "projects": [
+  "shell": "ssh-desk",
+  "workspaces": [
     {
       "attached": true,
       "display": "den",
       "name": "abcd1234-den",
       "sessions": 2
     }
-  ],
-  "shell": "ssh-desk"
+  ]
 }"#
     );
+    let value = serde_json::to_value(&reply).unwrap();
+    let parsed: DenModeReply = serde_json::from_value(value).unwrap();
+    assert_eq!(parsed, reply);
+}
+
+#[test]
+fn den_mode_reply_ignores_the_legacy_projects_key() {
+    let reply: DenModeReply = serde_json::from_value(serde_json::json!({
+        "host": "desk",
+        "mode": "den",
+        "projects": [],
+        "shell": "ssh-desk"
+    }))
+    .unwrap();
+    assert!(reply.workspaces.is_empty());
+    let value = serde_json::to_value(&reply).unwrap();
+    assert!(value.get("workspaces").is_some());
+    assert!(value.get("projects").is_none());
 }
 
 #[test]
@@ -235,9 +264,9 @@ fn a_reply_struct_reads_back_from_its_own_bytes() {
         attach: AttachSpec {
             session: "abcd1234-den".to_string(),
             dir: Some("/home/p/den".to_string()),
-            labels: vec!["kind=project".to_string()],
+            labels: vec!["kind=workspace".to_string()],
             argv: vec!["nvim".to_string()],
-            env: Some(vec!["DEN_KIND=project".to_string()]),
+            env: Some(vec!["DEN_KIND=workspace".to_string()]),
             title: Some("den".to_string()),
         },
     };

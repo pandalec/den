@@ -62,7 +62,7 @@ async fn attach_session_creates_a_missing_tab_from_the_hosts_own_config() {
     assert_eq!(value["attach"]["argv"], serde_json::json!(["lazygit"]));
     assert_eq!(value["attach"]["dir"], "/home/p/x");
     let labels = value["attach"]["labels"].to_string();
-    assert!(labels.contains("kind=tool") && labels.contains(&format!("project={workspace}")));
+    assert!(labels.contains("kind=tab") && labels.contains(&format!("workspace={workspace}")));
 }
 
 #[tokio::test]
@@ -668,7 +668,7 @@ async fn tab_creates_tab_in_workspace_screen() {
         "attach target"
     );
     let labels_idx = argv.iter().position(|a| a == "--labels").unwrap();
-    assert!(argv[labels_idx + 1].starts_with("kind=tool"));
+    assert!(argv[labels_idx + 1].starts_with("kind=tab"));
 }
 
 #[tokio::test]

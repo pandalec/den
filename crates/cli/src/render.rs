@@ -2,11 +2,12 @@ use crate::args::{Command, ConfigCommand};
 use crate::client::print_reply;
 use den_protocol::Reply;
 
-pub(crate) fn list_kind_wire(kind: &str) -> String {
+pub(crate) fn list_kind_wire(kind: &str) -> Result<String, String> {
     match kind {
-        "workspace" => "project".to_string(),
-        "tab" => "tool".to_string(),
-        other => other.to_string(),
+        "workspace" | "tab" | "ssh" | "other" => Ok(kind.to_string()),
+        _ => Err(format!(
+            "unknown kind {kind:?} (workspace, tab, ssh or other)"
+        )),
     }
 }
 
@@ -84,7 +85,10 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
                 print!("{}", reply.capture);
             }
         }
-        Command::Open { .. } | Command::Ssh { .. } | Command::Tab { .. } => {
+        Command::Open { .. }
+        | Command::OpenDetached { .. }
+        | Command::Ssh { .. }
+        | Command::Tab { .. } => {
             let Some(opened) = serde_json::from_value::<SessionOpened>(value.clone()).ok() else {
                 print_reply(reply, json);
                 return;
@@ -178,7 +182,7 @@ fn list_sort_key(info: &den_protocol::SessionInfo) -> (u8, &str, &Option<String>
 }
 
 fn list_line(info: &den_protocol::SessionInfo) -> String {
-    let window = match &info.host {
+    let screen = match &info.host {
         Some(_) => "remote",
         None => match info.screen_alive {
             Some(true) => "yes",
@@ -197,7 +201,7 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
         "{:<9} {:<9} {:<6} {:<24} {}{mode}",
         kind_display(info.kind),
         view_state(info),
-        window,
+        screen,
         info.display_name,
         address
     )
@@ -316,18 +320,20 @@ mod tests {
     }
 
     #[test]
-    fn window_events_display_as_screen_events() {
-        let raw = r#"{"type":"window-opened","seq":3,"session":"abcd1234-den"}"#;
+    fn screen_events_keep_their_frozen_names() {
+        let raw = r#"{"type":"screen-opened","seq":3,"session":"abcd1234-den"}"#;
         assert_eq!(event_line(raw), "     3  screen-opened    abcd1234-den");
-        let raw = r#"{"type":"window-closed","seq":4,"session":"abcd1234-den"}"#;
+        let raw = r#"{"type":"screen-closed","seq":4,"session":"abcd1234-den"}"#;
         assert_eq!(event_line(raw), "     4  screen-closed    abcd1234-den");
     }
 
     #[test]
-    fn list_kind_words_map_to_the_wire_values() {
-        assert_eq!(super::list_kind_wire("workspace"), "project");
-        assert_eq!(super::list_kind_wire("tab"), "tool");
-        assert_eq!(super::list_kind_wire("ssh"), "ssh");
-        assert_eq!(super::list_kind_wire("project"), "project");
+    fn list_kind_words_emit_frozen_values_and_reject_legacy() {
+        for kind in ["workspace", "tab", "ssh", "other"] {
+            assert_eq!(super::list_kind_wire(kind).unwrap(), kind.to_string());
+        }
+        for kind in ["project", "tool", "unknown"] {
+            assert!(super::list_kind_wire(kind).is_err(), "{kind}");
+        }
     }
 }

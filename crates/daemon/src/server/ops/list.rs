@@ -5,7 +5,15 @@ pub(super) async fn run<S: Sessions + 'static>(
     kind: Option<String>,
     host: Option<String>,
 ) -> Result<Reply, ApiError> {
-    let want_kind = kind.as_deref().and_then(SessionKind::from_wire);
+    let want_kind = match kind.as_deref() {
+        Some(word) => Some(SessionKind::from_wire(word).ok_or_else(|| {
+            ApiError::new(
+                ErrorCode::InvalidArgument,
+                format!("unknown kind {word:?} (workspace, tab, ssh or other)"),
+            )
+        })?),
+        None => None,
+    };
     let attached_local: Vec<String> = daemon
         .table
         .with(|table| {

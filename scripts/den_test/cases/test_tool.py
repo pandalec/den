@@ -27,6 +27,19 @@ def test_tool_01_tool_basics(run):
     run.check("tab prints 'opened <session>'", opened.out.startswith("opened "), opened.first())
     name = opened.out.strip().removeprefix("opened ").strip()
     run.check("the tab session is listed", bool(name) and run.wait_listed(name), name)
+    labels = run.local.zmx_labels(name)
+    run.check(
+        "the tab carries only frozen identity labels",
+        "kind=tab" in labels
+        and any(label.startswith("workspace=") for label in labels)
+        and any(label.startswith("tab=") for label in labels)
+        and not any(
+            label in {"kind=project", "kind=tool"}
+            or label.startswith(("project=", "tool="))
+            for label in labels
+        ),
+        " ".join(labels),
+    )
     again = run.local.den("tab", "shell", str(root))
     run.check("a second tab open reports 'already open'", "already open" in again.text, again.first())
     run.check(
@@ -75,7 +88,7 @@ def test_tool_02_tool_environment(run):
     run.check(
         "tab with --env answers",
         run.local.den(
-            "tool", "envtool", str(root), "--env", f"FOO={mark}", "--",
+            "tab", "envtool", str(root), "--env", f"FOO={mark}", "--",
             "sh", "-c", f"echo $FOO >'{out}'; sleep 60",
         ).code
         == 0,
@@ -87,6 +100,33 @@ def test_tool_02_tool_environment(run):
                 lambda: out.exists() and mark in out.read_text(), timeout=10
             )
         ),
+    )
+    tab = f"{project}:envtool"
+    workspace = run.local.den_json("env", tab, "DEN_WORKSPACE")
+    kind = run.local.den_json("env", tab, "DEN_KIND")
+    run.check(
+        "the tab carries frozen identity environment",
+        isinstance(workspace, dict)
+        and workspace.get("value") == project
+        and isinstance(kind, dict)
+        and kind.get("value") == "tab",
+        f"{workspace} {kind}",
+    )
+    run.expect_code(
+        "DEN_PROJECT is not emitted",
+        1,
+        run.local.den("env", tab, "DEN_PROJECT"),
+    )
+    legacy = run.local.shell(
+        f"DEN_WORKSPACE= DEN_PROJECT={shlex.quote('missing-' + run.cfg.stamp)} "
+        f"den tab legacy {shlex.quote(str(root))} -- sh -c 'sleep 60'"
+    )
+    run.check(
+        "DEN_PROJECT does not select a workspace",
+        legacy.code == 0
+        and f"opened {project}:legacy" in legacy.text
+        and run.wait_listed(f"{project}:legacy"),
+        legacy.first(),
     )
     run.kill_workspace(project)
     run.close_screens()
@@ -109,7 +149,7 @@ def test_tool_03_headless_detached_tabs(run):
     row = next((row for row in run.local.den_list() if row.get("name") == tab), {})
     run.check(
         "the tab has no client and no claimed screen",
-        row.get("attached") is False and "window_alive" not in row,
+        row.get("attached") is False and "screen_alive" not in row,
         str(row),
     )
     again = run.local.den("tab", "detached", str(root), "--", "sh", "-c", "sleep 60")

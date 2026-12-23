@@ -39,6 +39,37 @@ async fn list_merges_remote_sessions_with_host_tag() {
 }
 
 #[tokio::test]
+async fn list_rejects_legacy_and_unknown_kinds() {
+    let daemon = test_daemon(vec![session("abcd1234-den", 2)], Box::new(|_| {})).await;
+    for kind in ["project", "tool", "unknown"] {
+        let reply = ask(
+            &daemon,
+            Request::List {
+                kind: Some(kind.to_string()),
+                host: None,
+            },
+        )
+        .await;
+        assert!(
+            matches!(&reply, Reply::Err(error) if error.code == den_protocol::ErrorCode::InvalidArgument),
+            "{kind}: {reply:?}"
+        );
+    }
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::List {
+            kind: None,
+            host: None,
+        },
+    )
+    .await
+    else {
+        panic!("unfiltered list failed");
+    };
+    assert_eq!(value.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn list_returns_merged_table() {
     let daemon = test_daemon(vec![session("abcd1234-den", 2)], Box::new(|_| {})).await;
     let reply = ask(
@@ -73,7 +104,7 @@ async fn list_workspaces_of_a_host_includes_workspaces_that_are_only_tabs() {
     let Reply::Ok(value) = ask(
         &daemon,
         Request::List {
-            kind: Some("project".to_string()),
+            kind: Some("workspace".to_string()),
             host: Some("testhost".to_string()),
         },
     )
@@ -85,7 +116,7 @@ async fn list_workspaces_of_a_host_includes_workspaces_that_are_only_tabs() {
     assert_eq!(workspaces.len(), 1, "{value}");
     assert_eq!(workspaces[0]["name"], "abcd1234-den");
     assert_eq!(workspaces[0]["host"], "testhost");
-    assert_eq!(workspaces[0]["kind"], "project");
+    assert_eq!(workspaces[0]["kind"], "workspace");
     assert_eq!(workspaces[0]["created"], 10, "the oldest member's age");
 }
 
@@ -104,7 +135,7 @@ async fn list_reports_a_workspace_attached_when_one_of_its_tabs_is() {
     let Reply::Ok(value) = ask(
         &daemon,
         Request::List {
-            kind: Some("project".to_string()),
+            kind: Some("workspace".to_string()),
             host: Some("testhost".to_string()),
         },
     )
@@ -130,7 +161,7 @@ async fn list_reports_a_local_workspace_attached_when_one_of_its_tabs_is() {
     let Reply::Ok(value) = ask(
         &daemon,
         Request::List {
-            kind: Some("project".to_string()),
+            kind: Some("workspace".to_string()),
             host: None,
         },
     )
@@ -163,7 +194,7 @@ async fn list_workspaces_of_a_host_does_not_repeat_one_that_has_a_session() {
     let Reply::Ok(value) = ask(
         &daemon,
         Request::List {
-            kind: Some("project".to_string()),
+            kind: Some("workspace".to_string()),
             host: Some("testhost".to_string()),
         },
     )
@@ -211,9 +242,9 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
     let tab = |name: &str, created: u64, by_label_only: bool| {
         let mut s = session(name, 0);
         s.created = created;
-        s.labels.insert("kind".to_string(), "tool".to_string());
+        s.labels.insert("kind".to_string(), "tab".to_string());
         s.labels
-            .insert("project".to_string(), workspace.to_string());
+            .insert("workspace".to_string(), workspace.to_string());
         if by_label_only {
             s.cmd = "nvim".to_string();
         }
@@ -234,7 +265,7 @@ async fn list_synthesizes_tab_only_workspaces_with_their_oldest_member() {
     let reply = ask(
         &daemon,
         Request::List {
-            kind: Some("project".to_string()),
+            kind: Some("workspace".to_string()),
             host: None,
         },
     )
@@ -260,8 +291,8 @@ async fn list_names_the_screen_that_views_a_session() {
     let mut member = session(&tab, 1);
     member
         .labels
-        .insert("project".to_string(), workspace.clone());
-    member.labels.insert("kind".to_string(), "tool".to_string());
+        .insert("workspace".to_string(), workspace.clone());
+    member.labels.insert("kind".to_string(), "tab".to_string());
     let daemon = test_daemon(vec![member], Box::new(|_| {})).await;
     let (route, _seen) = fake_route("route-list").await;
     let mut attach = fake_zmx_attach(&tab);

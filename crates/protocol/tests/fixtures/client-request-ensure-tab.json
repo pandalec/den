@@ -1,5 +1,5 @@
 {
   "op": "ensure-tab",
-  "project": "abcd1234-den",
+  "workspace": "abcd1234-den",
   "session": "abcd1234-den:lazygit"
 }

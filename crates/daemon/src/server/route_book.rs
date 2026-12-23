@@ -962,7 +962,7 @@ mod tests {
             "session": session,
             "dir": "/home/p/x",
             "argv": ["lazygit"],
-            "labels": ["kind=tool", "tool=lazygit"],
+            "labels": ["kind=tab", "tab=lazygit"],
             "env": [["DEN_WORKSPACE", "abcd1234-den"]],
             "expires_at": expires_at,
         })
@@ -985,7 +985,7 @@ mod tests {
         assert_eq!(spec.dir, Some(PathBuf::from("/home/p/x")));
         assert_eq!(
             spec.labels,
-            vec!["kind=tool".to_string(), "tool=lazygit".to_string()]
+            vec!["kind=tab".to_string(), "tab=lazygit".to_string()]
         );
         assert_eq!(
             spec.env,
@@ -1043,7 +1043,7 @@ mod tests {
             NextAttach::new(
                 Some(PathBuf::from("/home/p/x")),
                 vec!["lazygit".to_string()],
-                vec!["kind=tool".to_string()],
+                vec!["kind=tab".to_string()],
                 vec![("DEN_WORKSPACE".to_string(), "bbbb2222-den".to_string())],
             ),
         );
@@ -1053,7 +1053,7 @@ mod tests {
             NextAttach::new(
                 Some(PathBuf::from("/home/p/x")),
                 vec!["lazygit".to_string()],
-                vec!["kind=tool".to_string()],
+                vec!["kind=tab".to_string()],
                 Vec::new(),
             ),
         );

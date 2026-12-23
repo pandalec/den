@@ -149,7 +149,7 @@ loginctl enable-linger "$USER"
 ```
 
 dend notices that it has no compositor to watch (`NIRI_SOCKET` is unset, and
-`wm.backend = "auto"` falls back to `none` with a line in its log). It then
+`screen.backend = "auto"` falls back to `none` with a line in its log). It then
 draws nothing: `den daemon status` reports `"backend": "none"`, and every
 session it holds is drawn on the screen that asks for it.
 
@@ -200,8 +200,7 @@ Exit codes: 0 ok, 1 error, 2 host unreachable (also what a usage error from
 the argument parser returns), 3 ambiguous address (den prints the matches).
 
 Inside a den-managed session `DEN_SESSION` and `DEN_KIND` are set, and
-`DEN_WORKSPACE` too unless the session is an ssh shell (older sessions also
-set `DEN_PROJECT`, which the CLI reads as a fallback). So a program there can call
+`DEN_WORKSPACE` too unless the session is an ssh shell. So a program there can call
 `den tab lazygit` and get a tab in its own workspace's screen (the tab starts
 in the current directory).
 
@@ -222,8 +221,7 @@ cmd = "yazi"
 ```
 
 `command` is the program for new workspace sessions. Each
-`[[workspace.autostart]]` entry is a tab that opens with the workspace (the
-older `[[project.autostart]]` spelling is still read this release).
+`[[workspace.autostart]]` entry is a tab that opens with the workspace.
 
 ```bash
 den tab yazi          # any program is a tab
@@ -314,7 +312,7 @@ weakened". No telemetry, no second credential store.
   fetches from the network, pinned like the rest of what it downloads.
 - The one new trust edge is the reverse socket of the den-to-den mode: a
   host reaches a per-host socket of your local dend. That socket speaks only
-  workspace and tab names (`open-project`, `ensure-tab`, `focus-tab`,
+  workspace and tab names (`open-workspace`, `ensure-tab`, `focus-tab`,
   `close`, `status`, `clipboard`, `notify`), never a command line or a host
   name, the local dend builds every
   command itself, and the host is the socket it arrived on, so one host

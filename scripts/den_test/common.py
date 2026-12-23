@@ -4,7 +4,9 @@ import base64
 import contextlib
 import json
 import os
+import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -315,6 +317,18 @@ class Machine:
         except json.JSONDecodeError:
             return []
 
+    def screens_strict(self) -> list[dict]:
+        proc = self.run(["niri", "msg", "--json", "windows"])
+        if proc.code != 0:
+            raise RuntimeError(f"niri windows failed on {self.name}: {proc.first(3)}")
+        try:
+            windows = json.loads(proc.out)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"niri windows returned invalid JSON on {self.name}: {error}") from error
+        if not isinstance(windows, list) or not all(isinstance(window, dict) for window in windows):
+            raise RuntimeError(f"niri windows returned a non-list on {self.name}")
+        return windows
+
     def screen_count(self) -> int:
         return len(self.screens())
 
@@ -426,27 +440,132 @@ class Ssh(Machine):
 _WORKER_DAEMONS = []
 
 
-DAEMON_FALLBACK_GRACE = 2.0
+@dataclass(frozen=True)
+class DaemonLaunch:
+    systemd: bool
+    executable: str = ""
+    pids: tuple[int, ...] = ()
 
 
-def start_system_daemon(machine: Machine, attempts: int, interval: float) -> bool:
-    machine.run(["systemctl", "--user", "start", "den"])
-    next_fallback = time.monotonic() + DAEMON_FALLBACK_GRACE
+def daemon_uses_systemd(machine: Machine) -> bool:
+    return machine.shell("systemctl --user is-active den").out.strip() in (
+        "active",
+        "activating",
+    )
+
+
+def daemon_socket_pids(machine: Machine) -> tuple[int, ...]:
+    socket = shlex.quote(f"{runtime_dir()}/den.sock")
+    proc = machine.shell(f"ss -xlpn | grep -F {socket}")
+    return tuple(sorted({int(pid) for pid in re.findall(r"pid=(\d+)", proc.out)}))
+
+
+def detect_daemon_launch(machine: Machine) -> DaemonLaunch | None:
+    pids = daemon_socket_pids(machine)
+    if pids:
+        launches = []
+        for pid in pids:
+            executable = machine.run(["readlink", f"/proc/{pid}/exe"]).out.strip()
+            if executable.endswith(" (deleted)"):
+                executable = executable[:-10]
+            if not executable:
+                return None
+            systemd = machine.run(
+                ["grep", "-q", "/den\\.service$", f"/proc/{pid}/cgroup"]
+            ).code == 0
+            launches.append(DaemonLaunch(systemd, executable, (pid,)))
+        first = launches[0]
+        if any(
+            launch.systemd != first.systemd or launch.executable != first.executable
+            for launch in launches[1:]
+        ):
+            return None
+        return DaemonLaunch(first.systemd, first.executable, pids)
+    if daemon_uses_systemd(machine):
+        return DaemonLaunch(True)
+    return None
+
+
+def recorded_daemon_launch(cfg: Config, key: str, machine: Machine) -> DaemonLaunch | None:
+    recorded = cfg.daemon_launches.get(key)
+    detected = detect_daemon_launch(machine)
+    if detected is not None:
+        if recorded is None:
+            cfg.daemon_launches[key] = detected
+            return detected
+        if detected.systemd != recorded.systemd:
+            return None
+        if not detected.systemd and detected.executable != recorded.executable:
+            return None
+        merged = DaemonLaunch(
+            recorded.systemd,
+            recorded.executable or detected.executable,
+            detected.pids,
+        )
+        cfg.daemon_launches[key] = merged
+        return merged
+    if recorded is None or daemon_socket_pids(machine):
+        return None
+    for pid in recorded.pids:
+        if machine.run(["kill", "-0", str(pid)]).code == 0:
+            return None
+    return DaemonLaunch(recorded.systemd, recorded.executable, recorded.pids)
+
+
+def live_daemon_pids(machine: Machine, pids: tuple[int, ...]) -> list[int]:
+    return [
+        pid
+        for pid in pids
+        if machine.run(["kill", "-0", str(pid)]).code == 0
+    ]
+
+
+def stop_daemon(machine: Machine, launch: DaemonLaunch) -> bool:
+    if launch.systemd:
+        stopped = machine.run(["systemctl", "--user", "stop", "den"])
+        if stopped.code != 0:
+            return False
+    for _ in range(20):
+        alive = live_daemon_pids(machine, launch.pids)
+        if not alive:
+            return True
+        for pid in alive:
+            machine.run(["kill", "-TERM", str(pid)])
+        time.sleep(0.25)
+    alive = live_daemon_pids(machine, launch.pids)
+    for pid in alive:
+        machine.run(["kill", "-KILL", str(pid)])
+    for _ in range(20):
+        if not live_daemon_pids(machine, launch.pids):
+            return True
+        time.sleep(0.25)
+    return not live_daemon_pids(machine, launch.pids)
+
+
+def start_daemon(machine: Machine, launch: DaemonLaunch, attempts: int, interval: float) -> bool:
+    if launch.systemd:
+        started = machine.run(["systemctl", "--user", "start", "den"])
+    else:
+        if not launch.executable.startswith("/"):
+            return False
+        started = machine.run(
+            ["niri", "msg", "action", "spawn", "--", launch.executable]
+        )
+    if started.code != 0:
+        return False
     for _ in range(attempts):
         if machine.den("daemon", "status").code == 0:
-            return True
-        state = machine.shell("systemctl --user is-active den").out.strip()
-        running = bool(machine.shell("pgrep -x dend").out.strip())
-        now = time.monotonic()
-        if (
-            not running
-            and state not in ("active", "activating")
-            and now >= next_fallback
-        ):
-            machine.run(["niri", "msg", "action", "spawn", "--", "den", "daemon"])
-            next_fallback = now + DAEMON_FALLBACK_GRACE
+            detected = detect_daemon_launch(machine)
+            if (
+                detected is not None
+                and detected.pids
+                and not set(detected.pids).intersection(launch.pids)
+                and detected.systemd == launch.systemd
+                and (launch.systemd or detected.executable == launch.executable)
+            ):
+                return True
         time.sleep(interval)
-    return machine.den("daemon", "status").code == 0
+    return False
 
 
 def worker_root() -> Path:
@@ -541,6 +660,7 @@ class Config:
     baseline_screens: set[int] = field(default_factory=set)
     baseline_host_screens: set[int] = field(default_factory=set)
     pristine: dict[str, str | None] = field(default_factory=dict)
+    daemon_launches: dict[str, DaemonLaunch] = field(default_factory=dict)
 
     def capture(self) -> None:
         host = self.host if self.remote else None
@@ -743,7 +863,7 @@ class Run:
 
     def is_shown(self, name: str) -> bool:
         return any(
-            row.get("name") == name and row.get("window_alive") for row in self.local.den_list()
+            row.get("name") == name and row.get("screen_alive") for row in self.local.den_list()
         )
 
     def wait_shown(self, name: str, timeout: float = 15) -> bool:
@@ -754,13 +874,6 @@ class Run:
             return False
         def has_screen_id() -> bool:
             proc = self.local.run(["zmx", "print-env", name, "GHOSTTY_SURFACE_ID"])
-            return bool(proc.out.strip())
-
-        return bool(self.local.wait(has_screen_id, timeout=timeout))
-
-    def wait_host_screen_id(self, name: str, timeout: float = 30) -> bool:
-        def has_screen_id() -> bool:
-            proc = self.host.shell(f"zmx print-env '{name}' GHOSTTY_SURFACE_ID")
             return bool(proc.out.strip())
 
         return bool(self.local.wait(has_screen_id, timeout=timeout))
@@ -821,7 +934,7 @@ class Run:
         if not name:
             tail = Path(path).name
             for row in self.local.den_list():
-                if row.get("name", "").endswith("-" + tail) and row.get("kind") == "project":
+                if row.get("name", "").endswith("-" + tail) and row.get("kind") == "workspace":
                     name = row["name"]
         return name
 
@@ -930,23 +1043,12 @@ class Run:
 
     def remote_restart(self) -> bool:
         host = self.host
-        host.run(["systemctl", "--user", "stop", "den"])
-        for _ in range(20):
-            pid = host.shell("pgrep -x dend | head -1").out.strip()
-            if not pid:
-                break
-            host.run(["kill", "-TERM", pid])
-            time.sleep(0.25)
-        pid = host.shell("pgrep -x dend | head -1").out.strip()
-        if pid:
-            host.run(["kill", "-KILL", pid])
-        for _ in range(20):
-            if not host.shell("pgrep -x dend").out.strip():
-                break
-            time.sleep(0.25)
-        if host.shell("pgrep -x dend").out.strip():
-            return False
-        return start_system_daemon(host, 60, 0.5)
+        launch = recorded_daemon_launch(self.cfg, "host", host)
+        return (
+            launch is not None
+            and stop_daemon(host, launch)
+            and start_daemon(host, launch, 60, 0.5)
+        )
 
     def open_tab(self, tab: str, path: Path, *argv: str) -> str:
         proc = self.local.den("tab", tab, str(path), *(["--", *argv] if argv else []))
@@ -1011,29 +1113,24 @@ class Run:
     def dend_stop(self) -> bool:
         if self.cfg.isolated:
             return stop_isolated_daemon()
-        self.local.run(["systemctl", "--user", "stop", "den"])
-        for _ in range(20):
-            pid = self.local.shell("pgrep -x dend | head -1").out.strip()
-            if not pid:
-                return True
-            self.local.run(["kill", "-TERM", pid])
-            time.sleep(0.25)
-        pid = self.local.shell("pgrep -x dend | head -1").out.strip()
-        if pid:
-            self.local.run(["kill", "-KILL", pid])
-        for _ in range(20):
-            if not self.local.shell("pgrep -x dend").out.strip():
-                break
-            time.sleep(0.25)
-        return not self.local.shell("pgrep -x dend").out.strip()
+        launch = recorded_daemon_launch(self.cfg, "local", self.local)
+        return launch is not None and stop_daemon(self.local, launch)
 
     def dend_start(self) -> bool:
         if self.cfg.isolated:
             return start_isolated_daemon()
-        return start_system_daemon(self.local, 40, 0.25)
+        launch = recorded_daemon_launch(self.cfg, "local", self.local)
+        return launch is not None and start_daemon(self.local, launch, 40, 0.25)
 
     def dend_restart(self) -> bool:
-        return self.dend_stop() and self.dend_start()
+        if self.cfg.isolated:
+            return stop_isolated_daemon() and start_isolated_daemon()
+        launch = recorded_daemon_launch(self.cfg, "local", self.local)
+        return (
+            launch is not None
+            and stop_daemon(self.local, launch)
+            and start_daemon(self.local, launch, 40, 0.25)
+        )
 
     def state(self) -> dict[str, set[str]]:
         local = self.local
@@ -1067,10 +1164,17 @@ class Run:
                     if name and name not in self.cfg.baseline_host_sessions:
                         self.host.den("kill", name)
             time.sleep(0.5)
+        baseline = {int(ident) for ident in self.cfg.baseline_screens}
+        closing = False
         for window in self.local.screens():
-            if window["id"] not in self.cfg.baseline_screens:
+            if window["id"] not in baseline:
                 self.local.run(
                     ["niri", "msg", "action", "close-window", "--id", str(window["id"])])
+                closing = True
+        if closing and not self.local.wait(
+            lambda: not self.extra_screens(baseline), timeout=15
+        ):
+            self.restart_terminal()
         for pid in orphan_watchers(self.local) + wrapper_pids(self.local):
             self.local.run(["kill", "-9", str(pid)])
         for path in deaf_sockets(self.local):
@@ -1122,6 +1226,18 @@ class Run:
             self.clean()
             if self.visual:
                 self.ensure_terminal(abort=False)
+        captures = (
+            self.visual
+            and not self.cfg.headless_local
+            and bool(os.environ.get("WAYLAND_DISPLAY"))
+        )
+        executed = any(
+            result.case == self.case and result.step > 0 and result.status != SKIP
+            for result in self.results
+        )
+        if captures and not executed:
+            self.shot = None
+            shutil.rmtree(self.cfg.shots / self.case, ignore_errors=True)
         status = self.status or SKIP
         elapsed = time.monotonic() - self.started
         self.results.append(Result(self.case, status, None, 0, elapsed, self.shot))

@@ -13,17 +13,24 @@ def test_env_01_daemon_health(run):
         "daemon status is JSON with version, protocol and a hosts array",
         isinstance(status, dict)
         and status.get("version")
-        and status.get("protocol_version")
+        and status.get("protocol_version") == 2
         and isinstance(status.get("hosts"), list),
         str(status)[:160],
     )
     ping = run.local.den("ping")
     run.check(
-        "ping reports protocol 1 and a den version",
-        ping.out.startswith("protocol ") and " - den " in ping.out,
+        "ping reports protocol 2 and a den version",
+        ping.out.startswith("protocol 2 - den "),
         ping.first(),
     )
-    run.check("ping --json parses", isinstance(run.local.den_json("ping", "--json"), dict))
+    pong = run.local.den_json("ping", "--json")
+    run.check(
+        "ping --json reports the v2 protocol range",
+        isinstance(pong, dict)
+        and pong.get("protocol_version") == 2
+        and pong.get("protocol_min") == 2,
+        str(pong)[:160],
+    )
     socket = f"{os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid()}/den.sock"
     mode = run.local.run(["stat", "-c", "%a", socket]).out.strip()
     run.check("daemon socket is mode 600", mode == "600", f"mode {mode or 'missing'}")
@@ -115,10 +122,15 @@ def test_env_02_cli_surface(run):
                 f"help of {group} {command} answers",
                 run.local.den(group, command, "--help").code == 0,
             )
-    for command in ("pick-workspace", "tool", "path"):
-        run.check(
-            f"help of hidden or deprecated {command} answers",
-            run.local.den(command, "--help").code == 0,
+    run.check(
+        "help of hidden pick-workspace answers",
+        run.local.den("pick-workspace", "--help").code == 0,
+    )
+    for command in ("tool", "path", "pick-dir", "remote-attach"):
+        run.expect_code(
+            f"legacy {command} is rejected",
+            2,
+            run.local.den(command, "--help"),
         )
     bash_compl = run.local.shell("den completions bash | bash -n")
     run.expect_code("completions bash parses", 0, bash_compl)
@@ -129,6 +141,24 @@ def test_env_02_cli_surface(run):
         run.skip("fish is not installed", gap=True)
     unknown = run.local.den("nosuchcommand")
     run.expect_code("an unknown subcommand is refused by the argument parser", 2, unknown)
+    legacy_flags = (
+        ("open", "--window", "/tmp"),
+        ("kill", "--project", "--force", "nosuchsession"),
+        ("capture", "--screen", "nosuchsession"),
+    )
+    for argv in legacy_flags:
+        run.expect_code(
+            f"legacy {argv[1]} is rejected",
+            2,
+            run.local.den(*argv),
+        )
+    for kind in ("project", "tool"):
+        result = run.local.den("list", "--kind", kind)
+        run.check(
+            f"legacy list kind {kind} is rejected",
+            result.code != 0,
+            f"exit {result.code}: {result.first()}",
+        )
 
 
 def test_env_03_daemon_down(run):

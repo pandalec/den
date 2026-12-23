@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from common import ROOT
-from cases.test_rmt import attach_wrapper_pids
+from cases.test_rmt import attach_wrapper_pids, logical_attach_pids, routed_session
 import policy
 
 
@@ -25,9 +25,36 @@ def test_err_04_version_skew_and_malformed_input(run):
         run.skip("needs socat")
     else:
         runtime = run.local.prep()["XDG_RUNTIME_DIR"]
-        run.local.run(
-            ["socat", "-", f"UNIX-CONNECT:{runtime}/den.sock"], input="not json\n")
-        run.check("the daemon survives a malformed request", run.local.den("daemon", "status").code == 0)
+        malformed = run.local.run(
+            ["socat", "-", f"UNIX-CONNECT:{runtime}/den.sock"], input="not json\n"
+        )
+        run.check(
+            "a malformed request gets an io error",
+            '"err"' in malformed.text and '"io"' in malformed.text,
+            malformed.first(),
+        )
+        legacy = run.local.run(
+            ["socat", "-", f"UNIX-CONNECT:{runtime}/den.sock"],
+            input=json.dumps(
+                {"op": "tool", "name": "legacy", "dir": str(run.workspace_dir("legacy"))}
+            )
+            + "\n",
+        )
+        run.check(
+            "the legacy tool op is rejected",
+            '"err"' in legacy.text and '"io"' in legacy.text,
+            legacy.first(),
+        )
+        retired_mount = run.local.run(
+            ["socat", "-", f"UNIX-CONNECT:{runtime}/den.sock"],
+            input=json.dumps({"op": "mount-path", "target": "desk:/tmp"}) + "\n",
+        )
+        run.check(
+            "the legacy mount-path op is rejected",
+            '"err"' in retired_mount.text and '"io"' in retired_mount.text,
+            retired_mount.first(),
+        )
+        run.check("the daemon survives malformed and legacy requests", run.local.den("daemon", "status").code == 0)
     project = run.open_workspace(run.workspace_dir("a"))
     run.check("the workspace is open", bool(project) and run.wait_listed(project), project)
     previous = ROOT / "target" / "prev" / "den"
@@ -36,10 +63,12 @@ def test_err_04_version_skew_and_malformed_input(run):
         if project:
             run.kill_workspace(project)
         return
+    if not project:
+        return
     listing = run.local.run([str(previous), "list"])
     run.check(
-        "the previous CLI lists the sessions of this daemon",
-        listing.code == 0 and ("project" in listing.text or "tool" in listing.text),
+        "the previous CLI reads frozen v2 sessions",
+        listing.code == 0 and ("workspace" in listing.text or "tab" in listing.text),
         listing.first(),
     )
     status = run.local.run([str(previous), "status", project])
@@ -49,6 +78,45 @@ def test_err_04_version_skew_and_malformed_input(run):
         or any(word in status.text.lower() for word in ("malformed", "protocol", "no status", "no session")),
         f"exit {status.code}: {status.first()}",
     )
+    before_names = {row.get("name") for row in run.local.den_list()}
+    legacy_filter = run.local.run([str(previous), "list", "--kind", "workspace"])
+    run.check(
+        "the previous CLI legacy kind emit is refused",
+        legacy_filter.code != 0,
+        f"exit {legacy_filter.code}: {legacy_filter.first()}",
+    )
+    legacy_tab = run.local.run(
+        [str(previous), "tab", "legacy", str(run.workspace_dir("legacy"))]
+    )
+    run.check(
+        "the previous CLI legacy tab op is refused",
+        legacy_tab.code != 0,
+        f"exit {legacy_tab.code}: {legacy_tab.first()}",
+    )
+    after_names = {row.get("name") for row in run.local.den_list()}
+    run.check(
+        "legacy refusals preserve every session",
+        run.is_listed(project) and before_names == after_names,
+        f"before={sorted(before_names)} after={sorted(after_names)}",
+    )
+    tab = run.open_tab("legacy", run.workspace_dir("a"), "sh", "-c", "sleep 60")
+    run.check(
+        "a tab exists for the previous-CLI mutation probe",
+        bool(tab) and run.wait_listed(tab),
+        tab,
+    )
+    if tab:
+        previous_kill = run.local.run([str(previous), "kill", "--project", "--force", project])
+        def zmx_names():
+            return {row["name"] for row in run.local.zmx()}
+
+        root_gone = run.local.wait(lambda: project not in zmx_names(), timeout=10)
+        tab_left = tab in zmx_names()
+        run.check(
+            "the previous CLI project alias can end only the named zmx session",
+            previous_kill.code == 0 and root_gone and tab_left,
+            f"exit {previous_kill.code}: {previous_kill.first()}; root gone={root_gone}; tab left={tab_left}; zmx={sorted(zmx_names())}",
+        )
     if project:
         run.kill_workspace(project)
 
@@ -74,10 +142,18 @@ def test_pnl_01_client_socket_operations(run):
     if not run.cfg.remote or not run.local.has("socat"):
         run.skip_mode("needs --remote USER@HOST and socat")
         return
+    if not run.host.compositor():
+        run.skip_mode("needs a compositor on the remote host")
+        return
+
     def window_ids() -> list[int]:
-        return sorted(window["id"] for window in run.local.screens())
+        return sorted(window["id"] for window in run.local.screens_strict())
+
+    def host_window_ids() -> list[int]:
+        return sorted(window["id"] for window in run.host.screens_strict())
 
     baseline_windows = window_ids()
+    baseline_host_windows = host_window_ids()
     directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/panel-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
     project = run.open_remote_workspace(directory)
@@ -97,19 +173,26 @@ def test_pnl_01_client_socket_operations(run):
     run.check("a client socket answers", bool(run.client_socket()), run.client_socket() or "none")
     if not run.client_socket():
         return
+    shown = run.wait_shown(project, timeout=30)
+    time.sleep(1)
     before_windows = window_ids()
     run.check(
         "the initial open added exactly one window",
-        len(before_windows) == len(baseline_windows) + 1,
+        bool(shown) and len(before_windows) == len(baseline_windows) + 1,
         f"{baseline_windows} -> {before_windows}",
     )
-    run.client_request(json.dumps({"op": "close", "project": project}))
+    run.check(
+        "the initial open drew nothing on the host",
+        host_window_ids() == baseline_host_windows,
+        f"host {baseline_host_windows} -> {host_window_ids()}",
+    )
+    run.client_request(json.dumps({"op": "close", "workspace": project}))
 
     def drawn_tabs() -> list[dict]:
         return [
             row
             for row in run.local.den_list()
-            if row.get("name", "").startswith(project + ":") and row.get("window_alive")
+            if row.get("name", "").startswith(project + ":") and row.get("screen_alive")
         ]
 
     taken_down = run.local.wait(lambda: not drawn_tabs(), timeout=10)
@@ -123,32 +206,54 @@ def test_pnl_01_client_socket_operations(run):
         f"{len(drawn)} drawn; {before_windows} -> {window_ids()} baseline={baseline_windows}",
     )
     reply = run.client_request(
-        json.dumps({"op": "open-project", "project": project, "members": members[:2]})
+        json.dumps({"op": "open-workspace", "workspace": project, "members": members[:2]})
     )
     reopened = run.local.wait(
         lambda: len(window_ids()) == len(baseline_windows) + 1,
         timeout=10,
     )
     run.check(
-        "open-project brought the members back in exactly one window",
+        "open-workspace brought the members back on exactly one screen",
         bool(reopened),
         f"{baseline_windows} -> {window_ids()} members={members[:2]} reply={reply.strip()[:120]}",
     )
     first = members[0] if members else project
-    run.client_request(json.dumps({"op": "ensure-tab", "project": project, "session": first}))
+    run.client_request(json.dumps({"op": "ensure-tab", "workspace": project, "session": first}))
     time.sleep(3)
     once = window_ids()
-    run.client_request(json.dumps({"op": "ensure-tab", "project": project, "session": first}))
+    run.client_request(json.dumps({"op": "ensure-tab", "workspace": project, "session": first}))
     time.sleep(3)
     run.check(
         "ensure-tab twice added no second screen",
         window_ids() == once,
         f"{once} -> {window_ids()}",
     )
+
+    def expected_display() -> str:
+        for row in run.local.den_list():
+            if row.get("name", "").split("/", 1)[-1] == first:
+                return row.get("display") or ""
+        return ""
+
+    expected = expected_display()
+    focused = run.local.wait(
+        lambda: bool(expected) and expected in run.local.focused_title(),
+        timeout=10,
+    )
+    run.check(
+        "the repeated ensure-tab focuses the existing tab",
+        bool(focused),
+        f"expected={expected!r} title={run.local.focused_title()!r}",
+    )
     run.check(
         "the sessions outlive the closed tabs",
         bool(run.session_names(project)),
         f"no rows for {project}",
+    )
+    run.check(
+        "close and reopen drew nothing on the host",
+        host_window_ids() == baseline_host_windows,
+        f"host {baseline_host_windows} -> {host_window_ids()}",
     )
     run.local.den("kill", "--workspace", "--force", project)
     run.host.shell(f"den kill --workspace --force '{project}'")
@@ -158,24 +263,38 @@ def test_pnl_02_focus_tab_and_notify(run):
     if not run.cfg.remote or not run.local.has("socat"):
         run.skip_mode("needs --remote USER@HOST and socat")
         return
+    if not run.host.compositor():
+        run.skip_mode("needs a compositor on the remote host")
+        return
     directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/panel2-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
-    project = run.open_remote_workspace(directory)
+    host_baseline = sorted(window["id"] for window in run.host.screens_strict())
+    project = run.open_remote_workspace(directory, "--", "sh")
     run.check("the host's workspace is drawn here", bool(project), project or "no workspace")
     if not project:
         return
+    inner = routed_session(run, project)
+    shown = run.wait_shown(project, timeout=30)
+    time.sleep(1)
+    host_windows = sorted(window["id"] for window in run.host.screens_strict())
     run.check(
-        "the host has the workspace screen id",
-        run.wait_host_screen_id(project),
-        project,
+        "the client draws the workspace without a host window",
+        bool(inner) and bool(shown) and host_windows == host_baseline,
+        f"routed={bool(inner)} shown={bool(shown)} host {host_baseline} -> {host_windows}",
     )
+    if not inner:
+        run.local.den("kill", "--workspace", "--force", project)
+        run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
+        return
 
-    tab = run.host.den("tab", "probe", directory, "--", "sh", "-c", "sleep 300")
+    tab = run.local.den(
+        "send", inner, f"cd '{directory}' && den tab probe -- sh -c 'sleep 300'\r"
+    )
     run.check("a tab opens on the host", tab.code == 0, tab.text[:120])
 
     def host_tab() -> str:
         for row in run.local.den_list():
-            if row.get("host") == run.cfg.remote and ":" in row.get("name", ""):
+            if row.get("host") == run.cfg.remote and row.get("name", "").startswith(project + ":"):
                 return row["name"].split("/", 1)[-1]
         return ""
 
@@ -187,6 +306,23 @@ def test_pnl_02_focus_tab_and_notify(run):
         return
     reply = run.client_request(json.dumps({"op": "focus-tab", "session": session}))
     run.check("focus-tab answers ok", '"ok"' in reply, reply.strip()[:120])
+    expected = next(
+        (
+            row.get("display") or ""
+            for row in run.local.den_list()
+            if row.get("name", "").split("/", 1)[-1] == session
+        ),
+        "",
+    )
+    focused = run.local.wait(
+        lambda: bool(expected) and expected in run.local.focused_title(),
+        timeout=10,
+    )
+    run.check(
+        "focus-tab presents the requested tab",
+        bool(focused),
+        f"expected={expected!r} title={run.local.focused_title()!r}",
+    )
     unknown = run.client_request(json.dumps({"op": "focus-tab", "session": "nosuchsession"}))
     run.check(
         "focus-tab for an unknown session is not-found",
@@ -204,6 +340,11 @@ def test_pnl_02_focus_tab_and_notify(run):
         "notify with an empty body is invalid-argument",
         '"invalid-argument"' in empty,
         empty.strip()[:120],
+    )
+    run.check(
+        "the routed tab and focus operations drew nothing on the host",
+        sorted(window["id"] for window in run.host.screens_strict()) == host_baseline,
+        f"host {host_baseline} -> {sorted(window['id'] for window in run.host.screens_strict())}",
     )
     run.local.den("kill", "--workspace", "--force", project)
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
@@ -285,23 +426,35 @@ def test_rob_02_budgets_and_viewers(run):
     if not run.cfg.remote or not run.local.has("socat"):
         run.skip_mode("needs --remote USER@HOST and socat")
         return
+    if not run.host.compositor():
+        run.skip_mode("needs a compositor on the remote host")
+        return
     directory = f"/home/{run.cfg.remote.split('@')[0]}/ws/budget-{run.cfg.stamp}"
     run.host.shell(f"mkdir -p '{directory}'")
     baseline = run.local.screen_count()
-    project = run.open_remote_workspace(directory)
+    host_baseline = sorted(window["id"] for window in run.host.screens_strict())
+    project = run.open_remote_workspace(directory, "--", "sh")
     run.check("the host's workspace is drawn here", bool(project), project or "no name")
     if not project:
         return
+    inner = routed_session(run, project)
+    shown = run.wait_shown(project, timeout=30)
+    host_windows = sorted(window["id"] for window in run.host.screens_strict())
     run.check(
-        "the host has the workspace screen id",
-        run.wait_host_screen_id(project),
-        project,
+        "the client draws the workspace without a host window",
+        bool(inner) and bool(shown) and host_windows == host_baseline,
+        f"routed={bool(inner)} shown={bool(shown)} host {host_baseline} -> {host_windows}",
     )
-    for index in range(1, 8):
-        run.host.shell(
-            f"cd '{directory}' && den tab t{index} -- sh -c 'sleep 300' >/dev/null 2>&1 || true",
-            
-        )
+    if not inner:
+        run.local.den("kill", "--workspace", "--force", project)
+        run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
+        return
+    tabbed = run.local.den(
+        "send",
+        inner,
+        f"cd '{directory}' && for index in 1 2 3 4 5 6 7; do den tab t$index -- sh -c 'sleep 300'; done\r",
+    )
+    run.check("the routed tab command was sent", tabbed.code == 0, tabbed.text[:120])
 
     def rows() -> list[dict]:
         return [
@@ -316,6 +469,11 @@ def test_rob_02_budgets_and_viewers(run):
         bool(listed),
         f"only {len(rows())} member(s) listed",
     )
+    run.check(
+        "the routed tabs drew nothing on the host",
+        sorted(window["id"] for window in run.host.screens_strict()) == host_baseline,
+        f"host {host_baseline} -> {sorted(window['id'] for window in run.host.screens_strict())}",
+    )
     members = [row["name"].split("/", 1)[-1] for row in rows()][:8]
     socket = run.client_socket()
     run.check(
@@ -326,11 +484,11 @@ def test_rob_02_budgets_and_viewers(run):
 
     def request() -> str:
         return run.client_request(
-            json.dumps({"op": "open-project", "project": project, "members": members})
+            json.dumps({"op": "open-workspace", "workspace": project, "members": members})
         )
 
     def wrappers() -> dict[str, list[int]]:
-        return {member: sorted(attach_wrapper_pids(run, member)) for member in members}
+        return {member: sorted(logical_attach_pids(run, member)) for member in members}
 
     def wrapper_counts() -> dict[str, int]:
         return {member: len(pids) for member, pids in wrappers().items()}
@@ -338,7 +496,7 @@ def test_rob_02_budgets_and_viewers(run):
     rounds = 60 // max(len(members), 1) + 3
     first_reply = request()
     settled = run.local.wait(
-        lambda: all(attach_wrapper_pids(run, member) for member in members),
+        lambda: all(logical_attach_pids(run, member) for member in members),
         timeout=20,
     )
     first_wrappers = wrappers()
@@ -384,7 +542,12 @@ def test_rob_02_budgets_and_viewers(run):
         "the daemon is healthy after the burst",
         run.local.den("ping").code == 0 and isinstance(run.local.den_json("list", "-j"), list),
     )
-    run.client_request(json.dumps({"op": "close", "project": project}))
+    run.check(
+        "the repeated opens drew nothing on the host",
+        sorted(window["id"] for window in run.host.screens_strict()) == host_baseline,
+        f"host {host_baseline} -> {sorted(window['id'] for window in run.host.screens_strict())}",
+    )
+    run.client_request(json.dumps({"op": "close", "workspace": project}))
     run.kill_workspace(project)
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
     run.close_screens()

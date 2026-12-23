@@ -3,7 +3,7 @@
 Document ID: DEN-STP-001
 Version: 2.0
 Date: 2026-12-22
-Applies to: den 0.10.8 (CLI `den`, daemon `dend`, protocol crate, den.nvim, packages)
+Applies to: den 0.10.9 (CLI `den`, daemon `dend`, protocol crate, den.nvim, packages)
 
 Prepared according to the MIL-STD-498 data item "Software Test Plan" (DI-NDTI-80566
 structure: Scope, Referenced documents, Test environment, Test identification and
@@ -17,7 +17,7 @@ the DID leaves it open.
 
 This plan covers the acceptance and regression testing of den, a niri-native
 session manager that runs long-lived shell sessions (via `zmx`) on one or two
-machines and draws their screens and tabs with `ghostty`. It applies to the 0.10.8
+machines and draws their screens and tabs with `ghostty`. It applies to the 0.10.9
 release and to every later release until superseded. Headless local opens and tabs
 create detached sessions; focus, attach and restore still require a screen.
 
@@ -32,12 +32,19 @@ den is four parts:
 | `den-protocol`               | request/reply/event types shared by CLI and daemon                              | unit tests, plus version-skew tests              |
 | den.nvim, panel integrations | editor and panel clients of the socket                                          | two-machine manual tests                         |
 
-The feature set under test: sessions (kinds workspace, tab, ssh, other - the wire
-kind values keep their older spellings, pinned, see protocol.md), screens
-and tabs in niri, remote-driven mode (a host draws its screens on a client
-screen over `den ssh`), mount mode (remote directory mounted locally), the
-clipboard bridge (text and images, both directions), tab status reports, the
-event stream, config handling, and the packaging and upgrade path.
+The feature set under test: sessions (kinds workspace, tab, ssh, other - protocol
+v2 emits and accepts only these frozen external kind values; legacy wire kinds
+are rejected, see protocol.md), screens and tabs in niri, remote-driven mode (a
+host draws its screens on a client screen over `den ssh`), mount mode (remote
+directory mounted locally), the clipboard bridge (text and images, both
+directions), tab status reports, the event stream, config handling, and the
+packaging and upgrade path.
+
+Protocol v2 advertises `protocol_min` = 2 and `protocol_version` = 2; a v1-only
+peer is refused for den-routed mode during negotiation. Legacy CLI, config, environment, wire and
+zmx label forms are removed and are rejected or ignored as the v2 contract
+specifies, never accepted as compatibility aliases. The `MountReply` literal
+wire key `path` remains unchanged.
 
 ### 1.3 Document overview
 
@@ -72,10 +79,10 @@ of them and both are corrected in the same change.
 | item               | configuration                                                                |
 | ------------------ | ---------------------------------------------------------------------------- |
 | architecture       | x86_64                                                                       |
-| package            | `den-session` (source/AUR) or `den-session-bin` (prebuilt); record which one |
+| package            | `den` (Arch repository, PKG-02), `den-session` (source/AUR), or `den-session-bin` (prebuilt); record which one |
 | version under test | `den --version` = the `version` in `Cargo.toml`                              |
 | daemon             | one `dend` per machine or disposable worker: compositor, manual headless, or container entrypoint |
-| protocol version   | reported by `den ping`; both machines must match                             |
+| protocol version   | `den ping --json` reports `protocol_min` = 2 and `protocol_version` = 2; v1-only peers are refused |
 
 The `den.service` user unit is not used where niri starts the daemon: a second
 instance refuses (another dend is running) and then retries every two seconds.
@@ -105,7 +112,11 @@ nothing but a Linux host with KVM: no root, no libvirt.
 Each guest is Arch with 2 vCPU and 3 GiB and is reached from the host over
 `127.0.0.1:2222` (`den-a`), `127.0.0.1:2223` (`den-b`) and `127.0.0.1:2224`
 (`den-c`, headless: qemu runs it without a display). The Docker role is built and
-run inside the den-c VM, not through the workstation's Docker daemon. Bare-metal
+run inside the den-c VM, not through the workstation's Docker daemon. The bare
+base does not include Docker or the sshfs runner prerequisite for RMT-04; after
+a fresh clone, install them there with
+`sudo pacman -Syu --noconfirm --needed docker sshfs` and start Docker with
+`sudo systemctl enable --now docker`. Bare-metal
 variants are simulated by these VM and container roles; destructive cases never
 run directly on the workstation. A qemu socket LAN with a
 multicast group (`230.10.10.1:10101`) puts both names into one `/etc/hosts`, and
@@ -137,8 +148,6 @@ image and registers its peer at boot instead (DEN-STD-001 3.2).
 
 What this environment does not cover:
 
-- PKG-02 wants a real package upgrade; the guests get binaries copied in. Install
-  `den-session` from a repository inside a guest to make that case mean something.
 - two screens on one monitor: the guest screens sit side by side on the tester's
   desktop, so "watch the other machine" means two displays side by side. The screen
   cases still correlate and focus normally.
@@ -256,7 +265,7 @@ the test cases in DEN-STD-001.
 | `den status [-j] [SESSION]`                      | F-14       | tab status from OSC 7501, OSC 9;4 and notifications              |
 | `den events [--since]`                           | F-15       | stream daemon events as NDJSON                                   |
 | `den pick`                                       | F-16       | fzf picker that focuses the chosen session                       |
-| `den ping [--json]`                              | F-17       | protocol version and capabilities                                |
+| `den ping [--json]`                              | F-17       | protocol v2 range and capabilities                               |
 | `den ssh HOST [-- ARGS]`                         | F-18       | ssh inside a session that survives the screen                    |
 | `den host add USER@HOST [--fingerprint] [--zmx]` | F-19       | install den, dend, zmx, terminfo, linger and the unit there, register the host |
 | `den host remove USER@HOST [--keep]`             | F-47       | take back what `add` installed, forget the host                  |
@@ -275,7 +284,7 @@ the test cases in DEN-STD-001.
 
 | feature                       | feature ID | short description                                                                |
 | ----------------------------- | ---------- | -------------------------------------------------------------------------------- |
-| Session kinds                 | F-30       | workspace, tab, ssh and other are classified and labelled (wire kind values pinned, see protocol.md) |
+| Session kinds                 | F-30       | workspace, tab, ssh and other are classified and labelled (frozen wire kinds only; legacy kinds rejected, see protocol.md) |
 | Screen and tab handling       | F-31       | one screen per workspace, tabs as tabs, titles and icons per config              |
 | Restore and claim             | F-32       | a session is drawn in one place only; the newest opener owns it                  |
 | Remote-driven mode            | F-33       | host decisions, client's screens, routed `den open`/`den tab`/`den focus`        |
@@ -285,15 +294,15 @@ the test cases in DEN-STD-001.
 | Tab status                    | F-37       | status reported by tabs, relayed to the screen that shows them                   |
 | Autostart                     | F-38       | tabs started with a workspace that has no live sessions                          |
 | Editor integration (den.nvim) | F-39       | `den tab` from nvim, OSC 52 copy inside a session                                |
-| Panel integration             | F-40       | client socket ops `open-project`, `ensure-tab`, `focus-tab`, `close`             |
+| Panel integration             | F-40       | client socket ops `open-workspace`, `ensure-tab`, `focus-tab`, `close`           |
 | Restart recovery              | F-41       | after a dend restart: tabs keep working, listings name the screen, routes return, direct attach does not duplicate |
-| Protocol compatibility        | F-42       | old CLI against new dend and the reverse, unknown codes and events               |
+| Protocol compatibility        | F-42       | v2 negotiation and v1-only refusal, unknown codes and events                     |
 | Config file                   | F-43       | `den.toml` keys, defaults, unknown-key rejection, reload notes                   |
 | Error handling and exit codes | F-44       | one exit code per error code, actionable messages                                |
 | Packaging and upgrade         | F-45       | install, unit restart, checksums, `--version` after upgrade                      |
 | Socket privacy                | F-46       | the daemon socket answers only its owner, whatever the request                   |
 | Hand-kill cascade             | F-49       | a session end is noticed within one poll: listing, journal, routes, and screen cleanup only after its last user |
-| Label charset                 | F-50       | zmx labels carry machine-generated values only, whatever the input               |
+| Label charset                 | F-50       | frozen zmx labels carry machine-generated values only; legacy labels are not emitted or read |
 | Marker re-correlation         | F-51       | after a restart the `DEN_LAUNCH` marker re-binds the screen through the pid bridge |
 | Headless detached sessions    | F-52       | local open/tab create detached sessions without a compositor; screen actions refuse without changes |
 | Disposable environment matrix | F-53       | isolated parallel workers and VM/container variants with and without systemd, fzf, Neovim and other tools |
@@ -343,8 +352,25 @@ containers.
 6. L4 with both VMs on the same version: `--remote USER@HOST`, with the pair
    registered in both directions first (RMT-01 asserts it).
 7. L5 and L6 last: `--restart`, because it stops the daemon the earlier cases rely
-   on. The `--headless USER@HOST` pass covers RMT-11 through RMT-16 and the other
-   explicit bare-server cases against a third machine with no compositor.
+   on. The `--headless USER@HOST` pass covers RMT-11, RMT-12, RMT-13, RMT-14,
+   RMT-16 and the other explicit bare-server cases against a third machine with
+   no compositor. RMT-15 stays in the visual container lane above. REC-07 needs
+   both targets in one pass: `--remote USER@HOST --headless USER@HOST`.
+
+PKG-02 runs in the non-isolated niri restart lane with two real Arch packages.
+Set `DEN_TEST_OLD_PACKAGE` to the previous published package and
+`DEN_TEST_NEW_PACKAGE` to the candidate package built inside the disposable VM
+or container from the candidate release-layout tarball. Use the package shape
+in `scripts/make-arch-repo.sh` and the install hook in
+`packaging/den-session.install`; both packages must have the same `pkgname`.
+The case installs the previous package only as arrangement, opens a workspace
+and tab, and then performs the candidate `pacman -U` without a manual restart.
+It checks the hook message, package and daemon versions, PID, executable,
+uptime, and session preservation. Full transaction logs stay in
+`package-transactions/`. The copied zmx is supplied as an exact-version virtual
+package with `--assume-installed`; unowned copied den/dend files alone get
+path-specific `--overwrite` adoption rules. A run without both variables records
+a gap SKIP rather than calling a plain daemon restart a package upgrade.
 
 A recreated container starts without SSH aliases or `hosts.toml`, so recreate
 mutual trust before RMT-01 and RMT-04. On den-c, register `panda@den-c-docker`;
@@ -416,8 +442,9 @@ target/test-reports/pytest/workers/<worker>/         per-worker logs and raw res
 It is deliberately conservative:
 
 - it creates its own workspace in a temp dir and only kills sessions it created;
-- it clears `DEN_SESSION`, `DEN_WORKSPACE`, `DEN_ROUTE` and friends
-  for its own calls, so it cannot be routed into a running session;
+- it clears `DEN_SESSION`, `DEN_WORKSPACE`, `DEN_PROJECT`, `DEN_ROUTE` and friends
+  for its own calls, so it cannot be routed into a running session; `DEN_PROJECT`
+  is cleared only for isolation and is never used as a fallback;
 - it backs up `den.toml` and `hosts.toml` and restores them between cases and after
   a case failure; isolated workers dispose of the whole environment instead;
 - it resets the machine between cases, and a case that leaves sessions, screens,
@@ -427,12 +454,18 @@ It is deliberately conservative:
 - every worker output directory is removed before execution, so a failed worker
   cannot reuse stale results. Exit 1 preserves fresh per-case PASS, FAIL and SKIP
   results; exit 2 or a missing final result fails the affected cases closed;
-- restart stops and reaps the old daemon before starting its replacement. The
-  post-KILL poll waits for the old PID to disappear instead of mistaking a zombie
-  for a live daemon. Startup never uses the niri fallback while systemd reports
-  `active` or `activating`; any no-systemd fallback attempts are at least two
-  seconds apart, so the helper cannot create a second daemon and a socket restart
-  loop;
+- restart identifies the daemon by the PID listening on `den.sock`, records
+  its systemd or niri launch mode and executable in the lane configuration, and
+  reaps only that PID. A systemd-owned daemon is restarted through that unit; a
+  niri-owned daemon is spawned again through niri with its recorded executable.
+  If the daemon is already down, the recorded mode is reused; if no mode was
+  recorded and the identity cannot be established, the restart fails closed.
+  The helper never guesses or switches ownership mid-lane, so stopping a unit
+  cannot kill ghostty children that belong to a niri-owned daemon, and another
+  `dend` in a container namespace is not killed. Start succeeds only when a new
+  answering socket owner has the expected launch mode and executable. A failed
+  unit start is returned as a failure instead of switching to niri or creating
+  a second daemon;
 - a case stops at its first wrong answer, so a broken machine fails instead of
   hanging indefinitely;
 - repeated remote picker checks keep the first attach alive, run a second pick
@@ -472,17 +505,23 @@ and 0 when no case failed, including a pass with documented skips. The summary a
 | FAIL          | a step did not; the step line names the command and the first lines of output                 |
 | SKIP          | not run here; the note says whether the pass (`mode`) or a precondition (`gap`) was missing    |
 
+PASS means every recorded assertion held. It does not cover an intended procedure
+half that DEN-STD-001 section 5.5 or the case's Automated note identifies as a gap.
+The top-level screenshot is only the last captured frame; exact window, focus and
+host-side claims also require their strict JSON/process evidence.
+
 A case whose whole point is drawing a screen is skipped when the machine has no
 active output (`niri` reports none). That is honest: a local focus
 cannot be verified there, see KI-01 in DEN-STD-001 5.2.
 
 ### 5.5 What is left for a person
 
-All 78 automated cases are in the runner, so there is no list to work through by
-hand. RMT-11 uses the normal `--headless` target role and is automated (DEN-STD-001
-5.4). Everything that used to be manual - the tab title modes, the pickers, the
-panel operations, the claim shapes, the clipboard pictures - is asserted from what
-den writes and from what `niri msg --json` reports.
+All 78 cases have automated entries in the runner, so there is no separate manual
+case list. RMT-11 uses the normal `--headless` target role and is automated
+(DEN-STD-001 5.4). The tab title modes, pickers, panel operations, claim shapes and
+clipboard pictures are exercised through command output, files, process state and
+`niri msg --json`; any intended substep not present in those assertions is listed
+as a gap in DEN-STD-001 section 5.5 rather than implied by a top-level PASS.
 
 What no pass can judge stays with a person: a prompt that needs a keyboard (a host
 key on a pair that is not registered yet, a `sudo` password), and the judgement call
@@ -493,7 +532,11 @@ when a case fails - whether the screen showed what the step line says it should.
 No test may verify a behaviour only by asking den about itself if an independent
 witness exists. Use `zmx list` for sessions, `niri msg --json windows` for
 screens, `ss -xp` for socket connections, `wl-paste --list-types` for the
-clipboard, `ps` for processes. A test that has no independent witness says so.
+clipboard, `ps` for processes. A window comparison requires a successful query:
+a failed niri query is a failure, never an empty baseline. Logical attach
+counts use exact process executable and argv fields, not a substring that a
+terminal's own command line can also contain. A test that has no independent
+witness says so.
 
 ### 5.7 Failure injection
 
@@ -503,7 +546,8 @@ clipboard, `ps` for processes. A test that has no independent witness says so.
 | client link drop                      | unplug network or `pkill -f 'den host attach'`                         | wrapper reconnects, tab returns (F-24)                                                                     |
 | terminal screen closed                | close the ghostty screen                                               | session stays alive, `den restore` brings it back (F-05)                                                   |
 | plain ssh host that is not registered | `den ssh root@jdownloader`                                             | either an attach in the caller's terminal or a refusal with the `den host add` hint, never a silent screen |
-| version skew                          | run the previous CLI against the new daemon                            | requests still work or fail with a clear message (F-42)                                                    |
+| version skew                          | run the kept-aside 0.10.8 CLI against the new daemon                  | frozen v2 listings remain readable; legacy kind and tab emits are refused without session changes; retired `kill --project` can end only the named session and leave its tab, proving the old CLI is not mutation-safe (F-42) |
+| remote protocol skew                  | negotiate with v1-only and v2 peers in the protocol/daemon unit tests | v1-only routing and ssh-mode open are refused before a screen is drawn; v2 ranges overlap; plain SSH keeps its upgrade hint. Mixed-version remote opening is unsupported in both directions (F-42) |
 
 ## 6. Pass/fail criteria and defect handling
 
@@ -561,7 +605,7 @@ use an estimated schedule as evidence of speedup.
 | `crates/daemon/src/server/`, routing, viewers, clipboard        | `--remote` before the release             |
 | registry, screen correlation, restore                           | `--restart`                               |
 | packaging, `den.service`, the install script                    | PKG-02 with a real package upgrade        |
-| protocol types                                                  | ERR-04 with the previous binary kept aside |
+| protocol types                                                  | ERR-04 with the published 0.10.8 CLI kept aside  |
 | headless open, tab, focus, attach or restore                    | L2H plus PRJ-05, TOOL-03 and RMT-11       |
 | harness policy, worker cleanup or Docker image                  | L2H and L3D                               |
 | `den.nvim`                                                      | EDT-01, EDT-02 and DOCKER-02              |
@@ -665,7 +709,7 @@ ROB-01 to ROB-02 (load, churn and limits), which apply to every feature above.
 | --------------------------- | ---------------------------------------------------------------------------------- |
 | session                     | a process tree held by `zmx`, addressable by name; survives screens and the daemon |
 | workspace session           | the session named `<8 hex>-<dirname>`; its tabs are `<same>:<tab>`                 |
-| tab session                 | a session that belongs to a workspace, labelled `kind=tab` (the older `kind=tool` label is still written too this release) |
+| tab session                 | a session that belongs to a workspace, labelled `kind=tab`; legacy `kind=tool`/`kind=project` labels are not emitted or read; legacy-only sessions must be recreated |
 | screen                      | a ghostty screen den opened or adopted for one workspace                           |
 | tab                         | a ghostty tab inside that screen, one per session                                  |
 | host                        | the machine that runs the sessions, reached with `den ssh` from the client         |

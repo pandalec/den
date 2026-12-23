@@ -153,6 +153,9 @@ impl Command {
                 *reopen,
                 cmd,
             )),
+            Command::OpenDetached { dir, cmd } => {
+                planned(open_detached_request(dir.as_deref(), cmd))
+            }
             Command::Env { session, key } => Plan::Run(Request::Env {
                 session: session.clone(),
                 key: key.clone(),
@@ -172,10 +175,9 @@ impl Command {
             Command::Attach { session } => Plan::Run(Request::Attach {
                 session: session.clone(),
             }),
-            Command::List { kind, host, .. } => Plan::Run(Request::List {
-                kind: kind.clone().map(|kind| list_kind_wire(&kind)),
-                host: host.clone(),
-            }),
+            Command::List { kind, host, .. } => {
+                planned(list_request(kind.as_deref(), host.as_deref()))
+            }
             Command::Kill {
                 sessions,
                 workspace,
@@ -248,6 +250,13 @@ impl Command {
     }
 }
 
+fn list_request(kind: Option<&str>, host: Option<&str>) -> Result<Request, String> {
+    Ok(Request::List {
+        kind: kind.map(list_kind_wire).transpose()?,
+        host: host.map(str::to_string),
+    })
+}
+
 fn open_request(
     dir: Option<&str>,
     screen: bool,
@@ -269,6 +278,13 @@ fn open_request(
     })
 }
 
+fn open_detached_request(dir: Option<&str>, cmd: &[String]) -> Result<Request, String> {
+    Ok(Request::OpenDetached {
+        dir: Some(resolve_dir(dir)?),
+        cmd: cmd.to_vec(),
+    })
+}
+
 fn tab_request(
     name: &str,
     dir: Option<&str>,
@@ -280,8 +296,7 @@ fn tab_request(
         dir: Some(resolve_dir(dir)?),
         workspace: std::env::var("DEN_WORKSPACE")
             .ok()
-            .filter(|w| !w.is_empty())
-            .or_else(|| std::env::var("DEN_PROJECT").ok().filter(|w| !w.is_empty())),
+            .filter(|w| !w.is_empty()),
         argv: argv.to_vec(),
         env: env.to_vec(),
     })
@@ -651,6 +666,33 @@ mod tests {
             Plan::Run(request) => request,
             Plan::Done(code) => panic!("expected a request, got exit {:?}", code),
         }
+    }
+
+    #[test]
+    fn detached_open_is_a_hidden_internal_command_with_an_explicit_wire_request() {
+        use clap::{CommandFactory, Parser};
+        let cli = super::Cli::try_parse_from([
+            "den",
+            "open-detached",
+            "/p",
+            "--",
+            "sh",
+            "-c",
+            "sleep 30",
+        ])
+        .unwrap();
+        assert_eq!(
+            planned(cli.command),
+            den_protocol::Request::OpenDetached {
+                dir: Some("/p".to_string()),
+                cmd: vec!["sh".to_string(), "-c".to_string(), "sleep 30".to_string()],
+            }
+        );
+        assert!(
+            super::Cli::command()
+                .get_subcommands()
+                .any(|command| { command.get_name() == "open-detached" && command.is_hide_set() })
+        );
     }
 
     #[test]

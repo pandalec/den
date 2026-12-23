@@ -1,6 +1,2 @@
-# scooter -> Neovim, for a scooter started with `den tool scooter`.
-#
-# Add this to scooter's config.toml (and install integrations/nvim/nvim-open
-# somewhere on PATH). A search hit opens at its line in the project's Neovim.
 [editor_open]
 command = "nvim-open +%line '%file'"

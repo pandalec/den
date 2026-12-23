@@ -115,7 +115,7 @@ async fn host_table_cannot_queue_unbounded_auto_restores() {
     let hostile: Vec<ZmxSession> = (0..50)
         .map(|i| {
             let mut s = session(&format!("abcd{i:04}-den"), 1);
-            s.labels.insert("kind".to_string(), "project".to_string());
+            s.labels.insert("kind".to_string(), "workspace".to_string());
             s
         })
         .collect();

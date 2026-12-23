@@ -17,7 +17,7 @@ fn run(state: &Path, args: &[&str]) -> (String, String, i32) {
         .args(args)
         .env("XDG_STATE_HOME", state)
         .env_remove("DEN_SESSION")
-        .env_remove("DEN_PROJECT")
+        .env_remove("DEN_WORKSPACE")
         .env_remove("DEN_ROUTE")
         .env_remove("DEN_CLIENT")
         .env_remove("ZMX_SESSION")

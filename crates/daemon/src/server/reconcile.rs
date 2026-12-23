@@ -811,7 +811,7 @@ mod tests {
         assert_eq!(kinds, vec!["session_opened", "session_opened"]);
         assert_eq!(opened[0].1["session"].as_str(), Some("aaaa1111-den:vibe"));
         assert_eq!(opened[0].1["origin"].as_str(), Some("observed"));
-        assert_eq!(opened[0].1["kind"].as_str(), Some("tool"));
+        assert_eq!(opened[0].1["kind"].as_str(), Some("tab"));
         assert_eq!(opened[1].1["session"].as_str(), Some("dddd4444-den"));
 
         let ended = ended_names(Some("testhost"), &expected, &listed);

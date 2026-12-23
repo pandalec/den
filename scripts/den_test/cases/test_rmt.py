@@ -29,6 +29,25 @@ def attach_wrapper_pattern(session: str) -> str:
     return f"[a]ttach-session.* {re.escape(session)}( |$)"
 
 
+def attach_parent_pids(run, session: str) -> list[int]:
+    proc = run.local.shell("ps -C den -o pid=,args= || true")
+    parents = []
+    for line in proc.out.splitlines():
+        fields = line.split()
+        if len(fields) != 6 or not fields[0].isdigit():
+            continue
+        pid, executable, host, attach, remote, candidate = fields
+        if (
+            executable.rsplit("/", 1)[-1] == "den"
+            and host == "host"
+            and attach == "attach"
+            and remote == run.cfg.remote
+            and candidate == session
+        ):
+            parents.append(int(pid))
+    return parents
+
+
 def registered_hosts(text: str) -> list[str]:
     hosts = tomllib.loads(text).get("hosts", [])
     if not isinstance(hosts, list) or not all(isinstance(host, str) for host in hosts):
@@ -40,6 +59,15 @@ def attach_wrapper_pids(run, session: str) -> list[int]:
     pattern = attach_wrapper_pattern(session)
     proc = run.local.shell(f"pgrep -f '{pattern}' || true")
     return [int(line) for line in proc.out.splitlines() if line.isdigit()]
+
+
+def logical_attach_pids(run, session: str) -> list[int]:
+    return attach_parent_pids(run, session) or attach_wrapper_pids(run, session)
+
+
+def routed_session(run, project: str) -> str:
+    ready = run.local.wait(lambda: attach_wrapper_pids(run, project), timeout=30)
+    return f"{run.cfg.remote}/{project}" if ready else ""
 
 
 def test_rmt_01_host_registration(run):
@@ -88,6 +116,27 @@ def test_rmt_02_ssh_sessions(run):
         len(ssh_rows) == 1,
         ", ".join(row.get("name", "") for row in ssh_rows) or "none",
     )
+    run.host.shell(f"den kill --force '{name}' >/dev/null 2>&1 || true")
+    run.host.wait(lambda: not any(
+        row.get("name") == name for row in (run.host.den_json("list", "-j", "--kind", "ssh") or [])
+    ), timeout=10)
+    marker = f"/tmp/den-ssh-args-{run.cfg.stamp}"
+    run.local.shell(f"rm -f '{marker}'")
+    remote_command = f"printf ssh-args-ok > {marker}"
+    command = run.host.shell(
+        f"den ssh {address} -- {shlex.quote(remote_command)} </dev/null 2>&1"
+    )
+    written = run.local.wait(
+        lambda: run.local.shell(f"test -f '{marker}'").code == 0,
+        timeout=15,
+    )
+    content = run.local.shell(f"cat '{marker}' 2>/dev/null").out.strip()
+    run.check(
+        "den ssh passes argv when it creates a new durable session",
+        command.code == 0 and bool(written) and content == "ssh-args-ok",
+        f"exit {command.code}: {command.first()} marker={content!r}",
+    )
+    run.local.shell(f"rm -f '{marker}'")
     for row in ssh_rows:
         run.host.shell(f"den kill --force '{row.get('name', '')}' >/dev/null 2>&1 || true")
     run.close_screens()
@@ -125,16 +174,43 @@ def test_rmt_04_mount_path(run):
         run.skip_mode("needs --remote USER@HOST")
         return
     home = remote_home(run)
-    proc = run.local.den("mount", f"{run.cfg.remote}:{home}")
+    target_arg = f"{run.cfg.remote}:{home}"
+    proc = run.local.den("mount", target_arg)
     path = proc.out.splitlines()
     run.check(
-        f"den mount mounts {run.cfg.remote}:{home}",
+        f"den mount mounts {target_arg}",
         proc.code == 0 and bool(path),
         proc.first(),
     )
-    target = path[-1].strip()
+    target = path[-1].strip() if path else ""
     run.check("den mount printed a directory", bool(target), target or "nothing")
-    run.check("den mount is idempotent", run.local.den("mount", f"{run.cfg.remote}:{home}").out.splitlines()[-1].strip() == target)
+    second = run.local.den("mount", target_arg)
+    run.check(
+        "den mount is idempotent",
+        second.code == 0 and second.out.splitlines()[-1].strip() == target,
+        second.first(),
+    )
+    if run.local.has("socat"):
+        runtime = run.local.prep()["XDG_RUNTIME_DIR"]
+        raw = run.local.run(
+            ["socat", "-t", "20", "-", f"UNIX-CONNECT:{runtime}/den.sock"],
+            input=json.dumps({"op": "mount", "target": target_arg}) + "\n",
+        )
+        try:
+            envelope = json.loads(raw.out.strip().splitlines()[-1])
+            reply = envelope.get("ok", {})
+        except (ValueError, IndexError, AttributeError):
+            reply = {}
+        run.check(
+            "the raw mount reply keeps literal path, host and mode keys",
+            reply.get("path") == target
+            and bool(reply.get("host"))
+            and bool(reply.get("mode"))
+            and "mount_path" not in reply,
+            raw.first(),
+        )
+    else:
+        run.skip("raw mount reply needs socat", gap=True)
     run.check("the printed path is a mount", run.local.run(["findmnt", "-no", "TARGET", target]).code == 0)
 
 
@@ -239,7 +315,21 @@ def test_rmt_06_reconnect_after_a_drop(run):
     )
     run.check("the host session survives a dropped wrapper", bool(host_alive), "session gone from host")
     reopened = run.open_remote_workspace(remote_dir(run, "reconnect"))
-    run.check("re-opening reconnects to the existing session", bool(reopened), "no session after reopen")
+
+    def one_host_row() -> bool:
+        rows = run.host.den_json("list", "-j") or []
+        return sum(1 for row in rows if row.get("name") == session) == 1
+
+    one_wrapper = run.local.wait(
+        lambda: len(logical_attach_pids(run, session)) == 1,
+        timeout=15,
+    )
+    one_row = run.host.wait(one_host_row, timeout=10)
+    run.check(
+        "re-opening reuses the same session with one host row and one logical wrapper",
+        reopened == session and bool(one_wrapper) and bool(one_row),
+        f"reopened={reopened} wrapper={one_wrapper} host_row={one_row}",
+    )
     run.kill_workspace(session)
     run.host.shell(f"den kill --workspace --force '{session}'")
     run.close_screens()
@@ -315,13 +405,13 @@ def test_rmt_10_no_route_on_the_host(run):
 
     established = run.host.wait(route_present, timeout=15)
     run.check("the host names the remote viewer", established, "no viewed_from row on the host")
-    before = run.host.screen_count()
+    before = len(run.host.screens_strict())
     for pid in wrappers:
         run.local.run(["kill", str(pid)])
     gone = run.local.wait(lambda: not attach_wrapper_pids(run, project), timeout=2)
     focused = run.host.shell(f"den focus '{project}' 2>&1")
     time.sleep(3)
-    after = run.host.screen_count()
+    after = len(run.host.screens_strict())
     run.check("the session's wrapper is gone", gone, "the attach wrapper is still running")
 
     def route_gone() -> bool:
@@ -338,6 +428,12 @@ def test_rmt_10_no_route_on_the_host(run):
         f"{before} -> {after}, exit {focused.code}: {focused.first()}",
     )
     run.expect_code("and it reports unreachable-host", 2, focused)
+    client = run.local.shell("hostname").out.strip()
+    run.check(
+        "the unreachable-host refusal names the client",
+        bool(client) and client in focused.text,
+        f"client={client!r} output={focused.first()}",
+    )
     run.kill_started()
 
 
@@ -376,16 +472,20 @@ def test_rmt_07_takeover_refusal(run):
         "the host still names a screen for it",
     )
     wrapped = run.local.shell(
-        f'script -qec "den host attach {run.cfg.remote} {project}" /dev/null </dev/null 2>&1',
+        f'timeout 20 script -qec "den host attach {run.cfg.remote} {project}" /dev/null </dev/null 2>&1',
         
     )
     text = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", wrapped.out.replace("\r", ""))
     run.check(
-        "the tab of the screen that lost it ends with the hint",
-        "was opened on" in text,
+        "the tab of the screen that lost it ends with the den ssh hint",
+        "was opened on" in text and "den ssh" in text,
         next((line for line in text.splitlines() if line.strip()), "")[:120],
     )
-    run.check("the wrapper does not exit 255", wrapped.code != 255, f"exit {wrapped.code}")
+    run.check(
+        "the refused attach ends instead of hanging or retrying",
+        wrapped.code != 124,
+        f"exit {wrapped.code}: {wrapped.first()}",
+    )
     run.host.shell(f"den kill --workspace --force '{project}' >/dev/null 2>&1 || true")
     run.local.den("kill", "--workspace", "--force", project)
 
@@ -404,10 +504,10 @@ def test_rmt_08_routed_open_and_tool(run):
     time.sleep(6)
 
     def window_ids(machine) -> list[int]:
-        return sorted(window["id"] for window in machine.screens())
+        return sorted(window["id"] for window in machine.screens_strict())
 
     here_before = window_ids(run.local)
-    there_before = run.host.screen_count()
+    there_before = len(window_ids(run.host))
     tail = second.rsplit("/", 1)[-1]
     inner = f"{run.cfg.remote}/{project}"
     run.local.den("send", inner, f"den open ../{tail}\r")
@@ -425,7 +525,7 @@ def test_rmt_08_routed_open_and_tool(run):
         routed or "the routed open drew nothing here",
     )
     here_after = window_ids(run.local)
-    there_after = run.host.screen_count()
+    there_after = len(window_ids(run.host))
     run.check(
         "the request drew nothing on the host",
         there_after == there_before,
@@ -453,7 +553,7 @@ def test_rmt_08_routed_open_and_tool(run):
 
     third_tail = third_dir.rsplit("/", 1)[-1]
     third_before = window_ids(run.local)
-    third_host_before = run.host.screen_count()
+    third_host_before = len(window_ids(run.host))
     run.local.den("send", inner, f"den open --screen ../{third_tail}\r")
     third = run.local.wait(lambda: routed_row(third_tail), timeout=10)
     run.check(
@@ -461,12 +561,14 @@ def test_rmt_08_routed_open_and_tool(run):
         bool(third),
         third or "the explicit routed open drew nothing here",
     )
+    third_after = window_ids(run.local)
+    third_host_after = len(window_ids(run.host))
     run.check(
-        "the explicit screen appeared here and not on the host",
-        len(window_ids(run.local)) > len(third_before)
-        and run.host.screen_count() == third_host_before,
-        f"here {third_before} -> {window_ids(run.local)}, "
-        f"host {third_host_before} -> {run.host.screen_count()}",
+        "the explicit screen added exactly one window here and none on the host",
+        len(third_after) == len(third_before) + 1
+        and third_host_after == third_host_before,
+        f"here {third_before} -> {third_after}, "
+        f"host {third_host_before} -> {third_host_after}",
     )
     for name in (project, routed or "none", third or "none"):
         run.local.den("kill", "--workspace", "--force", name)
@@ -549,7 +651,7 @@ def test_rmt_11_session_host_without_a_compositor(run):
     own = [row for row in rows() if row.get("name") in {project, tab}]
     run.check(
         "headless listings leave screen ownership unknown",
-        len(own) == 2 and all("window_alive" not in row for row in own),
+        len(own) == 2 and all("screen_alive" not in row for row in own),
         str(own)[:300],
     )
     for command, session in (("focus", project), ("attach", project), ("restore", project)):
@@ -671,7 +773,7 @@ def test_rmt_12_bare_server_install(run):
         ping = None
     run.check(
         "the server's dend answers ping",
-        isinstance(ping, dict) and "protocol_version" in ping,
+        isinstance(ping, dict) and ping.get("protocol_version") == 2,
         pong.text[:200],
     )
     caps = ping.get("capabilities") if isinstance(ping, dict) else None
@@ -693,7 +795,7 @@ def test_rmt_12_bare_server_install(run):
     )
     run.check(
         "the server names its architecture and its protocol range",
-        bool(ping.get("arch")) and ping.get("protocol_min") == 1,
+        bool(ping.get("arch")) and ping.get("protocol_min") == 2,
         pong.text[:200],
     )
 
@@ -785,6 +887,23 @@ def test_rmt_14_host_status_reports_drift_and_update_fixes_it(run):
         with force_copy_provisioning(run.local, bare):
             added = run.local.den("host", "add", address, "--fingerprint", fingerprint)
         run.check("the host was registered and provisioned", added.code == 0, added.text)
+
+    resolved_den = bare.shell(
+        'if command -v den >/dev/null 2>&1; then command -v den; '
+        'else printf %s "$HOME/.local/bin/den"; fi'
+    ).out.strip()
+    if resolved_den != den:
+        run.skip(
+            f"host status resolves {resolved_den}, not managed {den}; "
+            "the deletion probe needs an isolated remote PATH",
+            gap=True,
+        )
+        return
+    run.check(
+        "host status resolves the managed den for the deletion probe",
+        resolved_den == den,
+        resolved_den,
+    )
 
     status = run.local.den("host", "status", address)
     run.check(

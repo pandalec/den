@@ -102,7 +102,7 @@ async fn the_daemon_status_reply_keeps_its_shape() {
     }
   ],
   "last_reconcile_unix": null,
-  "protocol_version": 1,
+  "protocol_version": 2,
   "registry_size": 0,
   "sessions": 1,
   "uptime_secs": 0,
@@ -245,6 +245,11 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             ok_output(HOST_MANIFEST_SHAPE),
         ),
     ]);
+    let mut open_responses = responses.clone();
+    open_responses.retain(|(key, _)| *key != "ping --json");
+    open_responses.insert(0, ("ping --json", ok_output(&ping_json(true))));
+    let open_remote = remote_daemon(open_responses).await;
+    put_host_table(&open_remote, vec![host_session("abcd1234-den", 10, 1)]).await;
     let remote = remote_daemon(responses).await;
     put_host_table(&remote, vec![host_session("abcd1234-den", 10, 1)]).await;
     for (label, request) in [
@@ -277,7 +282,7 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             },
         ),
         (
-            "open-remote-project",
+            "open-remote-workspace",
             Request::OpenRemoteWorkspace {
                 host: "testhost".to_string(),
                 workspace: "abcd1234-den".to_string(),
@@ -304,14 +309,19 @@ async fn every_data_bearing_reply_keeps_its_shape() {
             },
         ),
     ] {
-        local.push((label, ok_shape(label, &ask(&remote, request).await)));
+        let reply = if label == "open-remote-ssh" {
+            ask(&open_remote, request).await
+        } else {
+            ask(&remote, request).await
+        };
+        local.push((label, ok_shape(label, &reply)));
     }
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let tab = tab_daemon(vec![session(&workspace, 1)], &workspace).await;
     local.push((
-        "tool",
+        "tab",
         ok_shape(
-            "tool",
+            "tab",
             &ask(
                 &tab,
                 Request::Tab {
@@ -398,7 +408,7 @@ async fn every_data_bearing_reply_keeps_its_shape() {
         (
             "zmx",
             ok_output(
-                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=project\tdir=/home/p\n",
+                "name=abcd1234-den\tclients=1\tcreated=10\tcwd=file:///home/p\tcmd=nvim\tkind=workspace\tdir=/home/p\n",
             ),
         ),
     ]);

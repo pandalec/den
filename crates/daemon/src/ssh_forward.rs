@@ -85,15 +85,15 @@ pub fn ssh_open_tab_argv(
     cmd: &[String],
 ) -> Vec<String> {
     let mut argv = ssh_tab_argv(host, session, route, clipboard);
-    let launcher = if cmd.is_empty() {
-        String::new()
-    } else {
-        let words: Vec<String> = cmd.iter().map(|w| sh_quote(w)).collect();
-        format!(" -- {}", words.join(" "))
-    };
+    let mut open_args = vec!["open-detached", "."];
+    if !cmd.is_empty() {
+        open_args.push("--");
+        open_args.extend(cmd.iter().map(String::as_str));
+    }
+    let open = crate::ssh::den_remote_command(&open_args);
     if let Some(command) = argv.pop() {
         argv.push(format!(
-            "cd {} && den open .{launcher} >/dev/null 2>&1; {command}",
+            "cd {} && {open} >/dev/null && {command}",
             sh_quote(dir)
         ));
     }
@@ -214,5 +214,31 @@ mod tests {
             argv.iter().any(|a| a == "StreamLocalBindUnlink=yes"),
             "a stale socket file would keep the second tab from binding: {argv:?}"
         );
+    }
+
+    #[test]
+    fn open_tab_uses_the_remote_den_and_attaches_only_after_creation() {
+        let argv = ssh_open_tab_argv(
+            "p@desktop",
+            "/tmp/a dir",
+            "abcd1234-den",
+            None,
+            None,
+            &["sh".to_string(), "-c".to_string(), "sleep 30".to_string()],
+        );
+        let command = argv.last().unwrap();
+        assert!(
+            command.contains(
+                "cd '/tmp/a dir' && env \"$(command -v den || echo $HOME/.local/bin/den)\" open-detached . -- sh -c 'sleep 30' >/dev/null && "
+            ),
+            "{command}"
+        );
+        assert!(
+            command.contains(
+                "env \"$(command -v den || echo $HOME/.local/bin/den)\" attach-session abcd1234-den"
+            ),
+            "{command}"
+        );
+        assert!(!command.contains(">/dev/null 2>&1;"), "{command}");
     }
 }

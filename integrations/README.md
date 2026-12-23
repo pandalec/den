@@ -29,8 +29,7 @@ only `nvim-open` itself (see below).
    `{hash}` is the part of the workspace name before the first `-`. For
    example, `DEN_WORKSPACE=0123abcd-den` means `$XDG_RUNTIME_DIR/nvim/0123abcd.sock`.
 
-2. A tool that you start with `den tab` inherits `DEN_WORKSPACE` (older
-   sessions set `DEN_PROJECT`, which `nvim-open` still reads as a fallback).
+2. A tool that you start with `den tab` inherits `DEN_WORKSPACE`.
 3. A small script turns "open this file" into a call on that socket.
 
 The same pattern works for any tool that can run a command on a key press.

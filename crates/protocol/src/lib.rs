@@ -6,8 +6,8 @@ pub use util::{normalize_dir, split_remote_dir, validate_host};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
-pub const PROTOCOL_VERSION: u32 = 1;
-pub const PROTOCOL_MIN: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_MIN: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -71,7 +71,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         reopen: bool,
     },
-    #[serde(rename = "mount", alias = "mount-path")]
+    OpenDetached {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        dir: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        cmd: Vec<String>,
+    },
     Mount {
         target: String,
     },
@@ -79,17 +84,11 @@ pub enum Request {
         session: String,
         key: String,
     },
-    #[serde(rename = "tool", alias = "tab")]
     Tab {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         dir: Option<String>,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            rename = "project",
-            alias = "workspace"
-        )]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         argv: Vec<String>,
@@ -116,12 +115,7 @@ pub enum Request {
     RemoteArgv {
         host: String,
         session: String,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            rename = "surface",
-            alias = "screen"
-        )]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         screen: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pid: Option<u32>,
@@ -139,37 +133,24 @@ pub enum Request {
         request: Box<Request>,
     },
     Claim {
-        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
     },
-    #[serde(rename = "open-remote-project", alias = "open-remote-workspace")]
     OpenRemoteWorkspace {
         host: String,
-        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            rename = "surface",
-            alias = "screen"
-        )]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         screen: Option<String>,
     },
     Attach {
         session: String,
     },
     Restore {
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            rename = "project",
-            alias = "workspace"
-        )]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<String>,
     },
     Kill {
         sessions: Vec<String>,
-        #[serde(default, rename = "project", alias = "workspace")]
+        #[serde(default)]
         workspace: bool,
         #[serde(default)]
         force: bool,
@@ -205,7 +186,7 @@ pub enum Request {
     },
     Capture {
         session: String,
-        #[serde(default, rename = "visible", alias = "screen")]
+        #[serde(default)]
         visible: bool,
         #[serde(default)]
         format: CaptureFormat,
@@ -228,16 +209,13 @@ pub enum Request {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum ClientRequest {
-    #[serde(rename = "open-project", alias = "open-workspace")]
     OpenWorkspace {
-        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
         members: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<String>,
     },
     EnsureTab {
-        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
         session: String,
     },
@@ -245,7 +223,6 @@ pub enum ClientRequest {
         session: String,
     },
     Close {
-        #[serde(rename = "project", alias = "workspace")]
         workspace: String,
     },
     Status {
@@ -285,7 +262,6 @@ pub enum ErrorCode {
     Unconfirmed,
     ConfirmTools,
     Io,
-    #[serde(rename = "taken-over", alias = "claimed-by-other")]
     ClaimedByOther,
     #[serde(other)]
     Unknown,
@@ -520,9 +496,7 @@ impl HostKey {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum SessionKind {
-    #[serde(rename = "project", alias = "workspace")]
     Workspace,
-    #[serde(rename = "tool", alias = "tab")]
     Tab,
     Ssh,
     Other,
@@ -531,8 +505,8 @@ pub enum SessionKind {
 impl SessionKind {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Workspace => "project",
-            Self::Tab => "tool",
+            Self::Workspace => "workspace",
+            Self::Tab => "tab",
             Self::Ssh => "ssh",
             Self::Other => "other",
         }
@@ -549,8 +523,8 @@ impl SessionKind {
 
     pub fn from_wire(word: &str) -> Option<Self> {
         match word {
-            "project" | "workspace" => Some(Self::Workspace),
-            "tool" | "tab" => Some(Self::Tab),
+            "workspace" => Some(Self::Workspace),
+            "tab" => Some(Self::Tab),
             "ssh" => Some(Self::Ssh),
             "other" => Some(Self::Other),
             _ => None,
@@ -572,21 +546,11 @@ pub struct SessionInfo {
     pub host: Option<String>,
     #[serde(rename = "display")]
     pub display_name: String,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "project",
-        alias = "workspace"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<den_config::HostMode>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "window_alive",
-        alias = "screen_alive"
-    )]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen_alive: Option<bool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub labels: BTreeMap<String, String>,
@@ -643,12 +607,10 @@ pub enum Event {
         seq: u64,
         session: String,
     },
-    #[serde(rename = "window-opened", alias = "screen-opened")]
     ScreenOpened {
         seq: u64,
         session: String,
     },
-    #[serde(rename = "window-closed", alias = "screen-closed")]
     ScreenClosed {
         seq: u64,
         session: String,
@@ -726,9 +688,9 @@ mod tests {
     }
 
     #[test]
-    fn an_older_reply_still_parses_without_the_new_fields() {
+    fn a_reply_without_optional_fields_still_parses() {
         let json = serde_json::json!({
-            "protocol_version": 1, "version": "0.8.0", "backend": "none", "compositor": false
+            "protocol_version": 2, "version": "0.10.9", "backend": "none", "compositor": false
         });
         let reply: crate::reply::PingReply = serde_json::from_value(json).unwrap();
         assert_eq!(reply.protocol_min, PROTOCOL_MIN);
@@ -737,10 +699,13 @@ mod tests {
     }
 
     #[test]
-    fn protocol_ranges_overlap_or_they_do_not() {
-        assert!(protocol_negotiates(1, 1));
+    fn protocol_ranges_overlap_only_when_the_peer_includes_version_two() {
+        assert!(!protocol_negotiates(1, 1));
+        assert!(protocol_negotiates(1, 2));
         assert!(protocol_negotiates(1, 5));
-        assert!(!protocol_negotiates(2, 5));
+        assert!(protocol_negotiates(2, 2));
+        assert!(protocol_negotiates(2, 5));
+        assert!(!protocol_negotiates(3, 5));
         assert!(!protocol_negotiates(1, 0));
     }
 
@@ -760,27 +725,33 @@ mod tests {
     }
 
     #[test]
-    fn open_project_tolerates_a_peer_without_the_asking_tab() {
-        let older: ClientRequest = serde_json::from_str(
-            r#"{"op":"open-project","project":"abcd1234-den","members":["abcd1234-den:nvim"]}"#,
+    fn open_workspace_round_trips_with_and_without_the_asking_tab() {
+        let without_from: ClientRequest = serde_json::from_str(
+            r#"{"op":"open-workspace","workspace":"abcd1234-den","members":["abcd1234-den:nvim"]}"#,
         )
         .unwrap();
         assert_eq!(
-            older,
+            without_from,
             ClientRequest::OpenWorkspace {
                 workspace: "abcd1234-den".to_string(),
                 members: vec!["abcd1234-den:nvim".to_string()],
                 from: None,
             }
         );
-        let newer = ClientRequest::OpenWorkspace {
+        let with_from = ClientRequest::OpenWorkspace {
             workspace: "abcd1234-den".to_string(),
             members: vec!["abcd1234-den:nvim".to_string()],
             from: Some("ssh-desktop".to_string()),
         };
         assert_eq!(
-            serde_json::to_string(&newer).unwrap(),
-            r#"{"op":"open-project","project":"abcd1234-den","members":["abcd1234-den:nvim"],"from":"ssh-desktop"}"#
+            serde_json::to_string(&with_from).unwrap(),
+            r#"{"op":"open-workspace","workspace":"abcd1234-den","members":["abcd1234-den:nvim"],"from":"ssh-desktop"}"#
+        );
+        assert!(
+            serde_json::from_str::<ClientRequest>(
+                r#"{"op":"open-project","project":"abcd1234-den","members":[]}"#
+            )
+            .is_err()
         );
     }
 }

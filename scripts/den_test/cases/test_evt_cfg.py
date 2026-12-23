@@ -46,7 +46,7 @@ def test_evt_01_event_stream(run):
         "the open is visible as an event",
         any(
             event.get("session") == project
-            and event.get("type") in {"window-opened", "session-updated"}
+            and event.get("type") in {"screen-opened", "session-updated"}
             for event in events
         ),
         project,
@@ -92,12 +92,28 @@ def test_evt_01_event_stream(run):
 def test_cfg_01_config_validation(run):
     work = run.cfg.work("config")
     run.check("the default config checks", run.local.den("config", "check").code == 0)
+    frozen = work / "frozen.toml"
+    frozen.write_text(
+        '[workspace]\n\n[[workspace.autostart]]\nname = "editor"\n'
+        'cmd = ["sh", "-c", "sleep 60"]\n\n[screen]\nbackend = "niri"\n\n'
+        '[tab_title]\nmode = "tab"\n'
+    )
+    run.check(
+        "the frozen config checks",
+        run.local.den("config", "check", str(frozen)).code == 0,
+    )
     cases = {
         "unknown key is rejected": '[launcher]\ncomand = "nvim"\n',
         "unknown backend is rejected": '[screen]\nbackend = "sway"\n',
         "unknown terminal backend is rejected": '[terminal]\nbackend = "unknown"\n',
         "unknown title mode is rejected": '[tab_title]\nmode = "banner"\n',
         "invalid colour is rejected": '[remote.colors]\n"box" = "red"\n',
+        "the retired project section is rejected": '[project]\n',
+        "the retired project autostart is rejected": (
+            '[[project.autostart]]\nname = "e"\ncmd = "nvim {dir}"\n'
+        ),
+        "the retired wm section is rejected": '[wm]\nbackend = "niri"\n',
+        "the retired tool title mode is rejected": '[tab_title]\nmode = "tool"\n',
     }
     for index, (label, text) in enumerate(cases.items()):
         path = work / f"bad{index}.toml"
@@ -130,12 +146,13 @@ def test_cfg_03_config_option_behaviors(run):
                 run.local.den("config", "reload").code == 0,
             )
         config_file("den.toml").write_text('[tab_title]\nmode = "tool"\n')
-        run.check(
-            "reload accepts tab_title mode=tool (alias)",
-            run.local.den("config", "reload").code == 0,
+        run.expect_code(
+            "reload rejects tab_title mode=tool",
+            1,
+            run.local.den("config", "reload"),
         )
     if not run.cfg.restart:
-        run.skip_mode("wm backend = none needs --restart (daemon restart)")
+        run.skip_mode("screen backend = none needs --restart (daemon restart)")
     else:
         path = config_file("den.toml")
         saved = path.read_text() if path.exists() else None

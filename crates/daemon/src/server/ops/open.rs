@@ -29,6 +29,32 @@ pub(super) async fn run<S: Sessions + 'static>(
     }
 }
 
+pub(super) async fn run_detached<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    dir: Option<String>,
+    cmd: Vec<String>,
+) -> Result<Reply, ApiError> {
+    let Some(dir) = dir else {
+        return Err(ApiError::new(ErrorCode::Io, "open requires a directory"));
+    };
+    let path = local_dir(&dir)?;
+    let name = naming::workspace_name(&path);
+    let explicit_cmd = !cmd.is_empty();
+    let argv = if cmd.is_empty() {
+        daemon.config().launcher.command.argv()
+    } else {
+        cmd
+    };
+    let (existing, _, errors) = daemon
+        .open_detached_workspace(&name, &path, &argv, explicit_cmd)
+        .await?;
+    for error in &errors {
+        tracing::warn!("open {name}: {error}");
+    }
+    daemon.settle_open_local(&name).await;
+    Ok(Reply::ok(SessionOpened::new(&name, existing)))
+}
+
 async fn open_on_host<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     remote: RemoteDir,
@@ -53,6 +79,38 @@ async fn open_on_host<S: Sessions + 'static>(
                      or `den host add {host}` if that machine is yours"
             ),
         ));
+    }
+    if mode == den_config::HostMode::Ssh {
+        let probe = daemon.probe_host(&host).await.map_err(|error| {
+            ApiError::new(
+                ErrorCode::UnreachableHost,
+                format!("{host} does not answer over ssh: {}", error.message),
+            )
+        })?;
+        let Some(probe) = probe else {
+            return Err(ApiError::new(
+                ErrorCode::NotProvisioned,
+                format!(
+                    "no den answers on {host}; run `den host add {host}` before opening over ssh"
+                ),
+            ));
+        };
+        if !probe.speaks_our_protocol() {
+            return Err(ApiError::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "{host} runs den protocol {}, this machine requires {}; upgrade the older one before opening over ssh",
+                    probe.protocol_range(),
+                    den_protocol::PROTOCOL_VERSION
+                ),
+            ));
+        }
+        if probe.has_zmx() == Some(false) {
+            return Err(ApiError::new(
+                ErrorCode::NotProvisioned,
+                format!("den on {host} has no zmx; run `den host add {host}` to install it"),
+            ));
+        }
     }
     let display = path
         .file_name()
@@ -134,7 +192,7 @@ async fn open_here<S: Sessions + 'static>(
     }
     let existing = !members.is_empty();
     if !daemon.can_draw() {
-        let (_, errors) = daemon
+        let (existing, _, errors) = daemon
             .open_detached_workspace(&name, &path, &argv, explicit_cmd)
             .await?;
         for error in &errors {
@@ -155,7 +213,7 @@ async fn open_here<S: Sessions + 'static>(
                 &name,
                 &display,
                 Some(&path),
-                &[("kind".to_string(), "project".to_string())],
+                &[("kind".to_string(), "workspace".to_string())],
                 env,
                 &argv,
                 None,
@@ -195,12 +253,12 @@ async fn attach_first_member<S: Sessions + 'static>(
                 .as_deref()
                 .map(Daemon::<S>::tab_argv)
                 .unwrap_or_default();
-            let mut labels = vec!["kind=project".to_string()];
+            let mut labels = vec!["kind=workspace".to_string()];
             if tab.is_some() {
                 labels = vec![
-                    "kind=tool".to_string(),
-                    format!("tool={}", naming::argv_hash(&argv)),
-                    format!("project={}", naming::slug(name)),
+                    "kind=tab".to_string(),
+                    format!("tab={}", naming::argv_hash(&argv)),
+                    format!("workspace={}", naming::slug(name)),
                 ];
             }
             (first.name.to_string(), labels, argv)
@@ -211,14 +269,14 @@ async fn attach_first_member<S: Sessions + 'static>(
                 (
                     naming::tab_name(name, &tab.name),
                     vec![
-                        "kind=tool".to_string(),
-                        format!("tool={}", naming::argv_hash(&argv)),
-                        format!("project={}", naming::slug(name)),
+                        "kind=tab".to_string(),
+                        format!("tab={}", naming::argv_hash(&argv)),
+                        format!("workspace={}", naming::slug(name)),
                     ],
                     argv,
                 )
             }
-            None => (name.to_string(), vec!["kind=project".to_string()], argv),
+            None => (name.to_string(), vec!["kind=workspace".to_string()], argv),
         },
     };
     let token = daemon.registry.launch(name).await?;
@@ -229,7 +287,7 @@ async fn attach_first_member<S: Sessions + 'static>(
         attach: AttachSpec {
             session,
             dir: Some(dir),
-            labels: naming::both_label_spellings_str(&labels),
+            labels,
             argv,
             env: Some(vec![format!("DEN_LAUNCH={token}")]),
             title: None,

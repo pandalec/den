@@ -141,6 +141,51 @@ async fn silent_noop_focus_action_is_a_typed_error_not_a_respawn() {
 }
 
 #[tokio::test]
+async fn focus_with_unbound_launch_and_live_screen_correlates_not_respawns() {
+    let name = "abcd1234-den";
+    let id = ScreenId(7);
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![crate::registry::ScreenInfo {
+            id,
+            title: "den".to_string(),
+            app_id: Some(crate::naming::screen_class(name)),
+            compositor_workspace: None,
+            focused: false,
+            pid: None,
+        }]),
+        on_focus: Box::new(|_| {}),
+    });
+    let daemon = daemon_with_screen(vec![session(name, 1)], screen.clone()).await;
+    daemon.registry.launch(name).await.unwrap();
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: name.to_string(),
+        },
+    )
+    .await;
+
+    {
+        let launches = daemon.sessions.launches.lock().unwrap();
+        assert!(
+            launches.is_empty(),
+            "a visible screen must not be duplicated: {launches:?}"
+        );
+    }
+    let Reply::Err(error) = reply else {
+        panic!("expected FocusUnverified, got {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::FocusUnverified);
+    assert_eq!(*screen.focused.lock().unwrap(), vec![id]);
+    assert_eq!(
+        daemon.registry.focus_query(name).await.unwrap(),
+        FocusDecision::FocusScreen(id)
+    );
+}
+
+#[tokio::test]
 async fn focus_verification_falls_back_to_compositor_snapshot() {
     let dir = crate::testutil::unique_dir("snap");
     std::fs::create_dir_all(&dir).unwrap();

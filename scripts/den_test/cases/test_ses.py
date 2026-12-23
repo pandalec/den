@@ -11,13 +11,20 @@ def test_ses_01_listings(run):
     run.check("the workspace row is listed", run.wait_listed(project))
     listing = run.local.den_json("list", "-j")
     run.check("list -j is an array", isinstance(listing, list), str(listing)[:120])
-    projects = run.local.den_json("list", "--kind", "workspace", "-j") or []
+    workspaces = run.local.den_json("list", "--kind", "workspace", "-j") or []
     run.check(
         "list --kind workspace filters",
-        bool(projects) and all(row.get("kind") == "project" for row in projects),
-        str(projects)[:160],
+        bool(workspaces) and all(row.get("kind") == "workspace" for row in workspaces),
+        str(workspaces)[:160],
     )
     run.check("list --kind tab answers", run.local.den("list", "--kind", "tab").code == 0)
+    for kind in ("project", "tool"):
+        rejected = run.local.den("list", "--kind", kind)
+        run.check(
+            f"list --kind {kind} is rejected",
+            rejected.code != 0,
+            f"exit {rejected.code}: {rejected.first()}",
+        )
     text = run.local.den("list")
     lines = [line for line in text.out.splitlines() if line.strip()]
     run.check(
@@ -116,8 +123,16 @@ def test_ses_03_input_and_capture(run):
 
 
 def test_ses_04_session_kinds_and_gate(run):
-    project = run.open_workspace(run.workspace_dir("d"))
-    run.wait_listed(project)
+    root = run.workspace_dir("d")
+    project = run.open_workspace(root)
+    tab = run.open_tab("shell", root) if project else ""
+    run.check(
+        "the workspace and tab are listed",
+        bool(project) and bool(tab) and run.wait_listed(project) and run.wait_listed(tab),
+        f"{project} {tab}",
+    )
+    if not project or not tab:
+        return
     rows = {row.get("name"): row for row in run.local.den_list()}
     kinds = {name: row.get("kind") for name, row in rows.items() if name == project or name.startswith(project + ":")}
     run.check("the workspace row has a kind", bool(kinds), str(kinds)[:160])
@@ -128,10 +143,43 @@ def test_ses_04_session_kinds_and_gate(run):
     )
     run.check(
         "the kinds are the documented ones",
-        all(kind in {"project", "tool", "ssh"} for kind in kinds.values()),
+        kinds.get(project) == "workspace" and kinds.get(tab) == "tab",
         str(kinds)[:160],
     )
+    workspace_labels = run.local.zmx_labels(project)
+    tab_labels = run.local.zmx_labels(tab)
+    labels = workspace_labels + tab_labels
+    run.check(
+        "den-written labels use only frozen vocabulary",
+        "kind=workspace" in workspace_labels
+        and "kind=tab" in tab_labels
+        and any(label.startswith("workspace=") for label in tab_labels)
+        and any(label.startswith("tab=") for label in tab_labels)
+        and not any(
+            label in {"kind=project", "kind=tool"}
+            or label.startswith(("project=", "tool="))
+            for label in labels
+        ),
+        " ".join(labels),
+    )
     digest = hashlib.sha256(run.cfg.stamp.encode()).hexdigest()[:8]
+    plain_name = f"plain-{digest}"
+    plain = run.local.run(["zmx", "run", plain_name, "-d", "sh", "-c", "sleep 60"])
+    run.check("the plain session starts", plain.code == 0, plain.first())
+    run.check(
+        "the plain session is other",
+        bool(
+            run.local.wait(
+                lambda: any(
+                    row.get("name") == plain_name and row.get("kind") == "other"
+                    for row in run.local.den_list()
+                ),
+                timeout=10,
+            )
+        ),
+        plain_name,
+    )
+    run.local.run(["zmx", "kill", plain_name, "--force"])
     gate_name = f"gate-{digest}"
     marker = run.cfg.work("gate") / "ran"
     mark = f"DEN-GATE-{run.cfg.stamp}"
@@ -178,7 +226,7 @@ def test_ses_05_hand_kill_cascade(run):
         created = {row.get("name") or "" for row in run.local.zmx()} - before
         for row in run.local.den_list():
             name = row.get("name") or ""
-            if name in created and row.get("window_alive") is True:
+            if name in created and row.get("screen_alive") is True:
                 return name
         return ""
 
@@ -285,7 +333,7 @@ def test_ses_06_tab_end_preserves_shared_screen(run):
     run.check("the first tab remains listed", first in rows, first)
     run.check(
         "the first tab keeps its screen",
-        rows.get(first, {}).get("window_alive") is True,
+        rows.get(first, {}).get("screen_alive") is True,
         str(rows.get(first, {})),
     )
     run.check("the workspace remains listed", project in rows, project)

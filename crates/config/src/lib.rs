@@ -38,7 +38,7 @@ impl From<&str> for CommandLine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
-    #[serde(default, alias = "wm")]
+    #[serde(default)]
     pub screen: ScreenConfig,
     #[serde(default)]
     pub terminal: TerminalConfig,
@@ -46,7 +46,7 @@ pub struct Config {
     pub launcher: LauncherConfig,
     #[serde(default)]
     pub tab_title: TabTitleConfig,
-    #[serde(default, alias = "project")]
+    #[serde(default)]
     pub workspace: WorkspaceConfig,
     #[serde(default)]
     pub remote: RemoteConfig,
@@ -229,7 +229,6 @@ impl TabTitleConfig {
 pub enum TabTitleMode {
     Keep,
     #[default]
-    #[serde(alias = "tool")]
     Tab,
     Icon,
 }
@@ -455,7 +454,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_backend_keeps_its_values_and_gains_none() {
+    fn screen_backend_keeps_its_values_and_rejects_the_legacy_section() {
         for (raw, backend) in [
             ("auto", Backend::Auto),
             ("niri", Backend::Niri),
@@ -465,8 +464,7 @@ mod tests {
             assert_eq!(config.screen.backend, backend, "{raw}");
             assert_eq!(backend.as_str(), raw);
         }
-        let alias = Config::parse("[wm]\nbackend = \"niri\"\n").unwrap();
-        assert_eq!(alias.screen.backend, Backend::Niri);
+        assert!(Config::parse("[wm]\nbackend = \"niri\"\n").is_err());
         assert_eq!(Config::default().screen.backend, Backend::Auto);
         assert!(Config::parse("[screen]\nbackend = \"headless\"\n").is_err());
     }
@@ -531,6 +529,7 @@ mod tests {
     #[test]
     fn tab_title_default_mode_names_the_tab() {
         let config = Config::default();
+        assert_eq!(config.tab_title.mode, TabTitleMode::Tab);
         assert_eq!(
             config
                 .tab_title
@@ -538,6 +537,8 @@ mod tests {
                 .as_deref(),
             Some("lazygit")
         );
+        let config = Config::parse("[tab_title]\nmode = \"tab\"\n").unwrap();
+        assert_eq!(config.tab_title.mode, TabTitleMode::Tab);
     }
 
     #[test]
@@ -549,7 +550,7 @@ mod tests {
 
     #[test]
     fn parse_errors_are_typed() {
-        let err = Config::parse("[wm\n").unwrap_err();
+        let err = Config::parse("[screen\n").unwrap_err();
         assert!(matches!(err, ConfigError::Toml { .. }), "{err:?}");
     }
 
@@ -580,14 +581,14 @@ mod tests {
     }
 
     #[test]
-    fn older_spellings_still_parse() {
-        let config = Config::parse(
-            "[project]\n\n[[project.autostart]]\nname = \"e\"\ncmd = \"nvim {dir}\"\n\n[tab_title]\nmode = \"tool\"\n",
-        )
-        .unwrap();
-        assert_eq!(config.workspace.autostart.len(), 1);
-        assert_eq!(config.workspace.autostart[0].name, "e");
-        assert_eq!(config.tab_title.mode, TabTitleMode::Tab);
+    fn legacy_workspace_and_tab_title_spellings_are_rejected() {
+        for raw in [
+            "[project]\n",
+            "[[project.autostart]]\nname = \"e\"\ncmd = \"nvim {dir}\"\n",
+            "[tab_title]\nmode = \"tool\"\n",
+        ] {
+            assert!(Config::parse(raw).is_err(), "{raw}");
+        }
     }
 
     #[test]

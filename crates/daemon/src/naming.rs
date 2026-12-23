@@ -123,51 +123,11 @@ pub fn tab_name(workspace: &str, tab: &str) -> String {
 }
 
 pub fn label_workspace(labels: &BTreeMap<String, String>) -> Option<&str> {
-    labels
-        .get("workspace")
-        .or_else(|| labels.get("project"))
-        .map(String::as_str)
+    labels.get("workspace").map(String::as_str)
 }
 
 pub fn label_tab(labels: &BTreeMap<String, String>) -> Option<&str> {
-    labels
-        .get("tab")
-        .or_else(|| labels.get("tool"))
-        .map(String::as_str)
-}
-
-/// Old and new spellings side by side so both readers see what they look for;
-/// the new spelling comes last because zmx keeps the last value of a repeated key.
-pub fn both_label_spellings(labels: &[(String, String)]) -> Vec<(String, String)> {
-    let mut out = Vec::with_capacity(labels.len() * 2);
-    for (key, value) in labels {
-        out.push((key.clone(), value.clone()));
-        match (key.as_str(), value.as_str()) {
-            ("kind", "project") => out.push(("kind".to_string(), "workspace".to_string())),
-            ("kind", "tool") => out.push(("kind".to_string(), "tab".to_string())),
-            ("project", _) => out.push(("workspace".to_string(), value.clone())),
-            ("tool", _) => out.push(("tab".to_string(), value.clone())),
-            _ => {}
-        }
-    }
-    out
-}
-
-pub fn both_label_spellings_str(labels: &[String]) -> Vec<String> {
-    let mut out = Vec::with_capacity(labels.len() * 2);
-    for label in labels {
-        out.push(label.clone());
-        if let Some((key, value)) = label.split_once('=') {
-            match (key, value) {
-                ("kind", "project") => out.push("kind=workspace".to_string()),
-                ("kind", "tool") => out.push("kind=tab".to_string()),
-                ("project", _) => out.push(format!("workspace={value}")),
-                ("tool", _) => out.push(format!("tab={value}")),
-                _ => {}
-            }
-        }
-    }
-    out
+    labels.get("tab").map(String::as_str)
 }
 
 pub fn ssh_name(host: &str) -> String {
@@ -198,8 +158,8 @@ pub fn screen_class(address: &str) -> String {
 pub fn classify(name: &str, labels: &BTreeMap<String, String>, cmd: &str) -> SessionKind {
     if let Some(kind) = labels.get("kind") {
         match kind.as_str() {
-            "project" | "workspace" => return SessionKind::Workspace,
-            "tool" | "tab" => return SessionKind::Tab,
+            "workspace" => return SessionKind::Workspace,
+            "tab" => return SessionKind::Tab,
             "ssh" => return SessionKind::Ssh,
             _ => {}
         }
@@ -352,8 +312,12 @@ mod tests {
         tab.name = "scratch".to_string();
         assert!(!is_member(&tab, "abcd1234-den"));
         tab.labels
-            .insert("project".to_string(), "abcd1234-den".to_string());
+            .insert("workspace".to_string(), "abcd1234-den".to_string());
         assert!(is_member(&tab, "abcd1234-den"), "labeled member");
+        let _ = tab.labels.remove("workspace");
+        tab.labels
+            .insert("project".to_string(), "abcd1234-den".to_string());
+        assert!(!is_member(&tab, "abcd1234-den"));
         assert_eq!(workspace_display("abcd1234-my-proj"), "my-proj");
         assert_eq!(workspace_display("plain"), "plain");
     }
@@ -473,10 +437,31 @@ mod tests {
     }
 
     #[test]
-    fn classify_prefers_labels() {
+    fn classify_prefers_frozen_labels() {
         let mut labels = BTreeMap::new();
+        labels.insert("kind".to_string(), "workspace".to_string());
+        assert_eq!(classify("whatever", &labels, ""), SessionKind::Workspace);
+        labels.insert("kind".to_string(), "tab".to_string());
+        assert_eq!(classify("whatever", &labels, ""), SessionKind::Tab);
         labels.insert("kind".to_string(), "ssh".to_string());
         assert_eq!(classify("whatever", &labels, ""), SessionKind::Ssh);
+    }
+
+    #[test]
+    fn classify_ignores_legacy_labels_and_falls_back_to_name_shape() {
+        let mut labels = BTreeMap::new();
+        labels.insert("kind".to_string(), "project".to_string());
+        assert_eq!(classify("randomname", &labels, ""), SessionKind::Other);
+        assert_eq!(
+            classify("abcd1234-proj:lazygit", &labels, ""),
+            SessionKind::Tab
+        );
+        labels.insert("kind".to_string(), "tool".to_string());
+        assert_eq!(classify("randomname", &labels, ""), SessionKind::Other);
+        assert_eq!(
+            classify("abcd1234-proj", &labels, ""),
+            SessionKind::Workspace
+        );
     }
 
     #[test]
@@ -506,10 +491,11 @@ mod tests {
     #[test]
     fn info_groups_tabs_by_workspace_label() {
         let mut labels = BTreeMap::new();
-        labels.insert("project".to_string(), "abcd1234-proj".to_string());
-        labels.insert("kind".to_string(), "tool".to_string());
+        labels.insert("workspace".to_string(), "abcd1234-proj".to_string());
+        labels.insert("tab".to_string(), "vibe".to_string());
+        labels.insert("kind".to_string(), "tab".to_string());
         let session = crate::sessions::ZmxSession {
-            name: "abcd1234-proj:vibe".to_string(),
+            name: "renamed-tab".to_string(),
             clients: 0,
             created: 0,
             cwd: None,
@@ -518,6 +504,7 @@ mod tests {
             labels,
         };
         let info = session_info(&session, Some(false), None, None);
+        assert_eq!(info.kind, SessionKind::Tab);
         assert_eq!(info.workspace.as_deref(), Some("abcd1234-proj"));
         assert_eq!(info.display_name, "vibe");
         assert!(!info.attached);
