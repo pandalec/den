@@ -80,13 +80,33 @@ pub(crate) fn run_attach(attach: &den_protocol::reply::AttachSpec) -> bool {
 }
 
 pub(crate) fn run_attach_session(session: &str) -> std::process::ExitCode {
-    let route = std::env::var("DEN_ROUTE").ok().filter(|r| !r.is_empty());
-    let client = std::env::var("DEN_CLIENT").ok().filter(|c| !c.is_empty());
-    let reply = match request(Request::AttachSession {
+    let (route, client) = route_client();
+    run_attach_request(Request::AttachSession {
         session: session.to_string(),
         route,
         client,
-    }) {
+    })
+}
+
+pub(crate) fn run_attach_existing(session: &str, created: u64, pid: u32) -> std::process::ExitCode {
+    let (route, client) = route_client();
+    run_attach_request(Request::AttachExisting {
+        session: session.to_string(),
+        created,
+        pid,
+        route,
+        client,
+    })
+}
+
+fn route_client() -> (Option<String>, Option<String>) {
+    let route = std::env::var("DEN_ROUTE").ok().filter(|r| !r.is_empty());
+    let client = std::env::var("DEN_CLIENT").ok().filter(|c| !c.is_empty());
+    (route, client)
+}
+
+fn run_attach_request(req: Request) -> std::process::ExitCode {
+    let reply = match request(req) {
         Ok(reply) => reply,
         Err(down) => {
             eprintln!("den: {down}");

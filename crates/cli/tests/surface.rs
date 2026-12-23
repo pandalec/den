@@ -11,7 +11,7 @@ fn private_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<()> {
+fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<String> {
     let path = dir.join("den.sock");
     let listener = UnixListener::bind(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -22,6 +22,7 @@ fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<()> {
         let _ = std::io::BufRead::read_line(&mut reader, &mut line);
         use std::io::Write;
         let _ = stream.write_all(format!("{reply}\n").as_bytes());
+        line
     })
 }
 
@@ -208,6 +209,96 @@ fn the_command_surface_and_its_text_output_are_pinned() {
         String::from_utf8_lossy(&help.stderr)
     ));
     assert_eq!(out, GOLDEN_SURFACE);
+}
+
+#[test]
+fn detach_viewer_sends_the_exact_session_and_route() {
+    let dir = private_dir("detach-viewer");
+    let handle = answering(&dir, "{\"ok\":{\"detached\":true}}");
+    let (stdout, stderr, code) = run(
+        &dir,
+        &[
+            "detach-viewer",
+            "workspace-one:editor",
+            "/tmp/route one.sock",
+        ],
+    );
+    let request = handle.join().unwrap();
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "{\"detached\":true}\n");
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::DetachViewer {
+            session: "workspace-one:editor".to_string(),
+            route: "/tmp/route one.sock".to_string(),
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn attach_existing_sends_identity_and_execs_plain_zmx() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = private_dir("attach-existing");
+    let handle = answering(
+        &dir,
+        "{\"ok\":{\"session\":\"workspace-one:editor\",\"existing\":true,\"attach\":{\"session\":\"workspace-one:editor\",\"labels\":[],\"argv\":[]}}}",
+    );
+    let bin = dir.join("bin");
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&capture).unwrap();
+    let zmx = bin.join("zmx");
+    std::fs::write(
+        &zmx,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/argv\"\nprintf '%s' \"${DEN_ROUTE-unset}\" > \"$CAPTURE_DIR/route\"\nprintf '%s' \"${DEN_CLIENT-unset}\" > \"$CAPTURE_DIR/client\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&zmx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([&bin]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["attach-existing", "workspace-one:editor", "42", "1234"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("PATH", &path)
+        .env("CAPTURE_DIR", &capture)
+        .env("DEN_ROUTE", "/tmp/route.sock")
+        .env("DEN_CLIENT", "android")
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let request = handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::AttachExisting {
+            session: "workspace-one:editor".to_string(),
+            created: 42,
+            pid: 1234,
+            route: Some("/tmp/route.sock".to_string()),
+            client: Some("android".to_string()),
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("argv")).unwrap(),
+        "attach\nworkspace-one:editor\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("route")).unwrap(),
+        "unset"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("client")).unwrap(),
+        "android"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -383,6 +383,14 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
   `attach-session`, which binds it to the session. `DEN_CLIENT` (the
   client's hostname) names the screen in listings (`client`).
+- The internal `den attach-existing <session> <created> <pid>` CLI sends the exact
+  identity, route, and client to the daemon. On success it execs plain
+  `zmx attach <session>` and removes `DEN_ROUTE` from the attach environment.
+  Accepted limitation: if the session disappears after daemon validation and before
+  or during the zmx handoff, plain `zmx attach` can create and attach a replacement.
+  The CLI does not guarantee full identity protection. The internal
+  `den detach-viewer <session> <route>` command idempotently forgets only that exact
+  viewer route and never kills zmx.
 - The picker of `den ssh` starts with `+ new workspace`. It opens a tab whose
   session is `ssh-newworkspace-<pid>`; the host runs the fixed built-in
   `den pick-workspace` in it (fzf over `den dirs`, then `den open`, routed to
