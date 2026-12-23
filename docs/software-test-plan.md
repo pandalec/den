@@ -229,14 +229,15 @@ Google's published cmdline-tools SHA-1 and Gradle's official SHA-256, and idempo
 installs platform android-37.1, build-tools 36.0.0 and 37.0.0, platform-tools and
 Gradle 9.9.3. It deliberately excludes emulator system images.
 `scripts/vm-android-build.sh` also runs only inside `den-d`; its constrained defaults
-are a 512 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. Hermetic tests use
+are a 1024 MiB Gradle heap, 256 MiB Kotlin daemon and one worker. Hermetic tests use
 `--rerun-tasks`; test, lint and `assembleDebug` run in separate daemon lifetimes, and
 only Kotlin daemons belonging to the build's dedicated GRADLE_USER_HOME are stopped
 between phases after measured OOM failures. The script checks exact JUnit totals and
 records a unique evidence directory with the XML, sideloadable APK, APK hash and
-`aapt2` package, launcher-label and Internet-permission proof. Evidence `run.cBgXm6`
-forced all 29 test tasks and passed 67 hermetic tests (57 core and 10 app), with zero
-failures, errors or skips, followed by lint and APK assembly.
+`aapt2` package, launcher-label and Internet-permission proof. Evidence `run.BU3UYZ`
+passed 270 hermetic tests with zero failures, errors or skips across 21 XML files,
+followed by lint and APK assembly. The APK is 16,259,723 bytes with SHA-256
+`f7d61fa51373055bebcc6cb488effdd1f8f00c6bfa3fab76e114af9d5a398cca`.
 
 `scripts/vm-android-ssh-test.sh` runs the separate `:app:sshIntegrationTest` task
 inside den-d. The normal unit-test task excludes `*IntegrationTest`, so GitHub stays
@@ -244,15 +245,17 @@ hermetic. The SSH suite requires the endpoint, username, private and wrong-key p
 pinned host-key type and bytes, plus `DEN_SSH_TEST_RUNTIME` and `DEN_SSH_TEST_BIN` for
 an isolated candidate den/dend and unchanged zmx fixture on den-c. It never uses the
 system daemon or user sessions. Unique `ssh-run.*` evidence directories contain the
-command log and JUnit XML. Evidence `ssh-run.qiPYRp` passed 11 real two-VM tests with
-zero failures, errors or skips: strict host-key and authentication rejection, large
-exec drains and the wired 16 MiB cap, exec timeout and transport reuse, PTY
-input/resize, normal local close and exceptional remote EOF, post-close exec,
-claimed-by-other over a real PTY, binary remote forwarding in both directions, real
-workspace takeover/detach, and two ClaimBack/reconnect variants with one claim,
-exact legacy-route cleanup and a dropped old transport. The route fixture answers and
-records real ClientRequest messages; both reconnect tests assert the Close request
-and remote leg termination. The earlier attach-ready candidate evidence
+command log and JUnit XML. Evidence `ssh-run.ynqYWY` passed 18 real two-VM tests with
+zero failures, errors or skips across 3 XML files: 12 cbssh transport tests, 2 real
+DenClientSession tests, and 4 real DenWorkspaceIntegration tests. They cover strict
+host-key and authentication rejection, large exec drains and the wired 16 MiB cap,
+exec timeout and transport reuse, PTY input/resize, normal local close and exceptional
+remote EOF, simultaneous real route requests, existing workspace and real-tab listing,
+whole-workspace takeover, tab selection, explicit detach, both ClaimBack/reconnect
+variants, and exact legacy-route cleanup. The workspace tests use DenClientSession and
+the real den route-helper rather than a Python route server. The Close integration
+test proves reply DATA and app CLOSE are flushed before the detach callback while the
+remote identities remain alive. The earlier attach-ready candidate evidence
 `attach-ready-review4-workspace.log` records 828 passed, zero failed and 3 ignored
 across 21 suites, followed by a successful workspace build.
 
@@ -268,22 +271,24 @@ ignored across 23 suites; `route-helper-clippy-4.log` and
 `route-helper-build-final-2.log` pass with the locked dependency graph. These are
 host and host-JVM results, not Android runtime proof.
 
-Den-android commit `dd4e382` adds the binary codec, no-PTY cbssh adapter and a
-single-connection ClientRequest endpoint increment. Evidence `run.viz7K3` records
-98 hermetic tests with zero failures, errors or skips across 14 XML files, followed
-by lint and APK assembly. Evidence `ssh-run.OGqvfm` records 14 real two-VM tests
-with zero failures, errors or skips: a real den UNIX ClientRequest and answering
-CLOSE through the Android endpoint, a 3 MB remote-exit tail with status and capped
-stderr, and the earlier transport/takeover cases. The unfixed tail regression is
-retained in `ssh-run.OD1B7s` (1,138,688 of 3,000,000 bytes); the fixed run passes.
-These are host-JVM tests between den-d and den-c, not Android runtime proof. Full
-multi-connection endpoint behavior, Compose UI and emulator acceptance remain
-pending.
+The current den-android candidate adds the concurrent ClientRequest endpoint, typed
+request handling, verified EnsureTab refresh, route-exit status propagation, the
+DenClientSession owner, and the visible Compose Connect/list/takeover/tab/raw-I/O/
+detach/reconnect workflow. Named input writes stay on their target leg during host
+focus changes, and host-driven tab mutations update the Android tab strip. Evidence
+`run.BU3UYZ` and `ssh-run.ynqYWY` record the 270 hermetic and 18 real results above.
+Independent endpoint re-review found no remaining blocking, high, or medium findings.
+These are host-JVM tests between den-d and den-c, not Android runtime proof. Raw
+Compose output is an interim preview; termlib JNI, special keys, paste, resize,
+scrollback, and emulator acceptance remain pending.
 
-The approved headless bring-up uses `MEM=2048 SMP=2 GL=none HOST_RESERVE_MB=1024`.
-Its first boot can wait about two minutes for network online before cloud-init
-finishes. Emulator images and acceptance need a separate memory decision. A graphical
-boot's QEMU title matches the existing niri rule and opens on `HDMI-A-1`.
+The approved headless den-d bring-up uses `MEM=2048 SMP=2 GL=none` and
+`HOST_RESERVE_MB=1024`. A separate den-e emulator bring-up at 4 vCPUs, 8 GiB RAM, 40
+GiB virtual disk, and `GL=gl` was approved after a live check showed sufficient RAM.
+Its QEMU title matches the existing niri rule and opens on `HDMI-A-1`, the right-hand
+output. Den-e boot, nested-KVM and Android-to-den-c preflight, system-image
+provisioning, and Android runtime acceptance remain pending; den-c and den-d are not
+reconfigured.
 
 ### 3.5 Test data
 
