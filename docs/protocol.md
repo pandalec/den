@@ -147,18 +147,19 @@ learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
 Session object (`list`): `name`, `kind` (`workspace`, `tab`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
-`workspace`, `screen_alive`, `labels`, `viewed_from`. The `labels` map uses the
-frozen zmx workspace/tab keys and kind values just described. `viewed_from` is
-the name of the client machine that shows the session over `den ssh`, set on the host
-while the session has clients and that connection lives (a workspace shows it
-when one of its tabs does). A session with `viewed_from` is attached, but
-not on this machine's screen; `den list` prints `on <client>`.
+`workspace`, `screen_alive`, `labels`, `viewed_from`, `pid`. `pid` is the positive
+zmx daemon pid used with `created` to distinguish a replacement session. The
+`labels` map uses the frozen zmx workspace/tab keys and kind values just described.
+`viewed_from` is the name of the client machine that shows the session over
+`den ssh`, set on the host while the session has clients and that connection lives
+(a workspace shows it when one of its tabs does). A session with `viewed_from` is
+attached, but not on this machine's screen; `den list` prints `on <client>`.
 
 An entry of wire kind `workspace` does not need a session named after it: a
 workspace that has only tab sessions is reported under that kind too, with
-`created` of its oldest member and, on a host, with `host` set. `host/<name>`
-addresses it like any other workspace, so `kill` with the `workspace` flag ends
-it and its tabs.
+`created` of its oldest member and, on a host, with `host` set. Synthetic entries
+have no `pid` and are not attach-existing candidates. `host/<name>` addresses it
+like any other workspace, so `kill` with the `workspace` flag ends it and its tabs.
 
 Payloads can get new fields. Ignore the keys you do not know. Retired v1 op
 tags and required fields are rejected; retired optional fields are ignored and

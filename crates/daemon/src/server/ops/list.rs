@@ -165,6 +165,7 @@ fn synthetic_workspaces<'a>(
                     .min(),
             },
             created: if created == u64::MAX { 0 } else { created },
+            pid: None,
             cwd: None,
             host: host_key.map(str::to_string),
             mode: None,

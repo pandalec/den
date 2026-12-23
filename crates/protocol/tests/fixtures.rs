@@ -462,6 +462,23 @@ fn session_info_uses_frozen_fields_and_kind_values() {
     assert_eq!(info.kind, den_protocol::SessionKind::Tab);
     assert_eq!(info.workspace.as_deref(), Some("abcd1234-den"));
     assert_eq!(info.screen_alive, Some(true));
+    assert_eq!(info.pid, None);
+    assert_eq!(wire(&info), value);
+}
+
+#[test]
+fn session_info_pid_is_optional_and_round_trips() {
+    let value = serde_json::json!({
+        "name": "abcd1234-den:nvim",
+        "kind": "tab",
+        "attached": true,
+        "created": 1,
+        "pid": 1234,
+        "display": "den",
+        "workspace": "abcd1234-den"
+    });
+    let info: den_protocol::SessionInfo = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(info.pid, Some(1234));
     assert_eq!(wire(&info), value);
 }
 

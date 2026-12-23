@@ -260,6 +260,7 @@ mod tests {
             attached: false,
             viewed_from: None,
             created: 0,
+            pid: None,
             cwd: None,
             host: host.map(str::to_string),
             mode: None,
