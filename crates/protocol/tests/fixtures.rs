@@ -188,6 +188,31 @@ fn request_attach_session_wire_shape_is_stable() {
 }
 
 #[test]
+fn request_attach_existing_wire_shape_is_stable() {
+    let request = Request::AttachExisting {
+        session: "abcd1234-den:lazygit".to_string(),
+        created: 1700000050,
+        pid: 1234,
+        route: Some("/run/user/1000/den-client-ab12.sock".to_string()),
+        client: Some("android".to_string()),
+    };
+    assert_eq!(wire(&request), fixture("request-attach-existing.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-attach-existing.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn request_detach_viewer_wire_shape_is_stable() {
+    let request = Request::DetachViewer {
+        session: "abcd1234-den:lazygit".to_string(),
+        route: "/run/user/1000/den-client-ab12.sock".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("request-detach-viewer.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-detach-viewer.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
 fn client_request_ensure_tab_wire_shape_is_stable() {
     let request = ClientRequest::EnsureTab {
         workspace: "abcd1234-den".to_string(),

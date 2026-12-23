@@ -186,6 +186,29 @@ pub async fn serve<S: Sessions + 'static>(
                             Err(error) => Reply::Err(error),
                         }
                     }
+                    Ok(Request::AttachExisting {
+                        session,
+                        created,
+                        pid,
+                        route,
+                        client,
+                    }) => {
+                        let bound = route.clone();
+                        match daemon
+                            .attach_existing_session(
+                                &session, created, pid, route, client, peer_pid,
+                            )
+                            .await
+                        {
+                            Ok(reply) => {
+                                if let Some(route) = bound {
+                                    Daemon::spawn_status_snapshot(daemon.clone(), route, session);
+                                }
+                                reply
+                            }
+                            Err(error) => Reply::Err(error),
+                        }
+                    }
                     Ok(request) => daemon.handle(request).await,
                     Err(e) => Reply::Err(ApiError::new(
                         ErrorCode::Io,

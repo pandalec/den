@@ -69,6 +69,7 @@ pub fn of_this_host(draws: bool) -> Capabilities {
         std::env::var("XDG_RUNTIME_DIR").is_ok_and(|dir| std::path::Path::new(&dir).is_dir()),
         zmx_on_path(),
     )
+    .union(Capabilities::ATTACH_EXISTING)
 }
 
 #[cfg(test)]
@@ -92,6 +93,13 @@ mod tests {
                 .union(Capabilities::TABS)
                 .union(Capabilities::USER_SESSION)
         );
+    }
+
+    #[test]
+    fn this_host_advertises_attach_existing() {
+        let caps = of_this_host(false);
+        assert!(caps.contains(Capabilities::ATTACH_EXISTING));
+        assert_eq!(Capabilities::ATTACH_EXISTING.0, 16);
     }
 
     #[test]

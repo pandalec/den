@@ -1,0 +1,5 @@
+{
+  "op": "detach-viewer",
+  "session": "abcd1234-den:lazygit",
+  "route": "/run/user/1000/den-client-ab12.sock"
+}

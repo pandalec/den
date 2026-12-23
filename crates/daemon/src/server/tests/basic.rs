@@ -129,6 +129,10 @@ async fn ping_reports_protocol_version_and_compositor() {
         caps.contains(den_protocol::Capabilities::DRAW),
         "the fake backend draws, so the bit is set: {value}"
     );
+    assert!(
+        caps.contains(den_protocol::Capabilities::ATTACH_EXISTING),
+        "the daemon supports identity-checked attach: {value}"
+    );
 }
 
 #[tokio::test]

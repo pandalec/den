@@ -65,6 +65,8 @@ marked optional.
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
 | `ping`          | -                                                                         | the protocol range, den version, backend, architecture and what the host can do as a capability bitfield (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
+| `attach-existing` | `session`, `created`, `pid`, `route`?, `client`?                         | attach only an exact live session identity; missing or replaced identities return `no-session` without viewer or route changes |
+| `detach-viewer` | `session`, `route`                                                          | idempotently forget only the exact viewer/route nonce; never kills the session or a newer route |
 | `remote-argv`   | `host`, `session`, `screen`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen or identifies its existing live wrapper |
 | `remote-tab-gone` | `host`, `session`, `pid`?, `start`?                                      | a remote tab ended; pid and start prevent a late notice from forgetting a replacement |
 | `open-remote-workspace` | `host`, `workspace`, `screen`?                                       | open a workspace of a den host: the caller is the first tab             |
@@ -123,6 +125,8 @@ The payload of `ok` depends on the op:
 | `clipboard`           | `{"bytes"}`                                                                                                                        |
 | `ping`                | `{"protocol_version", "protocol_min", "version", "backend", "compositor", "runtime_dir"?, "capabilities"?, "arch"?}`; `protocol_min` and `protocol_version` are the oldest and newest version the peer speaks, so skew is a range overlap and not an equality. `capabilities` is the bitfield below, `arch` the machine it runs on. `compositor` and `backend` are left for display only: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
+| `attach-existing`     | the same existing-session shape as `attach-session`, with `existing: true`                                                       |
+| `detach-viewer`       | `{"detached": bool}`; false means the exact viewer/route was already absent                                                |
 | `remote-argv`         | `{"argv": [...], "existing": bool}`; `existing: true` carries an empty argv and means a different live wrapper already owns the screen |
 | `open-remote-workspace` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
 | `ssh` on a den host   | `{"mode": "den", "host", "workspaces": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-workspace` |
@@ -268,6 +272,7 @@ a backend name or ask a second question:
 | 2   | `zmx`          | `zmx` is installed on the host                               |
 | 4   | `tabs`         | the host can run a tab (zmx, so a session survives)          |
 | 8   | `user-session` | the host has a logged-in user session (`XDG_RUNTIME_DIR`)     |
+| 16  | `attach-existing` | the daemon supports identity-checked attach and exact-route detach |
 
 When `capabilities` is absent, a caller knows only what `compositor` said, and
 `den ssh` reads that as "unknown" rather than as "no": it will not claim a host

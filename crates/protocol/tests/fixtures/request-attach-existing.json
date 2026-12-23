@@ -1,0 +1,8 @@
+{
+  "op": "attach-existing",
+  "session": "abcd1234-den:lazygit",
+  "created": 1700000050,
+  "pid": 1234,
+  "route": "/run/user/1000/den-client-ab12.sock",
+  "client": "android"
+}

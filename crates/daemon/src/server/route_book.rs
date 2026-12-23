@@ -224,6 +224,34 @@ impl RouteBook {
         }
     }
 
+    pub async fn detach_viewer(&self, session: &str, route: &str) -> bool {
+        let mut removed = false;
+        let mut dropped = false;
+        {
+            let mut viewers = self.tab_viewers.lock().await;
+            let mut routes = self.session_routes.lock().await;
+            if viewers
+                .get(session)
+                .is_some_and(|viewer| viewer.route == route)
+            {
+                viewers.remove(session);
+                removed = true;
+            }
+            if routes.get(session).is_some_and(|bound| bound == route) {
+                routes.remove(session);
+                removed = true;
+                dropped = true;
+            }
+        }
+        if dropped {
+            self.shadow_entry(&JournalEntry::RouteDropped {
+                session: session.to_string(),
+                route: route.to_string(),
+            });
+        }
+        removed
+    }
+
     pub async fn adopt_viewers(&self, found: Vec<(String, ClientAttach)>) {
         let mut bound: Vec<(String, String)> = Vec::new();
         {
@@ -683,6 +711,30 @@ mod tests {
             since: std::time::Instant::now(),
             start: None,
         }
+    }
+
+    #[tokio::test]
+    async fn detach_viewer_requires_the_exact_route_and_is_idempotent() {
+        let book = RouteBook::new();
+        let session = "abcd1234-den:one";
+        book.add_viewer(session, viewer("/run/x/new.sock")).await;
+        book.bind_route(session, "/run/x/new.sock".to_string())
+            .await;
+
+        assert!(!book.detach_viewer(session, "/run/x/old.sock").await);
+        assert_eq!(
+            book.viewer(session).await.map(|viewer| viewer.route),
+            Some("/run/x/new.sock".to_string())
+        );
+        assert_eq!(
+            book.route(session).await,
+            Some("/run/x/new.sock".to_string())
+        );
+
+        assert!(book.detach_viewer(session, "/run/x/new.sock").await);
+        assert!(book.viewer(session).await.is_none());
+        assert_eq!(book.route(session).await, None);
+        assert!(!book.detach_viewer(session, "/run/x/new.sock").await);
     }
 
     /// `adopt_viewers` and `forget_gone` take `viewers` and `routes` in the

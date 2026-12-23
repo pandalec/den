@@ -18,12 +18,14 @@ impl Capabilities {
     pub const ZMX: Self = Self(1 << 1);
     pub const TABS: Self = Self(1 << 2);
     pub const USER_SESSION: Self = Self(1 << 3);
+    pub const ATTACH_EXISTING: Self = Self(1 << 4);
 
-    const NAMED: [(Self, &'static str); 4] = [
+    const NAMED: [(Self, &'static str); 5] = [
         (Self::DRAW, "draw"),
         (Self::ZMX, "zmx"),
         (Self::TABS, "tabs"),
         (Self::USER_SESSION, "user-session"),
+        (Self::ATTACH_EXISTING, "attach-existing"),
     ];
 
     pub const fn contains(self, other: Self) -> bool {
@@ -111,6 +113,19 @@ pub enum Request {
         route: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
+    },
+    AttachExisting {
+        session: String,
+        created: u64,
+        pid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
+    },
+    DetachViewer {
+        session: String,
+        route: String,
     },
     RemoteArgv {
         host: String,
@@ -667,6 +682,11 @@ mod tests {
         assert!(caps.contains(Capabilities::DRAW));
         assert!(!caps.contains(Capabilities::TABS));
         assert_eq!(caps.names(), vec!["draw", "zmx"]);
+        assert_eq!(Capabilities::ATTACH_EXISTING.0, 16);
+        assert_eq!(
+            Capabilities::ATTACH_EXISTING.names(),
+            vec!["attach-existing"]
+        );
         assert_eq!(Capabilities::default().names(), Vec::<&str>::new());
     }
 

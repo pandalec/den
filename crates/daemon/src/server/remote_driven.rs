@@ -31,7 +31,7 @@ pub(crate) struct ClientAttach {
 }
 
 impl ClientAttach {
-    fn is_live(&self, session: &str) -> bool {
+    pub(super) fn is_live(&self, session: &str) -> bool {
         match (self.pid, self.start) {
             (Some(pid), Some(start)) => {
                 proc_start(pid) == Some(start) && is_zmx_attach(pid, session)
@@ -567,8 +567,43 @@ impl<S: Sessions + 'static> Daemon<S> {
         }))
     }
 
-    /// The command of a new tab session comes from this machine's own config;
-    /// nothing but a name arrives from the client.
+    pub(super) async fn attach_existing_session(
+        &self,
+        session: &str,
+        created: u64,
+        pid: u32,
+        route: Option<String>,
+        client: Option<String>,
+        peer_pid: Option<u32>,
+    ) -> Result<Reply, ApiError> {
+        check_session_name(session)?;
+        if pid == 0 {
+            return Err(ApiError::new(
+                ErrorCode::NoSession,
+                format!("no existing session {session} with pid 0"),
+            ));
+        }
+        let listed = self
+            .sessions
+            .list()
+            .await
+            .map_err(|error| ApiError::new(ErrorCode::Io, error.to_string()))?;
+        let found = listed.into_iter().find(|candidate| {
+            candidate.name == session && candidate.created == created && candidate.pid == Some(pid)
+        });
+        let Some(found) = found else {
+            return Err(ApiError::new(
+                ErrorCode::NoSession,
+                format!("no existing session {session} with created {created} and pid {pid}"),
+            ));
+        };
+        if let Some(route) = route {
+            self.register_viewer(session, route, client, peer_pid)
+                .await?;
+        }
+        Ok(existing_attach_reply(session, &found))
+    }
+
     pub(super) async fn attach_session(
         &self,
         session: &str,
@@ -578,8 +613,6 @@ impl<S: Sessions + 'static> Daemon<S> {
     ) -> Result<Reply, ApiError> {
         check_session_name(session)?;
         let target = SessionTarget::parse(session);
-        // Before register_viewer: without fzf no picker can run here, and no
-        // screen may open for one.
         if let Some(error) = new_workspace_picker_error(&target, crate::caps::fzf_on_path()) {
             return Err(error);
         }
@@ -681,6 +714,28 @@ impl<S: Sessions + 'static> Daemon<S> {
             .await;
         self.publish_session_updated(session);
         Ok(())
+    }
+
+    pub(super) async fn detach_viewer(
+        &self,
+        session: &str,
+        route: &str,
+    ) -> Result<Reply, ApiError> {
+        check_session_name(session)?;
+        if route.is_empty() {
+            return Err(ApiError::new(
+                ErrorCode::InvalidArgument,
+                "detach-viewer requires a route",
+            ));
+        }
+        let removed = self.session_routes.detach_viewer(session, route).await;
+        if removed {
+            if socket_state(std::path::Path::new(route)).await.is_free() {
+                let _ = std::fs::remove_file(route);
+            }
+            self.publish_session_updated(session);
+        }
+        Ok(Reply::ok(serde_json::json!({ "detached": removed })))
     }
 
     async fn new_tab_attach_reply(
