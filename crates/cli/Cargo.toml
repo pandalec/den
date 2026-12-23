@@ -12,6 +12,7 @@ den-config = { path = "../config" }
 den-journal = { path = "../journal" }
 den-socket = { path = "../socket" }
 den-zmx = { path = "../zmx" }
+den-route-bridge = { path = "../route-bridge" }
 clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 clap_complete = "4"

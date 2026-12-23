@@ -188,6 +188,31 @@ fn request_attach_session_wire_shape_is_stable() {
 }
 
 #[test]
+fn request_attach_existing_wire_shape_is_stable() {
+    let request = Request::AttachExisting {
+        session: "abcd1234-den:lazygit".to_string(),
+        created: 1700000050,
+        pid: 1234,
+        route: Some("/run/user/1000/den-client-ab12.sock".to_string()),
+        client: Some("android".to_string()),
+    };
+    assert_eq!(wire(&request), fixture("request-attach-existing.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-attach-existing.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn request_detach_viewer_wire_shape_is_stable() {
+    let request = Request::DetachViewer {
+        session: "abcd1234-den:lazygit".to_string(),
+        route: "/run/user/1000/den-client-ab12.sock".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("request-detach-viewer.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-detach-viewer.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
 fn client_request_ensure_tab_wire_shape_is_stable() {
     let request = ClientRequest::EnsureTab {
         workspace: "abcd1234-den".to_string(),
@@ -462,6 +487,23 @@ fn session_info_uses_frozen_fields_and_kind_values() {
     assert_eq!(info.kind, den_protocol::SessionKind::Tab);
     assert_eq!(info.workspace.as_deref(), Some("abcd1234-den"));
     assert_eq!(info.screen_alive, Some(true));
+    assert_eq!(info.pid, None);
+    assert_eq!(wire(&info), value);
+}
+
+#[test]
+fn session_info_pid_is_optional_and_round_trips() {
+    let value = serde_json::json!({
+        "name": "abcd1234-den:nvim",
+        "kind": "tab",
+        "attached": true,
+        "created": 1,
+        "pid": 1234,
+        "display": "den",
+        "workspace": "abcd1234-den"
+    });
+    let info: den_protocol::SessionInfo = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(info.pid, Some(1234));
     assert_eq!(wire(&info), value);
 }
 

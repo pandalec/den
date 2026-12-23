@@ -6,6 +6,7 @@ pub struct ZmxSession {
     pub name: String,
     pub clients: u32,
     pub created: u64,
+    pub pid: Option<u32>,
     pub cwd: Option<String>,
     pub cmd: String,
     pub args: String,
@@ -68,6 +69,10 @@ fn parse_line(line: &str) -> Option<ZmxSession> {
         name: name.to_string(),
         clients: get("clients").and_then(|v| v.parse().ok()).unwrap_or(0),
         created: get("created").and_then(|v| v.parse().ok()).unwrap_or(0),
+        pid: get("pid")
+            .or_else(|| get("session_pid"))
+            .and_then(|v| v.parse().ok())
+            .filter(|pid| *pid > 0),
         cwd: get("cwd").filter(|v| !v.is_empty()).map(str::to_string),
         cmd: get("cmd").unwrap_or_default().to_string(),
         args: get("args").unwrap_or_default().to_string(),
@@ -544,9 +549,9 @@ mod tests {
     }
 
     const SAMPLE: &str = "\
-\u{2192} name=abcd1234-den\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=workspace\tdir=/home/panda/Git/github.com/den
-name=abcd1234-den:vibe\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Git/github.com/den\tcmd=zmx\targs=\towner=panda\tkind=tab\tworkspace=abcd1234-den
-name=ssh-pandale.de\tclients=1\tcreated=1700000100\tcwd=file:///home/panda\tcmd=ssh\targs=pandale.de
+\u{2192} name=abcd1234-den\tpid=101\tclients=2\tcreated=1700000000\tcwd=file:///home/panda/Git/github.com/den\tcmd=nvim\targs=\towner=panda\tkind=workspace\tdir=/home/panda/Git/github.com/den
+name=abcd1234-den:vibe\tpid=102\tclients=0\tcreated=1700000050\tcwd=file:///home/panda/Git/github.com/den\tcmd=zmx\targs=\towner=panda\tkind=tab\tworkspace=abcd1234-den
+name=ssh-pandale.de\tpid=103\tclients=1\tcreated=1700000100\tcwd=file:///home/panda\tcmd=ssh\targs=pandale.de
 name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
 ";
 
@@ -578,6 +583,7 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         assert_eq!(workspace.name, "abcd1234-den");
         assert_eq!(workspace.clients, 2);
         assert_eq!(workspace.created, 1700000000);
+        assert_eq!(workspace.pid, Some(101));
         assert_eq!(
             workspace.cwd.as_deref(),
             Some("file:///home/panda/Git/github.com/den")
@@ -593,10 +599,13 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         );
         assert!(!workspace.labels.contains_key("name"));
         assert!(!workspace.labels.contains_key("clients"));
+        assert_eq!(sessions[1].pid, Some(102));
+        assert_eq!(sessions[3].pid, None);
 
         let ssh = &sessions[2];
         assert_eq!(ssh.cmd, "ssh");
         assert_eq!(ssh.args, "pandale.de");
+        assert_eq!(ssh.pid, Some(103));
     }
 
     #[test]
@@ -633,6 +642,16 @@ name=randomsession\tclients=0\tcreated=1700000200\tcwd=file:///tmp
         let sessions = parse_list(out);
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].name, "alias");
+        assert_eq!(sessions[0].pid, Some(123));
+    }
+
+    #[test]
+    fn invalid_or_zero_pids_are_not_identities() {
+        let out =
+            "name=bad\tpid=nope\tclients=0\tcreated=1\nname=zero\tpid=0\tclients=0\tcreated=2\n";
+        let sessions = parse_list(out);
+        assert_eq!(sessions.len(), 2);
+        assert!(sessions.iter().all(|session| session.pid.is_none()));
     }
 
     #[test]

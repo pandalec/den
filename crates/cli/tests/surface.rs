@@ -1,7 +1,18 @@
+use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
 
 fn private_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("den-surface-{tag}-{}", std::process::id()));
@@ -11,7 +22,7 @@ fn private_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<()> {
+fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<String> {
     let path = dir.join("den.sock");
     let listener = UnixListener::bind(&path).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -20,8 +31,8 @@ fn answering(dir: &Path, reply: &'static str) -> std::thread::JoinHandle<()> {
         let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
         let mut line = String::new();
         let _ = std::io::BufRead::read_line(&mut reader, &mut line);
-        use std::io::Write;
         let _ = stream.write_all(format!("{reply}\n").as_bytes());
+        line
     })
 }
 
@@ -33,6 +44,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, i32) {
         .env_remove("DEN_WORKSPACE")
         .env_remove("DEN_ROUTE")
         .env_remove("DEN_CLIENT")
+        .env_remove("DEN_ATTACH_READY")
         .env_remove("ZMX_SESSION")
         .env_remove("GHOSTTY_SURFACE_ID")
         .stdin(std::process::Stdio::null())
@@ -208,6 +220,297 @@ fn the_command_surface_and_its_text_output_are_pinned() {
         String::from_utf8_lossy(&help.stderr)
     ));
     assert_eq!(out, GOLDEN_SURFACE);
+}
+
+#[test]
+fn detach_viewer_sends_the_exact_session_and_route() {
+    let dir = private_dir("detach-viewer");
+    let handle = answering(&dir, "{\"ok\":{\"detached\":true}}");
+    let (stdout, stderr, code) = run(
+        &dir,
+        &[
+            "detach-viewer",
+            "workspace-one:editor",
+            "/tmp/route one.sock",
+        ],
+    );
+    let request = handle.join().unwrap();
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "{\"detached\":true}\n");
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::DetachViewer {
+            session: "workspace-one:editor".to_string(),
+            route: "/tmp/route one.sock".to_string(),
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn route_bridge_rejects_a_relative_path_before_daemon_access() {
+    let dir = private_dir("route-bridge-relative");
+    let (stdout, stderr, code) = run(&dir, &["route-bridge", "relative-route.sock"]);
+
+    assert_eq!(code, 1, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.contains("must be absolute"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn route_bridge_flushes_frames_through_piped_stdio() {
+    let dir = private_dir("route-bridge-piped");
+    let route = dir.join("route.sock");
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_den"))
+            .arg("route-bridge")
+            .arg(&route)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdin = child.0.stdin.take().unwrap();
+    let mut stdout = child.0.stdout.take().unwrap();
+    let (frame_tx, frame_rx) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut magic = [0_u8; 8];
+        stdout.read_exact(&mut magic).unwrap();
+        frame_tx.send(magic.to_vec()).unwrap();
+        for _ in 0..2 {
+            let mut header = [0_u8; 9];
+            stdout.read_exact(&mut header).unwrap();
+            frame_tx.send(header.to_vec()).unwrap();
+        }
+    });
+    stdin.write_all(b"DENRTE01").unwrap();
+    stdin.flush().unwrap();
+    let magic = frame_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(magic.as_slice(), b"DENRTE01");
+
+    let client = UnixStream::connect(&route).unwrap();
+    let open = frame_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(open, vec![1, 0, 0, 0, 1, 0, 0, 0, 0]);
+    drop(client);
+    let close = frame_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(close[0], 3);
+    assert_eq!(&close[1..5], &open[1..5]);
+    assert_eq!(&close[5..], &[0, 0, 0, 0]);
+    reader.join().unwrap();
+
+    drop(stdin);
+    let status = child.0.wait().unwrap();
+    assert!(status.success());
+    let mut stderr = String::new();
+    child
+        .0
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(stderr.is_empty(), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn attach_existing_sends_identity_and_execs_plain_zmx() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = private_dir("attach-existing");
+    let handle = answering(
+        &dir,
+        "{\"ok\":{\"session\":\"workspace-one:editor\",\"existing\":true,\"attach\":{\"session\":\"workspace-one:editor\",\"labels\":[],\"argv\":[]}}}",
+    );
+    let bin = dir.join("bin");
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&capture).unwrap();
+    let zmx = bin.join("zmx");
+    std::fs::write(
+        &zmx,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/argv\"\nprintf '%s' \"${DEN_ROUTE-unset}\" > \"$CAPTURE_DIR/route\"\nprintf '%s' \"${DEN_CLIENT-unset}\" > \"$CAPTURE_DIR/client\"\nprintf '%s' \"${DEN_ATTACH_READY-unset}\" > \"$CAPTURE_DIR/ready\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&zmx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([&bin]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["attach-existing", "workspace-one:editor", "42", "1234"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("PATH", &path)
+        .env("CAPTURE_DIR", &capture)
+        .env("DEN_ROUTE", "/tmp/route.sock")
+        .env("DEN_CLIENT", "android")
+        .env_remove("DEN_ATTACH_READY")
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let request = handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(output.stdout.is_empty(), "handshake was not opt-in");
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::AttachExisting {
+            session: "workspace-one:editor".to_string(),
+            created: 42,
+            pid: 1234,
+            route: Some("/tmp/route.sock".to_string()),
+            client: Some("android".to_string()),
+        }
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("argv")).unwrap(),
+        "attach\nworkspace-one:editor\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("route")).unwrap(),
+        "unset"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("client")).unwrap(),
+        "android"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("ready")).unwrap(),
+        "unset"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn attach_existing_ready_marker_is_flushed_before_zmx() {
+    let dir = private_dir("attach-existing-ready");
+    let handle = answering(
+        &dir,
+        "{\"ok\":{\"session\":\"workspace-one:editor\",\"existing\":true,\"attach\":{\"session\":\"workspace-one:editor\",\"labels\":[],\"argv\":[],\"env\":[\"DEN_ROUTE=/daemon-route\",\"DEN_ATTACH_READY=1\"]}}}",
+    );
+    let bin = dir.join("bin");
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&capture).unwrap();
+    let zmx = bin.join("zmx");
+    std::fs::write(
+        &zmx,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/argv\"\nprintf '%s' \"${DEN_ATTACH_READY-unset}\" > \"$CAPTURE_DIR/ready\"\nprintf '%s' \"${DEN_ROUTE-unset}\" > \"$CAPTURE_DIR/route\"\nprintf 'zmx-output'",
+    )
+    .unwrap();
+    std::fs::set_permissions(&zmx, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::join_paths([&bin]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["attach-existing", "workspace-one:editor", "42", "1234"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("PATH", &path)
+        .env("CAPTURE_DIR", &capture)
+        .env("DEN_ROUTE", "/tmp/route.sock")
+        .env("DEN_CLIENT", "android")
+        .env("DEN_ATTACH_READY", "1")
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let request = handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "DEN_ATTACH_READY_V1:zmx-output"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("argv")).unwrap(),
+        "attach\nworkspace-one:editor\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("ready")).unwrap(),
+        "unset"
+    );
+    assert_eq!(
+        std::fs::read_to_string(capture.join("route")).unwrap(),
+        "unset"
+    );
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::AttachExisting {
+            session: "workspace-one:editor".to_string(),
+            created: 42,
+            pid: 1234,
+            route: Some("/tmp/route.sock".to_string()),
+            client: Some("android".to_string()),
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn assert_attach_ready_error(tag: &str, reply: Option<&'static str>, code: &str) {
+    let dir = private_dir(tag);
+    let handle = reply.map(|reply| answering(&dir, reply));
+    let output = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["attach-existing", "workspace-one:editor", "42", "1234"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env("DEN_ATTACH_READY", "1")
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("DEN_ROUTE")
+        .env_remove("DEN_CLIENT")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    if let Some(handle) = handle {
+        handle.join().unwrap();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    let marker = stdout.lines().next().expect("missing error marker");
+    let payload = marker
+        .strip_prefix("DEN_ATTACH_ERROR_V1 ")
+        .expect("wrong error marker");
+    let error: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(error["code"], code);
+    assert!(stderr.contains("den: "), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn attach_existing_ready_errors_carry_wire_codes() {
+    assert_attach_ready_error(
+        "attach-existing-claimed",
+        Some("{\"err\":{\"code\":\"claimed-by-other\",\"message\":\"claimed by another screen\"}}"),
+        "claimed-by-other",
+    );
+    assert_attach_ready_error(
+        "attach-existing-missing",
+        Some("{\"err\":{\"code\":\"no-session\",\"message\":\"no existing session\"}}"),
+        "no-session",
+    );
+    assert_attach_ready_error(
+        "attach-existing-malformed",
+        Some("{\"ok\":{\"session\":42}}"),
+        "unsupported",
+    );
+    assert_attach_ready_error(
+        "attach-existing-empty-session",
+        Some(
+            "{\"ok\":{\"session\":\"workspace-one:editor\",\"existing\":true,\"attach\":{\"session\":\"\",\"labels\":[],\"argv\":[]}}}",
+        ),
+        "invalid-argument",
+    );
+    assert_attach_ready_error("attach-existing-daemon-down", None, "io");
 }
 
 #[test]

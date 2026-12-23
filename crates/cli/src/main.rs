@@ -6,7 +6,7 @@ mod pick;
 mod render;
 
 use args::{Cli, Command, ConfigCommand, DaemonCommand, HostCommand};
-use attach::{run_attach, run_attach_session, run_remote_attach};
+use attach::{run_attach, run_attach_existing, run_attach_session, run_remote_attach};
 use clap::{CommandFactory, Parser};
 use client::{events_stream, exit_code, print_reply, request};
 use den_protocol::{CaptureFormat, Reply, Request};
@@ -39,6 +39,24 @@ enum Plan {
 
 fn done(code: std::process::ExitCode) -> Plan {
     Plan::Done(code)
+}
+
+fn run_route_bridge(route: &str) -> std::process::ExitCode {
+    if std::io::stdin().is_terminal() || std::io::stdout().is_terminal() {
+        eprintln!("den: route bridge requires a non-PTY exec stream");
+        return std::process::ExitCode::FAILURE;
+    }
+    match den_route_bridge::run(
+        std::path::Path::new(route),
+        std::io::stdin(),
+        std::io::stdout(),
+    ) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("den: route bridge: {error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 fn planned(request: Result<Request, String>) -> Plan {
@@ -109,6 +127,16 @@ impl Command {
             } => done(run_remote_attach(host, session)),
             Command::Gate { cmd } => done(run_gate(cmd)),
             Command::AttachSession { session } => done(run_attach_session(session)),
+            Command::AttachExisting {
+                session,
+                created,
+                pid,
+            } => done(run_attach_existing(session, *created, *pid)),
+            Command::DetachViewer { session, route } => Plan::Run(Request::DetachViewer {
+                session: session.clone(),
+                route: route.clone(),
+            }),
+            Command::RouteBridge { route } => done(run_route_bridge(route)),
             Command::PickWorkspace => done(run_pick_workspace()),
             Command::Config {
                 command: ConfigCommand::Check { path },
@@ -239,7 +267,7 @@ impl Command {
             if let Some(hint) = &attach.hint {
                 eprintln!("den: {hint}");
             }
-            return if run_attach(&attach.attach) {
+            return if run_attach(&attach.attach, false) {
                 std::process::ExitCode::SUCCESS
             } else {
                 std::process::ExitCode::FAILURE

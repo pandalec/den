@@ -203,6 +203,27 @@ pub(super) async fn attach_session<S: Sessions + 'static>(
     daemon.attach_session(&session, route, client, None).await
 }
 
+pub(super) async fn attach_existing<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    session: String,
+    created: u64,
+    pid: u32,
+    route: Option<String>,
+    client: Option<String>,
+) -> Result<Reply, ApiError> {
+    daemon
+        .attach_existing_session(&session, created, pid, route, client, None)
+        .await
+}
+
+pub(super) async fn detach_viewer<S: Sessions + 'static>(
+    daemon: &Daemon<S>,
+    session: String,
+    route: String,
+) -> Result<Reply, ApiError> {
+    daemon.detach_viewer(&session, &route).await
+}
+
 pub(super) async fn remote_argv<S: Sessions + 'static>(
     daemon: &Daemon<S>,
     host: String,

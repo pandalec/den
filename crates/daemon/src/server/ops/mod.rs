@@ -50,6 +50,16 @@ impl<S: Sessions + 'static> Daemon<S> {
                 route,
                 client,
             } => tab::attach_session(self, session, route, client).await,
+            Request::AttachExisting {
+                session,
+                created,
+                pid,
+                route,
+                client,
+            } => tab::attach_existing(self, session, created, pid, route, client).await,
+            Request::DetachViewer { session, route } => {
+                tab::detach_viewer(self, session, route).await
+            }
             Request::RemoteArgv {
                 host,
                 session,

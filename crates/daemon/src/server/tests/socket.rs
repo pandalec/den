@@ -154,6 +154,49 @@ async fn socket_round_trip_and_permissions() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attach_existing_socket_records_the_peer_pid() {
+    let dir = crate::testutil::unique_dir("sock-attach-existing");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("den.sock");
+    std::fs::remove_file(&path).ok();
+    let tab = "abcd1234-den:lazygit";
+    let mut listed = session(tab, 0);
+    listed.created = 42;
+    listed.pid = Some(1234);
+    let daemon = test_daemon(vec![listed], Box::new(|_| {})).await;
+    let (route, _seen) = fake_route("route-socket-existing").await;
+    let server = tokio::spawn(serve(path.clone(), daemon.clone()));
+
+    let mut stream = crate::testutil::connect(&path).await;
+    let request = serde_json::to_string(&Request::AttachExisting {
+        session: tab.to_string(),
+        created: 42,
+        pid: 1234,
+        route: Some(route),
+        client: Some("android".to_string()),
+    })
+    .unwrap();
+    stream
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .unwrap();
+    let reply_line = BufReader::new(stream)
+        .lines()
+        .next_line()
+        .await
+        .unwrap()
+        .unwrap();
+    let reply: Reply = serde_json::from_str(&reply_line).unwrap();
+    let Reply::Ok(value) = reply else {
+        panic!("attach-existing socket failed: {reply:?}");
+    };
+    assert_eq!(value["existing"], true);
+    let viewer = daemon.session_routes.viewer(tab).await.unwrap();
+    assert_eq!(viewer.pid, Some(std::process::id()));
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_malformed_request_line_is_answered_and_the_connection_stays_up() {
     let dir = crate::testutil::unique_dir("sock-malformed");
     std::fs::create_dir_all(&dir).unwrap();

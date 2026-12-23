@@ -65,6 +65,8 @@ marked optional.
 | `env`           | `session`, `key`                                                          | read one environment variable of a tracked local session              |
 | `ping`          | -                                                                         | the protocol range, den version, backend, architecture and what the host can do as a capability bitfield (what `den ssh` asks a host) |
 | `attach-session`| `session`, `route`?, `client`?                                            | create or attach a session by name on this machine (see Remote-driven mode) |
+| `attach-existing` | `session`, `created`, `pid`, `route`?, `client`?                         | attach only an exact live session identity; missing or replaced identities return `no-session` without viewer or route changes |
+| `detach-viewer` | `session`, `route`                                                          | idempotently forget only the exact viewer/route nonce; never kills the session or a newer route |
 | `remote-argv`   | `host`, `session`, `screen`?, `pid`?                                     | ssh argv of one tab of a remote workspace; registers the tab's screen or identifies its existing live wrapper |
 | `remote-tab-gone` | `host`, `session`, `pid`?, `start`?                                      | a remote tab ended; pid and start prevent a late notice from forgetting a replacement |
 | `open-remote-workspace` | `host`, `workspace`, `screen`?                                       | open a workspace of a den host: the caller is the first tab             |
@@ -123,6 +125,8 @@ The payload of `ok` depends on the op:
 | `clipboard`           | `{"bytes"}`                                                                                                                        |
 | `ping`                | `{"protocol_version", "protocol_min", "version", "backend", "compositor", "runtime_dir"?, "capabilities"?, "arch"?}`; `protocol_min` and `protocol_version` are the oldest and newest version the peer speaks, so skew is a range overlap and not an equality. `capabilities` is the bitfield below, `arch` the machine it runs on. `compositor` and `backend` are left for display only: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
+| `attach-existing`     | the same existing-session shape as `attach-session`, with `existing: true`                                                       |
+| `detach-viewer`       | `{"detached": bool}`; false means the exact viewer/route was already absent                                                |
 | `remote-argv`         | `{"argv": [...], "existing": bool}`; `existing: true` carries an empty argv and means a different live wrapper already owns the screen |
 | `open-remote-workspace` | `{"session", "attach": {"argv"}, "tabs": [...], "errors": [...]}`                                                                 |
 | `ssh` on a den host   | `{"mode": "den", "host", "workspaces": [{"name", "display", "attached", "sessions"}], "shell"}` - the client picks, then `open-remote-workspace` |
@@ -147,18 +151,19 @@ learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
 Session object (`list`): `name`, `kind` (`workspace`, `tab`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
-`workspace`, `screen_alive`, `labels`, `viewed_from`. The `labels` map uses the
-frozen zmx workspace/tab keys and kind values just described. `viewed_from` is
-the name of the client machine that shows the session over `den ssh`, set on the host
-while the session has clients and that connection lives (a workspace shows it
-when one of its tabs does). A session with `viewed_from` is attached, but
-not on this machine's screen; `den list` prints `on <client>`.
+`workspace`, `screen_alive`, `labels`, `viewed_from`, `pid`. `pid` is the positive
+zmx daemon pid used with `created` to distinguish a replacement session. The
+`labels` map uses the frozen zmx workspace/tab keys and kind values just described.
+`viewed_from` is the name of the client machine that shows the session over
+`den ssh`, set on the host while the session has clients and that connection lives
+(a workspace shows it when one of its tabs does). A session with `viewed_from` is
+attached, but not on this machine's screen; `den list` prints `on <client>`.
 
 An entry of wire kind `workspace` does not need a session named after it: a
 workspace that has only tab sessions is reported under that kind too, with
-`created` of its oldest member and, on a host, with `host` set. `host/<name>`
-addresses it like any other workspace, so `kill` with the `workspace` flag ends
-it and its tabs.
+`created` of its oldest member and, on a host, with `host` set. Synthetic entries
+have no `pid` and are not attach-existing candidates. `host/<name>` addresses it
+like any other workspace, so `kill` with the `workspace` flag ends it and its tabs.
 
 Payloads can get new fields. Ignore the keys you do not know. Retired v1 op
 tags and required fields are rejected; retired optional fields are ignored and
@@ -267,6 +272,14 @@ a backend name or ask a second question:
 | 2   | `zmx`          | `zmx` is installed on the host                               |
 | 4   | `tabs`         | the host can run a tab (zmx, so a session survives)          |
 | 8   | `user-session` | the host has a logged-in user session (`XDG_RUNTIME_DIR`)     |
+| 16  | `attach-existing` | the daemon supports identity-checked attach and exact-route detach |
+| 32  | `attach-ready` | the CLI supports the opt-in attach readiness and error handshake |
+
+Bit 32 is advertised by dend but implemented by the separate `den` CLI, so the
+host must install matching daemon and CLI versions. A client treats a handshake
+timeout, a structured error, or EOF after the ready marker as attach failure.
+Read-only listing requires only bit 16; takeover and reconnect require bit 32
+before mutation.
 
 When `capabilities` is absent, a caller knows only what `compositor` said, and
 `den ssh` reads that as "unknown" rather than as "no": it will not claim a host
@@ -377,6 +390,20 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   (`$XDG_RUNTIME_DIR/client-<hash of host>.sock`) and sets `DEN_ROUTE` for
   `attach-session`, which binds it to the session. `DEN_CLIENT` (the
   client's hostname) names the screen in listings (`client`).
+- The internal `den attach-existing <session> <created> <pid>` CLI sends the exact
+  identity, route, and client to the daemon. On success it execs plain
+  `zmx attach <session>` and removes `DEN_ROUTE` and `DEN_ATTACH_READY` from the
+  attach environment. With `DEN_ATTACH_READY=1`, it first writes and flushes
+  `DEN_ATTACH_READY_V1:` on stdout immediately before exec. Pre-exec failures
+  emit `DEN_ATTACH_ERROR_V1 ` followed by the `ApiError` JSON on stdout, so the
+  client reads both markers from one stream; human diagnostics stay on stderr.
+  Capability 32 lets a client require this handshake before attempting an attach;
+  without the opt-in, CLI behavior is unchanged. Readiness proves daemon acceptance before exec,
+  not that zmx stayed alive. Accepted limitation: if the session disappears after
+  daemon validation and before or during the zmx handoff, plain `zmx attach` can
+  create and attach a replacement. The CLI does not guarantee full identity
+  protection. The internal `den detach-viewer <session> <route>` command
+  idempotently forgets only that exact viewer route and never kills zmx.
 - The picker of `den ssh` starts with `+ new workspace`. It opens a tab whose
   session is `ssh-newworkspace-<pid>`; the host runs the fixed built-in
   `den pick-workspace` in it (fzf over `den dirs`, then `den open`, routed to
@@ -396,11 +423,13 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   cannot block the host. A plain `focus` of a session a client screen views
   counts as opening it here and takes the workspace back the same way.
 - A request made from inside a session that a client screen shows (`routed`
-  `focus`, `open` and `tab`; `restore` runs where it was asked) never takes
-  its own workspace away from that screen. If the screen does not answer, the
-  request fails with `unreachable-host` and nothing changes: the route and the
-  viewer stay. A screen that refuses the connection or closes it without
-  answering gets one retry after 250 ms first, for a dend that is restarting.
+  `focus`, `open` and `tab`) never takes its own workspace away from that
+  screen. A live-viewed routed `restore` is also refused with
+  `unreachable-host` rather than drawing on the host. If the screen does not
+  answer, the request fails with `unreachable-host` and nothing changes: the
+  route and the viewer stay. A screen that refuses the connection or closes it
+  without answering gets one retry after 250 ms first, for a dend that is
+  restarting.
 - The viewer table and the routes are rebuilt when the host's dend starts: a
   tab that outlived the restart still has its `zmx attach` (`DEN_CLIENT` and
   `DEN_SESSION` in its environment), and the ssh command that started it, a
@@ -422,6 +451,55 @@ view of this mode is in [howto.md](howto.md#use-a-den-host-from-here).
   live route, `open`, `tab` and `focus` are drawn on the client's screen
   (the host dend sends it the client requests below); otherwise, or when
   the route is dead, they are handled normally.
+
+### Thin-client route bridge
+
+The hidden `den route-bridge <absolute-path>` command serves a client UNIX route
+over its stdin/stdout byte stream. It is for SSH clients that cannot request
+OpenSSH streamlocal forwarding themselves. It uses the same matching daemon/CLI
+version contract as capability 32; it adds no daemon operation or TCP listener.
+
+Both sides first exchange the eight ASCII bytes `DENRTE01`. Every frame then has
+a 9-byte header: type `u8`, connection id `u32` big-endian, and payload length
+`u32` big-endian, followed by the payload.
+
+| type | value | direction | payload |
+| ---- | ----- | --------- | ------- |
+| `OPEN` | 1 | host to client | empty; allocates a host-assigned nonzero id |
+| `DATA` | 2 | both | 1 to 65536 bytes; JSON may be fragmented across frames |
+| `CLOSE` | 3 | both | empty; the sender will send no more DATA on this id (half-close) |
+| `ERROR` | 4 | both | 1 to 1024 bytes of UTF-8; aborts this connection |
+
+The client answers only on an id opened by the host. IDs increase monotonically,
+are never reused, and exhaustion is stream-fatal. At most 64 connections are
+active and 64 retired ids are remembered so late frames cannot confuse a new
+connection. All queues are bounded. A CLOSE still permits the other direction to
+finish its reply. ERROR aborts both directions. Bad magic, unknown frame types,
+and invalid lengths are stream-fatal because framing cannot be resynchronized.
+Unknown ids, app OPEN, and DATA after the sender's CLOSE abort only that
+connection; frames for recently retired ids are ignored.
+
+The helper refuses relative and pre-existing paths, so every attach uses a fresh
+nonce path. It requires a private owner-checked parent, creates the socket with
+mode 0600 before accepting, and accepts only peers with its own uid. The private
+parent prevents other uids from using the bind-to-chmod window. It removes the
+path on exit only when it is still the same socket inode and owner. SSH stream
+EOF or transport loss stops the helper; invalid framing remains stream-fatal.
+Every magic and frame write is flushed, including through piped stdio. Its
+connection-map mutex protects only ids, state, and channel senders; socket and
+channel I/O happens after releasing that lock. Normal DATA and CLOSE frames share
+one ordered writer queue per connection and direction, so CLOSE cannot overtake
+a pending reply. Queue overflow aborts only that connection immediately instead
+of blocking den's UNIX write or the shared SSH reader. The command refuses
+terminal stdio; the exec stream runs without a PTY and keeps stderr separate.
+
+Den's route client currently opens one UNIX connection per request, writes one
+JSON line, reads one reply, and closes. The helper remains a transparent byte
+multiplexer. The Android endpoint must also accept repeated request/reply lines
+on one connection until CLOSE. It must support up to 64 simultaneous connections,
+reassemble newline-delimited `ClientRequest` and `Reply` JSON across DATA frames,
+cap each JSON line at den's 24 MiB request limit, and send CLOSE only when that
+connection closes, behind all pending reply DATA.
 
 ### Client socket
 

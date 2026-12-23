@@ -71,7 +71,9 @@ async fn list_rejects_legacy_and_unknown_kinds() {
 
 #[tokio::test]
 async fn list_returns_merged_table() {
-    let daemon = test_daemon(vec![session("abcd1234-den", 2)], Box::new(|_| {})).await;
+    let mut listed = session("abcd1234-den", 2);
+    listed.pid = Some(4321);
+    let daemon = test_daemon(vec![listed], Box::new(|_| {})).await;
     let reply = ask(
         &daemon,
         Request::List {
@@ -86,6 +88,7 @@ async fn list_returns_merged_table() {
     let infos: Vec<SessionInfo> = serde_json::from_value(value).unwrap();
     assert_eq!(infos.len(), 1);
     assert_eq!(infos[0].name, "abcd1234-den");
+    assert_eq!(infos[0].pid, Some(4321));
     assert!(infos[0].attached);
 }
 
@@ -117,6 +120,7 @@ async fn list_workspaces_of_a_host_includes_workspaces_that_are_only_tabs() {
     assert_eq!(workspaces[0]["name"], "abcd1234-den");
     assert_eq!(workspaces[0]["host"], "testhost");
     assert_eq!(workspaces[0]["kind"], "workspace");
+    assert!(workspaces[0].get("pid").is_none());
     assert_eq!(workspaces[0]["created"], 10, "the oldest member's age");
 }
 

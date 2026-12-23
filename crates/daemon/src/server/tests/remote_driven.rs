@@ -1799,6 +1799,90 @@ async fn opening_a_workspace_here_claims_it_back_from_the_client_screen() {
 }
 
 #[tokio::test]
+async fn attach_existing_and_detach_viewer_preserve_liveness_and_exact_cleanup() {
+    let _scan = WRAPPER_SCAN.lock().await;
+    let tab = "abcd1234-den:lazygit";
+    let mut listed = session(tab, 0);
+    listed.created = 42;
+    listed.pid = Some(1234);
+    let daemon = test_daemon(vec![listed], Box::new(|_| {})).await;
+    daemon.set_table(vec![]).await;
+    let mut attach = fake_zmx_attach(tab);
+    let (route, _seen) = fake_route("route-existing").await;
+
+    let reply = daemon
+        .attach_existing_session(
+            tab,
+            42,
+            1234,
+            Some(route.clone()),
+            Some("android".to_string()),
+            Some(attach.id()),
+        )
+        .await
+        .unwrap();
+    let Reply::Ok(value) = reply else {
+        panic!("attach-existing failed");
+    };
+    assert_eq!(value["existing"], true);
+    let viewer = daemon.session_routes.viewer(tab).await.unwrap();
+    assert_eq!(viewer.route, route);
+    assert_eq!(viewer.pid, Some(attach.id()));
+    assert!(viewer.is_live(tab));
+
+    let reply = daemon.detach_viewer(tab, &route).await.unwrap();
+    let Reply::Ok(value) = reply else {
+        panic!("detach-viewer failed");
+    };
+    assert_eq!(value["detached"], true);
+    assert!(daemon.session_routes.viewer(tab).await.is_none());
+    assert!(daemon.session_routes.routes_empty().await);
+    assert!(std::path::Path::new(&route).exists());
+    assert!(attach.try_wait().unwrap().is_none());
+
+    let reply = daemon.detach_viewer(tab, &route).await.unwrap();
+    let Reply::Ok(value) = reply else {
+        panic!("repeat detach-viewer failed");
+    };
+    assert_eq!(value["detached"], false);
+    attach.kill().ok();
+    attach.wait().ok();
+}
+
+#[tokio::test]
+async fn attach_existing_rejects_stale_identities_without_side_effects() {
+    let tab = "abcd1234-den:lazygit";
+    let mut listed = session(tab, 0);
+    listed.created = 42;
+    listed.pid = Some(1234);
+    let daemon = test_daemon(vec![listed], Box::new(|_| {})).await;
+
+    for (session, created, pid) in [
+        (tab, 41, 1234),
+        (tab, 42, 4321),
+        (tab, 42, 0),
+        ("abcd1234-den:missing", 42, 1234),
+    ] {
+        let error = daemon
+            .attach_existing_session(
+                session,
+                created,
+                pid,
+                Some("/nonexistent/den/route.sock".to_string()),
+                None,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NoSession, "{session}: {error:?}");
+    }
+    assert!(daemon.session_routes.viewers_empty().await);
+    assert!(daemon.session_routes.routes_empty().await);
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert!(daemon.sessions.kills.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn claim_back_ends_the_client_attach_and_refuses_a_reconnect() {
     let _scan = WRAPPER_SCAN.lock().await;
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
@@ -2435,19 +2519,13 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
         )
         .await
         .unwrap();
-    for (request, drawn_on_the_route) in [
-        (
-            Request::Focus {
-                session: tab.to_string(),
-            },
-            true,
-        ),
-        (
-            Request::Restore {
-                workspace: Some("abcd1234-den".to_string()),
-            },
-            false,
-        ),
+    for request in [
+        Request::Focus {
+            session: tab.to_string(),
+        },
+        Request::Restore {
+            workspace: Some("abcd1234-den".to_string()),
+        },
     ] {
         let reply = ask(
             &daemon,
@@ -2457,15 +2535,13 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
             },
         )
         .await;
-        if drawn_on_the_route {
-            let Reply::Err(error) = &reply else {
-                panic!("a viewed screen keeps its workspace: {reply:?}");
-            };
-            assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
-        } else {
-            assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
-        }
+        let Reply::Err(error) = &reply else {
+            panic!("a viewed screen keeps its workspace: {reply:?}");
+        };
+        assert_eq!(error.code, ErrorCode::UnreachableHost, "{reply:?}");
     }
+    assert!(daemon.sessions.launches.lock().unwrap().is_empty());
+    assert_eq!(daemon.registry.count().await, 0);
     assert!(attach.try_wait().unwrap().is_none(), "the attach was ended");
     assert!(daemon.session_routes.claimed_empty().await);
     assert!(
@@ -2478,6 +2554,28 @@ async fn an_unanswered_route_does_not_claim_the_workspace_from_its_own_screen() 
     );
     attach.kill().unwrap();
     let _ = attach.wait();
+}
+
+#[tokio::test]
+async fn a_routed_restore_without_a_live_viewer_runs_here() {
+    let tab = "abcd1234-den:lazygit";
+    let daemon = tab_daemon(
+        vec![session("abcd1234-den", 0), session(tab, 0)],
+        "abcd1234-den",
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Routed {
+            from: tab.to_string(),
+            request: Box::new(Request::Restore {
+                workspace: Some("abcd1234-den".to_string()),
+            }),
+        },
+    )
+    .await;
+    assert!(matches!(&reply, Reply::Ok(_)), "{reply:?}");
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]

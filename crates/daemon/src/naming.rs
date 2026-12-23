@@ -270,6 +270,7 @@ pub fn session_info(
         attached: session.clients > 0,
         viewed_from: None,
         created: session.created,
+        pid: session.pid,
         cwd: session.cwd.clone(),
         display_name: display,
         workspace: label_workspace(labels).map(str::to_string).or_else(|| {
@@ -299,6 +300,7 @@ mod tests {
             name: "abcd1234-den:lazygit".to_string(),
             clients: 0,
             created: 0,
+            pid: None,
             cwd: None,
             cmd: String::new(),
             args: String::new(),
@@ -498,6 +500,7 @@ mod tests {
             name: "renamed-tab".to_string(),
             clients: 0,
             created: 0,
+            pid: Some(123),
             cwd: None,
             cmd: String::new(),
             args: String::new(),
@@ -507,6 +510,7 @@ mod tests {
         assert_eq!(info.kind, SessionKind::Tab);
         assert_eq!(info.workspace.as_deref(), Some("abcd1234-proj"));
         assert_eq!(info.display_name, "vibe");
+        assert_eq!(info.pid, Some(123));
         assert!(!info.attached);
     }
 
@@ -519,6 +523,7 @@ mod tests {
             name: "ssh-panda_den-b".to_string(),
             clients: 1,
             created: 0,
+            pid: None,
             cwd: None,
             cmd: String::new(),
             args: String::new(),
@@ -537,6 +542,7 @@ mod tests {
             name: "abcd1234-proj".to_string(),
             clients: 0,
             created: 0,
+            pid: None,
             cwd: None,
             cmd: String::new(),
             args: String::new(),
@@ -560,6 +566,7 @@ mod tests {
             name: "abcd1234-other".to_string(),
             clients: 0,
             created: 0,
+            pid: None,
             cwd: None,
             cmd: String::new(),
             args: String::new(),
@@ -588,6 +595,7 @@ mod tests {
             name: "abcd1234-proj".to_string(),
             clients: 0,
             created: 0,
+            pid: None,
             cwd: None,
             cmd: String::new(),
             args: String::new(),

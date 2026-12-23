@@ -140,6 +140,16 @@ pub(crate) enum Command {
     },
     /// Create or attach a session by name (what remote tabs run on the host)
     AttachSession { session: String },
+    #[command(hide = true, about = "Attach only an exact existing session identity")]
+    AttachExisting {
+        session: String,
+        created: u64,
+        pid: u32,
+    },
+    #[command(hide = true, about = "Forget an exact client viewer route")]
+    DetachViewer { session: String, route: String },
+    #[command(hide = true, about = "Serve a thin-client UNIX route over stdio")]
+    RouteBridge { route: String },
     /// Pick folders with fzf and open them as workspaces (the "new workspace"
     /// tab of `den ssh`, runs on the host)
     #[command(hide = true)]
