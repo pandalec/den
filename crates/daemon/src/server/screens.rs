@@ -86,11 +86,16 @@ impl<S: Sessions + 'static> Daemon<S> {
             identity,
         } = spawn;
         let token = self.registry.launch(address).await?;
+        let session_name = address
+            .rsplit_once(':')
+            .map(|(ws, _)| ws)
+            .unwrap_or(address);
+        let session_display = crate::naming::workspace_display(session_name);
         let tab = match icon {
             Some(icon) => self
                 .config()
                 .tab_title
-                .title_with_icon(icon, display)
+                .render_title(icon, display, session_display)
                 .unwrap_or_else(|| display.to_string()),
             None => display.to_string(),
         };
@@ -914,10 +919,11 @@ impl<S: Sessions + 'static> Daemon<S> {
             Some(host) => ssh_attach_argv(host, tab_session, &labels, command),
         });
         let attach = wrapped;
+        let session_display = crate::naming::workspace_display(workspace_name);
         let title = self
             .config()
             .tab_title
-            .title_with_icon(display, display)
+            .render_title(display, display, session_display)
             .map(|t| crate::token::sanitize(&t));
         let argv = crate::terminal::current().new_tab_argv(
             &owner_class,

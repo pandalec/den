@@ -208,6 +208,8 @@ pub struct TabTitleConfig {
     pub mode: TabTitleMode,
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 impl TabTitleConfig {
@@ -221,6 +223,29 @@ impl TabTitleConfig {
                 .map(|icon| format!("{icon}  {text}"))
                 .or_else(|| Some(text.to_string())),
         }
+    }
+
+    pub fn render_title(
+        &self,
+        icon_key: &str,
+        tool_name: &str,
+        session_name: &str,
+    ) -> Option<String> {
+        if self.mode == TabTitleMode::Keep {
+            return None;
+        }
+        if let Some(format) = &self.format {
+            let icon = self.icons.get(icon_key).map(String::as_str).unwrap_or("");
+            let rendered = format
+                .replace("{icon}", icon)
+                .replace("{tool_name}", tool_name)
+                .replace("{session_name}", session_name);
+            if rendered.trim().is_empty() {
+                return None;
+            }
+            return Some(rendered);
+        }
+        self.title_with_icon(icon_key, tool_name)
     }
 }
 
@@ -539,6 +564,62 @@ mod tests {
         );
         let config = Config::parse("[tab_title]\nmode = \"tab\"\n").unwrap();
         assert_eq!(config.tab_title.mode, TabTitleMode::Tab);
+    }
+
+    #[test]
+    fn tab_title_format_replaces_all_placeholders() {
+        let config = Config::parse(
+            "[tab_title]\nformat = \"{icon} {tool_name} ({session_name})\"\n\n[tab_title.icons]\nneovim = \"N\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .tab_title
+                .render_title("neovim", "neovim", "den")
+                .as_deref(),
+            Some("N neovim (den)")
+        );
+    }
+
+    #[test]
+    fn tab_title_format_without_icon_map_leaves_icon_empty() {
+        let config = Config::parse("[tab_title]\nformat = \"{icon}{tool_name}\"\n").unwrap();
+        assert_eq!(
+            config
+                .tab_title
+                .render_title("unknown", "lazygit", "den")
+                .as_deref(),
+            Some("lazygit")
+        );
+    }
+
+    #[test]
+    fn tab_title_format_keep_mode_still_omits_title() {
+        let config =
+            Config::parse("[tab_title]\nmode = \"keep\"\nformat = \"{icon} {tool_name}\"\n")
+                .unwrap();
+        assert_eq!(config.tab_title.render_title("nvim", "nvim", "den"), None);
+    }
+
+    #[test]
+    fn tab_title_format_falls_back_to_mode_when_unset() {
+        let config = Config::parse(
+            "[tab_title]\nmode = \"icon\"\n\n[tab_title.icons]\nlazygit = \"\u{e70b}\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .tab_title
+                .render_title("lazygit", "lazygit", "den")
+                .as_deref(),
+            Some("\u{e70b}  lazygit")
+        );
+    }
+
+    #[test]
+    fn tab_title_format_empty_result_returns_none() {
+        let config = Config::parse("[tab_title]\nformat = \"{icon}\"\n").unwrap();
+        assert_eq!(config.tab_title.render_title("unknown", "x", "y"), None);
     }
 
     #[test]

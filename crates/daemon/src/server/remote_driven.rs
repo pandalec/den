@@ -1275,10 +1275,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             member.to_string(),
         ];
         let terminal = crate::terminal::current();
+        let session_name = member.rsplit_once(':').map(|(ws, _)| ws).unwrap_or(member);
+        let session_display = crate::naming::workspace_display(session_name);
         let title = self
             .config()
             .tab_title
-            .title_with_icon(&display, &display)
+            .render_title(&display, &display, session_display)
             .map(|t| crate::token::sanitize(&t));
         let launched = match target {
             Some((screen, class)) => {

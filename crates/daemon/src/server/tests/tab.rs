@@ -577,6 +577,38 @@ async fn tab_tab_title_uses_the_icon_map() {
 }
 
 #[tokio::test]
+async fn tab_tab_title_format_renders_placeholders() {
+    let dir = "/home/p/x";
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let workspace_display = naming::workspace_display(&workspace);
+    let mut config = Config::default();
+    config.tab_title.format = Some("{icon} {tool_name} ({session_name})".to_string());
+    config
+        .tab_title
+        .icons
+        .insert("lazygit".to_string(), "\u{e70b}".to_string());
+    let daemon = tab_daemon_with_config(vec![session(&workspace, 1)], &workspace, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            workspace: None,
+            argv: vec!["sh".to_string()],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    let expected = format!("--title=\u{e70b} lazygit ({workspace_display})");
+    assert!(
+        launches[0].contains(&expected),
+        "format mode renders all placeholders, expected {expected:?}"
+    );
+}
+
+#[tokio::test]
 async fn tab_with_explicit_argv_execs_it() {
     let dir = "/home/p/x";
     let workspace = naming::workspace_name(std::path::Path::new(dir));
