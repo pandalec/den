@@ -667,6 +667,17 @@ impl crate::notify::Notifier for RecordingNotifier {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct RecordingOpener {
+    pub(crate) opened: Mutex<Vec<String>>,
+}
+
+impl crate::opener::UrlOpener for RecordingOpener {
+    fn open(&self, url: &str) {
+        self.opened.lock().unwrap().push(url.to_string());
+    }
+}
+
 pub(crate) const TEST_FP: &str = "SHA256:testkey";
 
 pub(crate) const HOST_MANIFEST_SHAPE: &str = "file\t~/.local/bin/den\t0\n\

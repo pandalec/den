@@ -8,6 +8,7 @@ wire format, see [protocol.md](protocol.md).
 - [den.toml reference](#dentoml-reference)
 - [Remote hosts](#remote-hosts)
 - [Copied images across machines](#copied-images-across-machines)
+- [Clicked links open where you are looking](#clicked-links-open-where-you-are-looking)
 - [Status badges for your tabs](#status-badges-for-your-tabs)
 - [Scripts and agents](#scripts-and-agents)
 - [Making tabs talk to your editor](#making-tabs-talk-to-your-editor)
@@ -560,6 +561,23 @@ the tab was opened does not follow, and an image copied twice in a row is
 already known. What else does not cross: anything a host program reads from
 stdin after the terminal's own paste key, because that text never was on a
 clipboard.
+
+## Clicked links open where you are looking
+
+A link clicked in a TUI app that runs in a den session on a host (vibe opens
+http/https links through `$BROWSER`) should open on the machine you are
+looking at, not on the host. den sets `BROWSER=<path to den> open-url` in the
+session environment (only when the inherited environment does not already set
+`BROWSER`), so a `$BROWSER`-respecting app runs `den open-url <url>` there.
+The host's dend forwards the link to every client that views a session - the
+den-android app, or another PC's dend, which runs `xdg-open` on that machine.
+When nobody views a session, or the daemon is unreachable, `den open-url`
+falls back to `xdg-open` on the host itself.
+
+Only `http`, `https` and `mailto` links are forwarded (any letter case), at
+most 2048 characters and without control characters; anything else is
+refused. The viewing machine needs a desktop session with `xdg-open` for the
+link to open there.
 
 ## Status badges for your tabs
 

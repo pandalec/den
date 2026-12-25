@@ -218,7 +218,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         Ok(image.data.len())
     }
 
-    async fn viewed_routes(&self) -> Vec<String> {
+    pub(super) async fn viewed_routes(&self) -> Vec<String> {
         let mut routes: Vec<String> = self.session_routes.route_paths().await;
         routes.sort();
         routes.dedup();

@@ -8,6 +8,7 @@ mod kill;
 mod list;
 mod mount;
 mod open;
+mod open_url;
 mod port;
 mod restore;
 mod ssh;
@@ -115,6 +116,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             Request::Mount { target } => mount::run(self, target).await,
             Request::Port { target } => port::run(self, target).await,
             Request::Clipboard { mime, data } => clipboard::put(self, mime, data).await,
+            Request::OpenUrl { url } => open_url::run(self, url).await,
             Request::ConfigReload => basic::config_reload(self).await,
             Request::Status { session } => status::run(self, session).await,
             Request::Tab {

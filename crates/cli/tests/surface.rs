@@ -288,6 +288,182 @@ fn clipboard_reads_stdin_and_has_no_success_output() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn stub_xdg_open(dir: &Path) -> PathBuf {
+    let bin = dir.join("bin");
+    let capture = dir.join("capture");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&capture).unwrap();
+    let xdg_open = bin.join("xdg-open");
+    std::fs::write(
+        &xdg_open,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_DIR/opened\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&xdg_open, std::fs::Permissions::from_mode(0o755)).unwrap();
+    capture
+}
+
+fn run_open_url(dir: &Path, url: &str, path_dir: Option<&Path>) -> (String, String, i32) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_den"));
+    command
+        .args(["open-url", url])
+        .env("XDG_RUNTIME_DIR", dir)
+        .env("CAPTURE_DIR", dir.join("capture"))
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .env_remove("DEN_ROUTE")
+        .env_remove("DEN_CLIENT")
+        .env_remove("DEN_ATTACH_READY")
+        .env_remove("ZMX_SESSION")
+        .env_remove("GHOSTTY_SURFACE_ID")
+        .stdin(Stdio::null());
+    match path_dir {
+        Some(dir) => {
+            command.env("PATH", std::env::join_paths([dir]).unwrap());
+        }
+        None => {
+            command.env_remove("PATH");
+        }
+    }
+    let out = command.output().unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code().expect("den exited on a signal"),
+    )
+}
+
+fn wait_for_content(path: &Path) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(content) = std::fs::read_to_string(path)
+            && !content.is_empty()
+        {
+            return content;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no output at {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_never_created_within(path: &Path, within: Duration) {
+    let deadline = std::time::Instant::now() + within;
+    while std::time::Instant::now() < deadline {
+        assert!(!path.exists(), "xdg-open ran at {}", path.display());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn open_url_delivered_to_a_viewer_exits_zero_without_opening_here() {
+    let dir = private_dir("open-url-delivered");
+    let capture = stub_xdg_open(&dir);
+    let handle = answering(&dir, "{\"ok\":{\"opened\":2}}");
+    let (stdout, stderr, code) =
+        run_open_url(&dir, "https://example.com/a?b=c", Some(&dir.join("bin")));
+    let request = handle.join().unwrap();
+
+    assert_eq!(code, 0, "{stderr}");
+    assert!(stdout.is_empty(), "{stdout}");
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::OpenUrl {
+            url: "https://example.com/a?b=c".to_string(),
+        }
+    );
+    assert_never_created_within(&capture.join("opened"), Duration::from_secs(2));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_url_accepts_web_and_mail_schemes_in_any_case() {
+    for (tag, url) in [
+        ("open-url-http", "http://example.com"),
+        ("open-url-https", "https://example.com/a?b=c"),
+        ("open-url-upper", "HTTP://EXAMPLE.COM"),
+        ("open-url-mixed", "Http://example.com"),
+        ("open-url-mailto", "mailto:panda@example.com"),
+        ("open-url-mailto-upper", "MAILTO:panda@example.com"),
+    ] {
+        let dir = private_dir(tag);
+        let handle = answering(&dir, "{\"ok\":{\"opened\":1}}");
+        let (_, stderr, code) = run_open_url(&dir, url, None);
+        handle.join().unwrap();
+        assert_eq!(code, 0, "{url}: {stderr}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn open_url_falls_back_to_xdg_open_when_nobody_views() {
+    let dir = private_dir("open-url-nobody-viewing");
+    let capture = stub_xdg_open(&dir);
+    let handle = answering(&dir, "{\"ok\":{\"opened\":0}}");
+    let (_, stderr, code) = run_open_url(&dir, "https://example.com/x", Some(&dir.join("bin")));
+    handle.join().unwrap();
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        wait_for_content(&capture.join("opened")),
+        "https://example.com/x\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_url_falls_back_to_xdg_open_when_the_daemon_is_down() {
+    let dir = private_dir("open-url-daemon-down");
+    let capture = stub_xdg_open(&dir);
+    let (_, stderr, code) = run_open_url(&dir, "https://example.com/x", Some(&dir.join("bin")));
+
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(
+        wait_for_content(&capture.join("opened")),
+        "https://example.com/x\n"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn open_url_rejects_a_bad_url_without_opening_anything() {
+    let bad_urls = [
+        "javascript:alert(1)".to_string(),
+        "file:///etc/passwd".to_string(),
+        "ftp://example.com/x".to_string(),
+        "example.com/no-scheme".to_string(),
+        "https://example.com/\u{7}".to_string(),
+        format!("https://example.com/{}", "a".repeat(3000)),
+    ];
+    for (n, url) in bad_urls.iter().enumerate() {
+        let dir = private_dir(&format!("open-url-bad-{n}"));
+        let capture = stub_xdg_open(&dir);
+        let (stdout, stderr, code) = run_open_url(&dir, url, Some(&dir.join("bin")));
+
+        assert_ne!(code, 0, "{url:?} was accepted");
+        assert!(stdout.is_empty(), "{url:?}: {stdout}");
+        assert!(stderr.contains("den: "), "{url:?}: {stderr}");
+        assert_never_created_within(&capture.join("opened"), Duration::from_millis(500));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn open_url_fails_when_no_viewer_and_no_xdg_open_exist() {
+    let dir = private_dir("open-url-no-opener");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let (_, stderr, code) = run_open_url(&dir, "https://example.com/x", Some(&bin));
+
+    assert_ne!(code, 0, "{stderr}");
+    assert!(stderr.contains("xdg-open"), "{stderr}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn route_bridge_rejects_a_relative_path_before_daemon_access() {
     let dir = private_dir("route-bridge-relative");

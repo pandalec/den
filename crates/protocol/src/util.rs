@@ -16,6 +16,29 @@ pub fn validate_host(host: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub const MAX_URL_CHARS: usize = 2048;
+
+pub fn validate_url(url: &str) -> Result<(), String> {
+    if url.chars().count() > MAX_URL_CHARS {
+        return Err(format!("url is over {MAX_URL_CHARS} characters"));
+    }
+    if let Some(c) = url.chars().find(|c| c.is_control()) {
+        return Err(format!("url contains the control character {c:?}"));
+    }
+    let Some((scheme, _)) = url.split_once(':') else {
+        return Err(format!(
+            "url has no scheme (http, https or mailto): {url:?}"
+        ));
+    };
+    if !["http", "https", "mailto"]
+        .iter()
+        .any(|allowed| scheme.eq_ignore_ascii_case(allowed))
+    {
+        return Err(format!("url scheme must be http, https or mailto: {url:?}"));
+    }
+    Ok(())
+}
+
 pub fn split_remote_dir(dir: &str) -> Option<(&str, &str)> {
     let (host, path) = dir.split_once(':')?;
     let local = host.is_empty() || host.contains('/') || path.is_empty() || path.starts_with("//");
@@ -42,6 +65,43 @@ pub fn normalize_dir(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn urls_are_limited_to_web_and_mail_schemes() {
+        for good in [
+            "http://example.com",
+            "https://example.com/a?b=c#d",
+            "HTTP://EXAMPLE.COM",
+            "Http://example.com",
+            "mailto:panda@example.com",
+            "MAILTO:panda@example.com",
+            "https://example.com/",
+        ] {
+            assert!(validate_url(good).is_ok(), "{good:?} must be accepted");
+        }
+        for bad in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "ftp://example.com/x",
+            "example.com/no-scheme",
+            "",
+            "://no-scheme",
+            "https://example.com/\u{7}bell",
+            "https://example.com/\u{1b}[31m",
+            "https://example.com/\n",
+        ] {
+            assert!(validate_url(bad).is_err(), "{bad:?} must be rejected");
+        }
+    }
+
+    #[test]
+    fn urls_over_the_length_cap_are_rejected() {
+        let at_cap = format!("https://example.com/{}", "a".repeat(MAX_URL_CHARS - 20));
+        assert_eq!(at_cap.chars().count(), MAX_URL_CHARS);
+        assert!(validate_url(&at_cap).is_ok());
+        let over_cap = format!("{at_cap}a");
+        assert!(validate_url(&over_cap).is_err());
+    }
 
     #[test]
     fn remote_dirs_split_only_on_a_host_prefix() {

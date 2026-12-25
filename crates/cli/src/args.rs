@@ -95,6 +95,11 @@ pub(crate) enum Command {
         about = "Write a base64 image from stdin to the clipboard"
     )]
     Clipboard { mime: String },
+    #[command(
+        hide = true,
+        about = "Open a link on the machine that views this session"
+    )]
+    OpenUrl { url: String },
     /// Dump a session's visible output or scrollback
     Capture {
         session: String,

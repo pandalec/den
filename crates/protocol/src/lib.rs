@@ -1,7 +1,7 @@
 pub mod reply;
 pub mod util;
 
-pub use util::{normalize_dir, split_remote_dir, validate_host};
+pub use util::{MAX_URL_CHARS, normalize_dir, split_remote_dir, validate_host, validate_url};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
@@ -217,6 +217,9 @@ pub enum Request {
         mime: String,
         data: String,
     },
+    OpenUrl {
+        url: String,
+    },
     Port {
         target: String,
     },
@@ -254,6 +257,9 @@ pub enum ClientRequest {
     Notify {
         session: String,
         body: String,
+    },
+    OpenUrl {
+        url: String,
     },
 }
 
