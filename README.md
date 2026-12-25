@@ -170,6 +170,7 @@ den open ~/Git/demo
 | `den restore [workspace]`                    | reattach a workspace's screen and all its tabs                                    |
 | `den list [-j] [--kind k] [--host h]`        | all sessions, local and remote; `--kind workspace` is workspaces only, `--host` one host |
 | `den pick`                                   | fzf picker over the session list (needs `fzf`)                                       |
+| `den tools [-j]`                             | sorted configured tool names from `den.toml`                                         |
 | `den kill <session...> [--workspace]`        | end sessions; `--workspace` takes the tabs too, also as `host/<workspace>`              |
 | `den host add <user@host>`                   | register a remote; you confirm its host key, den pins it and installs den, dend, zmx, terminfo and the unit there |
 | `den host remove <user@host> [--keep]`       | forget a host and take back exactly what `add` installed; `--keep` only forgets it |

@@ -57,6 +57,7 @@ marked optional.
 | `host-status`   | `user_at_host`                                                            | what a host has against what `host-add` would put there: one row per item, one ssh round trip |
 | `host-remove`   | `user_at_host`, `keep`? (bool)                                            | unregister a host and remove what `host-add` provisioned; `keep`: only unregister |
 | `dirs`          | -                                                                         | folder scan for pickers                                               |
+| `tools`         | -                                                                         | sorted configured `[[tools]]` names as a JSON array                   |
 | `send`          | `session`, `text`?                                                        | type text into a session                                              |
 | `capture`       | `session`, `visible`? (bool), `format`? (`vt` or `html`)                                  | scrollback or what is currently visible                               |
 | `events`        | `since`? (seq)                                                            | switch the connection to the event stream                             |

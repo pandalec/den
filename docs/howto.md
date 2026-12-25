@@ -116,6 +116,28 @@ name = "neovim"
 cmd = "nvim --listen {runtime}/nvim/{hash}.sock"
 ```
 
+### Configured tools
+
+`[[tools]]` gives a tab name a configured command. When `den tab <name>`
+matches a tool name, den uses its `cmd` instead of looking up the name on
+`PATH`. This lets clients list the available tools and open them by name.
+Names must be unique and non-empty, and `cmd` must name a program.
+
+```toml
+[[tools]]
+name = "lazygit"
+cmd = "lazygit"
+
+[[tools]]
+name = "editor"
+cmd = ["my editor", "{dir}"]
+```
+
+`cmd` follows the autostart rules: a string splits on whitespace, an array is
+exact, and `{dir}`, `{hash}` and `{runtime}` are replaced in each argument.
+`den tools` prints the sorted names, one per line. `den tools --json` prints
+the same names as a JSON array. Run `den config reload` after editing the file.
+
 ### Changing what runs
 
 | you want                            | change                                                                |
@@ -174,6 +196,7 @@ typos. Run `den config check` after every edit.
 | `[remote] clipboard`                                | `false`  | carry copied images between this machine and the hosts its tabs view (needs wl-clipboard on both) |
 | `[port.<name>]` `host`, `remote`                    | none     | forward `host:remote` to `127.0.0.1` here for every session den starts; the session env carries `DEN_PORT_<NAME>` (uppercased name) |
 | `[[workspace.autostart]] name, cmd` (string or array) | none     | tabs started when a workspace with no live sessions is opened |
+| `[[tools]] name, cmd` (string or array)               | none     | named commands for `den tab <name>` and tool pickers             |
 
 `den config reload` applies everything except `[screen] backend` and
 `[terminal] backend`, which the daemon reads once at startup: a reload
