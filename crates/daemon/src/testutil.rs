@@ -1071,14 +1071,18 @@ pub(crate) struct FakeWrapper(std::process::Child);
 
 impl FakeWrapper {
     pub(crate) fn start(host: &str, session: &str, screen: &str) -> Self {
-        Self::start_inner(host, session, Some(screen))
+        Self::start_inner(host, session, Some(screen), None)
     }
 
     pub(crate) fn start_without_screen(host: &str, session: &str) -> Self {
-        Self::start_inner(host, session, None)
+        Self::start_inner(host, session, None, None)
     }
 
-    fn start_inner(host: &str, session: &str, screen: Option<&str>) -> Self {
+    pub(crate) fn start_with_token(host: &str, session: &str, screen: &str, token: &str) -> Self {
+        Self::start_inner(host, session, Some(screen), Some(token))
+    }
+
+    fn start_inner(host: &str, session: &str, screen: Option<&str>, token: Option<&str>) -> Self {
         use std::os::unix::process::CommandExt;
         let mut command = std::process::Command::new("yes");
         command
@@ -1092,11 +1096,17 @@ impl FakeWrapper {
         } else {
             command.env_remove("GHOSTTY_SURFACE_ID");
         }
+        if let Some(token) = token {
+            command.env("DEN_LAUNCH", token);
+        } else {
+            command.env_remove("DEN_LAUNCH");
+        }
         let wrapper = Self(command.spawn().expect("spawn a fake tab wrapper"));
         Self::wait(
             wrapper,
             format!("den\0host\0attach\0{host}\0{session}\0"),
             screen,
+            token,
         )
     }
 
@@ -1108,6 +1118,7 @@ impl FakeWrapper {
             .args(["--", host, "attach-session", session])
             .env("DEN_REMOTE_HOST", host)
             .env("DEN_REMOTE_SESSION", session)
+            .env_remove("DEN_LAUNCH")
             .env("GHOSTTY_SURFACE_ID", screen)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -1117,6 +1128,7 @@ impl FakeWrapper {
             wrapper,
             format!("ssh\0--\0{host}\0attach-session\0{session}\0"),
             Some(screen),
+            None,
         )
     }
 
@@ -1128,9 +1140,15 @@ impl FakeWrapper {
         &mut self.0
     }
 
-    fn wait(mut wrapper: Self, expected: String, screen: Option<&str>) -> Self {
+    fn wait(
+        mut wrapper: Self,
+        expected: String,
+        screen: Option<&str>,
+        token: Option<&str>,
+    ) -> Self {
         let pid = wrapper.0.id();
         let screen_env = screen.map(|screen| format!("GHOSTTY_SURFACE_ID={screen}"));
+        let token_env = token.map(|token| format!("DEN_LAUNCH={token}"));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             if let Some(status) = wrapper.0.try_wait().expect("poll the fake tab wrapper") {
@@ -1146,7 +1164,15 @@ impl FakeWrapper {
                     .split(|byte| *byte == 0)
                     .any(|entry| entry.starts_with(b"GHOSTTY_SURFACE_ID=")),
             };
-            if cmdline == expected.as_bytes() && screen_ok {
+            let token_ok = match &token_env {
+                Some(expected) => environ
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry == expected.as_bytes()),
+                None => !environ
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry.starts_with(b"DEN_LAUNCH=")),
+            };
+            if cmdline == expected.as_bytes() && screen_ok && token_ok {
                 return wrapper;
             }
             if std::time::Instant::now() >= deadline {

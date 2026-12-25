@@ -1568,12 +1568,29 @@ async fn client_ensure_tab_retries_a_launch_whose_wrapper_never_starts() {
     let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
     client_open(&daemon, "abcd1234-den");
-    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(100);
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await
+        .unwrap();
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(500);
     let watched = daemon.clone();
     let wrapper = tokio::spawn(async move {
         loop {
             if watched.sessions.launches.lock().unwrap().len() >= 2 {
-                return FakeWrapper::start("testhost", "abcd1234-den:lazygit", "0x5");
+                let token = {
+                    let launches = watched.sessions.launches.lock().unwrap();
+                    launches[1]
+                        .iter()
+                        .find_map(|arg| arg.strip_prefix("DEN_LAUNCH="))
+                        .expect("the second launch carries its token")
+                        .to_string()
+                };
+                return FakeWrapper::start_with_token(
+                    "testhost",
+                    "abcd1234-den:lazygit",
+                    "0x5",
+                    &token,
+                );
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -1589,7 +1606,13 @@ async fn client_ensure_tab_retries_a_launch_whose_wrapper_never_starts() {
         .await;
     let _wrapper = wrapper.await.expect("the second launch gets a wrapper");
     assert!(reply.is_ok(), "{reply:?}");
-    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert!(
+        launches
+            .iter()
+            .all(|argv| argv.contains(&"--surface-id=0x5".to_string()))
+    );
 }
 
 #[tokio::test]
@@ -1598,6 +1621,10 @@ async fn client_ensure_tab_rejects_two_launches_whose_wrappers_never_start() {
     let _scan = WRAPPER_SCAN.lock().await;
     let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
     client_open(&daemon, "abcd1234-den");
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await
+        .unwrap();
     daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(50);
     let started = std::time::Instant::now();
     let reply = daemon
@@ -1615,6 +1642,56 @@ async fn client_ensure_tab_rejects_two_launches_whose_wrappers_never_start() {
     assert_eq!(error.code, ErrorCode::SpawnFailed);
     assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn client_ensure_tab_rejects_a_late_wrapper_from_the_first_attempt() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await
+        .unwrap();
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(500);
+    let watched = daemon.clone();
+    let wrapper = tokio::spawn(async move {
+        loop {
+            if watched.sessions.launches.lock().unwrap().len() >= 2 {
+                let token = {
+                    let launches = watched.sessions.launches.lock().unwrap();
+                    launches[0]
+                        .iter()
+                        .find_map(|arg| arg.strip_prefix("DEN_LAUNCH="))
+                        .expect("the first launch carries its token")
+                        .to_string()
+                };
+                return FakeWrapper::start_with_token(
+                    "testhost",
+                    "abcd1234-den:lazygit",
+                    "0x5",
+                    &token,
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    let _wrapper = wrapper.await.expect("the late wrapper starts");
+    let Err(error) = reply else {
+        panic!("a wrapper from the first attempt validated the second: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
