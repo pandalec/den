@@ -83,6 +83,7 @@ pub struct Timeouts {
     pub settle: Duration,
     pub open_settle: Duration,
     pub attach_miss: Duration,
+    pub wrapper_start: Duration,
 }
 
 impl Default for Timeouts {
@@ -91,6 +92,11 @@ impl Default for Timeouts {
             settle: Duration::from_millis(1500),
             open_settle: Duration::from_secs(10),
             attach_miss: Duration::from_millis(1500),
+            wrapper_start: if cfg!(test) {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(1500)
+            },
         }
     }
 }
@@ -102,6 +108,7 @@ impl Timeouts {
             settle: Duration::ZERO,
             open_settle: Duration::ZERO,
             attach_miss: Duration::from_millis(500),
+            wrapper_start: Duration::ZERO,
         }
     }
 }

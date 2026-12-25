@@ -1563,6 +1563,61 @@ async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings
 }
 
 #[tokio::test]
+async fn client_ensure_tab_retries_a_launch_whose_wrapper_never_starts() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(100);
+    let watched = daemon.clone();
+    let wrapper = tokio::spawn(async move {
+        loop {
+            if watched.sessions.launches.lock().unwrap().len() >= 2 {
+                return FakeWrapper::start("testhost", "abcd1234-den:lazygit", "0x5");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    let _wrapper = wrapper.await.expect("the second launch gets a wrapper");
+    assert!(reply.is_ok(), "{reply:?}");
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn client_ensure_tab_rejects_two_launches_whose_wrappers_never_start() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(50);
+    let started = std::time::Instant::now();
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    let Err(error) = reply else {
+        panic!("two dropped launches were reported as successful: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[tokio::test]
 async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&workspace, 1);

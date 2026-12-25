@@ -1262,21 +1262,6 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
             None => None,
         };
-        let serialized = if target.is_some() {
-            Some(self.tab_launcher.slot().await)
-        } else {
-            None
-        };
-        let token = crate::token::Token::generate();
-        let wrapper = vec![
-            "env".to_string(),
-            format!("DEN_LAUNCH={token}"),
-            "den".to_string(),
-            "host".to_string(),
-            "attach".to_string(),
-            host.to_string(),
-            member.to_string(),
-        ];
         let terminal = crate::terminal::current();
         let session_name = member.rsplit_once(':').map(|(ws, _)| ws).unwrap_or(member);
         let session_display = crate::naming::workspace_display(session_name);
@@ -1285,31 +1270,91 @@ impl<S: Sessions + 'static> Daemon<S> {
             .tab_title
             .render_title(&display, &display, session_display)
             .map(|t| crate::token::sanitize(&t));
-        let launched = match target {
-            Some((screen, class)) => {
-                let argv = terminal.new_tab_argv(&class, &screen, title.as_deref(), &wrapper);
-                self.sessions
-                    .launch("", None, &[], &argv)
-                    .await
-                    .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let serialized = if target.is_some() {
+                Some(self.tab_launcher.slot().await)
+            } else {
+                None
+            };
+            let token = crate::token::Token::generate();
+            let wrapper = vec![
+                "env".to_string(),
+                format!("DEN_LAUNCH={token}"),
+                "den".to_string(),
+                "host".to_string(),
+                "attach".to_string(),
+                host.to_string(),
+                member.to_string(),
+            ];
+            let launched = match target.clone() {
+                Some((screen, class)) => {
+                    let argv = terminal.new_tab_argv(&class, &screen, title.as_deref(), &wrapper);
+                    self.sessions
+                        .launch("", None, &[], &argv)
+                        .await
+                        .map_err(|e| ApiError::new(ErrorCode::SpawnFailed, e.to_string()))
+                }
+                None => {
+                    let tab = title.clone().unwrap_or_else(|| display.clone());
+                    let screen_title = crate::token::sanitize(&tab);
+                    let class = crate::naming::screen_class(&address);
+                    let argv =
+                        terminal.new_screen_argv(&class, Some(&screen_title), None, &wrapper);
+                    self.launch_owned_screen(&class, &screen_title, None, &[], &argv)
+                        .await
+                }
+            };
+            if let Err(error) = launched {
+                self.session_routes.clear_spawning(host, member);
+                return Err(error);
             }
-            None => {
-                let tab = title.unwrap_or_else(|| display.clone());
-                let screen_title = crate::token::sanitize(&tab);
-                let class = crate::naming::screen_class(&address);
-                let argv = terminal.new_screen_argv(&class, Some(&screen_title), None, &wrapper);
-                self.launch_owned_screen(&class, &screen_title, None, &[], &argv)
-                    .await
+            self.registry.register_launch(&address, token).await;
+            self.mark_spawned(&address).await;
+            let started = self.remote_wrapper_started(host, member).await;
+            drop(serialized);
+            if started {
+                return Ok(true);
             }
-        };
-        if let Err(error) = launched {
             self.session_routes.clear_spawning(host, member);
-            return Err(error);
+            if attempt == 2 {
+                return Err(ApiError::new(
+                    ErrorCode::SpawnFailed,
+                    format!("the terminal did not start {address} after two launches"),
+                ));
+            }
+            if !self.session_routes.reserve_spawn(host, member) {
+                return Ok(false);
+            }
         }
-        self.registry.register_launch(&address, token).await;
-        self.mark_spawned(&address).await;
-        drop(serialized);
-        Ok(true)
+    }
+
+    async fn remote_wrapper_started(&self, host: &str, member: &str) -> bool {
+        let timeout = self.timeouts.read_or_recover().wrapper_start;
+        if timeout.is_zero() {
+            return true;
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut wait = Duration::from_millis(25);
+        loop {
+            let host = host.to_string();
+            let found = tokio::task::spawn_blocking(move || live_wrappers(&host))
+                .await
+                .unwrap_or_default();
+            if found
+                .iter()
+                .any(|(session, _, _)| session.as_str() == member)
+            {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            tokio::time::sleep(left.min(wait)).await;
+            wait = (wait * 2).min(Duration::from_millis(100));
+        }
     }
 
     pub(super) async fn route_forward(&self, host: &str) -> Option<RouteForward> {
