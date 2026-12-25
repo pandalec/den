@@ -1,17 +1,18 @@
 # Software Test Description - den
 
 Document ID: DEN-STD-001
-Version: 3.0
-Date: 2026-12-22
-Applies to: den 0.10.9 and later
+Version: 3.1
+Date: 2026-12-25
+Applies to: den 0.10.12 and later
 Companion to: DEN-STP-001 (Software Test Plan)
 
 Structure follows the MIL-STD-498 data item "Software Test Description": Scope,
-Referenced documents, Test preparations, Test descriptions, Notes. Version 3.0
+Referenced documents, Test preparations, Test descriptions, Notes. Version 3.1
 covers 78 workflow cases, all automated by `scripts/den_test/run.py`. It adds
 headless detached-session behavior, isolated parallel workers, disposable Docker
-targets, and explicit variants with and without systemd, fzf, Neovim and other
-tools. RMT-11 is automated; no case is recorded only by hand.
+targets, configured tool listing and launch assertions, and explicit variants
+with and without systemd, fzf, Neovim and other tools. RMT-11 is automated; no
+case is recorded only by hand.
 
 The Objective and Expected paragraphs state the feature contract and intended
 procedure. Only assertions present in the case code and recorded in
@@ -44,7 +45,7 @@ writes a draft Software Test Report; this document says what each result means.
 | ENV   | daemon, protocol, CLI commands, socket privacy, daemon down              | 3     |
 | SES   | sessions: listing, kill, input and capture, kinds and gate, hand-kill and shared-screen cascades | 6     |
 | PRJ   | workspaces: open, dirs and picker, autostart, missing fzf, detached headless open | 5     |
-| TOOL  | tab sessions, environment, detached headless tabs, derived tab presence | 4     |
+| TOOL  | tab sessions, environment, detached headless tabs, derived and configured tab presence | 4     |
 | WIN   | screens, tabs, titles, focus, attach, restore, claim, no-output case    | 6     |
 | STA   | tab status and its relay                                                | 2     |
 | EVT   | event stream                                                            | 1     |
@@ -423,14 +424,20 @@ NOSUCHVAR`.
   and preserve the tab.
 - Automated: `TOOL-03` in `scripts/den_test/cases/test_tool.py`.
 
-#### TOOL-04 derived tab presence - `auto --headless-local`
+#### TOOL-04 derived and configured tab presence - `auto --headless-local`
 
-- Objective: a tab whose name is its command checks that the program exists.
+- Objective: a tab whose name is its command checks that the program exists, and
+  a `[[tools]]` entry supplies a command and a listing for clients.
 - Procedure: request a missing derived tab; create an executable in the workspace
   and request it as `./custom-tool`; observe the error, session name and marker.
+  Configure `configured-only` with an explicit program path, reload, run
+  `den tools` and `den tools --json`, then open that name and observe its marker.
 - Expected: the missing program exits 1 and creates nothing; the existing program
   resolves against the workspace, runs, and is listed under its slugified name.
-- Automated: `TOOL-04` in `scripts/den_test/cases/test_tool.py`.
+  Both listing forms name `configured-only`; the configured command runs and its
+  tab is listed even though that name is not a program on `PATH`.
+- Automated: `TOOL-04` in `scripts/den_test/cases/test_tool.py`, plus the Rust
+  config, CLI and daemon configured-tool tests.
 
 ### 4.5 WIN
 
