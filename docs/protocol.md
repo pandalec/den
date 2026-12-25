@@ -74,6 +74,7 @@ marked optional.
 | `routed`        | `from`, `request`                                                         | `request`, made inside session `from` (draws on the screen it was attached from) |
 | `claim`         | `workspace`                                                                 | close this machine's own screen of a workspace                          |
 | `clipboard`     | `mime`, `data` (base64)                                                   | write an image onto this machine's clipboard (see Copied images)      |
+| `open-url`      | `url`                                                                     | open a link on every client that views a session (see Client socket); `url` must use the `http`, `https` or `mailto` scheme (any letter case), be at most 2048 characters and carry no control characters, or the reply is `invalid-argument` |
 
 Directories must be absolute. dend normalizes them lexically (`.`, `..`,
 duplicate and trailing slashes) before it hashes the workspace name. No op runs
@@ -124,6 +125,7 @@ The payload of `ok` depends on the op:
 | `daemon-status`       | `{"protocol_version", "version", "uptime_secs", "backend", "registry_size", "sessions", "last_reconcile_unix", "hosts": [...]}`; each host carries `host`, `reachable`, `last_ok_unix`, `error`, `client_socket` and `client_socket_bound` (a listener answers there) |
 | `env`                 | `{"value"}`                                                                                                                        |
 | `clipboard`           | `{"bytes"}`                                                                                                                        |
+| `open-url`            | `{"opened": <n>}`; `n` counts the viewing clients the link was delivered to (0 when nobody views, which is not an error)           |
 | `ping`                | `{"protocol_version", "protocol_min", "version", "backend", "compositor", "runtime_dir"?, "capabilities"?, "arch"?}`; `protocol_min` and `protocol_version` are the oldest and newest version the peer speaks, so skew is a range overlap and not an equality. `capabilities` is the bitfield below, `arch` the machine it runs on. `compositor` and `backend` are left for display only: a host with `"compositor": false` is driven like any other |
 | `attach-session`      | `{"session", "existing", "attach"}` (the `attach` object, below, plus `env`)                                                       |
 | `attach-existing`     | the same existing-session shape as `attach-session`, with `existing: true`                                                       |
@@ -507,10 +509,12 @@ connection closes, behind all pending reply DATA.
 The client socket speaks only `ClientRequest` (`crates/protocol`), a type of
 its own, not a subset of the ops above. Which host a request comes from is
 which socket it arrived on; the request never names a host. Names only -
-never a command line or a screen id. Two payloads are not names, and both
+never a command line or a screen id. Three payloads are not names, and all
 are bounded before the client uses them: a `status` (display text, cleaned
-and cut to 64 characters the way `den status` shows it) and a `clipboard`
-image (an `image/*` type, at most 16 MiB, written to the clipboard and
+and cut to 64 characters the way `den status` shows it), a `clipboard` image
+(an `image/*` type, at most 16 MiB, written to the clipboard and nowhere
+else) and an `open-url` link (an `http`, `https` or `mailto` URL of at most
+2048 characters with no control characters, opened with `xdg-open` and
 nowhere else).
 
 | op             | fields                | does                                                              |
@@ -522,6 +526,7 @@ nowhere else).
 | `status`       | `session`, `status`   | the host's status of a session viewed here; recorded as `host/session` |
 | `notify`       | `session`, `body`     | a notification a tab on the host raised: show it here (`notify-send`); the body is cleaned and cut to 256 characters |
 | `clipboard`    | `mime`, `data`        | base64 image from the host's clipboard: put it on this screen's clipboard |
+| `open-url`     | `url`                 | a link clicked in a session on the host: open it here (`xdg-open`, detached); the url is validated (scheme `http`/`https`/`mailto`, any letter case, at most 2048 characters, no control characters) and an invalid one is refused with `invalid-argument`; the reply is `{"ok":{"op":"open-url"}}` |
 
 The client accepts `ensure-tab`, `focus-tab` and `close` only for workspaces
 it opened: sockets are per host and the host is no more trusted than that.

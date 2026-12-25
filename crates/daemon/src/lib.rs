@@ -15,6 +15,7 @@ mod journal_writer;
 pub mod mount;
 mod naming;
 pub mod notify;
+pub mod opener;
 mod process;
 mod registry;
 pub mod screen;

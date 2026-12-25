@@ -214,6 +214,7 @@ impl Command {
             } => planned(kill_request(sessions, *workspace, *force)),
             Command::Send { session, text } => planned(send_request(session, text)),
             Command::Clipboard { mime } => planned(clipboard_request(mime, std::io::stdin())),
+            Command::OpenUrl { url } => done(run_open_url(url)),
             Command::Capture {
                 session,
                 visible,
@@ -393,6 +394,49 @@ fn clipboard_request(mime: &str, mut input: impl Read) -> Result<Request, String
         mime: mime.to_string(),
         data: data.to_string(),
     })
+}
+
+fn run_open_url(url: &str) -> std::process::ExitCode {
+    if let Err(why) = den_protocol::validate_url(url) {
+        eprintln!("den: {why}");
+        return std::process::ExitCode::FAILURE;
+    }
+    match request(Request::OpenUrl {
+        url: url.to_string(),
+    }) {
+        Ok(Reply::Ok(value)) => {
+            let opened = value.get("opened").and_then(|n| n.as_u64()).unwrap_or(0);
+            if opened >= 1 {
+                return std::process::ExitCode::SUCCESS;
+            }
+        }
+        Ok(Reply::Err(error)) => {
+            eprintln!("den: {}", error.message);
+        }
+        _ => {}
+    }
+    open_url_locally(url)
+}
+
+fn open_url_locally(url: &str) -> std::process::ExitCode {
+    let spawned = std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+    match spawned {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("den: could not open {url} here (xdg-open: {e})");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 fn request_with_skew_fallback(plain: Request) -> Result<Reply, client::DaemonDown> {
@@ -791,6 +835,59 @@ mod tests {
         }
         let error = super::clipboard_request("image/png", BrokenInput).unwrap_err();
         assert!(!error.contains("private-image-payload"), "{error}");
+    }
+
+    #[test]
+    fn open_url_is_hidden_and_takes_exactly_one_argument() {
+        use clap::{CommandFactory, Parser};
+        let cli = super::Cli::try_parse_from(["den", "open-url", "https://example.com/x"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::OpenUrl { ref url } if url == "https://example.com/x"
+        ));
+        assert!(
+            super::Cli::command()
+                .get_subcommands()
+                .any(|command| { command.get_name() == "open-url" && command.is_hide_set() })
+        );
+        assert!(super::Cli::try_parse_from(["den", "open-url"]).is_err());
+        assert!(
+            super::Cli::try_parse_from([
+                "den",
+                "open-url",
+                "https://a.example",
+                "https://b.example"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn open_url_request_has_the_explicit_wire_shape() {
+        let request = den_protocol::Request::OpenUrl {
+            url: "https://example.com/a?b=c".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({"op": "open-url", "url": "https://example.com/a?b=c"})
+        );
+    }
+
+    #[test]
+    fn open_url_validation_accepts_web_and_mail_schemes_in_any_case() {
+        for good in [
+            "http://example.com",
+            "https://example.com/a?b=c",
+            "HTTP://EXAMPLE.COM",
+            "Http://example.com",
+            "mailto:panda@example.com",
+            "MAILTO:panda@example.com",
+        ] {
+            assert!(
+                den_protocol::validate_url(good).is_ok(),
+                "{good:?} must be accepted"
+            );
+        }
     }
 
     #[test]

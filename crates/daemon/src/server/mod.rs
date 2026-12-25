@@ -247,6 +247,7 @@ pub struct Daemon<S: Sessions> {
     session_routes: route_book::RouteBook,
     pub shutdown: shutdown::Shutdown,
     notifier: Arc<dyn crate::notify::Notifier>,
+    opener: Arc<dyn crate::opener::UrlOpener>,
     client_sockets: socket::ClientSockets,
     journal: Option<crate::journal::Journal>,
     pub timeouts: std::sync::RwLock<Timeouts>,
@@ -343,6 +344,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             session_routes: route_book::RouteBook::new(),
             shutdown: shutdown::Shutdown::new(),
             notifier: Arc::new(crate::notify::DesktopNotifier),
+            opener: Arc::new(crate::opener::DesktopOpener),
             client_sockets,
             journal: None,
             timeouts: std::sync::RwLock::new(Timeouts::default()),
@@ -450,6 +452,12 @@ impl<S: Sessions + 'static> Daemon<S> {
     #[cfg(test)]
     pub fn with_notifier(mut self, notifier: Arc<dyn crate::notify::Notifier>) -> Self {
         self.notifier = notifier;
+        self
+    }
+
+    #[cfg(test)]
+    pub fn with_opener(mut self, opener: Arc<dyn crate::opener::UrlOpener>) -> Self {
+        self.opener = opener;
         self
     }
 

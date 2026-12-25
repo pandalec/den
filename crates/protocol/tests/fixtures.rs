@@ -66,6 +66,27 @@ fn request_clipboard_wire_shape_is_stable() {
 }
 
 #[test]
+fn request_open_url_wire_shape_is_stable() {
+    let request = Request::OpenUrl {
+        url: "https://example.com/a?b=c".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("request-open-url.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-open-url.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
+fn client_request_open_url_wire_shape_is_stable() {
+    let request = ClientRequest::OpenUrl {
+        url: "https://example.com/a?b=c".to_string(),
+    };
+    assert_eq!(wire(&request), fixture("client-request-open-url.json"));
+    let parsed: ClientRequest =
+        serde_json::from_value(fixture("client-request-open-url.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
 fn request_ssh_wire_shape_is_stable() {
     let request = Request::Ssh {
         host: "panda@server".to_string(),

@@ -1767,6 +1767,12 @@ impl<S: Sessions + 'static> Daemon<S> {
                 self.show_notification(&body);
                 Ok(Reply::ok(serde_json::json!({ "notified": body.len() })))
             }
+            ClientRequest::OpenUrl { url } => {
+                den_protocol::validate_url(&url)
+                    .map_err(|why| ApiError::new(ErrorCode::InvalidArgument, why))?;
+                self.show_url(&url);
+                Ok(Reply::ok(serde_json::json!({ "op": "open-url" })))
+            }
             ClientRequest::Status { session, status } => {
                 check_session_name(&session)?;
                 let address = format!("{host}/{session}");
@@ -1930,6 +1936,15 @@ impl<S: Sessions + 'static> Daemon<S> {
         // `notify-send` is a process spawn: not on the runtime.
         tokio::spawn(async move {
             let _ = tokio::task::spawn_blocking(move || notifier.notify(&body)).await;
+        });
+    }
+
+    fn show_url(&self, url: &str) {
+        let opener = Arc::clone(&self.opener);
+        let url = url.to_string();
+        // `xdg-open` is a process spawn: not on the runtime.
+        tokio::spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || opener.open(&url)).await;
         });
     }
 

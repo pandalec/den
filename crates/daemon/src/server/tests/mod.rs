@@ -12,6 +12,7 @@ mod mount;
 mod mounts;
 mod notify;
 mod open;
+mod open_url;
 mod port;
 mod reconcile;
 mod remote_driven;
