@@ -90,6 +90,11 @@ pub(crate) enum Command {
     },
     /// Send text to a session (argv or stdin)
     Send { session: String, text: Vec<String> },
+    #[command(
+        hide = true,
+        about = "Write a base64 image from stdin to the clipboard"
+    )]
+    Clipboard { mime: String },
     /// Dump a session's visible output or scrollback
     Capture {
         session: String,
@@ -100,6 +105,11 @@ pub(crate) enum Command {
     },
     /// List workspace directories for pickers
     Dirs {
+        #[arg(short, long)]
+        json: bool,
+    },
+    #[command(about = "List the configured tool names of den.toml")]
+    Tools {
         #[arg(short, long)]
         json: bool,
     },

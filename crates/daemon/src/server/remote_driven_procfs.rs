@@ -141,6 +141,11 @@ pub(super) fn live_wrappers(host: &str) -> Vec<(String, u32, Option<String>)> {
     wrappers
 }
 
+pub(super) fn wrapper_launch_token(pid: u32) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    env_value(&raw, "DEN_LAUNCH")
+}
+
 pub(crate) fn env_value(raw: &[u8], key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     raw.split(|b| *b == 0)

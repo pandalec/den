@@ -78,6 +78,17 @@ pub(super) async fn dirs() -> Result<Reply, ApiError> {
     Ok(Reply::ok(DirsReply { dirs }))
 }
 
+pub(super) fn tools<S: Sessions + 'static>(daemon: &Daemon<S>) -> Result<Reply, ApiError> {
+    let mut names: Vec<String> = daemon
+        .config()
+        .tools
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect();
+    names.sort();
+    Ok(Reply::ok(names))
+}
+
 pub(super) async fn config_reload<S: Sessions + 'static>(
     daemon: &Daemon<S>,
 ) -> Result<Reply, ApiError> {

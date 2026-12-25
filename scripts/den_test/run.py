@@ -41,7 +41,7 @@ PLAN: list[tuple[str, str]] = [
     ("TOOL-01", "tab basics"),
     ("TOOL-02", "tab environment"),
     ("TOOL-03", "headless detached tabs"),
-    ("TOOL-04", "derived tab presence"),
+    ("TOOL-04", "derived and configured tab presence"),
     ("WIN-01", "focus a live screen"),
     ("WIN-02", "attach and restore"),
     ("WIN-03", "titles and launcher"),

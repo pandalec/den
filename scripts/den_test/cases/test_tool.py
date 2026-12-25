@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import shlex
+
+from cases.test_prj import restore_config, save_config, write_config
 
 
 def slug(text: str) -> str:
@@ -169,7 +172,7 @@ def test_tool_03_headless_detached_tabs(run):
     run.kill_workspace(project)
 
 
-def test_tool_04_derived_tool_presence(run):
+def test_tool_04_derived_and_configured_tool_presence(run):
     if not run.cfg.headless_local:
         run.skip_mode("needs --headless-local")
         return
@@ -205,4 +208,52 @@ def test_tool_04_derived_tool_presence(run):
         timeout=10,
     )
     run.check("the derived tool ran", bool(ran) and run.wait_listed(session), session)
+    saved = save_config()
+    try:
+        configured_marker = run.cfg.work("tools") / "configured-marker"
+        configured_program = root / "configured-program"
+        configured_program.write_text(
+            "#!/bin/sh\n"
+            f"printf '%s' CONFIGURED-RAN > {shlex.quote(str(configured_marker))}\n"
+            "sleep 60\n"
+        )
+        configured_program.chmod(0o755)
+        write_config(
+            '[[tools]]\nname = "configured-only"\n'
+            f"cmd = [{json.dumps(str(configured_program))}]\n"
+        )
+        run.check(
+            "config reload accepts a configured tool",
+            run.local.den("config", "reload").code == 0,
+        )
+        listed = run.local.den("tools")
+        run.check(
+            "den tools lists the configured name",
+            listed.code == 0 and listed.out.splitlines() == ["configured-only"],
+            listed.first(),
+        )
+        run.check(
+            "den tools --json returns the configured names",
+            run.local.den_json("tools", "--json") == ["configured-only"],
+        )
+        configured = run.local.den("tab", "configured-only", str(root))
+        configured_session = f"{project}:configured-only"
+        run.check(
+            "a configured tool opens by name",
+            configured.code == 0 and configured_session in configured.text,
+            configured.first(),
+        )
+        configured_ran = run.local.wait(
+            lambda: configured_marker.exists()
+            and configured_marker.read_text() == "CONFIGURED-RAN",
+            timeout=10,
+        )
+        run.check(
+            "the configured command ran and the tab is listed",
+            bool(configured_ran) and run.wait_listed(configured_session),
+            configured_session,
+        )
+    finally:
+        restore_config(saved)
+        run.local.den("config", "reload")
     run.kill_workspace(project)

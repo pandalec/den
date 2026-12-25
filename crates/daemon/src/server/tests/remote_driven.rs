@@ -1563,6 +1563,138 @@ async fn client_ensure_tab_opens_a_tab_in_the_workspaces_screen_and_focus_brings
 }
 
 #[tokio::test]
+async fn client_ensure_tab_retries_a_launch_whose_wrapper_never_starts() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await
+        .unwrap();
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(500);
+    let watched = daemon.clone();
+    let wrapper = tokio::spawn(async move {
+        loop {
+            if watched.sessions.launches.lock().unwrap().len() >= 2 {
+                let token = {
+                    let launches = watched.sessions.launches.lock().unwrap();
+                    launches[1]
+                        .iter()
+                        .find_map(|arg| arg.strip_prefix("DEN_LAUNCH="))
+                        .expect("the second launch carries its token")
+                        .to_string()
+                };
+                return FakeWrapper::start_with_token(
+                    "testhost",
+                    "abcd1234-den:lazygit",
+                    "0x5",
+                    &token,
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    let _wrapper = wrapper.await.expect("the second launch gets a wrapper");
+    assert!(reply.is_ok(), "{reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 2);
+    assert!(
+        launches
+            .iter()
+            .all(|argv| argv.contains(&"--surface-id=0x5".to_string()))
+    );
+}
+
+#[tokio::test]
+async fn client_ensure_tab_rejects_two_launches_whose_wrappers_never_start() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await
+        .unwrap();
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(50);
+    let started = std::time::Instant::now();
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    let Err(error) = reply else {
+        panic!("two dropped launches were reported as successful: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn client_ensure_tab_rejects_a_late_wrapper_from_the_first_attempt() {
+    use den_protocol::ClientRequest as C;
+    let _scan = WRAPPER_SCAN.lock().await;
+    let daemon = remote_daemon_with_local_screen("0x5", "localproj").await;
+    client_open(&daemon, "abcd1234-den");
+    daemon
+        .register_remote_tab("testhost", "abcd1234-den:nvim", "0x5", None)
+        .await
+        .unwrap();
+    daemon.timeouts.write_or_recover().wrapper_start = std::time::Duration::from_millis(500);
+    let watched = daemon.clone();
+    let wrapper = tokio::spawn(async move {
+        loop {
+            if watched.sessions.launches.lock().unwrap().len() >= 2 {
+                let token = {
+                    let launches = watched.sessions.launches.lock().unwrap();
+                    launches[0]
+                        .iter()
+                        .find_map(|arg| arg.strip_prefix("DEN_LAUNCH="))
+                        .expect("the first launch carries its token")
+                        .to_string()
+                };
+                return FakeWrapper::start_with_token(
+                    "testhost",
+                    "abcd1234-den:lazygit",
+                    "0x5",
+                    &token,
+                );
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    });
+    let reply = daemon
+        .handle_client(
+            "testhost",
+            C::EnsureTab {
+                workspace: "abcd1234-den".to_string(),
+                session: "abcd1234-den:lazygit".to_string(),
+            },
+        )
+        .await;
+    let _wrapper = wrapper.await.expect("the late wrapper starts");
+    let Err(error) = reply else {
+        panic!("a wrapper from the first attempt validated the second: {reply:?}");
+    };
+    assert_eq!(error.code, ErrorCode::SpawnFailed);
+    assert_eq!(daemon.sessions.launches.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn a_routed_tab_is_drawn_on_the_client_screen_not_here() {
     let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
     let mut master = session(&workspace, 1);
@@ -1657,6 +1789,54 @@ async fn a_routed_tab_that_is_already_attached_is_only_focused() {
     assert_eq!(
         request,
         den_protocol::ClientRequest::FocusTab { session: tab }
+    );
+}
+
+#[tokio::test]
+async fn a_routed_tab_without_argv_carries_the_configured_tool_command() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    let mut config = Config::default();
+    config.tools = vec![crate::config::AutostartTab {
+        name: "lazygit".to_string(),
+        cmd: crate::config::CommandLine::Argv(vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo from-tools".to_string(),
+        ]),
+    }];
+    daemon.replace_config(config);
+    let (route, seen) = fake_route("route-tools").await;
+    daemon.bind_route(&workspace, route).await;
+    let reply = routed_tab_request(&daemon, &workspace, &workspace).await;
+    assert!(matches!(reply, Reply::Ok(_)), "{reply:?}");
+    let request: den_protocol::ClientRequest =
+        serde_json::from_str(&seen.lock().unwrap()[0]).unwrap();
+    assert_eq!(
+        request,
+        den_protocol::ClientRequest::EnsureTab {
+            workspace: workspace.clone(),
+            session: format!("{workspace}:lazygit"),
+        }
+    );
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: format!("{workspace}:lazygit"),
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("attach-session failed");
+    };
+    assert_eq!(
+        value["attach"]["argv"],
+        serde_json::json!(["sh", "-c", "echo from-tools"]),
+        "the pending attach carries the configured command"
     );
 }
 

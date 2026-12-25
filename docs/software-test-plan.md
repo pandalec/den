@@ -1,9 +1,9 @@
 # Software Test Plan - den
 
 Document ID: DEN-STP-001
-Version: 2.0
-Date: 2026-12-22
-Applies to: den 0.10.9 (CLI `den`, daemon `dend`, protocol crate, den.nvim, packages)
+Version: 2.1
+Date: 2026-12-25
+Applies to: den 0.10.12 (CLI `den`, daemon `dend`, protocol crate, den.nvim, packages)
 
 Prepared according to the MIL-STD-498 data item "Software Test Plan" (DI-NDTI-80566
 structure: Scope, Referenced documents, Test environment, Test identification and
@@ -17,7 +17,7 @@ the DID leaves it open.
 
 This plan covers the acceptance and regression testing of den, a niri-native
 session manager that runs long-lived shell sessions (via `zmx`) on one or two
-machines and draws their screens and tabs with `ghostty`. It applies to the 0.10.9
+machines and draws their screens and tabs with `ghostty`. It applies to the 0.10.12
 release and to every later release until superseded. Headless local opens and tabs
 create detached sessions; focus, attach and restore still require a screen.
 
@@ -367,6 +367,7 @@ the test cases in DEN-STD-001.
 | `den send SESSION TEXT...`                       | F-11       | type into a session (argv or stdin)                              |
 | `den capture SESSION [--visible] [--html]`       | F-12       | dump what is visible or scrollback, plain or HTML                 |
 | `den dirs [-j]`                                  | F-13       | workspace directories for pickers                                 |
+| `den tools [-j]`                                 | F-54       | sorted configured tool names from `den.toml`                      |
 | `den status [-j] [SESSION]`                      | F-14       | tab status from OSC 7501, OSC 9;4 and notifications              |
 | `den events [--since]`                           | F-15       | stream daemon events as NDJSON                                   |
 | `den pick`                                       | F-16       | fzf picker that focuses the chosen session                       |
@@ -398,6 +399,7 @@ the test cases in DEN-STD-001.
 | Clipboard images              | F-36       | images carried both ways, including after a restart on either side               |
 | Tab status                    | F-37       | status reported by tabs, relayed to the screen that shows them                   |
 | Autostart                     | F-38       | tabs started with a workspace that has no live sessions                          |
+| Configured tools              | F-54       | `[[tools]]` names list and launch configured commands by tab name                |
 | Editor integration (den.nvim) | F-39       | `den tab` from nvim, OSC 52 copy inside a session                                |
 | Panel integration             | F-40       | client socket ops `open-workspace`, `ensure-tab`, `focus-tab`, `close`           |
 | Restart recovery              | F-41       | after a dend restart: tabs keep working, listings name the screen, routes return, direct attach does not duplicate |
@@ -804,6 +806,7 @@ judge whether a screen showed what a step line claims.
 | F-51    | REC-06                                 |
 | F-52    | PRJ-05, TOOL-03, RMT-11                |
 | F-53    | L2H parallel lane, DOCKER-01, DOCKER-02, EDT-02, PRJ-04 |
+| F-54    | TOOL-04                                 |
 
 Cases not tied to a single feature: ENV-01 (socket privacy, also F-46) and
 ROB-01 to ROB-02 (load, churn and limits), which apply to every feature above.

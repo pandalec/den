@@ -80,11 +80,18 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
                 println!("{dir}");
             }
         }
+        Command::Tools { .. } => {
+            let tools = serde_json::from_value::<Vec<String>>(value.clone()).unwrap_or_default();
+            for tool in tools {
+                println!("{tool}");
+            }
+        }
         Command::Capture { .. } => {
             if let Ok(reply) = serde_json::from_value::<CaptureReply>(value.clone()) {
                 print!("{}", reply.capture);
             }
         }
+        Command::Clipboard { .. } => {}
         Command::Open { .. }
         | Command::OpenDetached { .. }
         | Command::Ssh { .. }

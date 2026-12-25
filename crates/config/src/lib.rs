@@ -49,6 +49,8 @@ pub struct Config {
     #[serde(default)]
     pub workspace: WorkspaceConfig,
     #[serde(default)]
+    pub tools: Vec<AutostartTab>,
+    #[serde(default)]
     pub remote: RemoteConfig,
     #[serde(default)]
     pub port: BTreeMap<String, PortConfig>,
@@ -137,6 +139,10 @@ impl Config {
             .cloned()
             .unwrap_or_default()
     }
+
+    pub fn tool_named(&self, name: &str) -> Option<&AutostartTab> {
+        self.tools.iter().find(|tool| tool.name == name)
+    }
 }
 
 impl RemoteConfig {
@@ -208,6 +214,8 @@ pub struct TabTitleConfig {
     pub mode: TabTitleMode,
     #[serde(default)]
     pub icons: BTreeMap<String, String>,
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 impl TabTitleConfig {
@@ -221,6 +229,29 @@ impl TabTitleConfig {
                 .map(|icon| format!("{icon}  {text}"))
                 .or_else(|| Some(text.to_string())),
         }
+    }
+
+    pub fn render_title(
+        &self,
+        icon_key: &str,
+        tool_name: &str,
+        session_name: &str,
+    ) -> Option<String> {
+        if self.mode == TabTitleMode::Keep {
+            return None;
+        }
+        if let Some(format) = &self.format {
+            let icon = self.icons.get(icon_key).map(String::as_str).unwrap_or("");
+            let rendered = format
+                .replace("{icon}", icon)
+                .replace("{tool_name}", tool_name)
+                .replace("{session_name}", session_name);
+            if rendered.trim().is_empty() {
+                return None;
+            }
+            return Some(rendered);
+        }
+        self.title_with_icon(icon_key, tool_name)
     }
 }
 
@@ -325,6 +356,27 @@ impl Config {
             if tool.cmd.is_empty() {
                 return Err(ConfigError::Invalid(format!(
                     "[[workspace.autostart]] {:?}: cmd must name a program",
+                    tool.name
+                )));
+            }
+        }
+        let mut seen_tools = std::collections::BTreeSet::new();
+        for tool in &self.tools {
+            if tool.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "[[tools]] {:?}: name must not be empty",
+                    tool.name
+                )));
+            }
+            if tool.cmd.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "[[tools]] {:?}: cmd must name a program",
+                    tool.name
+                )));
+            }
+            if !seen_tools.insert(tool.name.as_str()) {
+                return Err(ConfigError::Invalid(format!(
+                    "[[tools]] {:?}: duplicate name",
                     tool.name
                 )));
             }
@@ -542,6 +594,62 @@ mod tests {
     }
 
     #[test]
+    fn tab_title_format_replaces_all_placeholders() {
+        let config = Config::parse(
+            "[tab_title]\nformat = \"{icon} {tool_name} ({session_name})\"\n\n[tab_title.icons]\nneovim = \"N\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .tab_title
+                .render_title("neovim", "neovim", "den")
+                .as_deref(),
+            Some("N neovim (den)")
+        );
+    }
+
+    #[test]
+    fn tab_title_format_without_icon_map_leaves_icon_empty() {
+        let config = Config::parse("[tab_title]\nformat = \"{icon}{tool_name}\"\n").unwrap();
+        assert_eq!(
+            config
+                .tab_title
+                .render_title("unknown", "lazygit", "den")
+                .as_deref(),
+            Some("lazygit")
+        );
+    }
+
+    #[test]
+    fn tab_title_format_keep_mode_still_omits_title() {
+        let config =
+            Config::parse("[tab_title]\nmode = \"keep\"\nformat = \"{icon} {tool_name}\"\n")
+                .unwrap();
+        assert_eq!(config.tab_title.render_title("nvim", "nvim", "den"), None);
+    }
+
+    #[test]
+    fn tab_title_format_falls_back_to_mode_when_unset() {
+        let config = Config::parse(
+            "[tab_title]\nmode = \"icon\"\n\n[tab_title.icons]\nlazygit = \"\u{e70b}\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config
+                .tab_title
+                .render_title("lazygit", "lazygit", "den")
+                .as_deref(),
+            Some("\u{e70b}  lazygit")
+        );
+    }
+
+    #[test]
+    fn tab_title_format_empty_result_returns_none() {
+        let config = Config::parse("[tab_title]\nformat = \"{icon}\"\n").unwrap();
+        assert_eq!(config.tab_title.render_title("unknown", "x", "y"), None);
+    }
+
+    #[test]
     fn unknown_keys_are_errors_not_warnings() {
         let err = Config::parse("[totally_unknown]\nx = 1\n").unwrap_err();
         assert!(matches!(err, ConfigError::Toml { .. }), "{err:?}");
@@ -578,6 +686,78 @@ mod tests {
             Path::new("/run"),
         );
         assert_eq!(argv, ["my editor", "--root", "/p/My Proj/src"]);
+    }
+
+    #[test]
+    fn tools_parse_and_tool_named_finds_them() {
+        let config = Config::parse(
+            "[[tools]]\nname = \"lazygit\"\ncmd = \"lazygit\"\n\n\
+             [[tools]]\nname = \"editor\"\ncmd = [\"my editor\", \"{dir}\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.tools.len(), 2);
+        assert_eq!(
+            config.tool_named("lazygit").map(|tool| tool.name.as_str()),
+            Some("lazygit")
+        );
+        assert!(config.tool_named("nosuch").is_none());
+        let argv = config.tool_named("editor").unwrap().argv_for(
+            Path::new("/p/My Proj"),
+            "abcd1234",
+            Path::new("/run"),
+        );
+        assert_eq!(argv, ["my editor", "/p/My Proj"]);
+    }
+
+    #[test]
+    fn a_missing_tools_section_means_no_tools() {
+        assert!(Config::default().tools.is_empty());
+        assert!(Config::parse("").unwrap().tools.is_empty());
+        assert!(
+            Config::parse("[[workspace.autostart]]\nname = \"e\"\ncmd = \"nvim\"\n")
+                .unwrap()
+                .tools
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn tool_names_must_not_be_empty() {
+        for raw in [
+            "[[tools]]\nname = \"\"\ncmd = \"lazygit\"\n",
+            "[[tools]]\nname = \"   \"\ncmd = \"lazygit\"\n",
+        ] {
+            let err = Config::parse(raw).unwrap_err();
+            assert!(
+                err.to_string().contains("name must not be empty"),
+                "{raw}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_cmds_must_name_a_program() {
+        for raw in [
+            "[[tools]]\nname = \"x\"\ncmd = \"\"\n",
+            "[[tools]]\nname = \"x\"\ncmd = \"   \"\n",
+            "[[tools]]\nname = \"x\"\ncmd = []\n",
+        ] {
+            let err = Config::parse(raw).unwrap_err();
+            assert!(
+                err.to_string().contains("cmd must name a program"),
+                "{raw}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_tool_names_are_rejected() {
+        let err = Config::parse(
+            "[[tools]]\nname = \"lazygit\"\ncmd = \"lazygit\"\n\n\
+             [[tools]]\nname = \"lazygit\"\ncmd = \"lazygit --all\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("duplicate name"), "{err}");
     }
 
     #[test]
