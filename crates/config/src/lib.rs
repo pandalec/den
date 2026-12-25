@@ -49,6 +49,8 @@ pub struct Config {
     #[serde(default)]
     pub workspace: WorkspaceConfig,
     #[serde(default)]
+    pub tools: Vec<AutostartTab>,
+    #[serde(default)]
     pub remote: RemoteConfig,
     #[serde(default)]
     pub port: BTreeMap<String, PortConfig>,
@@ -136,6 +138,10 @@ impl Config {
             .or_else(|| self.host.get(bare))
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub fn tool_named(&self, name: &str) -> Option<&AutostartTab> {
+        self.tools.iter().find(|tool| tool.name == name)
     }
 }
 
@@ -350,6 +356,27 @@ impl Config {
             if tool.cmd.is_empty() {
                 return Err(ConfigError::Invalid(format!(
                     "[[workspace.autostart]] {:?}: cmd must name a program",
+                    tool.name
+                )));
+            }
+        }
+        let mut seen_tools = std::collections::BTreeSet::new();
+        for tool in &self.tools {
+            if tool.name.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "[[tools]] {:?}: name must not be empty",
+                    tool.name
+                )));
+            }
+            if tool.cmd.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "[[tools]] {:?}: cmd must name a program",
+                    tool.name
+                )));
+            }
+            if !seen_tools.insert(tool.name.as_str()) {
+                return Err(ConfigError::Invalid(format!(
+                    "[[tools]] {:?}: duplicate name",
                     tool.name
                 )));
             }
@@ -659,6 +686,78 @@ mod tests {
             Path::new("/run"),
         );
         assert_eq!(argv, ["my editor", "--root", "/p/My Proj/src"]);
+    }
+
+    #[test]
+    fn tools_parse_and_tool_named_finds_them() {
+        let config = Config::parse(
+            "[[tools]]\nname = \"lazygit\"\ncmd = \"lazygit\"\n\n\
+             [[tools]]\nname = \"editor\"\ncmd = [\"my editor\", \"{dir}\"]\n",
+        )
+        .unwrap();
+        assert_eq!(config.tools.len(), 2);
+        assert_eq!(
+            config.tool_named("lazygit").map(|tool| tool.name.as_str()),
+            Some("lazygit")
+        );
+        assert!(config.tool_named("nosuch").is_none());
+        let argv = config.tool_named("editor").unwrap().argv_for(
+            Path::new("/p/My Proj"),
+            "abcd1234",
+            Path::new("/run"),
+        );
+        assert_eq!(argv, ["my editor", "/p/My Proj"]);
+    }
+
+    #[test]
+    fn a_missing_tools_section_means_no_tools() {
+        assert!(Config::default().tools.is_empty());
+        assert!(Config::parse("").unwrap().tools.is_empty());
+        assert!(
+            Config::parse("[[workspace.autostart]]\nname = \"e\"\ncmd = \"nvim\"\n")
+                .unwrap()
+                .tools
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn tool_names_must_not_be_empty() {
+        for raw in [
+            "[[tools]]\nname = \"\"\ncmd = \"lazygit\"\n",
+            "[[tools]]\nname = \"   \"\ncmd = \"lazygit\"\n",
+        ] {
+            let err = Config::parse(raw).unwrap_err();
+            assert!(
+                err.to_string().contains("name must not be empty"),
+                "{raw}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn tool_cmds_must_name_a_program() {
+        for raw in [
+            "[[tools]]\nname = \"x\"\ncmd = \"\"\n",
+            "[[tools]]\nname = \"x\"\ncmd = \"   \"\n",
+            "[[tools]]\nname = \"x\"\ncmd = []\n",
+        ] {
+            let err = Config::parse(raw).unwrap_err();
+            assert!(
+                err.to_string().contains("cmd must name a program"),
+                "{raw}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn duplicate_tool_names_are_rejected() {
+        let err = Config::parse(
+            "[[tools]]\nname = \"lazygit\"\ncmd = \"lazygit\"\n\n\
+             [[tools]]\nname = \"lazygit\"\ncmd = \"lazygit --all\"\n",
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("duplicate name"), "{err}");
     }
 
     #[test]

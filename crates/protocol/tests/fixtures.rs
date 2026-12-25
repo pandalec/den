@@ -22,6 +22,14 @@ fn request_focus_wire_shape_is_stable() {
 }
 
 #[test]
+fn request_tools_wire_shape_is_stable() {
+    let request = Request::Tools;
+    assert_eq!(wire(&request), fixture("request-tools.json"));
+    let parsed: Request = serde_json::from_value(fixture("request-tools.json")).unwrap();
+    assert_eq!(parsed, request);
+}
+
+#[test]
 fn request_open_wire_shape_is_stable() {
     let request = Request::Open {
         dir: Some("/home/panda/Git/github.com/den".to_string()),

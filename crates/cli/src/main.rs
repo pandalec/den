@@ -76,6 +76,7 @@ impl Command {
             Command::List { json: true, .. }
                 | Command::Ping { json: true }
                 | Command::Dirs { json: true }
+                | Command::Tools { json: true }
                 | Command::Status { json: true, .. }
                 | Command::Events { json: true, .. }
         )
@@ -212,6 +213,7 @@ impl Command {
                 force,
             } => planned(kill_request(sessions, *workspace, *force)),
             Command::Send { session, text } => planned(send_request(session, text)),
+            Command::Clipboard { mime } => planned(clipboard_request(mime, std::io::stdin())),
             Command::Capture {
                 session,
                 visible,
@@ -226,6 +228,7 @@ impl Command {
                 },
             }),
             Command::Dirs { .. } => Plan::Run(Request::Dirs),
+            Command::Tools { .. } => Plan::Run(Request::Tools),
             Command::Status { session, .. } => Plan::Run(Request::Status {
                 session: session.clone(),
             }),
@@ -374,6 +377,21 @@ fn send_request(session: &str, text: &[String]) -> Result<Request, String> {
     Ok(Request::Send {
         session: session.to_string(),
         text: Some(text),
+    })
+}
+
+fn clipboard_request(mime: &str, mut input: impl Read) -> Result<Request, String> {
+    let mut data = String::new();
+    input
+        .read_to_string(&mut data)
+        .map_err(|_| "cannot read clipboard data from stdin".to_string())?;
+    let data = data.trim();
+    if data.is_empty() {
+        return Err("clipboard needs base64 image data on stdin".into());
+    }
+    Ok(Request::Clipboard {
+        mime: mime.to_string(),
+        data: data.to_string(),
     })
 }
 
@@ -721,6 +739,58 @@ mod tests {
                 .get_subcommands()
                 .any(|command| { command.get_name() == "open-detached" && command.is_hide_set() })
         );
+    }
+
+    #[test]
+    fn clipboard_request_reads_input_and_has_the_explicit_wire_shape() {
+        let request = super::clipboard_request(
+            "image/png",
+            std::io::Cursor::new(b"iVBORw0KGgo=\n".to_vec()),
+        )
+        .unwrap();
+        assert_eq!(
+            request,
+            den_protocol::Request::Clipboard {
+                mime: "image/png".to_string(),
+                data: "iVBORw0KGgo=".to_string(),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(request).unwrap(),
+            serde_json::json!({
+                "op": "clipboard",
+                "mime": "image/png",
+                "data": "iVBORw0KGgo="
+            })
+        );
+    }
+
+    #[test]
+    fn clipboard_is_hidden_and_takes_only_a_mime_argument() {
+        use clap::{CommandFactory, Parser};
+        let cli = super::Cli::try_parse_from(["den", "clipboard", "image/png"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Clipboard { ref mime } if mime == "image/png"
+        ));
+        assert!(
+            super::Cli::command()
+                .get_subcommands()
+                .any(|command| { command.get_name() == "clipboard" && command.is_hide_set() })
+        );
+        assert!(super::Cli::try_parse_from(["den", "clipboard", "image/png", "aGVsbG8="]).is_err());
+    }
+
+    #[test]
+    fn clipboard_input_errors_do_not_echo_the_payload() {
+        struct BrokenInput;
+        impl std::io::Read for BrokenInput {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("private-image-payload"))
+            }
+        }
+        let error = super::clipboard_request("image/png", BrokenInput).unwrap_err();
+        assert!(!error.contains("private-image-payload"), "{error}");
     }
 
     #[test]

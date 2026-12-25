@@ -82,7 +82,9 @@ pub(super) async fn run<S: Sessions + 'static>(
     let tab = TabSpec {
         session: naming::tab_name(&workspace, &name),
         command: if derived {
-            Daemon::<S>::tab_argv(&name)
+            daemon
+                .tool_argv(&name, &path, &workspace)
+                .unwrap_or_else(|| Daemon::<S>::tab_argv(&name))
         } else {
             argv.clone()
         },

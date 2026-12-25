@@ -647,6 +647,198 @@ async fn tab_with_explicit_argv_execs_it() {
 }
 
 #[tokio::test]
+async fn tab_without_argv_uses_the_configured_tool_command() {
+    let dir = "/home/p/x";
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let hash = naming::dir_hash(std::path::Path::new(dir));
+    let mut config = Config::default();
+    config.tools = vec![crate::config::AutostartTab {
+        name: "lazygit".to_string(),
+        cmd: crate::config::CommandLine::Argv(vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo {hash} {dir}".to_string(),
+        ]),
+    }];
+    let daemon = tab_daemon_with_config(vec![session(&workspace, 1)], &workspace, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "lazygit".to_string(),
+            dir: Some(dir.to_string()),
+            workspace: None,
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    let name_idx = argv
+        .iter()
+        .position(|a| *a == format!("{workspace}:lazygit"))
+        .unwrap();
+    assert_eq!(
+        &argv[name_idx + 1..name_idx + 4],
+        &["den".to_string(), "gate".to_string(), "--".to_string()],
+        "the gate wraps session commands"
+    );
+    assert_eq!(
+        &argv[name_idx + 4..name_idx + 7],
+        &[
+            "sh".to_string(),
+            "-c".to_string(),
+            format!("echo {hash} {dir}")
+        ],
+        "the configured command runs with placeholders filled"
+    );
+}
+
+#[tokio::test]
+async fn tab_with_explicit_argv_ignores_the_configured_tool() {
+    let dir = "/home/p/x";
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let mut config = Config::default();
+    config.tools = vec![crate::config::AutostartTab {
+        name: "scooter".to_string(),
+        cmd: crate::config::CommandLine::Argv(vec![
+            "sh".to_string(),
+            "-c".to_string(),
+            "echo from-config".to_string(),
+        ]),
+    }];
+    let daemon = tab_daemon_with_config(vec![session(&workspace, 1)], &workspace, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "scooter".to_string(),
+            dir: Some(dir.to_string()),
+            workspace: None,
+            argv: vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "echo explicit".to_string(),
+            ],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    assert!(argv.contains(&"echo explicit".to_string()), "{argv:?}");
+    assert!(!argv.contains(&"echo from-config".to_string()), "{argv:?}");
+}
+
+#[tokio::test]
+async fn tab_without_argv_falls_back_to_the_name_when_no_tool_matches() {
+    let dir = "/home/p/x";
+    let workspace = naming::workspace_name(std::path::Path::new(dir));
+    let mut config = Config::default();
+    config.tools = vec![crate::config::AutostartTab {
+        name: "yazi".to_string(),
+        cmd: "yazi".into(),
+    }];
+    let daemon = tab_daemon_with_config(vec![session(&workspace, 1)], &workspace, config).await;
+    let reply = ask(
+        &daemon,
+        Request::Tab {
+            name: "sh".to_string(),
+            dir: Some(dir.to_string()),
+            workspace: None,
+            argv: vec![],
+            env: vec![],
+        },
+    )
+    .await;
+    assert!(matches!(reply, Reply::Ok(_)), "got {reply:?}");
+    let launches = daemon.sessions.launches.lock().unwrap();
+    assert_eq!(launches.len(), 1);
+    let argv = &launches[0];
+    let name_idx = argv
+        .iter()
+        .position(|a| *a == format!("{workspace}:sh"))
+        .unwrap();
+    assert_eq!(
+        argv[name_idx + 4],
+        "sh",
+        "the tab name stays the command when no tool matches"
+    );
+}
+
+#[tokio::test]
+async fn attach_session_prefers_tools_over_autostart_and_keeps_the_fallback() {
+    let workspace = naming::workspace_name(std::path::Path::new("/home/p/x"));
+    let mut master = session(&workspace, 1);
+    master.cwd = Some("file:///home/p/x".to_string());
+    let daemon = test_daemon(vec![master], Box::new(|_| {})).await;
+    let mut config = Config::default();
+    config.tools = vec![crate::config::AutostartTab {
+        name: "lazygit".to_string(),
+        cmd: crate::config::CommandLine::Argv(vec![
+            "lazygit".to_string(),
+            "--from-tools".to_string(),
+        ]),
+    }];
+    config.workspace.autostart = vec![
+        crate::config::AutostartTab {
+            name: "lazygit".to_string(),
+            cmd: crate::config::CommandLine::Argv(vec![
+                "lazygit".to_string(),
+                "--from-autostart".to_string(),
+            ]),
+        },
+        crate::config::AutostartTab {
+            name: "yazi".to_string(),
+            cmd: crate::config::CommandLine::Argv(vec![
+                "yazi".to_string(),
+                "--from-autostart".to_string(),
+            ]),
+        },
+    ];
+    daemon.replace_config(config);
+    let lazygit = naming::tab_name(&workspace, "lazygit");
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: lazygit,
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("attach-session failed for lazygit");
+    };
+    assert_eq!(
+        value["attach"]["argv"],
+        serde_json::json!(["lazygit", "--from-tools"]),
+        "tools win over autostart for the same name"
+    );
+    let yazi = naming::tab_name(&workspace, "yazi");
+    let Reply::Ok(value) = ask(
+        &daemon,
+        Request::AttachSession {
+            session: yazi,
+            route: None,
+            client: None,
+        },
+    )
+    .await
+    else {
+        panic!("attach-session failed for yazi");
+    };
+    assert_eq!(
+        value["attach"]["argv"],
+        serde_json::json!(["yazi", "--from-autostart"]),
+        "autostart stays the fallback when no tool matches"
+    );
+}
+
+#[tokio::test]
 async fn a_tab_without_a_name_is_refused() {
     let dir = "/home/p/x";
     let workspace = naming::workspace_name(std::path::Path::new(dir));

@@ -86,6 +86,8 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             r#"[{"attached":true,"created":1700000000,"display":"den","kind":"workspace","name":"abcd1234-den"}]"#,
         ),
         ("dirs", &["dirs"], r#"{"dirs":["/home/p/a","/home/p/b"]}"#),
+        ("tools", &["tools"], r#"["alpha","zeta"]"#),
+        ("tools-json", &["tools", "--json"], r#"["alpha","zeta"]"#),
         (
             "capture",
             &["capture", "abcd1234-den"],
@@ -243,6 +245,44 @@ fn detach_viewer_sends_the_exact_session_and_route() {
         den_protocol::Request::DetachViewer {
             session: "workspace-one:editor".to_string(),
             route: "/tmp/route one.sock".to_string(),
+        }
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn clipboard_reads_stdin_and_has_no_success_output() {
+    let dir = private_dir("clipboard");
+    let handle = answering(&dir, "{\"ok\":{\"bytes\":8}}");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_den"))
+        .args(["clipboard", "image/png"])
+        .env("XDG_RUNTIME_DIR", &dir)
+        .env_remove("DEN_SESSION")
+        .env_remove("DEN_WORKSPACE")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"iVBORw0KGgo=\n").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    let request = handle.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        output.stdout.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(stderr.is_empty(), "{stderr}");
+    assert_eq!(
+        serde_json::from_str::<den_protocol::Request>(&request).unwrap(),
+        den_protocol::Request::Clipboard {
+            mime: "image/png".to_string(),
+            data: "iVBORw0KGgo=".to_string(),
         }
     );
     let _ = std::fs::remove_dir_all(dir);
@@ -581,6 +621,20 @@ code 0
 /home/p/a
 /home/p/b
 --stderr--
+### tools
+code 0
+--stdout--
+alpha
+zeta
+--stderr--
+### tools-json
+code 0
+--stdout--
+[
+  "alpha",
+  "zeta"
+]
+--stderr--
 ### capture
 code 0
 --stdout--
@@ -716,6 +770,7 @@ Commands:
   send            Send text to a session (argv or stdin)
   capture         Dump a session's visible output or scrollback
   dirs            List workspace directories for pickers
+  tools           List the configured tool names of den.toml
   host            Manage remote hosts
   status          Show tab session status (OSC 7501, OSC 9;4 progress, notifications)
   events          Stream daemon events (NDJSON) until Ctrl-C

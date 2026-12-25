@@ -389,6 +389,13 @@ impl<S: Sessions + 'static> Daemon<S> {
         }
     }
 
+    pub(super) fn tool_argv(&self, name: &str, dir: &Path, workspace: &str) -> Option<Vec<String>> {
+        let config = self.config();
+        let tool = config.tool_named(name)?;
+        let hash = workspace.split('-').next().unwrap_or_default();
+        Some(tool.argv_for(dir, hash, &crate::config::runtime_dir()))
+    }
+
     pub(super) async fn workspace_screen(&self, workspace: &str) -> Option<String> {
         let candidates: Vec<String> = self
             .table

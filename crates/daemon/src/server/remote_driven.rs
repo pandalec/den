@@ -760,9 +760,12 @@ impl<S: Sessions + 'static> Daemon<S> {
             })?;
         let hash = workspace.split('-').next().unwrap_or_default().to_string();
         let config = self.config();
-        let argv = match config.workspace.autostart.iter().find(|t| t.name == tab) {
-            Some(autostart) => autostart.argv_for(&dir, &hash, &crate::config::runtime_dir()),
-            None => Self::tab_argv(tab),
+        let argv = match self.tool_argv(tab, &dir, &workspace) {
+            Some(argv) => argv,
+            None => match config.workspace.autostart.iter().find(|t| t.name == tab) {
+                Some(autostart) => autostart.argv_for(&dir, &hash, &crate::config::runtime_dir()),
+                None => Self::tab_argv(tab),
+            },
         };
         ensure_socket_parents(&argv);
         let labels = vec![
@@ -2044,7 +2047,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         } else {
             if found.is_none() {
                 let command = if argv.is_empty() {
-                    Self::tab_argv(&name)
+                    self.tool_argv(&name, &path, &workspace)
+                        .unwrap_or_else(|| Self::tab_argv(&name))
                 } else {
                     argv
                 };

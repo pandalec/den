@@ -196,6 +196,7 @@ pub enum Request {
         take_back: Option<Vec<String>>,
     },
     Dirs,
+    Tools,
     Send {
         session: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -126,6 +126,7 @@ impl<S: Sessions + 'static> Daemon<S> {
             } => tab::run(self, name, dir, workspace, argv, env).await,
             Request::Restore { workspace } => restore::run(self, workspace, ownership).await,
             Request::Dirs => basic::dirs().await,
+            Request::Tools => basic::tools(self),
             Request::Env { session, key } => basic::env(self, session, key).await,
             Request::Events { .. } => basic::events_not_a_request(),
         }

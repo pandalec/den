@@ -448,6 +448,32 @@ async fn the_dirs_reply_carries_one_list_of_paths() {
 }
 
 #[tokio::test]
+async fn the_tools_reply_is_a_sorted_array_of_configured_names() {
+    let daemon = test_daemon(vec![], Box::new(|_| {})).await;
+    let Reply::Ok(value) = ask(&daemon, Request::Tools).await else {
+        panic!("expected ok");
+    };
+    assert_eq!(value, serde_json::json!([]), "no tools configured: {value}");
+    let mut config = Config::default();
+    config.tools = ["zeta", "alpha", "mid"]
+        .iter()
+        .map(|name| crate::config::AutostartTab {
+            name: (*name).to_string(),
+            cmd: (*name).into(),
+        })
+        .collect();
+    daemon.replace_config(config);
+    let Reply::Ok(value) = ask(&daemon, Request::Tools).await else {
+        panic!("expected ok");
+    };
+    assert_eq!(
+        value,
+        serde_json::json!(["alpha", "mid", "zeta"]),
+        "names come back sorted: {value}"
+    );
+}
+
+#[tokio::test]
 async fn env_on_a_remote_session_is_unsupported() {
     let daemon = remote_daemon(vec![]).await;
     daemon
