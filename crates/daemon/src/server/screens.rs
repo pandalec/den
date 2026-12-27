@@ -608,7 +608,10 @@ impl<S: Sessions + 'static> Daemon<S> {
         errors
     }
 
-    pub(super) async fn workspace_screen_ids(&self, workspace: &str) -> std::collections::HashSet<String> {
+    pub(super) async fn workspace_screen_ids(
+        &self,
+        workspace: &str,
+    ) -> std::collections::HashSet<String> {
         let candidates: Vec<String> = self
             .table
             .with(|table| {

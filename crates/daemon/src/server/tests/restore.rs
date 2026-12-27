@@ -364,7 +364,11 @@ async fn workspace_screen_ids_collects_member_surface_ids() {
         screen.insert("abcd1234-den:lazygit".to_string(), "0xbbb".to_string());
     }
     let ids = daemon.workspace_screen_ids("abcd1234-den").await;
-    assert_eq!(ids.len(), 2, "both member surface ids are collected: {ids:?}");
+    assert_eq!(
+        ids.len(),
+        2,
+        "both member surface ids are collected: {ids:?}"
+    );
     assert!(ids.contains("0xaaa"));
     assert!(ids.contains("0xbbb"));
 }

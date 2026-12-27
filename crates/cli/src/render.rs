@@ -307,11 +307,7 @@ mod tests {
         info_with_remote(name, host, host.is_some())
     }
 
-    fn info_with_remote(
-        name: &str,
-        host: Option<&str>,
-        remote: bool,
-    ) -> den_protocol::SessionInfo {
+    fn info_with_remote(name: &str, host: Option<&str>, remote: bool) -> den_protocol::SessionInfo {
         den_protocol::SessionInfo {
             name: name.to_string(),
             kind: den_protocol::SessionKind::Tab,
