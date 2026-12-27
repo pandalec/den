@@ -66,7 +66,7 @@ Test Report; sections 5 and 7 of this plan are the routine for a normal release.
 | `README.md`                                                                                                                      | feature set and one-line examples                                                                                                          |
 | `docs/howto.md`                                                                                                                  | user-visible behaviour: `den.toml` keys, remote hosts, mount mode, clipboard, status, upgrading, troubleshooting                           |
 | `docs/protocol.md`                                                                                                               | transport, requests, replies, error codes and their exit codes, events, remote-driven mode, client socket, copied images, tab environment |
-| `packaging/aur/PKGBUILD`, `packaging/aur-bin/PKGBUILD`, `packaging/den.service`, `packaging/den-session.install`                 | install and upgrade behaviour                                                                                                              |
+| `packaging/den.service`, `packaging/den-session.install`, `scripts/make-arch-repo.sh` | install and upgrade behaviour, arch-repo package build                                     |
 | `scripts/set-version.sh`, `.github/workflows/`                                                                                   | release and package build                                                                                                                  |
 
 Where this plan and `docs/howto.md` disagree, the disagreement is a defect in one
@@ -79,7 +79,7 @@ of them and both are corrected in the same change.
 | item               | configuration                                                                |
 | ------------------ | ---------------------------------------------------------------------------- |
 | architecture       | x86_64                                                                       |
-| package            | `den` (Arch repository, PKG-02), `den-session` (source/AUR), or `den-session-bin` (prebuilt); record which one |
+| package            | `den` (Arch repository, PKG-02); record which one                                        |
 | version under test | `den --version` = the `version` in `Cargo.toml`                              |
 | daemon             | one `dend` per machine or disposable worker: compositor, manual headless, or container entrypoint |
 | protocol version   | `den ping --json` reports `protocol_min` = 2 and `protocol_version` = 2; v1-only peers are refused |

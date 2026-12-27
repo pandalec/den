@@ -257,8 +257,13 @@ den kill --workspace panda@server/<workspace>   # that workspace and all its tab
 `den list` prints a header row so the columns are named: KIND, STATE, SCREEN,
 TITLE, NAME. SCREEN is `yes` when a screen on this machine shows the session,
 `no` when none here does, and `remote` for a session that lives on a host
-(NAME then reads `<host>/<name>`). Rows sort by kind, then name. `den list -j`
-is unchanged and keeps the raw fields, including `screen_alive`.
+(NAME then reads `<host>/<name>`). A local session that carries a host identity
+(a plain `den ssh` launch or a mount-backed workspace) still shows its local
+screen state and its bare name; only rows from a remote host table show
+`remote`. In `den list -j` the `remote` field carries that distinction:
+`remote: true` marks a remote table row, while `host` alone is identity
+metadata that local rows can also have. Rows sort by kind, then name.
+`den list -j` keeps the raw fields, including `screen_alive`.
 
 `den host add` does these steps:
 

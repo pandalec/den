@@ -617,3 +617,35 @@ async fn focus_attached_tab_presents_its_tab() {
         "presents the tab screen"
     );
 }
+
+#[tokio::test]
+async fn remote_focus_preserves_the_requested_tab_through_the_panel_route() {
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![
+                session("abcd1234-den", 0),
+                session("abcd1234-den:lazygit", 0),
+                session("abcd1234-den:vibe", 0),
+            ],
+        )
+        .await;
+
+    let reply = ask(
+        &daemon,
+        Request::Focus {
+            session: "testhost/abcd1234-den:lazygit".to_string(),
+        },
+    )
+    .await;
+
+    let Reply::Ok(value) = reply else {
+        panic!("expected ok, got {reply:?}");
+    };
+    let session = value["session"].as_str().unwrap_or("");
+    assert!(
+        session.contains("lazygit"),
+        "the requested tab is preserved, not collapsed to the workspace root: {session}"
+    );
+}

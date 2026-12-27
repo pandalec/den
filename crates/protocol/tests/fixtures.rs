@@ -537,6 +537,51 @@ fn session_info_pid_is_optional_and_round_trips() {
 }
 
 #[test]
+fn session_info_remote_defaults_false_and_skips_when_false() {
+    let absent = serde_json::json!({
+        "name": "abcd1234-den",
+        "kind": "workspace",
+        "attached": false,
+        "created": 1,
+        "display": "den"
+    });
+    let info: den_protocol::SessionInfo = serde_json::from_value(absent.clone()).unwrap();
+    assert!(!info.remote, "absent remote decodes as false");
+    assert_eq!(wire(&info), absent, "false remote is not serialized");
+
+    let explicit_false = serde_json::json!({
+        "name": "ssh-box",
+        "kind": "ssh",
+        "attached": false,
+        "created": 1,
+        "display": "box",
+        "host": "box",
+        "remote": false
+    });
+    let info: den_protocol::SessionInfo = serde_json::from_value(explicit_false).unwrap();
+    assert!(!info.remote);
+    assert_eq!(info.host.as_deref(), Some("box"));
+    let serialized = wire(&info);
+    assert!(
+        serialized.get("remote").is_none(),
+        "false remote is skipped on the wire: {serialized}"
+    );
+
+    let remote = serde_json::json!({
+        "name": "abcd1234-den",
+        "kind": "workspace",
+        "attached": true,
+        "created": 1,
+        "display": "den",
+        "host": "panda@box",
+        "remote": true
+    });
+    let info: den_protocol::SessionInfo = serde_json::from_value(remote.clone()).unwrap();
+    assert!(info.remote);
+    assert_eq!(wire(&info), remote, "true remote round-trips");
+}
+
+#[test]
 fn the_claimed_by_other_error_code_uses_its_frozen_wire_value() {
     let error = den_protocol::ApiError::new(
         den_protocol::ErrorCode::ClaimedByOther,

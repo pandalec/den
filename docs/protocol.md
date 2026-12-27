@@ -154,13 +154,24 @@ learns `DEN_SESSION` and friends); `attach-session` always sends it.
 
 Session object (`list`): `name`, `kind` (`workspace`, `tab`, `ssh`, `other`),
 `attached`, `created` (unix seconds), `display`, and optionally `cwd`, `host`,
-`workspace`, `screen_alive`, `labels`, `viewed_from`, `pid`. `pid` is the positive
-zmx daemon pid used with `created` to distinguish a replacement session. The
-`labels` map uses the frozen zmx workspace/tab keys and kind values just described.
-`viewed_from` is the name of the client machine that shows the session over
-`den ssh`, set on the host while the session has clients and that connection lives
-(a workspace shows it when one of its tabs does). A session with `viewed_from` is
-attached, but not on this machine's screen; `den list` prints `on <client>`.
+`remote`, `workspace`, `screen_alive`, `labels`, `viewed_from`, `pid`. `pid` is
+the positive zmx daemon pid used with `created` to distinguish a replacement
+session. The `labels` map uses the frozen zmx workspace/tab keys and kind values
+just described. `viewed_from` is the name of the client machine that shows the
+session over `den ssh`, set on the host while the session has clients and that
+connection lives (a workspace shows it when one of its tabs does). A session
+with `viewed_from` is attached, but not on this machine's screen; `den list`
+prints `on <client>`.
+
+`remote` is a boolean, absent or `false` by default, that tells a remote table
+row apart from a local row that merely carries a host identity. `host` is
+identity metadata: a local plain-SSH launch or a mount-backed workspace can have
+`host` set while `remote` stays `false`, because the session is listed from the
+local table. A row from a remote host table has both `host` set and
+`remote: true`. Clients should use `remote`, not the presence of `host`, to
+decide whether `host/<name>` is the activation address; a local row with a host
+identity resolves by its bare name. Protocol v2 clients that do not know
+`remote` can ignore it.
 
 An entry of wire kind `workspace` does not need a session named after it: a
 workspace that has only tab sessions is reported under that kind too, with

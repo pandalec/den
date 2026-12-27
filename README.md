@@ -69,8 +69,9 @@ Optional: `fzf`, `ssh`/`scp`, `sshfs`, `notify-send`, `wl-clipboard`.
 
 ## Install
 
-Arch Linux: [packaging/aur](packaging/aur/) has PKGBUILDs for `den-session`
-(source) and `den-session-bin` (prebuilt). Not yet published to the AUR.
+Arch Linux: packages are built, signed, and published to the
+[pandalec/arch-repo](https://github.com/pandalec/arch-repo) repository by the
+release workflow. Add the repo and install with `pacman -S den`.
 
 From source (Rust 1.88+):
 

@@ -1,4 +1,4 @@
-# pacman install script for den-session and den-session-bin.
+# pacman install script for the den Arch repository package.
 #
 # After an upgrade a running dend still executes the old binary. Restart it
 # onto the new one, the way it was started:
@@ -13,9 +13,6 @@
 # ~/.local/state/den/registry.json. A dend that does not run /usr/bin/dend
 # (a ~/.local/bin source install) is left alone. The hook never fails the
 # transaction.
-#
-# Keep packaging/aur/ and packaging/aur-bin/ copies identical to this file
-# (scripts/test-install-hook.sh checks it).
 
 _den_proc=${DEN_HOOK_PROC:-/proc}
 

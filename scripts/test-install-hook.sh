@@ -12,13 +12,6 @@ check() {
     fi
 }
 
-for copy in packaging/aur/den-session.install packaging/aur-bin/den-session.install; do
-    cmp -s packaging/den-session.install "$copy" || {
-        echo "FAIL $copy differs from packaging/den-session.install" >&2
-        fail=1
-    }
-done
-
 proc=$(mktemp -d)
 trap 'rm -rf "$proc"' EXIT
 mkdir -p "$proc/100" "$proc/200" "$proc/300"
