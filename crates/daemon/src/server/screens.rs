@@ -542,6 +542,7 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Some(first) = members.first() else {
             return errors;
         };
+        let stale_screens = self.workspace_screen_ids(workspace).await;
         let identities = self.journal_identities().await;
         let first_identity = identities.get(&first.name);
         let tab = (naming::classify(&first.name, &first.labels, &first.cmd) == SessionKind::Tab)
@@ -580,6 +581,8 @@ impl<S: Sessions + 'static> Daemon<S> {
         {
             errors.push(format!("{}: {}", first.name, e.message));
         }
+        self.wait_for_fresh_workspace_screen(workspace, &stale_screens)
+            .await;
         for member in members.iter().skip(1) {
             if self.is_attached(member) {
                 continue;
@@ -603,6 +606,60 @@ impl<S: Sessions + 'static> Daemon<S> {
             }
         }
         errors
+    }
+
+    async fn workspace_screen_ids(&self, workspace: &str) -> std::collections::HashSet<String> {
+        let candidates: Vec<String> = self
+            .table
+            .with(|table| {
+                table
+                    .local
+                    .iter()
+                    .filter(|s| naming::is_member(s, workspace))
+                    .map(|s| s.name.clone())
+                    .collect::<Vec<String>>()
+            })
+            .await;
+        let mut ids = std::collections::HashSet::new();
+        for name in candidates {
+            if let Ok(Some(screen)) = self
+                .sessions
+                .env_var(&name, crate::terminal::current().screen_env_var())
+                .await
+                && crate::terminal::is_screen_id(&screen)
+            {
+                ids.insert(screen);
+            }
+        }
+        ids
+    }
+
+    async fn wait_for_fresh_workspace_screen(
+        &self,
+        workspace: &str,
+        stale: &std::collections::HashSet<String>,
+    ) {
+        if stale.is_empty() {
+            return;
+        }
+        let deadline = std::time::Instant::now() + SPAWN_GRACE;
+        let mut wait = Duration::from_millis(50);
+        loop {
+            let current = self.workspace_screen_ids(workspace).await;
+            if current.iter().any(|id| !stale.contains(id)) {
+                return;
+            }
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                tracing::warn!(
+                    "workspace {workspace}: no fresh surface id within {:?}; tabs may open as top-level windows",
+                    SPAWN_GRACE
+                );
+                return;
+            }
+            tokio::time::sleep(left.min(wait)).await;
+            wait = (wait * 2).min(Duration::from_millis(400));
+        }
     }
 
     async fn restore_autostart_screens(

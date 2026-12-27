@@ -264,6 +264,7 @@ pub fn session_info(
         SessionKind::Ssh => ssh_display(name, identity),
         SessionKind::Other => name.to_string(),
     };
+    let remote = host.is_some();
     SessionInfo {
         name: name.to_string(),
         kind,
@@ -287,6 +288,7 @@ pub fn session_info(
         host: host
             .or_else(|| identity.and_then(|i| i.host.clone()))
             .or_else(|| legacy_host(labels)),
+        remote,
     }
 }
 
