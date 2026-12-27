@@ -81,6 +81,14 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             ),
         ),
         (
+            "list-viewed",
+            &["list"],
+            concat!(
+                r#"[{"attached":true,"created":1,"display":"nvim","kind":"tab","name":"abcd1234-den:nvim","screen_alive":true},"#,
+                r#"{"attached":true,"created":2,"display":"neovim","kind":"tab","name":"54ad306d-.dotfiles:neovim","screen_alive":false,"viewed_from":"den-android"}]"#
+            ),
+        ),
+        (
             "list-json",
             &["list", "--json"],
             r#"[{"attached":true,"created":1700000000,"display":"den","kind":"workspace","name":"abcd1234-den"}]"#,
@@ -777,6 +785,13 @@ tab       attached  yes    nvim                     bbbb-zeta:nvim
 workspace detached  no     alpha                    aaaa-alpha
 workspace attached  no     zeta                     bbbb-zeta
 workspace attached  remote remote-ws                panda@box/cccc-remote
+--stderr--
+### list-viewed
+code 0
+--stdout--
+KIND      STATE          SCREEN TITLE                    NAME
+tab       on den-android no     neovim                   54ad306d-.dotfiles:neovim
+tab       attached       yes    nvim                     abcd1234-den:nvim
 --stderr--
 ### list-json
 code 0

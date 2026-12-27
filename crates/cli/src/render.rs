@@ -64,12 +64,10 @@ pub(crate) fn print_command_output(command: &Command, reply: &Reply, json: bool)
             let mut infos: Vec<den_protocol::SessionInfo> =
                 serde_json::from_value(value.clone()).unwrap_or_default();
             infos.sort_by(|a, b| list_sort_key(a).cmp(&list_sort_key(b)));
-            println!(
-                "{:<9} {:<9} {:<6} {:<24} NAME",
-                "KIND", "STATE", "SCREEN", "TITLE"
-            );
+            let widths = ListWidths::for_rows(&infos);
+            println!("{}", list_header(widths));
             for info in &infos {
-                println!("{}", list_line(info));
+                println!("{}", list_line(info, widths));
             }
         }
         Command::Dirs { .. } => {
@@ -178,6 +176,44 @@ const NO_STATUS_HINT: &str = "no status reported yet - tab sessions report one b
      OSC 9;4 progress, an OSC 9 notification or OSC 7501 (status changes only, so a tab that \
      is idle since dend started shows nothing)";
 
+#[derive(Clone, Copy)]
+struct ListWidths {
+    state: usize,
+    title: usize,
+}
+
+impl Default for ListWidths {
+    fn default() -> Self {
+        Self {
+            state: 9,
+            title: 24,
+        }
+    }
+}
+
+impl ListWidths {
+    fn for_rows(infos: &[den_protocol::SessionInfo]) -> Self {
+        let mut widths = Self::default();
+        for info in infos {
+            widths.state = widths.state.max(view_state(info).chars().count());
+            widths.title = widths.title.max(info.display_name.chars().count());
+        }
+        widths
+    }
+}
+
+fn list_header(widths: ListWidths) -> String {
+    format!(
+        "{:<9} {:<state_width$} {:<6} {:<title_width$} NAME",
+        "KIND",
+        "STATE",
+        "SCREEN",
+        "TITLE",
+        state_width = widths.state,
+        title_width = widths.title
+    )
+}
+
 fn list_sort_key(info: &den_protocol::SessionInfo) -> (u8, &str, &Option<String>) {
     let rank = match info.kind {
         den_protocol::SessionKind::Tab => 0,
@@ -188,7 +224,7 @@ fn list_sort_key(info: &den_protocol::SessionInfo) -> (u8, &str, &Option<String>
     (rank, &info.name, &info.host)
 }
 
-fn list_line(info: &den_protocol::SessionInfo) -> String {
+fn list_line(info: &den_protocol::SessionInfo, widths: ListWidths) -> String {
     let screen = match &info.host {
         Some(_) => "remote",
         None => match info.screen_alive {
@@ -205,12 +241,14 @@ fn list_line(info: &den_protocol::SessionInfo) -> String {
         None => String::new(),
     };
     format!(
-        "{:<9} {:<9} {:<6} {:<24} {}{mode}",
+        "{:<9} {:<state_width$} {:<6} {:<title_width$} {}{mode}",
         kind_display(info.kind),
         view_state(info),
         screen,
         info.display_name,
-        address
+        address,
+        state_width = widths.state,
+        title_width = widths.title
     )
 }
 
@@ -258,7 +296,7 @@ pub(crate) fn event_line(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{event_line, list_line, list_sort_key};
+    use super::{ListWidths, event_line, list_header, list_line, list_sort_key};
 
     fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
         den_protocol::SessionInfo {
@@ -280,8 +318,14 @@ mod tests {
 
     #[test]
     fn list_rows_carry_the_host_in_the_address_form() {
-        assert!(list_line(&info("abcd1234-den:neovim", None)).ends_with("abcd1234-den:neovim"));
-        let remote = list_line(&info("39b0b07f-den-sessions:neovim", Some("desktop")));
+        assert!(
+            list_line(&info("abcd1234-den:neovim", None), ListWidths::default())
+                .ends_with("abcd1234-den:neovim")
+        );
+        let remote = list_line(
+            &info("39b0b07f-den-sessions:neovim", Some("desktop")),
+            ListWidths::default(),
+        );
         assert!(
             remote.ends_with("desktop/39b0b07f-den-sessions:neovim"),
             "{remote}"
@@ -290,6 +334,41 @@ mod tests {
             remote.starts_with("tab       detached  remote neovim"),
             "{remote}"
         );
+    }
+
+    #[test]
+    fn list_columns_align_for_long_states_and_titles() {
+        let mut plain = info("abcd1234-den:neovim", None);
+        plain.attached = true;
+        plain.screen_alive = Some(true);
+        plain.display_name = "nvim".to_string();
+        let mut viewed = info("54ad306d-.dotfiles:neovim", None);
+        viewed.attached = true;
+        viewed.viewed_from = Some("den-android".to_string());
+        viewed.screen_alive = Some(false);
+        viewed.display_name = "a-title-that-is-longer-than-twenty-four-characters".to_string();
+        let infos = vec![plain, viewed];
+        let widths = ListWidths::for_rows(&infos);
+        let header = list_header(widths);
+        let plain_line = list_line(&infos[0], widths);
+        let viewed_line = list_line(&infos[1], widths);
+        let state_at = 10;
+        let screen_at = state_at + widths.state + 1;
+        let title_at = screen_at + 6 + 1;
+        let name_at = title_at + widths.title + 1;
+
+        assert!(header[state_at..].starts_with("STATE"));
+        assert!(header[screen_at..].starts_with("SCREEN"));
+        assert!(header[title_at..].starts_with("TITLE"));
+        assert!(header[name_at..].starts_with("NAME"));
+        assert!(plain_line[state_at..].starts_with("attached"));
+        assert!(viewed_line[state_at..].starts_with("on den-android"));
+        assert!(plain_line[screen_at..].starts_with("yes"));
+        assert!(viewed_line[screen_at..].starts_with("no"));
+        assert!(plain_line[title_at..].starts_with("nvim"));
+        assert!(viewed_line[title_at..].starts_with(&infos[1].display_name));
+        assert!(plain_line[name_at..].starts_with(&infos[0].name));
+        assert!(viewed_line[name_at..].starts_with(&infos[1].name));
     }
 
     #[test]
