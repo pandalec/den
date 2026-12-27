@@ -431,32 +431,26 @@ def test_pkg_02_upgrade_keeps_sessions(run):
 
 def test_pkg_03_release_artefacts_and_packaging(run):
     version = run.local.den("--version").out.split()[-1] if run.local.den("--version").out else ""
-    for variant in ("aur", "aur-bin"):
-        pkgbuild = ROOT / "packaging" / variant / "PKGBUILD"
-        text = pkgbuild.read_text() if pkgbuild.exists() else ""
-        pkgver = ""
-        for line in text.splitlines():
-            if line.startswith("pkgver="):
-                pkgver = line.split("=", 1)[1].strip()
-                break
-        if pkgver != version:
-            run.skip(f"packaging/{variant} pkgver {pkgver or 'missing'} != {version}; AUR not maintained", gap=True)
     needed = [
-        ROOT / "packaging/aur/den-session.install",
-        ROOT / "packaging/aur-bin/den-session.install",
         ROOT / "packaging/den.service",
+        ROOT / "packaging/den-session.install",
         ROOT / "docs/howto.md",
         ROOT / "docs/protocol.md",
         ROOT / "README.md",
         ROOT / "LICENSE",
+        ROOT / "scripts/make-arch-repo.sh",
     ]
-    missing = [path.name for path in needed if not path.exists()]
+    missing = [str(path.relative_to(ROOT)) for path in needed if not path.exists()]
     run.check("the files the packaging copies exist", not missing, ", ".join(missing))
     service = (ROOT / "packaging/den.service").read_text()
     run.check(
         "the unit the package installs starts /usr/bin/dend",
-        "ExecStart=/usr/bin/dend" in service
-        and "install -Dm644 den.service" in (ROOT / "packaging/aur-bin/PKGBUILD").read_text(),
+        "ExecStart=/usr/bin/dend" in service,
+    )
+    install_hook = (ROOT / "packaging/den-session.install").read_text()
+    run.check(
+        "the install hook restarts dend on upgrade",
+        "post_upgrade" in install_hook and "_den_restart_all" in install_hook,
     )
     workflow = (ROOT / ".github/workflows/release.yml").read_text()
     run.check(
@@ -465,32 +459,48 @@ def test_pkg_03_release_artefacts_and_packaging(run):
         and "completions bash" in workflow
         and "completions fish" in workflow,
     )
-    sums = {}
-    for line in (ROOT / "packaging/aur-bin/PKGBUILD").read_text().splitlines():
-        if line.startswith("sha256sums_x86_64") or line.startswith("sha256sums_aarch64"):
-            key, value = line.split("=", 1)
-            checksum = value.strip().strip("()'\"")
-            sums[key] = checksum
     run.check(
-        "both architecture checksums are filled in and differ",
-        len(sums) == 2 and all(len(value) == 64 for value in sums.values()) and len(set(sums.values())) == 2,
+        "the release workflow builds and publishes the arch repo",
+        "make-arch-repo.sh" in workflow and "arch-repo" in workflow,
+    )
+    maker = (ROOT / "scripts/make-arch-repo.sh").read_text()
+    run.check(
+        "make-arch-repo generates a PKGBUILD per architecture",
+        "build_arch x86_64 amd64" in maker
+        and "build_arch aarch64 arm64" in maker
+        and "PKGBUILD" in maker
+        and "sha256sums" in maker
+        and "den-session.install" in maker,
+    )
+    run.check(
+        "make-arch-repo signs packages when a key is provided",
+        "detach-sign" in maker and "repo-add" in maker,
+    )
+    sums = {}
+    sums_file = ROOT / "dist" / "checksums.txt"
+    if sums_file.exists():
+        for line in sums_file.read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                sums[parts[1]] = parts[0]
+    run.check(
+        "release checksums cover both architecture tarballs",
+        len(sums) >= 2
+        and any("amd64" in name for name in sums)
+        and any("arm64" in name for name in sums)
+        and all(len(value) == 64 for value in sums.values()),
         str(sums),
     )
-    pkgver = ""
-    for line in (ROOT / "packaging/aur-bin/PKGBUILD").read_text().splitlines():
-        if line.startswith("pkgver="):
-            pkgver = line.split("=", 1)[1].strip()
-            break
     compared = 0
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     auth = f"-H 'Authorization: Bearer {token}'" if token else ""
-    for arch, suffix in (("x86_64", "amd64"), ("aarch64", "arm64")):
-        key = f"sha256sums_{arch}"
-        if key not in sums or not pkgver:
+    for suffix in ("amd64", "arm64"):
+        name = f"den-v{version}-linux-{suffix}.tar.gz"
+        if name not in sums:
             continue
         url = (
-            f"https://github.com/pandalec/den/releases/download/v{pkgver}/"
-            f"den-v{pkgver}-linux-{suffix}.tar.gz"
+            f"https://github.com/pandalec/den/releases/download/v{version}/"
+            f"{name}"
         )
         probe = run.local.shell(
             f"set -o pipefail; curl -fsSL --max-time 30 {auth} {url} "
@@ -501,9 +511,9 @@ def test_pkg_03_release_artefacts_and_packaging(run):
             continue
         compared += 1
         run.check(
-            f"{key} matches the published v{pkgver} {arch} asset",
-            digest == sums[key],
-            f"{digest} against {sums[key]}",
+            f"checksums.txt matches the published v{version} {suffix} asset",
+            digest == sums[name],
+            f"{digest} against {sums[name]}",
         )
     if compared == 0:
         run.skip_mode(

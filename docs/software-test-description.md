@@ -1413,12 +1413,14 @@ NOSUCHVAR`.
 
 - Objective: the packaging in the tree agrees with the version and with what the
   release workflow packs.
-- Procedure: compare `pkgver` of `packaging/aur` and `packaging/aur-bin` with
-  `den --version`; check that every file the PKGBUILDs and
-  `.github/workflows/release.yml` copy exists (unit, `howto.md`, `protocol.md`,
-  README, LICENSE); check the unit starts `/usr/bin/dend`; check both
-  architecture checksums are filled in and differ.
-- Expected: same version everywhere, no missing file, unit consistent.
+- Procedure: check that every file the arch-repo path and
+  `.github/workflows/release.yml` copy exists (unit, install hook, `howto.md`,
+  `protocol.md`, README, LICENSE, `scripts/make-arch-repo.sh`); check the unit
+  starts `/usr/bin/dend`; check the install hook restarts dend on upgrade;
+  check the release workflow packs the unit, docs, completions, and builds the
+  arch repo; check `make-arch-repo.sh` generates a signed PKGBUILD per
+  architecture; check `dist/checksums.txt` covers both architecture tarballs.
+- Expected: no missing file, unit consistent, arch-repo path complete.
 - Pass: all local checks match.
 - Out of scope on purpose: whether the _published_ release and its
   `checksums.txt` agree. That needs the network and a token, and it is the
@@ -1578,7 +1580,7 @@ not the unexecuted half listed here or in its own Automated note.
 | STA-02 | No separate panel implementation is read; proof is the client status reply and strict window sets. |
 | ROB-01 | Restore rounds, RSS and runtime-directory growth are not measured; this is not a memory-leak proof. |
 | ERR-02 | The claim-refusal half remains a documented gap SKIP. |
-| PKG-03 | AUR metadata version/checksum gaps remain SKIP until the local metadata is refreshed after publication. |
+| PKG-03 | Published-release checksum comparison stays a mode SKIP when release assets are unreachable (private repo without GH_TOKEN, or pre-release); structural checks on the arch-repo path always run. |
 | remote visual evidence | `grim` is local-only. Host-side claims require host strict JSON/process evidence; local PNGs cannot prove them. Raw host JSON is not retained in the lane bundle; strict checks are code-verified under exit 0 but cannot be independently re-derived from retained artifacts alone. |
 | retained machine evidence | Raw strict local/host query and command outputs are not uniformly retained. NDJSON OK rows are code-verified under exit 0 but are not independent raw output; package transaction logs and identity captures are retained only where the lane produces them. |
 | visual-pass index | Top-level shot and visual-pass entries name only the last frame, not per-step proof. Final frames can be blank, idle-control-only or chrome-only; relevant intermediate frames and machine rows are required, and no final PNG is universal proof. |

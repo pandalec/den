@@ -77,7 +77,7 @@ fn the_command_surface_and_its_text_output_are_pinned() {
                 r#"[{"attached":true,"created":1,"display":"zeta","kind":"workspace","name":"bbbb-zeta"},"#,
                 r#"{"attached":true,"created":2,"display":"nvim","kind":"tab","name":"bbbb-zeta:nvim","screen_alive":true},"#,
                 r#"{"attached":false,"created":3,"display":"alpha","kind":"workspace","name":"aaaa-alpha"},"#,
-                r#"{"attached":true,"created":4,"display":"remote-ws","host":"panda@box","kind":"workspace","name":"cccc-remote","screen_alive":true}]"#
+                r#"{"attached":true,"created":4,"display":"remote-ws","host":"panda@box","kind":"workspace","name":"cccc-remote","remote":true,"screen_alive":true}]"#
             ),
         ),
         (
@@ -86,6 +86,14 @@ fn the_command_surface_and_its_text_output_are_pinned() {
             concat!(
                 r#"[{"attached":true,"created":1,"display":"nvim","kind":"tab","name":"abcd1234-den:nvim","screen_alive":true},"#,
                 r#"{"attached":true,"created":2,"display":"neovim","kind":"tab","name":"54ad306d-.dotfiles:neovim","screen_alive":false,"viewed_from":"den-android"}]"#
+            ),
+        ),
+        (
+            "list-local-host-identity",
+            &["list"],
+            concat!(
+                r#"[{"attached":false,"created":1,"display":"box","host":"box","kind":"ssh","name":"ssh-box","remote":false},"#,
+                r#"{"attached":true,"created":2,"display":"remote-ws","host":"panda@box","kind":"workspace","name":"cccc-remote","remote":true,"screen_alive":true}]"#
             ),
         ),
         (
@@ -792,6 +800,13 @@ code 0
 KIND      STATE          SCREEN TITLE                    NAME
 tab       on den-android no     neovim                   54ad306d-.dotfiles:neovim
 tab       attached       yes    nvim                     abcd1234-den:nvim
+--stderr--
+### list-local-host-identity
+code 0
+--stdout--
+KIND      STATE     SCREEN TITLE                    NAME
+workspace attached  remote remote-ws                panda@box/cccc-remote
+ssh       detached  no     box                      ssh-box
 --stderr--
 ### list-json
 code 0

@@ -298,3 +298,120 @@ async fn a_workspace_drawn_on_another_screen_is_not_auto_restored() {
     assert!(restored.is_empty() && errors.is_empty());
     assert!(daemon.sessions.launches.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn restore_of_a_local_tabs_only_workspace_resolves_by_prefix() {
+    let daemon = tab_daemon(
+        vec![
+            session("abcd1234-den:lazygit", 0),
+            session("abcd1234-den:vibe", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    let reply = ask(
+        &daemon,
+        Request::Restore {
+            workspace: Some("abcd1234-den".to_string()),
+        },
+    )
+    .await;
+    assert!(
+        matches!(reply, Reply::Ok(_)),
+        "tabs-only workspace resolves by prefix: {reply:?}"
+    );
+}
+
+#[tokio::test]
+async fn restore_of_a_host_qualified_tabs_only_workspace_uses_the_tabs_only_fallback() {
+    let daemon = remote_daemon(vec![("ping --json", ok_output(&ping_json(true)))]).await;
+    daemon
+        .set_host_table(
+            "testhost",
+            vec![
+                session("abcd1234-den:lazygit", 0),
+                session("abcd1234-den:vibe", 0),
+            ],
+        )
+        .await;
+    let reply = ask(
+        &daemon,
+        Request::Restore {
+            workspace: Some("testhost/abcd1234-den".to_string()),
+        },
+    )
+    .await;
+    assert!(
+        !matches!(&reply, Reply::Err(e) if e.code == ErrorCode::NotFound),
+        "host-qualified tabs-only workspace must not return not-found: {reply:?}"
+    );
+}
+
+#[tokio::test]
+async fn workspace_screen_ids_collects_member_surface_ids() {
+    let daemon = tab_daemon(
+        vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+            session("abcd1234-den:vibe", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    {
+        let mut screen = daemon.sessions.screen.lock().unwrap();
+        screen.insert("abcd1234-den".to_string(), "0xaaa".to_string());
+        screen.insert("abcd1234-den:lazygit".to_string(), "0xbbb".to_string());
+    }
+    let ids = daemon.workspace_screen_ids("abcd1234-den").await;
+    assert_eq!(ids.len(), 2, "both member surface ids are collected: {ids:?}");
+    assert!(ids.contains("0xaaa"));
+    assert!(ids.contains("0xbbb"));
+}
+
+#[tokio::test]
+async fn wait_for_fresh_workspace_screen_returns_immediately_without_stale_ids() {
+    let daemon = tab_daemon(vec![session("abcd1234-den", 0)], "abcd1234-den").await;
+    let stale = std::collections::HashSet::new();
+    let start = std::time::Instant::now();
+    daemon
+        .wait_for_fresh_workspace_screen("abcd1234-den", &stale)
+        .await;
+    assert!(
+        start.elapsed() < std::time::Duration::from_millis(500),
+        "no stale ids means no wait"
+    );
+}
+
+#[tokio::test]
+async fn wait_for_fresh_workspace_screen_detects_a_fresh_surface_id() {
+    let daemon = tab_daemon(
+        vec![
+            session("abcd1234-den", 0),
+            session("abcd1234-den:lazygit", 0),
+        ],
+        "abcd1234-den",
+    )
+    .await;
+    let mut stale = std::collections::HashSet::new();
+    stale.insert("0xold".to_string());
+    {
+        let mut screen = daemon.sessions.screen.lock().unwrap();
+        screen.insert("abcd1234-den".to_string(), "0xold".to_string());
+    }
+    let daemon2 = daemon.clone();
+    let handle = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let mut screen = daemon2.sessions.screen.lock().unwrap();
+        screen.insert("abcd1234-den".to_string(), "0xnew".to_string());
+    });
+    let start = std::time::Instant::now();
+    daemon
+        .wait_for_fresh_workspace_screen("abcd1234-den", &stale)
+        .await;
+    handle.await.unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(3),
+        "a fresh surface id ends the wait quickly"
+    );
+}

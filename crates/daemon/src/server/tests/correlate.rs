@@ -555,3 +555,96 @@ async fn an_unlisted_session_never_binds_even_with_a_matching_app_id() {
         FocusDecision::Reattach
     );
 }
+
+#[tokio::test]
+async fn ambiguous_app_id_matches_stay_unbound_for_the_marker_path() {
+    let dir = crate::testutil::unique_dir("correlate-ambiguous-appid");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let class = crate::naming::screen_class(SESSION);
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![
+            crate::registry::ScreenInfo {
+                id: ScreenId(26),
+                title: "a".to_string(),
+                app_id: Some(class.clone()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(100),
+            },
+            crate::registry::ScreenInfo {
+                id: ScreenId(27),
+                title: "b".to_string(),
+                app_id: Some(class.clone()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(101),
+            },
+            crate::registry::ScreenInfo {
+                id: ScreenId(28),
+                title: "c".to_string(),
+                app_id: Some(class.clone()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(102),
+            },
+        ]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        0,
+        "three windows share one app_id: the class is ambiguous and must not bind"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::Reattach,
+        "the launch stays unbound so the DEN_LAUNCH marker path can identify the actual window"
+    );
+}
+
+#[tokio::test]
+async fn exactly_one_app_id_match_binds() {
+    let dir = crate::testutil::unique_dir("correlate-unique-appid");
+    let proc = dir.join("proc");
+    std::fs::create_dir_all(&proc).unwrap();
+    let class = crate::naming::screen_class(SESSION);
+    let screen = Arc::new(FakeScreen {
+        focused: Mutex::new(vec![]),
+        snap: Mutex::new(vec![
+            crate::registry::ScreenInfo {
+                id: ScreenId(26),
+                title: "a".to_string(),
+                app_id: Some(class.clone()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(100),
+            },
+            crate::registry::ScreenInfo {
+                id: ScreenId(27),
+                title: "b".to_string(),
+                app_id: Some("ghostty".to_string()),
+                compositor_workspace: None,
+                focused: false,
+                pid: Some(101),
+            },
+        ]),
+        on_focus: Box::new(|_| {}),
+    });
+    let (daemon, _journal) = daemon_in_listed(&dir, screen, vec![session(SESSION, 1)]).await;
+    daemon.registry.launch(SESSION).await.unwrap();
+
+    assert_eq!(
+        daemon.correlate_launches_in(&proc).await,
+        1,
+        "exactly one window matches the class: the app id binds"
+    );
+    assert_eq!(
+        daemon.registry.focus_query(SESSION).await.unwrap(),
+        FocusDecision::FocusScreen(ScreenId(26))
+    );
+}

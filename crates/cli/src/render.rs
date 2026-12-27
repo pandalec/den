@@ -225,16 +225,21 @@ fn list_sort_key(info: &den_protocol::SessionInfo) -> (u8, &str, &Option<String>
 }
 
 fn list_line(info: &den_protocol::SessionInfo, widths: ListWidths) -> String {
-    let screen = match &info.host {
-        Some(_) => "remote",
-        None => match info.screen_alive {
+    let screen = if info.remote {
+        "remote"
+    } else {
+        match info.screen_alive {
             Some(true) => "yes",
             _ => "no",
-        },
+        }
     };
-    let address = match &info.host {
-        Some(host) => format!("{host}/{}", info.name),
-        None => info.name.clone(),
+    let address = if info.remote {
+        match &info.host {
+            Some(host) => format!("{host}/{}", info.name),
+            None => info.name.clone(),
+        }
+    } else {
+        info.name.clone()
     };
     let mode = match info.mode {
         Some(mode) => format!(" ({})", mode.as_str()),
@@ -299,6 +304,14 @@ mod tests {
     use super::{ListWidths, event_line, list_header, list_line, list_sort_key};
 
     fn info(name: &str, host: Option<&str>) -> den_protocol::SessionInfo {
+        info_with_remote(name, host, host.is_some())
+    }
+
+    fn info_with_remote(
+        name: &str,
+        host: Option<&str>,
+        remote: bool,
+    ) -> den_protocol::SessionInfo {
         den_protocol::SessionInfo {
             name: name.to_string(),
             kind: den_protocol::SessionKind::Tab,
@@ -308,7 +321,7 @@ mod tests {
             pid: None,
             cwd: None,
             host: host.map(str::to_string),
-            remote: host.is_some(),
+            remote,
             mode: None,
             display_name: "neovim".to_string(),
             workspace: None,
@@ -335,6 +348,46 @@ mod tests {
             remote.starts_with("tab       detached  remote neovim"),
             "{remote}"
         );
+    }
+
+    #[test]
+    fn local_row_without_host_identity_shows_local_screen_and_bare_name() {
+        let mut row = info_with_remote("abcd1234-den", None, false);
+        row.screen_alive = Some(true);
+        let line = list_line(&row, ListWidths::default());
+        assert!(line.contains(" yes "), "{line}");
+        assert!(!line.contains("remote"), "{line}");
+        assert!(line.ends_with("abcd1234-den"), "{line}");
+    }
+
+    #[test]
+    fn local_row_with_host_identity_shows_local_screen_and_bare_name() {
+        let mut row = info_with_remote("ssh-box", Some("box"), false);
+        row.kind = den_protocol::SessionKind::Ssh;
+        row.display_name = "box".to_string();
+        let line = list_line(&row, ListWidths::default());
+        assert!(!line.contains(" remote "), "{line}");
+        assert!(line.ends_with(" ssh-box"), "{line}");
+        assert!(!line.ends_with("box/ssh-box"), "{line}");
+    }
+
+    #[test]
+    fn remote_table_row_shows_remote_screen_and_host_qualified_name() {
+        let row = info_with_remote("abcd1234-den", Some("desktop"), true);
+        let line = list_line(&row, ListWidths::default());
+        assert!(line.contains(" remote "), "{line}");
+        assert!(line.ends_with("desktop/abcd1234-den"), "{line}");
+    }
+
+    #[test]
+    fn local_row_viewed_from_client_shows_on_client_state() {
+        let mut row = info_with_remote("abcd1234-den:neovim", None, false);
+        row.viewed_from = Some("den-android".to_string());
+        row.screen_alive = Some(false);
+        let line = list_line(&row, ListWidths::default());
+        assert!(line.contains("on den-android"), "{line}");
+        assert!(!line.contains(" remote "), "{line}");
+        assert!(line.ends_with("abcd1234-den:neovim"), "{line}");
     }
 
     #[test]
