@@ -13,7 +13,13 @@ pub(super) async fn run<S: Sessions + 'static>(
     if !daemon.can_draw() {
         return Err(no_screen());
     }
-    let target = daemon.resolve(&workspace).await?;
+    let target = match daemon.resolve(&workspace).await {
+        Ok(target) => target,
+        Err(e) => match daemon.tabs_only_workspace(&workspace).await {
+            Some(target) => target,
+            None => return Err(e),
+        },
+    };
     let root = target
         .session
         .split(':')

@@ -168,6 +168,7 @@ fn synthetic_workspaces<'a>(
             pid: None,
             cwd: None,
             host: host_key.map(str::to_string),
+            remote: host_key.is_some(),
             mode: None,
             display_name: naming::workspace_display(workspace).to_string(),
             workspace: None,

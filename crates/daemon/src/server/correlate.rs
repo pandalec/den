@@ -186,18 +186,22 @@ impl<S: Sessions + 'static> Daemon<S> {
         let Ok(screens) = self.screen.snapshot().await else {
             return 0;
         };
-        let mut by_class: HashMap<&str, ScreenId> = HashMap::new();
+        let mut by_class: HashMap<&str, Vec<ScreenId>> = HashMap::new();
         for w in &screens {
             if let Some(app_id) = w.app_id.as_deref() {
-                by_class.entry(app_id).or_insert(w.id);
+                by_class.entry(app_id).or_default().push(w.id);
             }
         }
         let mut bound = 0;
         for (token, session) in wanted {
             let class = crate::naming::screen_class(session);
-            if let Some(id) = by_class.get(class.as_str())
-                && self.bind_launch_if_listed(*token, session, *id).await
-            {
+            let Some(ids) = by_class.get(class.as_str()) else {
+                continue;
+            };
+            if ids.len() != 1 {
+                continue;
+            }
+            if self.bind_launch_if_listed(*token, session, ids[0]).await {
                 bound += 1;
             }
         }

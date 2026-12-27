@@ -308,6 +308,7 @@ mod tests {
             pid: None,
             cwd: None,
             host: host.map(str::to_string),
+            remote: host.is_some(),
             mode: None,
             display_name: "neovim".to_string(),
             workspace: None,
